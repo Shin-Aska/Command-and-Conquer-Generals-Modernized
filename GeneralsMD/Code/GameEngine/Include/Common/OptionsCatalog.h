@@ -71,7 +71,7 @@ enum OptionKind
 enum OptionApply
 {
 	APPLY_LIVE,					///< whoever reads the GlobalData field reads it every frame; nothing else to do
-	APPLY_DEVICE_RESET,	///< the D3D device has to be recreated before it shows
+	APPLY_DEVICE_RESET,	///< the display must be reset before the change takes effect
 	APPLY_RESTART,			///< only read once, before the engine exists - see EarlyOptions.h
 	APPLY_SHELL_REBUILD,	///< read as the menus are laid out: Accept builds the shell again, as a resolution change does
 	APPLY_NEXT_MAP,			///< latched as a map loads or its drawables are made; the current map keeps its prior value
@@ -123,7 +123,7 @@ extern void saveAcceptedWaterPreference( UserPreferences& pref, const OptionDef&
 
 //-----------------------------------------------------------------------------
 // Level zero disables MSAA. Higher levels select powers of two, starting at 2x.
-#if defined(_WIN32) && defined(ZH_RENDERER_SDL_GPU)
+#if defined(ZH_RENDERER_SDL_GPU)
 enum { OPTION_MSAA_LEVEL_COUNT = 4 }; // SDL_GPU_SAMPLECOUNT_8 is the highest available level.
 #else
 enum { OPTION_MSAA_LEVEL_COUNT = 5 };
@@ -168,12 +168,14 @@ extern Bool isModernWaterOption( const OptionDef& def );
 // Classic is the original hazard effect; Volumetric is the SDL toxin/radiation cloud.
 enum { CLOUD_STYLE_COUNT = 2 };
 
-// Shadow quality is the size of the sun's depth map, low, medium and high: 1024, 2048 and 4096
-// texels a side (W3DVolumetricShadow.cpp, renderShadowMap).  Medium is the size the map always had.
-// Ray Traced is the High map with the opaque scene's sun shadows traced one ray a pixel, what
-// -rtShadows forces; only Direct3D 11 on Windows traces, so elsewhere the menu leaves it out and a
-// stored Ray Traced draws High.
-enum { SHADOW_QUALITY_HIGH = 2, SHADOW_QUALITY_RAY_TRACED = 3, SHADOW_QUALITY_COUNT = 4 };
+// Low, Medium and High select 1024, 2048 and 4096 texels per side. Vulkan uses
+// UseHardwareRayTracing separately. Old level 3 preferences clamp to High.
+enum { SHADOW_QUALITY_HIGH = 2, SHADOW_QUALITY_RAY_TRACED = 3 };
+#if defined(ZH_RENDERER_SDL_GPU)
+enum { SHADOW_QUALITY_COUNT = 3 };
+#else
+enum { SHADOW_QUALITY_COUNT = 4 };
+#endif
 
 // The sun shafts: off, Low (6 steps a ray) or High (12), half size either way (W3DShaderManager.cpp,
 // pushSunShafts).  Strings: GUI:SunShafts, GUI:SunShafts0..2, TOOLTIP:SunShafts.

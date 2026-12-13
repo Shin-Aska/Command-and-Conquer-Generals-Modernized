@@ -607,14 +607,12 @@ const OptionDef TheOptionCatalog[] =
 		get_m_fullscreenScaling, set_m_fullscreenScaling },
 
 	// The menu and saved preferences share the same limit. Older 16x selections
-	// load as 8x on Windows SDL GPU through the normal option clamp.
+	// load as 8x on SDL GPU through the normal option clamp.
 	{ "MSAA",											OPT_WND( "ComboBoxMSAA" ), "GUI:MSAA",
 		OPTION_ENUM, APPLY_RESTART, 0, OPTION_MSAA_LEVEL_COUNT - 1,
 		get_m_msaaLevel, set_m_msaaLevel },
 
-	// Wait for the monitor.  Off is what the uncapped picture shipped as: D3D9 honours the
-	// presentation interval in a window, so leaving this on would pin a windowed game to the
-	// refresh the way fullscreen used to be pinned.  The device has to be reset; Accept does that.
+	// Synchronize presentation with the monitor. Accept resets the display.
 	{ "VSync",										OPT_WND( "CheckVSync" ), "GUI:VSync",
 		OPTION_BOOL, APPLY_DEVICE_RESET, 0, 1,
 		get_m_vsync, set_m_vsync },
@@ -687,7 +685,7 @@ const OptionDef TheOptionCatalog[] =
 
 	// Classic Graphics selects the original rendering/effects setup. Optional archive
 	// selection is independent of the bundled HD portraits.
-	// The current run keeps its renderer choice; a changed checkbox applies after restart.
+	// Changing the graphics mode takes effect after restart.
 	{ "ClassicGraphics",					OPT_WND( "CheckClassicGraphics" ), "GUI:ClassicGraphics",
 		OPTION_BOOL, APPLY_RESTART, 0, 1,
 		get_m_classicGraphics, set_m_classicGraphics },
@@ -876,7 +874,7 @@ const OptionDef TheOptionCatalog[] =
 		get_m_useCloudMap, set_m_useCloudMap },
 
 	// Classic or Reforged light.  Reforged rebalances each map's lights as the map loads (so a change
-	// shows on the next map), deepens the sun's shadow to match and grades the Direct3D 11 picture,
+	// shows on the next map), deepens the sun's shadow to match and grades the picture,
 	// which follows the setting every frame.  ClassicGraphics forces Classic.  On Options > Graphics;
 	// -lighting picks it for one run.
 	{ "LightingStyle",						OPT_WND( "ComboBoxLightingStyle" ), "GUI:LightingStyle",
@@ -895,8 +893,7 @@ const OptionDef TheOptionCatalog[] =
 		OPTION_BOOL, APPLY_LIVE, 0, 1,
 		get_m_explosionDebrisTrails, set_m_explosionDebrisTrails },
 
-	// Three Direct3D 11 looks, all off by default; the menu greys them under -d3d9.  Warm light is a
-	// low late afternoon sun put into each map's lights as the map loads (WorldHeightMap), so it waits
+	// Warm light adds a low late afternoon sun to each map's lights as the map loads (WorldHeightMap), so it waits
 	// for the next map, and a light still haze over low ground, pushed every frame
 	// (W3DShaderManager).  Team glow marks a house colour mesh as it is recoloured for its side,
 	// which happens as a map's models are made.  On Options > Graphics.
@@ -914,17 +911,14 @@ const OptionDef TheOptionCatalog[] =
 		OPTION_BOOL, APPLY_LIVE, 0, 1,
 		get_m_waterFoam, set_m_waterFoam },
 
-	// Grass tufts on grass ground, swaying in the map's breeze; the tree pass draws them every frame
-	// and reads this as it does.  Client only.  Off under Classic graphics; under -d3d9 it stays set,
-	// draws nothing, and the menu greys it.
+	// The tree pass draws swaying grass on full-detail terrain in Modern graphics.
 	{ "GroundFoliage",						OPT_WND( "CheckGroundFoliage" ), "GUI:GroundFoliage",
 		OPTION_BOOL, APPLY_LIVE, 0, 1,
 		get_m_groundFoliage, set_m_groundFoliage },
 
 	// The ground's tiles lit by the map's sun as relief made from their own pixels as the map loads,
 	// and the higher texel winning where two textures blend (TERRAIN_RELIEF_SAMPLING).  Read by the
-	// terrain draw every frame; rides on the ground's sun per pixel on Direct3D 11 or supported SDL
-	// GPU devices. Off under Original Graphics.
+	// terrain draw every frame. Requires per-pixel sunlight and Modern graphics.
 	{ "TerrainRelief",						OPT_WND( "CheckTerrainRelief" ), "GUI:TerrainRelief",
 		OPTION_BOOL, APPLY_LIVE, 0, 1,
 		get_m_terrainRelief, set_m_terrainRelief },
@@ -932,43 +926,39 @@ const OptionDef TheOptionCatalog[] =
 	// A dying soldier goes limp and falls by the last hit instead of playing his death animation.
 	// W3DRagdoll asks at each death, so a switch mid-match reaches the next one and a body already
 	// falling finishes.  Client only: the logic never reads it, and the dead object is the same with
-	// it on or off.  Off under Classic graphics; -ragdoll turns it on for a run over both.  Either
-	// renderer. No quality slider row: it is a taste,
-	// a few microseconds of CPU a body, not a picture's price.
+	// it on or off. Off under Classic graphics unless overridden with -ragdoll.
 	{ "Ragdoll",									OPT_WND( "CheckRagdoll" ), "GUI:Ragdoll",
 		OPTION_BOOL, APPLY_LIVE, 0, 1,
 		get_m_ragdoll, set_m_ragdoll },
 
 	// Craters and a building's stain on the terrain, fading over minutes, and darker treads.  The
-	// shared scorch buffer draws them on Linux SDL GPU and Windows DX11. Off under Classic graphics.
+	// shared scorch buffer draws them in Modern graphics.
 	// On Options > Effects; accepting a change applies it to the current match.
 	{ "GroundMarks",							OPT_WND( "CheckGroundMarks" ), "GUI:GroundMarks",
 		OPTION_BOOL, APPLY_LIVE, 0, 1,
 		get_m_groundMarks, set_m_groundMarks },
 
 	// Burning buildings, wrecks and blasts as flickering point lights on the ground, walls and units.
-	// The particle draw asks every frame.  Off under Classic graphics and -d3d9, which light nothing
-	// per pixel.
+	// The particle draw asks every frame. Requires per-pixel lighting and Modern graphics.
 	{ "Firelight",								OPT_WND( "CheckFirelight" ), "GUI:Firelight",
 		OPTION_BOOL, APPLY_LIVE, 0, 1,
 		get_m_firelight, set_m_firelight },
 
 	// Models take the map's ambient from the sky above and the ground below instead of evenly.  The
-	// scene hands it to the backend every frame. Off under Classic graphics and -d3d9.
+	// scene hands it to the backend every frame. Off under Classic graphics.
 	{ "HemiAmbient",							OPT_WND( "CheckHemiAmbient" ), "GUI:HemiAmbient",
 		OPTION_BOOL, APPLY_LIVE, 0, 1,
 		get_m_hemiAmbient, set_m_hemiAmbient },
 
 	// Corners and the ground under what stands on it darken.  The scene reads it every frame.  Off under
-	// Classic graphics and -d3d9.
+	// Classic graphics.
 	{ "AmbientOcclusion",					OPT_WND( "CheckAmbientOcclusion" ), "GUI:AmbientOcclusion",
 		OPTION_BOOL, APPLY_LIVE, 0, 1,
 		get_m_ambientOcclusion, set_m_ambientOcclusion },
 
 	// Sunlight caught in a low dust layer between buildings and trees, and a glare toward the sun's
 	// bearing, marched against the sun's shadow map.  W3DShaderManager pushes it every frame, and no sim
-	// reads it.  Off under Classic graphics and -d3d9, which draw no sun map.  On Options > Display, under
-	// Picture: every column of Graphics and Effects is full.
+	// reads it. Requires the Modern sun shadow map.
 	{ "SunShafts",								OPT_WND( "ComboBoxSunShafts" ), "GUI:SunShafts",
 		OPTION_ENUM, APPLY_LIVE, 0, SUN_SHAFTS_LEVEL_COUNT - 1,
 		get_m_sunShafts, set_m_sunShafts },
@@ -980,7 +970,7 @@ const OptionDef TheOptionCatalog[] =
 		get_m_aircraftSurfaceEffects, set_m_aircraftSurfaceEffects },
 
 	// Rain, blowing sand or snow by the map's ground, and a wind on trees and smoke.  Read every frame, and
-	// no sim reads it, so two players may differ.  Off under Classic graphics and -d3d9.  On Options > Effects.
+	// no sim reads it, so two players may differ. Off under Classic graphics. On Options > Effects.
 	{ "Weather",							OPT_WND( "CheckWeather" ), "GUI:Weather",
 		OPTION_BOOL, APPLY_LIVE, 0, 1,
 		get_m_weatherEffects, set_m_weatherEffects },
@@ -992,14 +982,14 @@ const OptionDef TheOptionCatalog[] =
 		get_m_waterSplashes, set_m_waterSplashes },
 
 	// The far ground fades toward the horizon and what the frame left empty takes a sky.  Read every frame,
-	// and no sim reads it.  Off under Classic graphics and -d3d9.  On Options > Graphics, under Warm Light:
+	// and no sim reads it. Off under Classic graphics. On Options > Graphics, under Warm Light:
 	// Effects is full.
 	{ "Atmosphere",								OPT_WND( "CheckAtmosphere" ), "GUI:Atmosphere",
 		OPTION_BOOL, APPLY_LIVE, 0, 1,
 		get_m_atmosphere, set_m_atmosphere },
 
 	// A building's last model goes into the ground: StructureCollapse.cpp moves a copy no drawable owns,
-	// and no sim reads it. Off under Classic graphics and -d3d9.
+	// and no sim reads it. Off under Classic graphics.
 	{ "StructureCollapse",				OPT_WND( "CheckStructureCollapse" ), "GUI:StructureCollapse",
 		OPTION_BOOL, APPLY_LIVE, 0, 1,
 		get_m_structureCollapse, set_m_structureCollapse },
@@ -1014,14 +1004,14 @@ const OptionDef TheOptionCatalog[] =
 		get_m_smoothMotion, set_m_smoothMotion },
 
 	// What passes white keeps its colour on the way to the eight bit screen; no HDR monitor output.  The
-	// post chain is told every frame. Classic graphics has no half float scene and -d3d9 no chain.
+	// post chain is told every frame. Classic graphics has no half float scene.
 	{ "InternalHdr",							OPT_WND( "CheckInternalHdr" ), "GUI:InternalHdr",
 		OPTION_BOOL, APPLY_LIVE, 0, 1,
 		get_m_internalHdr, set_m_internalHdr },
 
 	// The air over fire, along laser beams and behind missile exhaust shimmers, at the strength the
 	// HEAT_HAZE_*, HEAT_BEAM_* and HEAT_EXHAUST_* constants in W3DParticleSys.cpp give.  The particle draw
-	// reads it every frame, and no sim reads it.  Off under Classic graphics and -d3d9; -heathaze turns it
+	// reads it every frame, and no sim reads it. Off under Classic graphics. -heathaze turns it
 	// on for a run.  On Options > Display, under Picture: every column of Graphics and Effects is full.
 	{ "HeatHaze",									OPT_WND( "CheckHeatHaze" ), "GUI:HeatHaze",
 		OPTION_BOOL, APPLY_LIVE, 0, 1,
@@ -1038,7 +1028,7 @@ const OptionDef TheOptionCatalog[] =
 
 	// The size of the sun's depth map.  The shadow pass asks for it every frame and the backend makes
 	// the map again when the size changes, so a new level shows on the next frame.  On Options >
-	// Effects.  Classic graphics and -d3d9 draw no map at all.
+	// Effects. Classic graphics draws no sun shadow map.
 	{ "ShadowQuality",						OPT_WND( "ComboBoxShadowQuality" ), "GUI:ShadowQuality",
 		OPTION_ENUM, APPLY_LIVE, 0, SHADOW_QUALITY_COUNT - 1,
 		get_m_shadowQuality, set_m_shadowQuality },
@@ -1056,7 +1046,7 @@ const OptionDef TheOptionCatalog[] =
 
 	// Where the Performance / Quality slider stands.  The slider fills in the other controls and each
 	// of them saves itself; a detail preset puts it on the preset's step whatever this says.  Under
-	// Custom, GameLODManager takes the Direct3D 11 particle ring, which has no control, from the
+	// Custom, GameLODManager takes the particle ring size, which has no control, from the
 	// preset at or below this step.
 	{ "GraphicsQuality",					OPT_WND( "SliderGraphicsQuality" ), "GUI:GraphicsQuality",
 		OPTION_INT, APPLY_LIVE, 0, GRAPHICS_QUALITY_STEPS - 1,
@@ -1083,10 +1073,7 @@ const Int TheOptionCatalogCount = (sizeof( TheOptionCatalog ) / sizeof( TheOptio
 // The free rows all come on by step 3, except those that draw into the sun's shadow map: they come
 // on with cast shadows at step 5, since the map is not drawn without them.  Never Lower Detail is
 // free on a card that holds its frame rate and is what saves one that does not, so it waits for
-// Ultra.  Multisampling cost nothing measurable under Direct3D 9 at 8x on this card; its Direct3D
-// 11 price was never swept, so the row still rises through the middle.  Under Direct3D 9
-// MapLight, TeamGlow and WaterFoam are greyed and the slider leaves them; the shadow map and the
-// volumetric clouds are the other renderers' alone.
+// Ultra. The slider leaves controls locked by the current device or graphics mode alone.
 //
 // The nine looks of 2026-10-31 all rise above High, so High stays the picture the Classic box's
 // untick has always given.  Their costs are GPU means past frame 600, on against off in two pairs on
@@ -1124,8 +1111,7 @@ const GraphicsQualityRow TheGraphicsQualityTable[] =
 	{ "CheckInternalHdr",				0.0f,  {    0,    0,    0,    0,    0,    0,    0,    0,    1,    1,    1 } },
 	{ "CheckHemiAmbient",				0.0f,  {    0,    0,    0,    0,    0,    0,    0,    0,    1,    1,    1 } },
 	{ "CheckStructureCollapse",	0.0f,  {    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    1 } },
-	// not measured yet: Direct3D 11 does not present on the machine that would sweep it.  Ultra only,
-	// for the faults docs/plans/TODO.md still lists (shader cache, structures a script makes)
+	// Ground foliage has no cost measurement. Only Ultra enables it by default.
 	{ "CheckGroundFoliage",			0.0f,  {    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    1 } },
 	// a prototype of 2026-11-27, so above High until the owner has played it.  Scene GPU means, two
 	// pairs at 1920x1080 windowed -noFPSLimit, RTX 2060: Golden Oasis 1.445 off, 1.372 on; Alpine
@@ -1143,7 +1129,7 @@ const GraphicsQualityRow TheGraphicsQualityTable[] =
 	{ "CheckPropShadows",				0.2f,  {    0,    0,    0,    0,    0,    0,    1,    1,    1,    1,    1 } },
 	{ "CheckWaterSplashes",			0.2f,  {    0,    0,    0,    0,    0,    0,    0,    0,    1,    1,    1 } },
 	{ "CheckAtmosphere",				0.2f,  {    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    1 } },
-	{ "ComboBoxShadowQuality",	0.25f, {    0,    0,    0,    0,    0,    0,    1,    1,    1,    2,    SHADOW_QUALITY_RAY_TRACED } },
+	{ "ComboBoxShadowQuality",	0.25f, {    0,    0,    0,    0,    0,    0,    1,    1,    1,    2,    SHADOW_QUALITY_COUNT - 1 } },
 	// from the DX11 GPU frame lines at 1920x1080 with -noFPSLimit, on against off: about 0.1 ms in a
 	// normal match (0.08 to 0.13), 0.2 to 0.4 in a fire-heavy one (0.07 to 0.55 at the ends)
 	{ "CheckHeatHaze",					0.25f, {    0,    0,    0,    0,    0,    0,    0,    0,    1,    1,    1 } },

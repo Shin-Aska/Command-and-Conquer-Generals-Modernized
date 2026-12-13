@@ -142,6 +142,9 @@ static int GetSystemMetrics( int which )
 }
 #endif
 #include "Common/OptionsCatalog.h"
+#if defined(ZH_RENDERER_SDL_VULKAN)
+#include "Platform/HardwareRaySun.h"
+#endif
 #include "Platform/ModernWaterBuild.h"
 #include "Platform/WaterScreenReflection.h"
 #include "Common/SubsystemInterface.h"
@@ -24885,13 +24888,44 @@ TEST(bloom_levels_carry_the_percentages_the_shader_reads)
 	TheWritableGlobalData = saved;
 }
 
+#if defined(ZH_RENDERER_SDL_VULKAN)
+TEST(vulkan_graphics_options_keep_shadow_quality_separate_from_hardware_ray_tracing)
+{
+	const bool wasRequested = HardwareRayTracing::Requested();
+	GlobalData *saved = TheWritableGlobalData;
+	GlobalData *scratch = NEW GlobalData;
+	TheWritableGlobalData = scratch;
+
+	const OptionDef *quality = findOptionDef("ShadowQuality");
+	const OptionDef *hardware = findOptionDef("UseHardwareRayTracing");
+	CHECK(quality && hardware);
+	CHECK_EQ(quality->hi, SHADOW_QUALITY_HIGH);
+	UserPreferences pref;
+	pref["ShadowQuality"] = "3";
+	loadOptionsFromPreferences(pref);
+	CHECK_EQ(quality->get(), SHADOW_QUALITY_HIGH);
+	CHECK_EQ(hardware->get(), 0);
+	saveOptionsToPreferences(pref);
+	CHECK_STR(pref["ShadowQuality"].str(), "2");
+	pref["UseHardwareRayTracing"] = "yes";
+	pref["ShadowQuality"] = "0";
+	loadOptionsFromPreferences(pref);
+	CHECK_EQ(quality->get(), 0);
+	CHECK_EQ(hardware->get(), 1);
+
+	delete scratch;
+	TheWritableGlobalData = saved;
+	HardwareRayTracing::SetRequested(wasRequested);
+}
+#endif
+
 TEST(msaa_levels_map_to_the_counts_a_device_offers)
 {
 	CHECK_EQ( (Int)msaaSamplesForLevel( 0 ), 0 );
 	CHECK_EQ( (Int)msaaSamplesForLevel( 1 ), 2 );
 	CHECK_EQ( (Int)msaaSamplesForLevel( 2 ), 4 );
 	CHECK_EQ( (Int)msaaSamplesForLevel( 3 ), 8 );
-#if defined(_WIN32) && defined(ZH_RENDERER_SDL_GPU)
+#if defined(ZH_RENDERER_SDL_GPU)
 	CHECK_EQ( findOptionDef( "MSAA" )->hi, 3 );
 	CHECK_EQ( msaaLevelForSamples( 16 ), 3 );
 #else
@@ -25341,7 +25375,7 @@ TEST(graphics_quality_slider_only_ever_turns_settings_up)
 	CHECK_EQ(findGraphicsQualityRow("ComboBoxBloom")->values[ultra], BLOOM_LEVEL_COUNT-1);
 	CHECK_EQ(findGraphicsQualityRow("ComboBoxMSAA")->values[ultra], OPTION_MSAA_LEVEL_COUNT-1);
 	CHECK_EQ(findGraphicsQualityRow("ComboBoxSmoke")->values[ultra], SMOKE_LEVEL_COUNT-1);
-	CHECK_EQ(findGraphicsQualityRow("ComboBoxShadowQuality")->values[ultra], SHADOW_QUALITY_RAY_TRACED);
+	CHECK_EQ(findGraphicsQualityRow("ComboBoxShadowQuality")->values[ultra], findOptionDef("ShadowQuality")->hi);
 
 	// the looks of 2026-10-31 rise above High, which stays the picture the Classic box's untick gives,
 	// and every one is on at Ultra and a fork's row, so a Classic page keeps them off

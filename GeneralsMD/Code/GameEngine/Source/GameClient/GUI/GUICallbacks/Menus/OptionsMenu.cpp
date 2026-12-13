@@ -338,16 +338,15 @@ static Bool modernWaterSettingsSupported( void )
 	return WaterScreenReflection::Supported();
 }
 
-// Ray Traced is the Windows D3D11 choice. Other devices display High while preserving
-// an existing Ray Traced preference when the player accepts an unchanged control.
+// Only legacy builds have a fourth shadow quality level. Their fallback device
+// shows High while preserving the saved preference.
 static Bool rayTracedShadowsHidden( const OptionDef& def )
 {
-#if !defined(ZH_RENDERER_SDL_GPU)
-	const Bool traced = TheGlobalData->m_direct3D11;
+#if defined(ZH_RENDERER_SDL_GPU)
+	return FALSE;
 #else
-	const Bool traced = FALSE;
+	return !TheGlobalData->m_direct3D11 && strcmp(def.iniKey, "ShadowQuality") == 0;
 #endif
-	return !traced && strcmp(def.iniKey, "ShadowQuality") == 0;
 }
 
 // Measure translated captions in their native font. Checkbox text starts after the square.
@@ -1257,9 +1256,8 @@ static Bool validateHardwareRayTracingChoice(GameWindow *widget, Bool immediate)
 }
 #endif
 
-#if !defined(_WIN32) || defined(ZH_RENDERER_SDL_VULKAN)
-// Query individual implemented providers through Display. This does not change
-// the saved option or infer support from the user's DX11 preference.
+#if defined(ZH_RENDERER_SDL_GPU)
+// Query the active device for each effect before enabling or saving it.
 static Bool nativeRendererOptionAvailable(const OptionDef &def, Bool &supported)
 {
     struct Requirement { const char *Key; RendererFeature Feature; };
@@ -1322,7 +1320,7 @@ static void fillCatalogWidgets( void )
 		if (strcmp(def.iniKey, "UseOriginalMainMenu") == 0)
 			widget->winEnable(OriginalMainMenuAvailable());
 
-#if !defined(_WIN32) || defined(ZH_RENDERER_SDL_VULKAN)
+#if defined(ZH_RENDERER_SDL_GPU)
         Bool nativeSupported = FALSE;
         if (nativeRendererOptionAvailable(def, nativeSupported))
             widget->winEnable(nativeSupported); // match/preset locks are applied after this fill
@@ -1337,7 +1335,6 @@ static void fillCatalogWidgets( void )
 
 		if (strcmp(def.iniKey, "WaterStyle") == 0)
 		{
-			// The Linux renderer and Direct3D 11 draw the Modern water; -d3d9, -headless and macOS do not.
 			const Bool supported = ModernWater::Supported();
 			widget->winHide(!supported);
 			GameWindow *label = TheWindowManager->winGetWindowFromId(
@@ -1443,7 +1440,7 @@ static void readCatalogWidgets( OptionPreferences &out )
 			continue;
 		if (isModernWaterOption(def) && !modernWaterSettingsSupported())
 			continue;
-#if !defined(_WIN32) || defined(ZH_RENDERER_SDL_VULKAN)
+#if defined(ZH_RENDERER_SDL_GPU)
         Bool nativeSupported = FALSE;
         if (nativeRendererOptionAvailable(def, nativeSupported) && !nativeSupported)
             continue; // disabled native rows must not overwrite saved preferences
@@ -2570,7 +2567,7 @@ static void showWaterRefractionAvailable( void )
 }
 
 /** The row's control when the quality slider sets it, otherwise NULL.  It leaves a control the player
-	* cannot change - greyed in a match or under Direct3D 9, hidden where the device lacks it - and,
+	* cannot change during a match or on the current device and,
 	* while Classic Graphics is ticked, every row the fork added: under it a preset is EA's detail
 	* settings alone, so the box can read High with the Reforged boxes off, which is what a first run is. */
 static GameWindow *graphicsQualityDrivenWidget( const GraphicsQualityRow &row )
@@ -2748,7 +2745,7 @@ static void showGraphicsQualityStep( Int step, Bool explicitChoice = TRUE )
 {
 	ignoreSelected = TRUE;
 	// Only a deliberate trip to Ultra opts into Modern. Loading preferences
-	// or resetting defaults must keep the player's startup renderer choice.
+	// or resetting defaults must keep the player's graphics mode.
 	if (explicitChoice && step == TheGraphicsQualityAnchors[STATIC_GAME_LOD_ULTRA]
 		&& !optionsControlLocked(classicGraphicsCheckBox()))
 		GadgetCheckBoxSetChecked(classicGraphicsCheckBox(), FALSE);
@@ -2832,7 +2829,7 @@ static Bool defaultsKeepsRow( const OptionDef& def )
 
 /** Defaults is the Classic game, as a first run has it: the box ticked and every catalog row on its
 	* default, the preset the machine was rated for.  Accept saves what moved, so a Reforged player is one
-	* untick away from High again.  A control hidden or greyed here (-d3d9, a match) keeps what it shows. */
+	* untick away from High again. A hidden or disabled control keeps what it shows. */
 static void showClassicDefaults( void )
 {
 	if( comboBoxDetail->winGetEnabled() )
@@ -2949,7 +2946,8 @@ static void refreshOptionsDependencies( void )
 		"ShadowQuality", "VolumetricSmokeShadows", "LightingStyle",
 		"FullDetailAtDistance", "SunShafts", "AmbientOcclusion", "HemiAmbient",
 		"InternalHdr", "Atmosphere", "Weather", "GroundFoliage", "TerrainRelief",
-		"Firelight", "GroundMarks", "StructureCollapse", "Ragdoll"
+		"Firelight", "GroundMarks", "StructureCollapse", "Ragdoll",
+		"MapLight", "TeamGlow", "HeatHaze", "CloudStyle"
 	};
 	for( Int i = 0; i < ARRAY_SIZE(modernRows); ++i )
 	{
