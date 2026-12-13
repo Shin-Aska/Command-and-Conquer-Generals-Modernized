@@ -445,20 +445,13 @@ W3DGrassBuffer::~W3DGrassBuffer(void)
 	REF_PTR_RELEASE(m_texture);
 }
 
-/** A picture that can draw the grass at all, fixed at startup: not Classic, not -headless, and on
-Windows the Direct3D 11 frame.  -d3d9 gets none: there setShroudTex rewrites the stage's coordinate
-index, so the shroud lands wrong, Trees.vso has no distance fold, so the ring's edge pops, and the
-grass paints over the tree and decal shadows.  SDL3 draws it. */
+/** Use the same renderer capability as the Ground Foliage option, including SDL GPU on Windows. */
 Bool W3DGrassBuffer::available(void)
 {
 	if (TheGlobalData == NULL || TheGlobalData->m_headless || TheGlobalData->m_classicGraphics) {
 		return FALSE;
 	}
-#if defined(_WIN32)
-	return LegacyNativeRendererPresents();
-#else
 	return DX8Wrapper::Supports_Renderer_Feature(RendererFeature::GroundFoliage);
-#endif
 }
 
 Bool W3DGrassBuffer::wanted(void)
