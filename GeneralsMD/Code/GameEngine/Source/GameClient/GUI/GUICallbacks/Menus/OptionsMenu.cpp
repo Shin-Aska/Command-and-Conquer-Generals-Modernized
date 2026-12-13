@@ -3153,26 +3153,20 @@ void OptionsMenuInit( WindowLayout *layout, void *userData )
 
 	NameKeyType versionID = TheNameKeyGenerator->nameToKey( AsciiString("OptionsMenu.wnd:LabelVersion") );
 	GameWindow *labelVersion = TheWindowManager->winGetWindowFromId( NULL, versionID );
-	// Player-facing branding is independent of the release number used by compatibility checks.
-	UnicodeString versionString;
-	versionString.translate( TheVersion->getPlayerVisibleVersion() );
-
-	if (TheVersion->showFullVersion())
+	if (!TheVersion)
 	{
-		if (TheVersion)
-		{
-			UnicodeString version;
-			version.format(u"(%s) %s -- %s", versionString.str(), TheVersion->getFullUnicodeVersion().str(), TheVersion->getUnicodeBuildTime().str());
-			GadgetStaticTextSetText( labelVersion, version );
-		}
-		else
-		{
-			labelVersion->winHide( TRUE );
-		}
+		labelVersion->winHide( TRUE );
+	}
+	else if (TheVersion->showFullVersion())
+	{
+		UnicodeString version = TheVersion->getFullUnicodeVersion();
+		version.concat(u" -- ");
+		version.concat(TheVersion->getUnicodeBuildTime());
+		GadgetStaticTextSetText( labelVersion, version );
 	}
 	else
 	{
-		GadgetStaticTextSetText( labelVersion, versionString );
+		GadgetStaticTextSetText( labelVersion, TheVersion->getUnicodeVersion() );
 	}
 
 

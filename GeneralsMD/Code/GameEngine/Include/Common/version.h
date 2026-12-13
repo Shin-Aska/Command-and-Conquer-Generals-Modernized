@@ -40,11 +40,11 @@ class Version
 {
 public:
 	Version();
-	UnsignedInt getVersionNumber( void );						///< Return a 4-byte integer suitable for WOLAPI
-	AsciiString getAsciiVersion( void );						///< Return a human-readable version number
-	AsciiString getReleaseVersion( void );					///< The fork's release number as the tags write it, "v2.6.0"
-	AsciiString getClassicReleaseVersion( void );		///< Classic release label recorded in replays, e.g. "1.0.0-classic"
-	AsciiString getPlayerVisibleVersion( void );              ///< Menu/console branding, independent of engine compatibility
+	UnsignedInt getVersionNumber( void );					///< Packed engine compatibility ID for replays and multiplayer
+	AsciiString getAsciiVersion( void );					///< Modernized release number from CLASSIC_VERSION
+	AsciiString getReleaseVersion( void );					///< Release number with a leading v
+	AsciiString getClassicReleaseVersion( void );		///< Release number with the -classic replay suffix
+	AsciiString getPlayerVisibleVersion( void );		///< Game name and release version for menus, console and log
 	UnicodeString getUnicodeVersion( void );				///< Return a human-readable version number
 	UnicodeString getFullUnicodeVersion( void );		///< Return a human-readable version number
 	AsciiString getAsciiBuildTime( void );					///< Return a formated date/time string for build time

@@ -1,6 +1,7 @@
 //Microsoft Developer Studio generated resource script.
 //
 #include "resource.h"
+#include "BuildVersion.h"
 
 #define APSTUDIO_READONLY_SYMBOLS
 /////////////////////////////////////////////////////////////////////////////
@@ -8,8 +9,7 @@
 // Generated from the TEXTINCLUDE 2 resource.
 //
 // afxres.h is MFC's, and MFC is an optional VS component this port does not
-// need - winres.h is the Windows SDK's equivalent for plain resource scripts,
-// and the only thing in here is the application icon.
+// need - winres.h is the Windows SDK's equivalent for plain resource scripts.
 #include <winres.h>
 
 /////////////////////////////////////////////////////////////////////////////
@@ -58,6 +58,29 @@ END
 // Icon with lowest ID value placed first to ensure application icon
 // remains consistent on all systems.
 IDI_ApplicationIcon     ICON    DISCARDABLE     "GENERALS.ICO"
+
+VS_VERSION_INFO VERSIONINFO
+ FILEVERSION VERSION_MAJOR,VERSION_MINOR,VERSION_BUILDNUM,0
+ PRODUCTVERSION VERSION_MAJOR,VERSION_MINOR,VERSION_BUILDNUM,0
+ FILEOS VOS_NT_WINDOWS32
+ FILETYPE VFT_APP
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904b0"
+        BEGIN
+            VALUE "FileDescription", "Generals Modernized"
+            VALUE "FileVersion", VERSION_STRING
+            VALUE "OriginalFilename", "generals.exe"
+            VALUE "ProductName", "Generals Modernized"
+            VALUE "ProductVersion", VERSION_STRING
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0409, 1200
+    END
+END
 #endif    // English (U.S.) resources
 /////////////////////////////////////////////////////////////////////////////
 

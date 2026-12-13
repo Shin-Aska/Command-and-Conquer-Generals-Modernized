@@ -84,15 +84,28 @@ TEST(in_match_hud_and_resolution_changes_keep_the_score_screen_return_path)
 
 TEST( player_visible_version_is_independent_of_engine_compatibility )
 {
+	CHECK(bootOnce());
+	std::ifstream file(ZH_CODE_DIR "/../../CLASSIC_VERSION");
+	std::string release;
+	CHECK(file >> release);
+	const std::string label = "Generals Modernized v" + release;
+	UnicodeString expected;
+	expected.translate(AsciiString(label.c_str()));
+
 	Version version;
-	version.setVersion(4, 5, 2, 0, "cmake", "Linux", "", "");
-	CHECK_STR(version.getPlayerVisibleVersion().str(), "Generals Modernized v1.0.0");
-	CHECK_STR(version.getReleaseVersion().str(), "v4.5.2");
+	CHECK_STR(version.getAsciiVersion().str(), release.c_str());
+	CHECK_STR(version.getReleaseVersion().str(), ("v" + release).c_str());
+	CHECK_STR(version.getClassicReleaseVersion().str(), (release + "-classic").c_str());
+	CHECK_STR(version.getPlayerVisibleVersion().str(), label.c_str());
+	CHECK(version.getUnicodeVersion() == expected);
+	CHECK(WideCharStr(version.getFullUnicodeVersion().str(), expected.str()) != NULL);
 	CHECK_EQ(version.getVersionNumber(), (4U << 16) | 5U);
+
 	version.setVersion(2, 10, 3, 7, "cmake", "Linux", "", "");
-	CHECK_STR(version.getPlayerVisibleVersion().str(), "Generals Modernized v1.0.0");
+	CHECK_STR(version.getPlayerVisibleVersion().str(), "Generals Modernized v2.10.3");
 	CHECK_STR(version.getReleaseVersion().str(), "v2.10.3");
-	CHECK_EQ(version.getVersionNumber(), (2U << 16) | 10U);
+	CHECK_STR(version.getClassicReleaseVersion().str(), "2.10.3-classic");
+	CHECK_EQ(version.getVersionNumber(), (4U << 16) | 5U);
 }
 
 TEST(original_main_menu_preference_defaults_and_round_trips_independently)

@@ -1170,7 +1170,7 @@ void GameEngine::init( int argc, char *argv[] )
 	#else
 			const char *buildType = "Release";
 	#endif
-			DEBUG_LOG(("Generals version %s (%s)\n", TheVersion->getAsciiVersion().str(), buildType));
+			DEBUG_LOG(("%s (%s)\n", TheVersion->getPlayerVisibleVersion().str(), buildType));
 			DEBUG_LOG(("Build date: %s\n", TheVersion->getAsciiBuildTime().str()));
 			DEBUG_LOG(("Build location: %s\n", TheVersion->getAsciiBuildLocation().str()));
 			DEBUG_LOG(("Built by: %s\n", TheVersion->getAsciiBuildUser().str()));

@@ -54,8 +54,8 @@ tracks which Linux features were accepted upstream.
 - Restored the classic Options screen with nine tabs across the top, native controls and the
   familiar Defaults, Cancel and Accept buttons. Manage HD Assets is available on Graphics.
   More opens additional settings on Graphics, Effects, Controls and Interface. All current
-  graphics options, including Modern water, remain available. The player version line reads
-  **Generals Modernized v1.0.0**. Restored the full HD pack and Download Sources captions.
+  graphics options, including Modern water, remain available. Options, Credits, the console
+  and the startup log show the same release number. Restored the full HD pack and Download Sources captions.
   Download sizes now follow the current pack list.
 - HD textures and terrain, unit models, map models and online skins now have independent choices
   under Graphics → More → HD Artwork. All four start off, including for profiles with older HD

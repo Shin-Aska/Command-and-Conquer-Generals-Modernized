@@ -49,7 +49,8 @@ Interface, Network and Hotkeys. **More...** in the upper right opens additional 
 Graphics, Controls and Interface. **Back** returns to that tab’s first page.
 **Cancel** discards changes and **Accept** applies and saves them. Effects shows **Shadows**,
 **Battlefield**, and **Smoke & Particles** on one page. Water shows **Surface**, **Waves**, and
-**Reflections & Clarity**. The version line reads **Generals Modernized v1.0.0**.
+**Reflections & Clarity**. The version line shows **Generals Modernized** and the release
+number from [`CLASSIC_VERSION`](../CLASSIC_VERSION).
 
 **Graphics → More... → HD Portraits** controls the bundled portraits independently of Original
 Graphics and quality presets. It starts enabled for fresh and existing profiles. Press **Accept**

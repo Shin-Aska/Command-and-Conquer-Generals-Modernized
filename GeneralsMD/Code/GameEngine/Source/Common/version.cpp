@@ -31,18 +31,15 @@
 
 #include "GameClient/GameText.h"
 #include "Common/version.h"
-
-#ifndef ZH_CLASSIC_VERSION
-#define ZH_CLASSIC_VERSION "1.0.0"
-#endif
+#include "BuildVersion.h"
 
 Version *TheVersion = NULL;	///< The Version singleton
 
 Version::Version()
 {
-	m_major = 1;
-	m_minor = 0;
-	m_buildNum = 0;
+	m_major = VERSION_MAJOR;
+	m_minor = VERSION_MINOR;
+	m_buildNum = VERSION_BUILDNUM;
 	m_localBuildNum = 0;
 	m_buildUser = AsciiString("somebody");
 	m_buildLocation = AsciiString("somewhere");
@@ -69,77 +66,55 @@ void Version::setVersion(Int major, Int minor, Int buildNum,
 
 UnsignedInt Version::getVersionNumber( void )
 {
-	return m_major << 16 | m_minor;
+	// Replays and multiplayer CRCs use the upstream engine's compatibility ID.
+	return (ZH_ENGINE_VERSION_MAJOR << 16) | ZH_ENGINE_VERSION_MINOR;
 }
 
 AsciiString Version::getAsciiVersion( void )
 {
 	AsciiString version;
-#if defined _DEBUG || defined _INTERNAL
-	if (m_localBuildNum)
-		version.format("%d.%d.%d.%d%c%c", m_major, m_minor, m_buildNum, m_localBuildNum,
-			m_buildUser.getCharAt(0), m_buildUser.getCharAt(1));
-	else
-		version.format("%d.%d.%d", m_major, m_minor, m_buildNum);
-#else // defined _DEBUG || defined _INTERNAL
-	version.format("%d.%d", m_major, m_minor);
-#endif // defined _DEBUG || defined _INTERNAL
-
+	version.format("%d.%d.%d", m_major, m_minor, m_buildNum);
 	return version;
 }
 
 AsciiString Version::getReleaseVersion( void )
 {
-	// The numbers come from BuildVersion.h, which CMakeLists.txt writes; the release tags use this form.
 	AsciiString version;
-	version.format("v%d.%d.%d", m_major, m_minor, m_buildNum);
+	version.format("v%s", getAsciiVersion().str());
 	return version;
 }
 
 AsciiString Version::getClassicReleaseVersion( void )
 {
-	return AsciiString(ZH_CLASSIC_VERSION "-classic");
+	AsciiString version;
+	version.format("%s-classic", getAsciiVersion().str());
+	return version;
 }
 
 AsciiString Version::getPlayerVisibleVersion( void )
 {
-	return AsciiString("Generals Modernized v1.0.0");
+	AsciiString version;
+	version.format("Generals Modernized %s", getReleaseVersion().str());
+	return version;
 }
 
 UnicodeString Version::getUnicodeVersion( void )
 {
 	UnicodeString version;
-
-#if defined _DEBUG || defined _INTERNAL
-	if (!m_localBuildNum)
-		version.format(TheGameText->fetch("Version:Format3").str(), m_major, m_minor, m_buildNum);
-	else
-		version.format(TheGameText->fetch("Version:Format4").str(), m_major, m_minor, m_buildNum, m_localBuildNum,
-			m_buildUser.getCharAt(0), m_buildUser.getCharAt(1));
-#else // defined _DEBUG || defined _INTERNAL
-	version.format(TheGameText->fetch("Version:Format2").str(), m_major, m_minor);
-#endif // defined _DEBUG || defined _INTERNAL
-
-#ifdef _DEBUG
-	version.concat(UnicodeString(u" Debug"));
-#endif
-
-#ifdef _INTERNAL
-	version.concat(UnicodeString(u" Internal"));
-#endif
-
+	version.translate(getPlayerVisibleVersion());
 	return version;
 }
 
 UnicodeString Version::getFullUnicodeVersion( void )
 {
-	UnicodeString version;
-
-	if (!m_localBuildNum)
-		version.format(TheGameText->fetch("Version:Format3").str(), m_major, m_minor, m_buildNum);
-	else
-		version.format(TheGameText->fetch("Version:Format4").str(), m_major, m_minor, m_buildNum, m_localBuildNum,
+	UnicodeString version = getUnicodeVersion();
+	if (m_localBuildNum)
+	{
+		UnicodeString localBuild;
+		localBuild.format(u" (%d%c%c)", m_localBuildNum,
 			m_buildUser.getCharAt(0), m_buildUser.getCharAt(1));
+		version.concat(localBuild);
+	}
 
 #ifdef _DEBUG
 	version.concat(UnicodeString(u" Debug"));
