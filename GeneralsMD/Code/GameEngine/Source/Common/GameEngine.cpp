@@ -1795,7 +1795,7 @@ void GameEngine::init( int argc, char *argv[] )
 		logRecentThrows();
 		if (ec == ERROR_INVALID_D3D)
 		{
-#if defined(__linux__)
+#if defined(ZH_RENDERER_SDL_VULKAN)
 			// This code comes from W3D renderer/device initialization. Other failures keep their own reason.
 			RELEASE_CRASHLOCALIZED("ERROR:VulkanFailurePrompt", "ERROR:VulkanFailureMessage");
 #else

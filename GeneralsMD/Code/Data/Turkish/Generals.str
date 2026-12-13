@@ -15335,7 +15335,7 @@ GUI:Bloom4
 END
 
 TOOLTIP:Bloom
-"Ateşin, patlamaların, namlu alevlerinin ve lazerlerin ne kadar parlak yandığı ve ışıklarının çevreye ne kadar taştığı. Binalar, gökyüzü, kar ve kum hiçbir zaman parlamaz. Çizimler Kapalı ayarına göre yapıldı. Direct3D 9 çizicisi bunun daha yumuşak bir sürümünü gösterir; Orijinal Grafikler açıkken bu ayara yalnızca lazer haleleri uyar."
+"Ateşin, patlamaların, namlu alevlerinin ve lazerlerin parlaklığını ve ışıklarının ne kadar yayıldığını belirler."
 END
 
 GUI:VSync
@@ -16749,7 +16749,7 @@ GUI:ShadowQuality3
 END
 
 TOOLTIP:ShadowQuality
-"Birim ve bina gölgelerinin keskinliği. Yüksek yaklaşık 64 MB video belleği kullanır, Düşük zayıf kartta bellek açar. Işın İzlemeli her pikselden güneşe giden çizgiyi her tankın ve binanın gerçek biçiminden geçirir, gölgeleri her yakınlıkta net kalır; karede 1,6 ms'ye kadar tutar ve hâlâ deneyseldir. Işın İzlemeli için Direct3D 11 gerekir. Orijinal Grafikler açıkken kapalıdır. Kabul Et'e basınca uygulanır."
+"Birim ve bina gölgelerinin keskinliğini belirler. Yüksek ayarı daha keskin kenarlar sağlar ve daha fazla video belleği kullanır. Orijinal Grafik açıkken devre dışıdır. Kabul Et'e basınca uygulanır."
 END
 
 GUI:VolumetricSmoke
@@ -16945,7 +16945,7 @@ GUI:SunShafts2
 END
 
 TOOLTIP:SunShafts
-"Alçak güneşin ışığı binaların ve ağaçların arasındaki tozdan şerit şerit süzülür, güneşe doğru hava hafifçe parlar. En çok sabah ve akşam görünür. Yalnızca Direct3D 11 ile, Orijinal Grafikler açıkken kapalıdır. Kabul Et'e basınca uygulanır."
+"Alçak güneşin ışığı binaların ve ağaçların arasındaki tozdan şerit şerit süzülür, güneşe doğru hava hafifçe parlar. En çok sabah ve akşam görünür. Orijinal Grafik açıkken devre dışıdır. Kabul Et'e basınca uygulanır."
 END
 
 GUI:GroundFoliage
@@ -16953,7 +16953,7 @@ GUI:GroundFoliage
 END
 
 TOOLTIP:GroundFoliage
-"Yerde otlar, çalılar, eğrelti otları ve taşlar biter, ağaçlarla birlikte rüzgârda sallanır. Birlikler bitki örtüsünün içinden geçebilir. Windows'ta Direct3D 11 ile, Linux ve macOS'ta SDL GPU ile çalışır. Tam arazi ayrıntısı gerekir ve Orijinal Grafikler kapalı olmalıdır. Kabul Et'e basınca uygulanır."
+"Araziye otlar, çalılar, eğrelti otları ve taşlar ekler. Birlikler bunların arasından geçebilir. Tam arazi ayrıntısı gerekir ve Orijinal Grafik kapalı olmalıdır. Kabul Et'e basınca uygulanır."
 END
 
 GUI:TerrainRelief
@@ -23321,10 +23321,6 @@ GUI:OptionsValueOff
 "Kapalı"
 END
 
-GUI:OptionsNeedD3D11
-"Direct3D 11"
-END
-
 GUI:OptionsTestNotRun
 "Bağlantı sınaması: açılıştan beri yapılmadı"
 END
@@ -23335,10 +23331,6 @@ END
 
 GUI:OptionsReasonReforged
 "Yalnızca Modern görünüm"
-END
-
-GUI:OptionsReasonD3D11
-"Yalnızca Direct3D 11"
 END
 
 GUI:OptionsReasonClassicWater
@@ -23606,7 +23598,7 @@ OPTIONTIP:CastShadows
 END
 
 OPTIONTIP:ShadowQuality
-"Gölge kenarlarının netliği. Düşük yumuşak ve kaba çizer; Işın İzlemeli her yakınlıkta keskin tutar."
+"Yüksek ayarı birim ve bina gölgelerinin kenarlarını keskinleştirir. Düşük ayarı daha az video belleği kullanır."
 END
 
 OPTIONTIP:FlatShadows
@@ -24891,6 +24883,14 @@ GUI:OnlineInParty
 "Bir gruptasın. Hızlı maç tek kişilik."
 END
 
+ERROR:VulkanFailurePrompt
+"Vulkan başlatılamadı"
+END
+
+ERROR:VulkanFailureMessage
+"Grafik kartınızın Vulkan desteklediğini ve sürücünüzün güncel olduğunu kontrol edin.\n\nDiğer tam ekran uygulamaları kapatıp oyunu -win ile başlatmayı deneyin. Hatanın ayrıntıları için günlük dosyasına bakın."
+END
+
 GUI:UseHardwareRayTracing
 "Don. ışın iz."
 END
@@ -24900,11 +24900,7 @@ TOOLTIP:UseHardwareRayTracing
 END
 
 GUI:HardwareRayTracingUnavailable
-"Geçerli grafik aygıtı ve işleyici ile donanım hızlandırmalı ışın izleme kullanılamıyor. Oyun gölgeler ve yansımalar için standart çizim yöntemlerini kullanacak."
-END
-
-TOOLTIP:SunShaftsLinux
-"Alçak güneşin ışığı binaların ve ağaçların arasındaki tozdan şerit şerit süzülür, güneşe doğru hava hafifçe parlar. En çok sabah ve akşam görünür. Orijinal Grafikler kapalıyken Direct3D 11 veya SDL GPU ile kullanılabilir. Kabul Et'e basınca uygulanır."
+"Bu grafik aygıtında donanım hızlandırmalı ışın izleme kullanılamıyor. Oyun standart gölgeleri ve yansımaları kullanacak."
 END
 
 GUI:AssetPreloading
@@ -24940,7 +24936,7 @@ GUI:OptionsReasonUnderwaterClarity
 END
 
 GUI:OptionsReasonTerrainRelief
-"Bu işleyicide kullanılamaz"
+"Bu grafik aygıtında kullanılamaz"
 END
 
 GUI:AircraftSurfaceEffects

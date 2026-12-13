@@ -580,7 +580,7 @@ GUI:Bloom4
 END
 
 TOOLTIP:Bloom
-"How hard fire, explosions, muzzle flashes and lasers burn and how far their light spills over what is around them. Buildings, the sky, snow and sand never glow. Off is the look the artwork was painted for. The Direct3D 9 renderer gets a softer version, and under Original Graphics only the laser halos follow it."
+"Controls how brightly fire, explosions, muzzle flashes and lasers glow and how far their light spreads."
 END
 
 GUI:VSync
@@ -2243,7 +2243,7 @@ GUI:ShadowQuality3
 END
 
 TOOLTIP:ShadowQuality
-"How sharp unit and building shadows are. High takes about 64 MB of video memory, Low frees memory on a weak card. Ray Traced follows every pixel's line to the sun past the real shape of each tank and building, so their shadows stay sharp at any zoom; it costs up to 1.6 ms a frame and is still experimental. Ray Traced requires Direct3D 11. Off under Original Graphics. Applies when you press Accept."
+"Controls the sharpness of unit and building shadows. High gives sharper edges and uses more video memory. Off under Original Graphics. Applies when you press Accept."
 END
 
 GUI:VolumetricSmoke
@@ -2407,7 +2407,7 @@ GUI:SunShafts2
 END
 
 TOOLTIP:SunShafts
-"Low sunlight falls in bands through the dust between buildings and trees, and the air glows a little toward the sun. Strongest at morning and evening. Direct3D 11 only, and off under Original Graphics. Applies when you press Accept."
+"Low sunlight falls in bands through the dust between buildings and trees, and the air glows a little toward the sun. Strongest at morning and evening. Off under Original Graphics. Applies when you press Accept."
 END
 
 GUI:GroundFoliage
@@ -2415,7 +2415,7 @@ GUI:GroundFoliage
 END
 
 TOOLTIP:GroundFoliage
-"Grass, bushes, ferns and stones grow on the ground and sway in the breeze with the trees. Units can walk through the foliage. Works with Direct3D 11 on Windows and SDL GPU on Linux and macOS. Requires full terrain detail with Original Graphics off. Applies when you press Accept."
+"Adds grass, bushes, ferns and stones. Units can move through them. Requires full terrain detail with Original Graphics off. Applies when you press Accept."
 END
 
 GUI:TerrainRelief
@@ -8417,11 +8417,11 @@ ERROR:D3DFailureMessage
 END
 
 ERROR:VulkanFailurePrompt
-"Vulkan renderer could not start"
+"Vulkan could not start"
 END
 
 ERROR:VulkanFailureMessage
-"Linux rendering requires an SDL3 Vulkan-capable graphics device and an active Vulkan driver.\n\nCheck that your GPU supports Vulkan and its driver is installed and active for this session. Close other fullscreen applications and try -win. The log contains the device initialization error."
+"Check that your graphics device supports Vulkan and its driver is up to date.\n\nClose other fullscreen applications and try starting the game with -win. See the log for the device error."
 END
 
 
@@ -8434,11 +8434,7 @@ TOOLTIP:UseHardwareRayTracing
 END
 
 GUI:HardwareRayTracingUnavailable
-"Hardware ray tracing is unavailable with the current graphics device and renderer. The game will use its standard shadow and reflection paths."
-END
-
-TOOLTIP:SunShaftsLinux
-"Low sunlight falls in bands through the dust between buildings and trees, and the air glows a little toward the sun. Strongest at morning and evening. Available with Direct3D 11 or SDL GPU when Original Graphics is off. Applies when you press Accept."
+"Hardware ray tracing is unavailable on this graphics device. The game will use standard shadows and reflections."
 END
 
 // Menu redesign package 4, the main menu: the one line the menu draws beside each button, the campaign
@@ -9519,10 +9515,6 @@ GUI:OptionsValueOff
 "Off"
 END
 
-GUI:OptionsNeedD3D11
-"Direct3D 11"
-END
-
 GUI:OptionsTestNotRun
 "Connection test: not run since start"
 END
@@ -9533,10 +9525,6 @@ END
 
 GUI:OptionsReasonReforged
 "Modern look only"
-END
-
-GUI:OptionsReasonD3D11
-"Direct3D 11 only"
 END
 
 GUI:OptionsReasonClassicWater
@@ -9804,7 +9792,7 @@ OPTIONTIP:CastShadows
 END
 
 OPTIONTIP:ShadowQuality
-"How sharp shadow edges are. Low draws them soft and blocky; Ray Traced keeps them crisp at any zoom."
+"High gives unit and building shadows sharper edges. Low uses less video memory."
 END
 
 OPTIONTIP:FlatShadows
@@ -11133,7 +11121,7 @@ GUI:OptionsReasonUnderwaterClarity
 END
 
 GUI:OptionsReasonTerrainRelief
-"Unavailable with this renderer"
+"Unavailable on this graphics device"
 END
 
 GUI:AircraftSurfaceEffects

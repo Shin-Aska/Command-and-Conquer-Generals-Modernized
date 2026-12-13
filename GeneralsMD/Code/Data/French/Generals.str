@@ -16186,7 +16186,7 @@ GUI:Bloom4
 END
 
 TOOLTIP:Bloom
-"L'intensité avec laquelle brûlent le feu, les explosions, les tirs et les lasers, et jusqu'où leur lumière déborde sur ce qui les entoure. Les bâtiments, le ciel, la neige et le sable ne brillent jamais. Désactivé correspond au rendu pour lequel les graphismes ont été peints. Le moteur Direct3D 9 en reçoit une version plus douce, et avec le Rendu d’origine seuls les halos des lasers le suivent."
+"Règle l’intensité et la portée de la lueur des flammes, des explosions, des tirs et des lasers."
 END
 
 GUI:VSync
@@ -17046,7 +17046,7 @@ GUI:ShadowQuality3
 END
 
 TOOLTIP:ShadowQuality
-"La netteté des ombres des unités et des bâtiments. Élevée prend environ 64 Mo de mémoire vidéo, Faible libère de la mémoire sur une carte modeste. Tracé de rayons suit, pour chaque pixel, la ligne vers le soleil sur la forme réelle de chaque char et de chaque bâtiment, si bien que leurs ombres restent nettes à tout niveau de zoom ; il coûte jusqu'à 1,6 ms par image et reste expérimental. Le Tracé de rayons requiert Direct3D 11. Option désactivée avec les Graphismes d’origine. S'applique quand vous cliquez sur Accepter."
+"Règle la netteté des ombres des unités et des bâtiments. Le réglage Élevée donne des contours plus nets et utilise davantage de mémoire vidéo. Option désactivée avec le Rendu d’origine. Cliquez sur Accepter pour appliquer."
 END
 
 GUI:VolumetricSmoke
@@ -19266,7 +19266,7 @@ GUI:AmbientOcclusion
 END
 
 TOOLTIP:AmbientOcclusion
-"Les recoins et le sol sous ce qui s'y tient s'assombrissent : un char repose sur le sable au lieu de flotter au-dessus. L'eau et le brouillard de guerre n'en sont pas touchés. Direct3D 11 seulement, et désactivé avec le Rendu d’origine. S'applique quand vous cliquez sur Accepter."
+"Les recoins et le sol sous ce qui s'y tient s'assombrissent : un char repose sur le sable au lieu de flotter au-dessus. L'eau et le brouillard de guerre n'en sont pas touchés. Option désactivée avec le Rendu d’origine. S'applique quand vous cliquez sur Accepter."
 END
 
 GUI:Atmosphere
@@ -19274,7 +19274,7 @@ GUI:Atmosphere
 END
 
 TOOLTIP:Atmosphere
-"Le sol loin de la caméra se fond vers la couleur du ciel, et là où la carte s'arrête ou quand la caméra est rasante, vous voyez un ciel à l'heure de la carte au lieu du noir. Le sol proche reste net et le brouillard de guerre garde son obscurité. Seule votre image change : rien dans la partie n'en dépend, et les autres joueurs voient leur propre réglage. Direct3D 11 seulement, et désactivé avec le Rendu d’origine."
+"Le sol loin de la caméra se fond vers la couleur du ciel, et là où la carte s'arrête ou quand la caméra est rasante, vous voyez un ciel à l'heure de la carte au lieu du noir. Le sol proche reste net et le brouillard de guerre garde son obscurité. Seule votre image change : rien dans la partie n'en dépend, et les autres joueurs voient leur propre réglage. Option désactivée avec le Rendu d’origine."
 END
 
 GUI:CameraShake
@@ -19290,7 +19290,7 @@ GUI:Firelight
 END
 
 TOOLTIP:Firelight
-"Les bâtiments en feu, les épaves et les explosions projettent une lumière orange vacillante sur le sol, les murs et les unités alentour. Elle se voit surtout sur les cartes de nuit. Direct3D 11 seulement, et désactivé avec le Rendu d’origine. S'applique quand vous cliquez sur Accepter."
+"Les bâtiments en feu, les épaves et les explosions projettent une lumière orange vacillante sur le sol, les murs et les unités alentour. Elle se voit surtout sur les cartes de nuit. Option désactivée avec le Rendu d’origine. S'applique quand vous cliquez sur Accepter."
 END
 
 GUI:FullDetailAtDistance
@@ -19306,7 +19306,7 @@ GUI:GroundFoliage
 END
 
 TOOLTIP:GroundFoliage
-"Herbe, buissons, fougères et pierres poussent sur le sol et ondulent dans la brise avec les arbres. Purement visuel : les unités passent au travers. Direct3D 11 seulement, et désactivé avec le Rendu d’origine. S'applique quand vous cliquez sur Accepter."
+"Ajoute de l’herbe, des buissons, des fougères et des pierres. Les unités peuvent les traverser. Nécessite le niveau de détail maximal du terrain et la désactivation du Rendu d’origine. Cliquez sur Accepter pour appliquer."
 END
 
 GUI:GroundMarks
@@ -19314,7 +19314,7 @@ GUI:GroundMarks
 END
 
 TOOLTIP:GroundMarks
-"Obus et missiles laissent des brûlures au sol, un bâtiment abattu une tache sombre et fissurée, une bombe atomique un anneau calciné, et les traces de chenilles restent sombres plus longtemps. Elles s'effacent en quatre minutes environ. Direct3D 11 seulement, et désactivé avec le Rendu d’origine. S'applique quand vous cliquez sur Accepter."
+"Obus et missiles laissent des brûlures au sol, un bâtiment abattu une tache sombre et fissurée, une bombe atomique un anneau calciné, et les traces de chenilles restent sombres plus longtemps. Elles s'effacent en quatre minutes environ. Option désactivée avec le Rendu d’origine. S'applique quand vous cliquez sur Accepter."
 END
 
 GUI:HeatHaze
@@ -19322,7 +19322,7 @@ GUI:HeatHaze
 END
 
 TOOLTIP:HeatHaze
-"L'air ondoie au-dessus des incendies, le long des rayons laser et derrière les réacteurs des missiles. Direct3D 11 seulement, et désactivé avec le Rendu d’origine. S'applique quand vous cliquez sur Accepter."
+"L'air ondoie au-dessus des incendies, le long des rayons laser et derrière les réacteurs des missiles. Option désactivée avec le Rendu d’origine. S'applique quand vous cliquez sur Accepter."
 END
 
 GUI:HemiAmbient
@@ -19330,7 +19330,7 @@ GUI:HemiAmbient
 END
 
 TOOLTIP:HemiAmbient
-"Les modèles reçoivent la lumière ambiante de la carte du ciel au-dessus et du sol en dessous au lieu d'une lumière uniforme : le dessus d'un char est plus clair que son ventre. Les murs gardent leur lumière et une carte de nuit reste sombre. Direct3D 11 seulement, et désactivé avec le Rendu d’origine. S'applique quand vous cliquez sur Accepter."
+"Les modèles reçoivent la lumière ambiante de la carte du ciel au-dessus et du sol en dessous au lieu d'une lumière uniforme : le dessus d'un char est plus clair que son ventre. Les murs gardent leur lumière et une carte de nuit reste sombre. Option désactivée avec le Rendu d’origine. S'applique quand vous cliquez sur Accepter."
 END
 
 GUI:InternalHdr
@@ -19338,7 +19338,7 @@ GUI:InternalHdr
 END
 
 TOOLTIP:InternalHdr
-"Le feu, les explosions et les lasers plus clairs que le blanc gardent leur couleur jusqu'à votre écran au lieu de finir en un blanc uniforme, et les couleurs d'équipe en gardent un peu plus. Le sol et les murs loin d'un feu restent tels quels. Tout se passe dans l'image du jeu : votre moniteur reçoit toujours une image normale, et un moniteur HDR ne reçoit pas de signal HDR. Direct3D 11 seulement, et désactivé avec le Rendu d’origine. S'applique quand vous cliquez sur Accepter."
+"Le feu, les explosions et les lasers plus clairs que le blanc gardent leur couleur jusqu'à votre écran au lieu de finir en un blanc uniforme, et les couleurs d'équipe en gardent un peu plus. Le sol et les murs loin d'un feu restent tels quels. Tout se passe dans l'image du jeu : votre moniteur reçoit toujours une image normale, et un moniteur HDR ne reçoit pas de signal HDR. Option désactivée avec le Rendu d’origine. S'applique quand vous cliquez sur Accepter."
 END
 
 GUI:MapAwareWaveHeading
@@ -19382,7 +19382,7 @@ GUI:StructureCollapse
 END
 
 TOOLTIP:StructureCollapse
-"Un bâtiment détruit s'enfonce dans le sol sous l'explosion au lieu de disparaître d'une image à l'autre ou de passer d'un coup à ses décombres. Seule votre image change : il ne bloque rien, rien dans la partie n'en dépend, et les autres joueurs voient leur propre réglage. Direct3D 11 seulement, et désactivé avec le Rendu d’origine."
+"Un bâtiment détruit s'enfonce dans le sol sous l'explosion au lieu de disparaître d'une image à l'autre ou de passer d'un coup à ses décombres. Seule votre image change : il ne bloque rien, rien dans la partie n'en dépend, et les autres joueurs voient leur propre réglage. Option désactivée avec le Rendu d’origine."
 END
 
 GUI:SunShafts
@@ -19402,7 +19402,7 @@ GUI:SunShafts2
 END
 
 TOOLTIP:SunShafts
-"Le soleil bas tombe en faisceaux à travers la poussière entre les bâtiments et les arbres, et l'air s'éclaire un peu vers le soleil. Plus fort le matin et le soir. Direct3D 11 seulement, et désactivé avec le Rendu d’origine. S'applique quand vous cliquez sur Accepter."
+"Le soleil bas tombe en faisceaux à travers la poussière entre les bâtiments et les arbres, et l'air s'éclaire un peu vers le soleil. Plus fort le matin et le soir. Option désactivée avec le Rendu d’origine. S'applique quand vous cliquez sur Accepter."
 END
 
 GUI:UnderwaterClarity
@@ -19426,7 +19426,7 @@ GUI:Weather
 END
 
 TOOLTIP:Weather
-"La pluie tombe, ou le sable souffle sur une carte désertique et la neige sur une carte enneigée, et un vent plie les arbres et couche la fumée. Une carte qui a sa propre pluie ou neige la garde et ne prend que le vent. Seule votre image change : ce que les unités voient et touchent reste pareil, et les autres joueurs voient leur propre réglage. Direct3D 11 seulement, et désactivé avec le Rendu d’origine. S'applique quand vous cliquez sur Accepter."
+"La pluie tombe, ou le sable souffle sur une carte désertique et la neige sur une carte enneigée, et un vent plie les arbres et couche la fumée. Une carte qui a sa propre pluie ou neige la garde et ne prend que le vent. Seule votre image change : ce que les unités voient et touchent reste pareil, et les autres joueurs voient leur propre réglage. Option désactivée avec le Rendu d’origine. S'applique quand vous cliquez sur Accepter."
 END
 
 TOOLTIP:ArmorStructure
@@ -22813,6 +22813,14 @@ TOOLTIP:OnlineStagingPlayerInfo
 "\n Ping : %d ms \n %d victoires/%d défaites \n %d déconnexions \n Armée favorite : %ls"
 END
 
+ERROR:VulkanFailurePrompt
+"Impossible de démarrer Vulkan"
+END
+
+ERROR:VulkanFailureMessage
+"Vérifiez que votre carte graphique prend en charge Vulkan et que son pilote est à jour.\n\nFermez les autres applications en plein écran et essayez de lancer le jeu avec -win. Consultez le journal pour en savoir plus sur l’erreur."
+END
+
 GUI:UseHardwareRayTracing
 "Tracé matériel"
 END
@@ -22822,11 +22830,7 @@ TOOLTIP:UseHardwareRayTracing
 END
 
 GUI:HardwareRayTracingUnavailable
-"Le ray tracing matériel est indisponible avec le périphérique graphique et le moteur de rendu actuels. Le jeu utilisera le rendu standard des ombres et des reflets."
-END
-
-TOOLTIP:SunShaftsLinux
-"Le soleil bas tombe en faisceaux à travers la poussière entre les bâtiments et les arbres, et l'air s'éclaire un peu vers le soleil. Plus fort le matin et le soir. Disponible avec Direct3D 11 ou SDL GPU si le Rendu d’origine est désactivé. S'applique quand vous cliquez sur Accepter."
+"Le ray tracing matériel est indisponible sur ce périphérique graphique. Le jeu utilisera les ombres et les reflets standard."
 END
 
 GUI:AircraftSurfaceEffects

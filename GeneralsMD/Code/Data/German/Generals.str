@@ -14482,7 +14482,7 @@ GUI:Bloom4
 END
 
 TOOLTIP:Bloom
-"Wie stark Feuer, Explosionen, Mündungsfeuer und Laser leuchten und wie weit ihr Licht auf die Umgebung übergreift. Gebäude, Himmel, Schnee und Sand leuchten nie. Aus ist das, wofür die Grafiken gemalt wurden. Der Direct3D-9-Renderer zeigt eine weichere Fassung, und mit Originaler Grafik richten sich nur die Laserschimmer danach."
+"Bestimmt, wie hell Feuer, Explosionen, Mündungsfeuer und Laser leuchten und wie weit ihr Licht reicht."
 END
 
 GUI:VSync
@@ -15134,7 +15134,7 @@ GUI:ShadowQuality3
 END
 
 TOOLTIP:ShadowQuality
-"Wie scharf die Schatten von Einheiten und Gebäuden sind. Hoch belegt etwa 64 MB Grafikspeicher, Niedrig spart Speicher auf einer schwachen Karte. Raytracing prüft für jeden Pixel den Weg zur Sonne an der echten Form jedes Panzers und Gebäudes, so bleiben ihre Schatten bei jedem Zoom scharf; das kostet bis zu 1,6 ms pro Bild und ist noch experimentell. Raytracing erfordert Direct3D 11. Bei Originaler Grafik ausgeschaltet. Gilt, sobald du Annehmen drückst."
+"Bestimmt die Schärfe der Schatten von Einheiten und Gebäuden. Hoch sorgt für schärfere Kanten und benötigt mehr Grafikspeicher. Bei Originalgrafik deaktiviert. Gilt, sobald du Annehmen drückst."
 END
 
 GUI:VolumetricSmoke
@@ -17782,7 +17782,7 @@ TOOLTIP:AircraftAltitudeLine
 END
 
 TOOLTIP:AmbientOcclusion
-"Ambient Occlusion: Ecken und der Boden unter allem, was darauf steht, werden dunkler, sodass ein Panzer auf dem Sand steht, statt darüber zu schweben. Wasser und Kriegsnebel bleiben davon unberührt. Nur mit Direct3D 11, aus unter Originalgrafik. Gilt, sobald du Annehmen drückst."
+"Ambient Occlusion: Ecken und der Boden unter allem, was darauf steht, werden dunkler, sodass ein Panzer auf dem Sand steht, statt darüber zu schweben. Wasser und Kriegsnebel bleiben davon unberührt. Bei Originalgrafik deaktiviert. Gilt, sobald du Annehmen drückst."
 END
 
 TOOLTIP:AmbientVolume
@@ -17790,7 +17790,7 @@ TOOLTIP:AmbientVolume
 END
 
 TOOLTIP:Atmosphere
-"Der Boden fern der Kamera verblasst zur Farbe des Himmels, und wo die Karte endet oder die Kamera flach liegt, siehst du statt Schwarz einen Himmel zur Tageszeit der Karte. Der Boden nah an der Kamera bleibt klar, und der Kriegsnebel behält sein Dunkel. Nur dein Bild ändert sich: Das Spiel liest nichts davon, und andere Spieler sehen ihre eigene Einstellung. Nur mit Direct3D 11, aus unter Originalgrafik."
+"Der Boden fern der Kamera verblasst zur Farbe des Himmels, und wo die Karte endet oder die Kamera flach liegt, siehst du statt Schwarz einen Himmel zur Tageszeit der Karte. Der Boden nah an der Kamera bleibt klar, und der Kriegsnebel behält sein Dunkel. Nur dein Bild ändert sich: Das Spiel liest nichts davon, und andere Spieler sehen ihre eigene Einstellung. Bei Originalgrafik deaktiviert."
 END
 
 TOOLTIP:CameraShake
@@ -17802,7 +17802,7 @@ TOOLTIP:DynamicMusic
 END
 
 TOOLTIP:Firelight
-"Brennende Gebäude, Wracks und Explosionen werfen flackerndes orangefarbenes Licht auf den Boden, die Mauern und die Einheiten um sie herum. Am deutlichsten auf Nachtkarten. Nur mit Direct3D 11, aus unter Originalgrafik. Gilt, sobald du Annehmen drückst."
+"Brennende Gebäude, Wracks und Explosionen werfen flackerndes orangefarbenes Licht auf den Boden, die Mauern und die Einheiten um sie herum. Am deutlichsten auf Nachtkarten. Bei Originalgrafik deaktiviert. Gilt, sobald du Annehmen drückst."
 END
 
 TOOLTIP:FullDetailAtDistance
@@ -17814,23 +17814,23 @@ TOOLTIP:FullscreenScaling
 END
 
 TOOLTIP:GroundFoliage
-"Gras, Büsche, Farne und Steine wachsen auf dem Boden und wiegen sich mit den Bäumen im Wind. Nur Optik: Einheiten laufen hindurch. Nur mit Direct3D 11, aus unter Originalgrafik. Gilt, sobald du Annehmen drückst."
+"Fügt Gras, Büsche, Farne und Steine hinzu. Einheiten können sich frei hindurchbewegen. Erfordert volle Geländedetails und deaktivierte Originalgrafik. Gilt, sobald du Annehmen drückst."
 END
 
 TOOLTIP:GroundMarks
-"Granaten und Raketen hinterlassen Brandspuren am Boden, ein gefallenes Gebäude einen dunklen Fleck mit Rissen, eine Atombombe einen verbrannten Ring, und Kettenspuren bleiben länger dunkel. Sie verblassen in etwa vier Minuten. Nur mit Direct3D 11, aus unter Originalgrafik. Gilt, sobald du Annehmen drückst."
+"Granaten und Raketen hinterlassen Brandspuren am Boden, ein gefallenes Gebäude einen dunklen Fleck mit Rissen, eine Atombombe einen verbrannten Ring, und Kettenspuren bleiben länger dunkel. Sie verblassen in etwa vier Minuten. Bei Originalgrafik deaktiviert. Gilt, sobald du Annehmen drückst."
 END
 
 TOOLTIP:HeatHaze
-"Die Luft flimmert über Feuern, entlang von Laserstrahlen und hinter Raketenabgasen. Nur mit Direct3D 11, aus unter Originalgrafik. Gilt, sobald du Annehmen drückst."
+"Die Luft flimmert über Feuern, entlang von Laserstrahlen und hinter Raketenabgasen. Bei Originalgrafik deaktiviert. Gilt, sobald du Annehmen drückst."
 END
 
 TOOLTIP:HemiAmbient
-"Licht von Himmel und Boden: Modelle nehmen das Umgebungslicht der Karte vom Himmel darüber und vom Boden darunter statt gleichmäßig, sodass das Deck eines Panzers heller ist als sein Bauch. Mauern behalten ihr Licht, und eine Nachtkarte bleibt dunkel. Nur mit Direct3D 11, aus unter Originalgrafik. Gilt, sobald du Annehmen drückst."
+"Licht von Himmel und Boden: Modelle nehmen das Umgebungslicht der Karte vom Himmel darüber und vom Boden darunter statt gleichmäßig, sodass das Deck eines Panzers heller ist als sein Bauch. Mauern behalten ihr Licht, und eine Nachtkarte bleibt dunkel. Bei Originalgrafik deaktiviert. Gilt, sobald du Annehmen drückst."
 END
 
 TOOLTIP:InternalHdr
-"Internes HDR-Tonemapping: Feuer, Explosionen und Laser heller als Weiß behalten auf dem Weg zum Bildschirm ihre Farbe, statt in flachem Weiß zu enden, und Teamfarben behalten etwas mehr von ihrer. Boden und Mauern abseits eines Feuers bleiben, wie sie waren. Das geschieht im Bild des Spiels: Dein Monitor bekommt weiter ein normales Bild, und ein HDR-Monitor bekommt kein HDR-Signal. Nur mit Direct3D 11, aus unter Originalgrafik. Gilt, sobald du Annehmen drückst."
+"Internes HDR-Tonemapping: Feuer, Explosionen und Laser heller als Weiß behalten auf dem Weg zum Bildschirm ihre Farbe, statt in flachem Weiß zu enden, und Teamfarben behalten etwas mehr von ihrer. Boden und Mauern abseits eines Feuers bleiben, wie sie waren. Das geschieht im Bild des Spiels: Dein Monitor bekommt weiter ein normales Bild, und ein HDR-Monitor bekommt kein HDR-Signal. Bei Originalgrafik deaktiviert. Gilt, sobald du Annehmen drückst."
 END
 
 TOOLTIP:LegacySound
@@ -17858,11 +17858,11 @@ TOOLTIP:SmoothMotion
 END
 
 TOOLTIP:StructureCollapse
-"Einstürzende Gebäude: Ein zerstörtes Gebäude sinkt unter der Explosion in den Boden, statt in einem Bild zu verschwinden oder in einem Bild zu Trümmern zu werden. Nur dein Bild ändert sich: Es blockiert nichts, das Spiel liest nichts davon, und andere Spieler sehen ihre eigene Einstellung. Nur mit Direct3D 11, aus unter Originalgrafik."
+"Einstürzende Gebäude: Ein zerstörtes Gebäude sinkt unter der Explosion in den Boden, statt in einem Bild zu verschwinden oder in einem Bild zu Trümmern zu werden. Nur dein Bild ändert sich: Es blockiert nichts, das Spiel liest nichts davon, und andere Spieler sehen ihre eigene Einstellung. Bei Originalgrafik deaktiviert."
 END
 
 TOOLTIP:SunShafts
-"Tiefes Sonnenlicht fällt in Bahnen durch den Staub zwischen Gebäuden und Bäumen, und die Luft leuchtet zur Sonne hin ein wenig. Am stärksten morgens und abends. Nur mit Direct3D 11, aus unter Originalgrafik. Gilt, sobald du Annehmen drückst."
+"Tiefes Sonnenlicht fällt in Bahnen durch den Staub zwischen Gebäuden und Bäumen, und die Luft leuchtet zur Sonne hin ein wenig. Am stärksten morgens und abends. Bei Originalgrafik deaktiviert. Gilt, sobald du Annehmen drückst."
 END
 
 TOOLTIP:UnderwaterClarity
@@ -17874,7 +17874,7 @@ TOOLTIP:WaterSplashes
 END
 
 TOOLTIP:Weather
-"Regen fällt, oder Sand weht auf einer Wüstenkarte und Schnee auf einer verschneiten, und Wind biegt die Bäume und neigt den Rauch. Eine Karte mit eigenem Regen oder Schnee behält ihn und übernimmt nur den Wind. Nur dein Bild ändert sich: Was Einheiten sehen und treffen, bleibt gleich, und andere Spieler sehen ihre eigene Einstellung. Nur mit Direct3D 11, aus unter Originalgrafik. Gilt, sobald du Annehmen drückst."
+"Regen fällt, oder Sand weht auf einer Wüstenkarte und Schnee auf einer verschneiten, und Wind biegt die Bäume und neigt den Rauch. Eine Karte mit eigenem Regen oder Schnee behält ihn und übernimmt nur den Wind. Nur dein Bild ändert sich: Was Einheiten sehen und treffen, bleibt gleich, und andere Spieler sehen ihre eigene Einstellung. Bei Originalgrafik deaktiviert. Gilt, sobald du Annehmen drückst."
 END
 
 TOOLTIP:ZoomSpeed
@@ -21302,6 +21302,14 @@ MAP:USA03xMapName
 "Letzte Runde"
 END
 
+ERROR:VulkanFailurePrompt
+"Vulkan konnte nicht gestartet werden"
+END
+
+ERROR:VulkanFailureMessage
+"Prüfe, ob deine Grafikkarte Vulkan unterstützt und der Treiber aktuell ist.\n\nSchließe andere Vollbildanwendungen und versuche, das Spiel mit -win zu starten. Einzelheiten zum Fehler stehen im Protokoll."
+END
+
 GUI:UseHardwareRayTracing
 "HW-Raytracing"
 END
@@ -21311,11 +21319,7 @@ TOOLTIP:UseHardwareRayTracing
 END
 
 GUI:HardwareRayTracingUnavailable
-"Hardware-Raytracing ist mit dem aktuellen Grafikgerät und Renderer nicht verfügbar. Das Spiel verwendet die Standarddarstellung für Schatten und Reflexionen."
-END
-
-TOOLTIP:SunShaftsLinux
-"Tiefes Sonnenlicht fällt in Bahnen durch den Staub zwischen Gebäuden und Bäumen, und die Luft leuchtet zur Sonne hin ein wenig. Am stärksten morgens und abends. Verfügbar mit Direct3D 11 oder SDL GPU, wenn die Originalgrafik ausgeschaltet ist. Gilt, sobald du Annehmen drückst."
+"Hardware-Raytracing ist auf diesem Grafikgerät nicht verfügbar. Das Spiel verwendet die Standarddarstellung für Schatten und Reflexionen."
 END
 
 GUI:AircraftSurfaceEffects
