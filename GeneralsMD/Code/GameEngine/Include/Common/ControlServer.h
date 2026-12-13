@@ -141,6 +141,9 @@ extern Bool ControlServer_isLockstep( void );
 /** How many logic frames the running step still owes, 0 between steps. */
 extern Int ControlServer_stepFramesOwed( void );
 
+/** Whether a loaded match has reached the requested save frame. Zero means an immediate save. */
+extern Bool ControlServer_canSaveAt( UnsignedInt frame );
+
 /** Close the socket.  Called when the engine shuts down. */
 extern void ControlServer_shutdown( void );
 

@@ -713,7 +713,15 @@ static void replyMembers( Bool ok, const char *verb, const char *members )
 
 static Bool isMatchRunning( void )
 {
-	return TheGameLogic && TheGameLogic->isInGame() && !TheGameLogic->isInShellGame() && !TheGameLogic->isLoadingMap();
+	return TheGameLogic && TheGameLogic->isInGame() && !TheGameLogic->isInShellGame()
+		&& !TheGameLogic->isLoadingMap() && !TheGameLogic->isLoadingSave() && !TheGameLogic->isClearingGameData();
+}
+
+Bool ControlServer_canSaveAt( UnsignedInt frame )
+{
+	// The first pass of startNewGame has set the mode, but the frame still
+	// belongs to the lobby. The next pass resets it and builds the path grid.
+	return isMatchRunning() && TheGameLogic->getFrame() >= frame;
 }
 
 Bool ControlServer_isLockstep( void )
@@ -819,7 +827,7 @@ static Bool isGuardedMatch( void )
 
 static void replyStatus( void )
 {
-	const Bool inGame = TheGameLogic && TheGameLogic->isInGame() && !TheGameLogic->isInShellGame();
+	const Bool inGame = isMatchRunning();
 	const Bool ownSeatOnly = isGuardedMatch();
 
 	std::vector<char> reply;
@@ -1816,7 +1824,7 @@ static void handleCommand( const AsciiString &command )
 			replyOk( "\"saveat\":true" );
 			return;
 		}
-		if (TheGameLogic == NULL || !TheGameLogic->isInGame() || TheGameLogic->isInShellGame())
+		if (!ControlServer_canSaveAt( 0 ))
 		{
 			replyError( "save needs a match in progress" );
 			return;
@@ -2356,8 +2364,7 @@ void ControlServer_poll( void )
 	if (TheGlobalData == NULL || TheGlobalData->m_controlPort <= 0)
 		return;
 
-	if (theSaveAtFrame != 0 && TheGameLogic != NULL && TheGameLogic->isInGame() && !TheGameLogic->isInShellGame()
-			&& TheGameLogic->getFrame() >= theSaveAtFrame)
+	if (theSaveAtFrame != 0 && ControlServer_canSaveAt( theSaveAtFrame ))
 	{
 		const Bool saved = saveTo( theSaveAtName );
 		DEBUG_LOG(("CONTROL: saveat %s %s at frame %u\n", theSaveAtName.str(), saved ? "saved" : "FAILED", TheGameLogic->getFrame()));
