@@ -1954,6 +1954,7 @@ RenderResult PosixDevice9::Gpu_Draw(const DrawCall &call, bool allowTerrainRelie
             return D3D_OK;
         }
         draw.Pipeline = pipeline;
+        key = instanceKey;
         orderedInstanced = true;
     }
     if (directTerrain) {
@@ -2403,6 +2404,11 @@ RenderResult PosixDevice9::Gpu_Draw(const DrawCall &call, bool allowTerrainRelie
 	phases.Mark("constants");
 	Gpu->Set_Target(target);
 	draw.ModernWaterMaterial = water_draw;
+	if (Gpu->Scene_Samples() && !SunActive && !directTerrain && !water_draw) {
+		SdlTarget scene = {};
+		if (RenderTargets[0] == BackBuffer || Post_Target(RenderTargets[0], scene))
+			Gpu->Prepare_Multisample_Draw(target, *Pipelines, key, draw);
+	}
 	draw.StencilReference = RenderStates[D3DRS_STENCILREF] & 0xFF;
 	draw.BlendFactor = RenderStates[D3DRS_BLENDFACTOR];
 	if (additive_glow) {

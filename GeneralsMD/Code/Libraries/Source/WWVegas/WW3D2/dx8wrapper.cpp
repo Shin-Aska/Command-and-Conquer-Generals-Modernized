@@ -1801,6 +1801,7 @@ bool DX8Wrapper::Set_Render_Device(int dev, int width, int height, int bits, int
 	** multisampling with SWAPEFFECT_DISCARD, which is what we use unconditionally.
 	*/
 	_PresentParameters.MultiSampleType = D3DMULTISAMPLE_NONE;
+#if !defined(ZH_RENDERER_SDL_GPU)
 	{
 		unsigned wanted = _RequestedMultiSampleLevel;
 		for (unsigned samples = wanted; samples >= 2; --samples) {
@@ -1817,6 +1818,7 @@ bool DX8Wrapper::Set_Render_Device(int dev, int width, int height, int bits, int
 				wanted,(unsigned)_PresentParameters.MultiSampleType));
 		}
 	}
+#endif
 
 	StringClass displayFormat;
 	StringClass backbufferFormat;
@@ -1835,7 +1837,10 @@ bool DX8Wrapper::Set_Render_Device(int dev, int width, int height, int bits, int
 
 	WWDEBUG_SAY(("Reset/Create_Device done, reset_device=%d, restore_assets=%d\n", reset_device, restore_assets));
 
-#if !defined(ZH_RENDERER_SDL_GPU)
+#if defined(ZH_RENDERER_SDL_GPU)
+	// SDL resolves world geometry before post-processing. The presentation surface stays single-sampled.
+	if (ret) PosixRenderer_Set_Scene_Samples(D3DDevice, _RequestedMultiSampleLevel);
+#else
 	Direct3D11_Resize(ResolutionWidth, ResolutionHeight);
 #endif
 	return ret;
@@ -4772,7 +4777,11 @@ void DX8Wrapper::Set_Render_Target_With_Z
 // player can tell whether "-msaa N" was honoured or quietly degraded.
 unsigned DX8Wrapper::Get_MultiSample_Level(void)
 {
+#if defined(ZH_RENDERER_SDL_GPU)
+	return PosixRenderer_Scene_Samples(D3DDevice);
+#else
 	return (unsigned)_PresentParameters.MultiSampleType;
+#endif
 }
 
 bool DX8Wrapper::Is_Flip_Present(void)
@@ -5142,17 +5151,30 @@ void DX8Wrapper::Set_Gamma(float gamma,float bright,float contrast,bool calibrat
 	// HY - arrived at this equation after much trial and error.
 	for (int i=0; i<256; i++) {
 		float in,out;
+#if defined(ZH_RENDERER_SDL_GPU)
+		// The presentation shader looks up all 256 entries, including white at 255.
+		in=i/255.0f;
+#else
 		in=i/256.0f;
+#endif
 		float x=in-limit;
 		x=Bound(x,0.0f,1.0f);
 		x=powf(x,oo_gamma);
 		out=contrast*x+bright;
 		out=Bound(out,0.0f,1.0f);
+#if defined(ZH_RENDERER_SDL_GPU)
+		ramp.red[i]=ramp.green[i]=ramp.blue[i]=(WORD)(out*65535.0f+0.5f);
+#else
 		ramp.red[i]=(WORD) (out*65535);
 		ramp.green[i]=(WORD) (out*65535);
 		ramp.blue[i]=(WORD) (out*65535);
+#endif
 	}
 
+#if defined(ZH_RENDERER_SDL_GPU)
+	// SDL applies the ramp inside Present in every window mode. Never touch the desktop ramp.
+	if (D3DDevice) D3DDevice->SetGammaRamp(PRIMARY_SWAP_CHAIN,flag,&ramp);
+#else
 	if (Get_Current_Caps()->Support_Gamma() && !_PresentParameters.Windowed)	{
 		DX8Wrapper::_Get_D3D_Device()->SetGammaRamp(PRIMARY_SWAP_CHAIN,flag,&ramp);
 	} else if (!IsWindowed || LegacyNativeRendererPresents()) {
@@ -5174,6 +5196,7 @@ void DX8Wrapper::Set_Gamma(float gamma,float bright,float contrast,bool calibrat
 		}
 #endif
 	}
+#endif
 }
 
 //**********************************************************************************************

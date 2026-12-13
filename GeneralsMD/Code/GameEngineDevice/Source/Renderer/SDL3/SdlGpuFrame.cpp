@@ -21,6 +21,7 @@
 // The device's frame on SDL3 GPU (decision 7, phase A3a).  See SdlGpuFrame.h.
 
 #include "SdlGpuFrame.h"
+#include "SdlPipelineCache.h"
 #include "SdlGpuFlushPolicy.h"
 #include "SdlGpuDepthFormat.h"
 #include "SdlPresentMode.h"
@@ -97,6 +98,20 @@ static const char SCENE_DEPTH_PIXEL_HLSL[] =
 	"SamplerState DepthSampler : register(s0, space2);\n"
 	"float main([[vk::location(0)]] float2 uv : TEXCOORD0) : SV_Target0\n"
 	"{ return SceneDepth.SampleLevel(DepthSampler, uv, 0.0); }\n";
+
+// A preceding sky, clear, or post pass can have changed either attachment. Start each
+// contiguous run of geometry with those values in every sample, without reading a resolve target.
+static const char MULTISAMPLE_LOAD_HLSL[] = R"HLSL(
+Texture2D<float4> Colour : register(t0, space2);
+SamplerState ColourSampler : register(s0, space2);
+Texture2D<float> Depth : register(t1, space2);
+SamplerState DepthSampler : register(s1, space2);
+void main([[vk::location(0)]] float2 uv : TEXCOORD0, out float4 colour : SV_Target0, out float depth : SV_Depth)
+{
+	colour = Colour.SampleLevel(ColourSampler, uv, 0.0);
+	depth = Depth.SampleLevel(DepthSampler, uv, 0.0);
+}
+)HLSL";
 
 bool Sdl_Gamma_Is_Identity(const uint16_t (*ramp)[256])
 {
@@ -413,6 +428,7 @@ bool SdlGpuFrame::Create_Targets(unsigned int width, unsigned int height)
 
 void SdlGpuFrame::Release_Targets()
 {
+	Release_Multisample_Targets();
 	for (size_t i = 0; i < WaterSnapshots.size(); ++i) {
 		if (WaterSnapshots[i].Colour) SDL_ReleaseGPUTexture(GpuDevice, WaterSnapshots[i].Colour);
 		if (WaterSnapshots[i].Depth) SDL_ReleaseGPUTexture(GpuDevice, WaterSnapshots[i].Depth);
@@ -428,6 +444,152 @@ void SdlGpuFrame::Release_Targets()
 	DepthStencil = NULL;
 	FrontCopy = NULL;
 	DisplayTexture = NULL;		// made again at the new size by the next offscreen Present
+}
+
+void SdlGpuFrame::Release_Multisample_Targets()
+{
+	for (auto &target : MultisampleTargets) {
+		if (target.Load) SDL_ReleaseGPUGraphicsPipeline(GpuDevice, target.Load);
+		if (target.Colour) SDL_ReleaseGPUTexture(GpuDevice, target.Colour);
+		target = {};
+	}
+	if (MultisampleDepth) SDL_ReleaseGPUTexture(GpuDevice, MultisampleDepth);
+	if (MultisampleLoadPixel) SDL_ReleaseGPUShader(GpuDevice, MultisampleLoadPixel);
+	MultisampleDepth = nullptr;
+	MultisampleLoadPixel = nullptr;
+	SceneSamples = 0;
+}
+
+static SDL_GPUSampleCount sample_count(unsigned samples)
+{
+	return samples == 8 ? SDL_GPU_SAMPLECOUNT_8 : samples == 4 ? SDL_GPU_SAMPLECOUNT_4 :
+		samples == 2 ? SDL_GPU_SAMPLECOUNT_2 : SDL_GPU_SAMPLECOUNT_1;
+}
+
+void SdlGpuFrame::Set_Scene_Samples(unsigned requested)
+{
+	if (requested == RequestedSamples && (SceneSamples || requested < 2)) return;
+	if (!Commands.empty() && !Flush()) return;
+	Release_Multisample_Targets();
+	RequestedSamples = requested;
+	if (requested < 2 || !DepthSampleable || !Create_Scene_Depth_Pipeline()) return;
+
+	std::string error;
+	std::vector<unsigned char> spirv;
+	if (!SDL3_Compile_HLSL_To_SPIRV(MULTISAMPLE_LOAD_HLSL, false, spirv, error)
+		|| !(MultisampleLoadPixel = SDL3_Create_Shader(GpuDevice, spirv, false, error))) {
+		fprintf(stderr, "SdlGpuFrame: MSAA load shader: %s\n", error.c_str());
+		return;
+	}
+	SDL_GPUTextureCreateInfo info = {};
+	info.type = SDL_GPU_TEXTURETYPE_2D;
+	info.format = (SDL_GPUTextureFormat)DepthFormat;
+	info.usage = SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET;
+	info.width = BackWidth;
+	info.height = BackHeight;
+	info.layer_count_or_depth = info.num_levels = 1;
+	for (unsigned samples : {8u, 4u, 2u}) {
+		if (samples > requested) continue;
+		info.sample_count = sample_count(samples);
+		if (!SDL_GPUTextureSupportsSampleCount(GpuDevice, info.format, info.sample_count)
+			|| !SDL_GPUTextureSupportsSampleCount(GpuDevice, BACK_BUFFER_FORMAT, info.sample_count)
+			|| !SDL_GPUTextureSupportsSampleCount(GpuDevice, SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT, info.sample_count))
+			continue;
+		MultisampleDepth = SDL_CreateGPUTexture(GpuDevice, &info);
+		if (MultisampleDepth) {
+			SceneSamples = samples;
+			return;
+		}
+	}
+	Release_Multisample_Targets();
+}
+
+bool SdlGpuFrame::Prepare_Multisample_Target(unsigned slot)
+{
+	auto &target = MultisampleTargets[slot];
+	if (target.Load || target.Failed) return target.Load != nullptr;
+	SDL_GPUTextureCreateInfo texture = {};
+	texture.type = SDL_GPU_TEXTURETYPE_2D;
+	texture.format = slot ? SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT : BACK_BUFFER_FORMAT;
+	texture.usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET;
+	texture.width = BackWidth;
+	texture.height = BackHeight;
+	texture.layer_count_or_depth = texture.num_levels = 1;
+	texture.sample_count = sample_count(SceneSamples);
+	target.Colour = SDL_CreateGPUTexture(GpuDevice, &texture);
+	SDL_GPUColorTargetDescription colour = {};
+	colour.format = texture.format;
+	SDL_GPUGraphicsPipelineCreateInfo info = {};
+	info.vertex_shader = SceneDepthVertex;
+	info.fragment_shader = MultisampleLoadPixel;
+	info.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
+	info.multisample_state.sample_count = texture.sample_count;
+	info.depth_stencil_state.enable_depth_test = info.depth_stencil_state.enable_depth_write = true;
+	info.depth_stencil_state.compare_op = SDL_GPU_COMPAREOP_ALWAYS;
+	info.target_info.color_target_descriptions = &colour;
+	info.target_info.num_color_targets = 1;
+	info.target_info.has_depth_stencil_target = true;
+	info.target_info.depth_stencil_format = (SDL_GPUTextureFormat)DepthFormat;
+	if (target.Colour) target.Load = SDL_CreateGPUGraphicsPipeline(GpuDevice, &info);
+	if (!target.Load) {
+		fprintf(stderr, "SdlGpuFrame: disabling MSAA for format %u: %s\n", unsigned(texture.format), SDL_GetError());
+		if (target.Colour) SDL_ReleaseGPUTexture(GpuDevice, target.Colour);
+		target.Colour = nullptr;
+		target.Failed = true;
+	}
+	return target.Load != nullptr;
+}
+
+void SdlGpuFrame::Prepare_Multisample_Draw(const SdlTarget &target, SdlPipelineCache &cache,
+	const SdlPipelineKey &key, SdlRecordedDraw &draw)
+{
+	// Stencil volumes need the original stencil plane. SDL cannot sample or resolve it.
+	if (!SceneSamples || !key.DepthTest || key.StencilEnable || !target.Colour || target.Depth != DepthStencil
+		|| target.Width != BackWidth || target.Height != BackHeight) return;
+	const unsigned format = Target_Colour_Format(target);
+	if (format != BACK_BUFFER_FORMAT && format != SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT) return;
+	if (!Prepare_Multisample_Target(format != BACK_BUFFER_FORMAT)) return;
+	SdlPipelineKey variant = key;
+	variant.SampleCount = sample_count(SceneSamples);
+	auto *geometry = cache.Pipeline(variant);
+	if (!geometry) return;
+	if (key.DepthWrite) {
+		// SDL only resolves colour. Preserve alpha testing and depth bias when reproducing
+		// depth for water, AO and later single-sample draws, without touching resolved colour.
+		variant = key;
+		variant.WriteMask = 0;
+		variant.BlendEnable = false;
+		draw.DepthReplayPipeline = cache.Pipeline(variant);
+		if (!draw.DepthReplayPipeline) return;
+	}
+	draw.MultisamplePipeline = geometry;
+}
+
+SDL_GPURenderPass *SdlGpuFrame::Begin_Multisample_Pass(SDL_GPUCommandBuffer *commands, const SdlTarget &target)
+{
+	const auto &ms = MultisampleTargets[Target_Colour_Format(target) != BACK_BUFFER_FORMAT];
+	SDL_GPUColorTargetInfo colour = {};
+	colour.texture = ms.Colour;
+	colour.load_op = SDL_GPU_LOADOP_DONT_CARE;
+	colour.store_op = SDL_GPU_STOREOP_STORE;
+	SDL_GPUDepthStencilTargetInfo depth = {};
+	depth.texture = MultisampleDepth;
+	depth.load_op = depth.stencil_load_op = SDL_GPU_LOADOP_DONT_CARE;
+	depth.store_op = SDL_GPU_STOREOP_STORE;
+	depth.stencil_store_op = SDL_GPU_STOREOP_DONT_CARE;
+	SDL_GPURenderPass *load = SDL_BeginGPURenderPass(commands, &colour, 1, &depth);
+	if (!load) return nullptr;
+	SDL_BindGPUGraphicsPipeline(load, ms.Load);
+	const SDL_GPUTextureSamplerBinding inputs[] = {{target.Colour, SceneDepthSampler}, {target.Depth, SceneDepthSampler}};
+	SDL_BindGPUFragmentSamplers(load, 0, inputs, 2);
+	SDL_DrawGPUPrimitives(load, 3, 1, 0, 0);
+	SDL_EndGPURenderPass(load);
+
+	colour.load_op = depth.load_op = SDL_GPU_LOADOP_LOAD;
+	colour.store_op = SDL_GPU_STOREOP_RESOLVE;
+	colour.resolve_texture = target.Colour;
+	depth.store_op = SDL_GPU_STOREOP_DONT_CARE;
+	return SDL_BeginGPURenderPass(commands, &colour, 1, &depth);
 }
 
 static bool Ocean_Compute_Requested(SDL_GPUDevice *device)
@@ -1853,6 +2015,7 @@ bool SdlGpuFrame::Resize(unsigned int width, unsigned int height, ResizeFailure 
 		return false;
 	}
 	TargetSet = false;
+	Set_Scene_Samples(RequestedSamples);
 	SceneGeneration = next_scene_generation();
 	return true;
 }

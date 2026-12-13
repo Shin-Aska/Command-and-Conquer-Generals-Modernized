@@ -1104,6 +1104,16 @@ bool PosixRenderer_Has_Gpu(IDirect3DDevice9 *device)
 	return device && static_cast<PosixDevice9 *>(device)->Get_Gpu();
 }
 
+void PosixRenderer_Set_Scene_Samples(IDirect3DDevice9 *device, unsigned requested)
+{
+	if (PosixRenderer_Has_Gpu(device)) static_cast<PosixDevice9 *>(device)->Get_Gpu()->Set_Scene_Samples(requested);
+}
+
+unsigned PosixRenderer_Scene_Samples(IDirect3DDevice9 *device)
+{
+	return PosixRenderer_Has_Gpu(device) ? static_cast<PosixDevice9 *>(device)->Get_Gpu()->Scene_Samples() : 0;
+}
+
 namespace {
 bool (*FeatureProviders[static_cast<unsigned>(RendererFeature::Count)])(IDirect3DDevice9 *) = {};
 }

@@ -156,6 +156,61 @@ static void check_half_pixel_and_winding(PosixDevice9 *device)
 	device->SetRenderState(D3DRS_CULLMODE, D3DCULL_CCW);
 }
 
+static void check_scene_multisampling(PosixDevice9 *device)
+{
+	auto *frame = device->Get_Gpu();
+	CHECK(frame->Scene_Samples() == 0);
+	const auto depth = (SDL_GPUTextureFormat)frame->Back_Buffer_Target().DepthFormat;
+	unsigned supported = 0;
+	for (auto count : {SDL_GPU_SAMPLECOUNT_2, SDL_GPU_SAMPLECOUNT_4, SDL_GPU_SAMPLECOUNT_8}) {
+		const unsigned requested = 1u << count;
+		if (frame->Supports_Scene_Depth()
+			&& SDL_GPUTextureSupportsSampleCount(frame->Device(), SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM, count)
+			&& SDL_GPUTextureSupportsSampleCount(frame->Device(), SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT, count)
+			&& SDL_GPUTextureSupportsSampleCount(frame->Device(), depth, count))
+			supported = requested;
+		frame->Set_Scene_Samples(requested);
+		CHECK(frame->Scene_Samples() == supported);
+	}
+	frame->Set_Scene_Samples(16);
+	CHECK(frame->Scene_Samples() == supported);
+	if (!supported) {
+		frame->Set_Scene_Samples(0);
+		return;
+	}
+	begin(device, BLUE);
+	device->SetRenderState(D3DRS_ZENABLE, D3DZB_TRUE);
+	device->SetRenderState(D3DRS_ZWRITEENABLE, TRUE);
+	ScreenVertex vertices[6];
+	// The vertical edge crosses a pixel centre. A resolved pixel must contain both colours.
+	quad(vertices, 8, 8, 24, 24, 0.25f, RED);
+	CHECK(device->DrawPrimitiveUP(D3DPT_TRIANGLELIST, 2, vertices, sizeof(ScreenVertex)) == D3D_OK);
+	read_back(device);
+	CHECK_PIXEL(16, 16, RED);
+	CHECK_PIXEL(4, 16, BLUE);
+	CHECK((at(8, 16) & 0xff) > 0 && (at(8, 16) & 0xff) < 255);
+	CHECK(((at(8, 16) >> 16) & 0xff) > 0 && ((at(8, 16) >> 16) & 0xff) < 255);
+
+	// A new batch loads both attachments, including the previous pass's depth.
+	device->SetRenderState(D3DRS_ZWRITEENABLE, FALSE);
+	quad(vertices, 0, 0, 32, 32, 0.5f, YELLOW);
+	CHECK(device->DrawPrimitiveUP(D3DPT_TRIANGLELIST, 2, vertices, sizeof(ScreenVertex)) == D3D_OK);
+	read_back(device);
+	CHECK_PIXEL(16, 16, RED);
+	CHECK_PIXEL(4, 16, YELLOW);
+	device->SetRenderState(D3DRS_ZWRITEENABLE, TRUE);
+
+	// A later single-sample pass must still see the original geometry's depth.
+	frame->Set_Scene_Samples(0);
+	CHECK(frame->Scene_Samples() == 0);
+	quad(vertices, 0, 0, 32, 32, 0.75f, GREEN);
+	CHECK(device->DrawPrimitiveUP(D3DPT_TRIANGLELIST, 2, vertices, sizeof(ScreenVertex)) == D3D_OK);
+	read_back(device);
+	CHECK_PIXEL(16, 16, RED);
+	CHECK_PIXEL(4, 16, GREEN);
+	device->SetRenderState(D3DRS_ZENABLE, D3DZB_FALSE);
+}
+
 static void check_transformed(PosixDevice9 *device)
 {
 	begin(device, BLUE);
@@ -2225,6 +2280,7 @@ int main()
 	check_render_warmup(device);
 	CHECK(RenderEffects::WorldEffectsAvailable(device));
 	check_half_pixel_and_winding(device);
+	check_scene_multisampling(device);
 	check_transformed(device);
 	check_textures(device);
 	check_fans_and_buffers(device);

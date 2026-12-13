@@ -135,6 +135,8 @@ struct SdlRecordedDraw
 	bool FloatBlendFactor = false; ///< HDR additive gain cannot be represented by packed UNORM
 	bool ModernWaterMaterial = false;
 	float BlendConstants[4] = {};
+	SDL_GPUGraphicsPipeline *MultisamplePipeline = nullptr;
+	SDL_GPUGraphicsPipeline *DepthReplayPipeline = nullptr;
 };
 
 struct SdlNativeDrawPacket
@@ -181,6 +183,10 @@ public:
 	/// Where the clears and draws recorded from now on go (A3d); the back buffer until told otherwise.
 	void Set_Target(const SdlTarget & target);
 	SdlTarget Back_Buffer_Target() const;
+	// Only scene geometry is multisampled. Public targets remain readable by the post and capture passes.
+	void Set_Scene_Samples(unsigned requested);
+	unsigned Scene_Samples() const { return SceneSamples; }
+	void Prepare_Multisample_Draw(const SdlTarget &, class SdlPipelineCache &, const struct SdlPipelineKey &, SdlRecordedDraw &);
 	/// Scene capture owners use these independent identities, never the water snapshot serial.
 	uint64_t Scene_Frame() const { return SceneFrame; }
 	uint64_t Scene_Generation() const { return SceneGeneration; }
@@ -538,6 +544,9 @@ private:
 	SdlGpuFrame();
 	bool Create_Targets(unsigned int width, unsigned int height);
 	void Release_Targets();
+	void Release_Multisample_Targets();
+	bool Prepare_Multisample_Target(unsigned slot);
+	struct SDL_GPURenderPass *Begin_Multisample_Pass(SDL_GPUCommandBuffer *, const SdlTarget &);
 	bool Flush(const SdlTarget *colourSource, SDL_GPUTexture *colourDestination, bool *colourCopied);
 	bool Record_Batch(struct SDL_GPUCommandBuffer * commands);
 	bool Record_Passes(struct SDL_GPUCommandBuffer * commands, SDL_GPUBuffer * stream);
@@ -595,6 +604,14 @@ private:
 	SDL_GPUShader *SceneDepthVertex = NULL, *SceneDepthPixel = NULL;
 	SDL_GPUGraphicsPipeline *SceneDepthPipeline = NULL;
 	SDL_GPUSampler *SceneDepthSampler = NULL;
+	unsigned RequestedSamples = 0, SceneSamples = 0;
+	SDL_GPUTexture *MultisampleDepth = nullptr;
+	SDL_GPUShader *MultisampleLoadPixel = nullptr;
+	struct MultisampleTarget {
+		SDL_GPUTexture *Colour = nullptr;
+		SDL_GPUGraphicsPipeline *Load = nullptr;
+		bool Failed = false;
+	} MultisampleTargets[2]; // BGRA8 back buffer and FP16 post scene
 	struct OceanResources;
 	OceanResources *Ocean = NULL;
 	bool OceanFailed = false, OceanReady = false;

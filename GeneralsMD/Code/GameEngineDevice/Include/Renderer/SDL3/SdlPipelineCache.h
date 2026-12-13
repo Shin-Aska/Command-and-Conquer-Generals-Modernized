@@ -78,6 +78,7 @@ struct SdlPipelineKey
 	uint8_t StencilEnable, StencilRead, StencilWrite;
 	uint8_t FrontFail, FrontDepthFail, FrontPass, FrontCompare;
 	uint8_t BackFail, BackDepthFail, BackPass, BackCompare;
+	uint8_t SampleCount;				///< SDL_GPUSampleCount, zero for ordinary single-sample passes
 };
 
 struct SdlPipelineKeyHash

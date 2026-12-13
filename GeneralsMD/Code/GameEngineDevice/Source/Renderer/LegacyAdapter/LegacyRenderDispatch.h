@@ -114,6 +114,8 @@ bool PosixRenderer_Supports_Feature(IDirect3DDevice9 *device, RendererFeature fe
 bool PosixRenderer_Register_Feature_Provider(RendererFeature feature, bool (*provider)(IDirect3DDevice9 *));
 
 bool PosixRenderer_Has_Gpu(IDirect3DDevice9 *device);
+void PosixRenderer_Set_Scene_Samples(IDirect3DDevice9 *device, unsigned requested);
+unsigned PosixRenderer_Scene_Samples(IDirect3DDevice9 *device);
 RendererPresentation Renderer_Current_Presentation(IDirect3DDevice9 *device);
 const char *Renderer_GPU_Driver(IDirect3DDevice9 *device);
 

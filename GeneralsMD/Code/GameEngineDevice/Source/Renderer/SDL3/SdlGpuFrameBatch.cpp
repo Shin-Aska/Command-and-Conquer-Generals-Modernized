@@ -623,117 +623,17 @@ bool SdlGpuFrame::Record_Passes(SDL_GPUCommandBuffer * commands, SDL_GPUBuffer *
 
 	auto *indirectState = ordered_indirect_state(this);
 	size_t nextIndirect = 0;
-	for (size_t i = 0; i <= Commands.size(); ++i) {
-		const bool end = i == Commands.size();
-		const Command * command = end ? NULL : &Commands[i];
-		const bool transfer = !end && (command->IsBlit || command->IsDepthSnapshot);
-		const bool whole_clear = !end && !command->IsDraw && !command->IsRect && !transfer;
-
-		// A pass ends at a blit, at a whole-target clear, at a change of target, and at the end.
-		if (pass != NULL && (end || transfer || whole_clear || command->Target != pass_target)) {
-			endPass();
-		}
-		// A waiting clear whose target is not the next thing drawn into gets a pass of its own.
-		if (pending && (end || transfer || command->Target != pending_target)) {
-			startMirrorTimestamp(pending_target);
-			if (!Begin_Pass(commands, Targets[pending_target], clear_colour, clear_depth, clear_stencil, argb, z,
-				stencil_value, &pass)) {
-				return false;
-			}
-			endPass();
-			pending = clear_colour = clear_depth = clear_stencil = false;
-		}
-		if (end) {
-			break;
-		}
-		if (command->IsDepthSnapshot) {
-			SDL_PushGPUDebugGroup(commands,"Modern water depth capture");
-			const unsigned timestamp = Begin_Water_Timestamps(commands, SdlWaterGpuTiming::SceneDepth);
-			const bool resolved=Resolve_Scene_Depth(commands, command->BlitSource, command->BlitDestination,
-				(unsigned int)command->Rect[2], (unsigned int)command->Rect[3]);
-			End_Water_Timestamps(commands, timestamp);
-			SDL_PopGPUDebugGroup(commands);
-			if(!resolved) return false;
-			continue;
-		}
-		if (command->IsBlit) {
-			SDL_GPUBlitInfo blit;
-			SDL_zero(blit);
-			blit.source.texture = command->BlitSource;
-			blit.source.x = (Uint32)command->Rect[0];
-			blit.source.y = (Uint32)command->Rect[1];
-			blit.source.w = (Uint32)command->Rect[2];
-			blit.source.h = (Uint32)command->Rect[3];
-			blit.destination.texture = command->BlitDestination;
-			blit.destination.x = (Uint32)command->BlitRect[0];
-			blit.destination.y = (Uint32)command->BlitRect[1];
-			blit.destination.w = (Uint32)command->BlitRect[2];
-			blit.destination.h = (Uint32)command->BlitRect[3];
-			blit.load_op = SDL_GPU_LOADOP_LOAD;
-			blit.filter = command->BlitLinear ? SDL_GPU_FILTER_LINEAR : SDL_GPU_FILTER_NEAREST;
-			if(command->IsWaterColourSnapshot) SDL_PushGPUDebugGroup(commands,"Modern water colour capture");
-			const unsigned timestamp = command->IsWaterColourSnapshot
-				? Begin_Water_Timestamps(commands, SdlWaterGpuTiming::SceneColour) : NoWaterTimestamp;
-			SDL_BlitGPUTexture(commands, &blit);
-			if (command->IsWaterColourSnapshot) {
-				End_Water_Timestamps(commands, timestamp);
-				SDL_PopGPUDebugGroup(commands);
-			}
-			continue;
-		}
-		if (whole_clear) {
-			if (command->Colour) { clear_colour = true; argb = command->Argb; }
-			if (command->Depth) { clear_depth = true; z = command->Z; }
-			if (command->Stencil) { clear_stencil = true; stencil_value = command->StencilValue; }
-			pending = true;
-			pending_target = command->Target;
-			continue;
-		}
-		if (pass == NULL) {
-			startMirrorTimestamp(command->Target);
-			if (!Begin_Pass(commands, Targets[command->Target], pending && clear_colour, pending && clear_depth,
-				pending && clear_stencil, argb, z, stencil_value, &pass)) {
-				return false;
-			}
-			pending = clear_colour = clear_depth = clear_stencil = false;
-			pass_target = command->Target;
-			last = NULL;
-		}
-
-		if (Commands[i].IsRect) {
-			const Command & clear = Commands[i];
-			SDL_GPUGraphicsPipeline * pipeline = Clear_Pipeline((clear.Colour ? 1 : 0) | (clear.Depth ? 2 : 0) | (clear.Stencil ? 4 : 0), Targets[pass_target]);
-			if (pipeline == NULL) {
-				continue;
-			}
-			SDL_BindGPUGraphicsPipeline(pass, pipeline);
-			SDL_GPUViewport viewport = { 0.0f, 0.0f, (float)Targets[pass_target].Width, (float)Targets[pass_target].Height,
-				0.0f, 1.0f };
-			SDL_SetGPUViewport(pass, &viewport);
-			SDL_Rect scissor = { clear.Rect[0], clear.Rect[1], clear.Rect[2], clear.Rect[3] };
-			SDL_SetGPUScissor(pass, &scissor);
-			SDL_SetGPUStencilReference(pass, (Uint8)clear.StencilValue);
-			const float values[8] = {
-				(float)((clear.Argb >> 16) & 0xFF) / 255.0f, (float)((clear.Argb >> 8) & 0xFF) / 255.0f,
-				(float)(clear.Argb & 0xFF) / 255.0f, (float)((clear.Argb >> 24) & 0xFF) / 255.0f,
-				clear.Z, 0.0f, 0.0f, 0.0f };
-			SDL_PushGPUVertexUniformData(commands, 0, values, sizeof(values));
-			SDL_PushGPUFragmentUniformData(commands, 0, values, 16);
-			SDL_DrawGPUPrimitives(pass, 3, 1, 0, 0);
-			// Everything the draws set is the clear's now: the next draw binds it all again.
-			last = NULL;
-			pushed_vertex = pushed_water_vertex = pushed_pixel = 0xFFFFFFFFu;
-			memset(pushed_water_pixel,0xFF,sizeof(pushed_water_pixel));
-			continue;
-		}
-		const uint32_t drawIndex = Commands[i].Draw;
+	SDL_GPUGraphicsPipeline *lastPipeline = nullptr;
+	auto recordDraw = [&](uint32_t drawIndex, SDL_GPUGraphicsPipeline *pipeline) {
 		const SdlRecordedDraw & draw = Draws[drawIndex];
 		const OrderedIndirectRecord *indirect = nullptr;
 		if (indirectState && nextIndirect < indirectState->Records.size()
 			&& indirectState->Records[nextIndirect].DrawIndex == drawIndex)
 			indirect = &indirectState->Records[nextIndirect++];
-		if (last == NULL || last->Pipeline != draw.Pipeline) {
-			SDL_BindGPUGraphicsPipeline(pass, draw.Pipeline);
+		if (!pipeline) return; // A read-only draw contributes nothing to the depth replay.
+		if (last == NULL || lastPipeline != pipeline) {
+			SDL_BindGPUGraphicsPipeline(pass, pipeline);
+			lastPipeline = pipeline;
 		}
 		if (last == NULL || memcmp(last->Viewport, draw.Viewport, sizeof(draw.Viewport)) != 0) {
 			SDL_GPUViewport viewport = { draw.Viewport[0], draw.Viewport[1], draw.Viewport[2], draw.Viewport[3],
@@ -822,8 +722,10 @@ bool SdlGpuFrame::Record_Passes(SDL_GPUCommandBuffer * commands, SDL_GPUBuffer *
 				const uint32_t count = std::min(remaining, indirect->MaxDraws);
 				SDL_DrawGPUIndexedPrimitivesIndirect(pass, indirectState->Buffer,
 					indirect->Offset + first * sizeof(SDL_GPUIndexedIndirectDrawCommand), count);
-				++indirectState->Statistics.EncodedCalls;
-				indirectState->Statistics.EncodedSubruns += count;
+				if (pipeline != draw.DepthReplayPipeline) {
+					++indirectState->Statistics.EncodedCalls;
+					indirectState->Statistics.EncodedSubruns += count;
+				}
 				first += count;
 			}
 		}
@@ -839,6 +741,144 @@ bool SdlGpuFrame::Record_Passes(SDL_GPUCommandBuffer * commands, SDL_GPUBuffer *
 			SDL_PopGPUDebugGroup(commands);
 		}
 		last = &draw;
+	};
+
+	for (size_t i = 0; i <= Commands.size(); ++i) {
+		const bool end = i == Commands.size();
+		const Command * command = end ? NULL : &Commands[i];
+		const bool transfer = !end && (command->IsBlit || command->IsDepthSnapshot);
+		const bool whole_clear = !end && !command->IsDraw && !command->IsRect && !transfer;
+		const bool multisample = !end && command->IsDraw && Draws[command->Draw].MultisamplePipeline;
+
+		if (pass != NULL && (end || transfer || whole_clear || multisample || command->Target != pass_target)) {
+			endPass();
+		}
+		// A waiting clear whose target is not the next thing drawn into gets a pass of its own.
+		if (pending && (end || transfer || multisample || command->Target != pending_target)) {
+			startMirrorTimestamp(pending_target);
+			if (!Begin_Pass(commands, Targets[pending_target], clear_colour, clear_depth, clear_stencil, argb, z,
+				stencil_value, &pass)) {
+				return false;
+			}
+			endPass();
+			pending = clear_colour = clear_depth = clear_stencil = false;
+		}
+		if (end) {
+			break;
+		}
+		if (command->IsDepthSnapshot) {
+			SDL_PushGPUDebugGroup(commands,"Modern water depth capture");
+			const unsigned timestamp = Begin_Water_Timestamps(commands, SdlWaterGpuTiming::SceneDepth);
+			const bool resolved=Resolve_Scene_Depth(commands, command->BlitSource, command->BlitDestination,
+				(unsigned int)command->Rect[2], (unsigned int)command->Rect[3]);
+			End_Water_Timestamps(commands, timestamp);
+			SDL_PopGPUDebugGroup(commands);
+			if(!resolved) return false;
+			continue;
+		}
+		if (command->IsBlit) {
+			SDL_GPUBlitInfo blit;
+			SDL_zero(blit);
+			blit.source.texture = command->BlitSource;
+			blit.source.x = (Uint32)command->Rect[0];
+			blit.source.y = (Uint32)command->Rect[1];
+			blit.source.w = (Uint32)command->Rect[2];
+			blit.source.h = (Uint32)command->Rect[3];
+			blit.destination.texture = command->BlitDestination;
+			blit.destination.x = (Uint32)command->BlitRect[0];
+			blit.destination.y = (Uint32)command->BlitRect[1];
+			blit.destination.w = (Uint32)command->BlitRect[2];
+			blit.destination.h = (Uint32)command->BlitRect[3];
+			blit.load_op = SDL_GPU_LOADOP_LOAD;
+			blit.filter = command->BlitLinear ? SDL_GPU_FILTER_LINEAR : SDL_GPU_FILTER_NEAREST;
+			if(command->IsWaterColourSnapshot) SDL_PushGPUDebugGroup(commands,"Modern water colour capture");
+			const unsigned timestamp = command->IsWaterColourSnapshot
+				? Begin_Water_Timestamps(commands, SdlWaterGpuTiming::SceneColour) : NoWaterTimestamp;
+			SDL_BlitGPUTexture(commands, &blit);
+			if (command->IsWaterColourSnapshot) {
+				End_Water_Timestamps(commands, timestamp);
+				SDL_PopGPUDebugGroup(commands);
+			}
+			continue;
+		}
+		if (whole_clear) {
+			if (command->Colour) { clear_colour = true; argb = command->Argb; }
+			if (command->Depth) { clear_depth = true; z = command->Z; }
+			if (command->Stencil) { clear_stencil = true; stencil_value = command->StencilValue; }
+			pending = true;
+			pending_target = command->Target;
+			continue;
+		}
+		if (multisample) {
+			// Resolve before any transfer, stencil operation, native effect or target change.
+			// The single-sample depth pass reuses the same immutable buffers and constants.
+			const SdlTarget &target = Targets[command->Target];
+			pass = Begin_Multisample_Pass(commands, target);
+			if (!pass) return false;
+			last = nullptr;
+			const size_t firstIndirect = nextIndirect;
+			bool writesDepth = false;
+			size_t next = i;
+			for (; next < Commands.size(); ++next) {
+				const Command &item = Commands[next];
+				if (!item.IsDraw || item.Target != command->Target) break;
+				const SdlRecordedDraw &draw = Draws[item.Draw];
+				if (!draw.MultisamplePipeline) break;
+				recordDraw(item.Draw, draw.MultisamplePipeline);
+				writesDepth |= draw.DepthReplayPipeline != nullptr;
+			}
+			endPass();
+			if (writesDepth) {
+				if (!Begin_Pass(commands, target, false, false, false, 0, 1, 0, &pass)) return false;
+				last = nullptr;
+				nextIndirect = firstIndirect;
+				for (size_t j = i; j < next; ++j) {
+					const auto index = Commands[j].Draw;
+					recordDraw(index, Draws[index].DepthReplayPipeline);
+				}
+				endPass();
+			}
+			i = next - 1;
+			continue;
+		}
+		if (pass == NULL) {
+			startMirrorTimestamp(command->Target);
+			if (!Begin_Pass(commands, Targets[command->Target], pending && clear_colour, pending && clear_depth,
+				pending && clear_stencil, argb, z, stencil_value, &pass)) {
+				return false;
+			}
+			pending = clear_colour = clear_depth = clear_stencil = false;
+			pass_target = command->Target;
+			last = NULL;
+		}
+
+		if (Commands[i].IsRect) {
+			const Command & clear = Commands[i];
+			SDL_GPUGraphicsPipeline * pipeline = Clear_Pipeline((clear.Colour ? 1 : 0) | (clear.Depth ? 2 : 0) | (clear.Stencil ? 4 : 0), Targets[pass_target]);
+			if (pipeline == NULL) {
+				continue;
+			}
+			SDL_BindGPUGraphicsPipeline(pass, pipeline);
+			SDL_GPUViewport viewport = { 0.0f, 0.0f, (float)Targets[pass_target].Width, (float)Targets[pass_target].Height,
+				0.0f, 1.0f };
+			SDL_SetGPUViewport(pass, &viewport);
+			SDL_Rect scissor = { clear.Rect[0], clear.Rect[1], clear.Rect[2], clear.Rect[3] };
+			SDL_SetGPUScissor(pass, &scissor);
+			SDL_SetGPUStencilReference(pass, (Uint8)clear.StencilValue);
+			const float values[8] = {
+				(float)((clear.Argb >> 16) & 0xFF) / 255.0f, (float)((clear.Argb >> 8) & 0xFF) / 255.0f,
+				(float)(clear.Argb & 0xFF) / 255.0f, (float)((clear.Argb >> 24) & 0xFF) / 255.0f,
+				clear.Z, 0.0f, 0.0f, 0.0f };
+			SDL_PushGPUVertexUniformData(commands, 0, values, sizeof(values));
+			SDL_PushGPUFragmentUniformData(commands, 0, values, 16);
+			SDL_DrawGPUPrimitives(pass, 3, 1, 0, 0);
+			// Everything the draws set is the clear's now: the next draw binds it all again.
+			last = NULL;
+			pushed_vertex = pushed_water_vertex = pushed_pixel = 0xFFFFFFFFu;
+			memset(pushed_water_pixel,0xFF,sizeof(pushed_water_pixel));
+			continue;
+		}
+		recordDraw(command->Draw, Draws[command->Draw].Pipeline);
 	}
 	return true;
 }

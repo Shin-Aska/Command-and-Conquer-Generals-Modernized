@@ -734,8 +734,10 @@ Bool IS_FOUR_BY_THREE_ASPECT( Real x, Real y )
 
 void W3DDisplay::setGamma(Real gamma, Real bright, Real contrast, Bool calibrate)
 {
+#if !defined(ZH_RENDERER_SDL_GPU)
 	if (m_windowed)
 		return;	//we don't allow gamma to change in window because it would affect desktop.
+#endif
 
 	DX8Wrapper::Set_Gamma(gamma,bright,contrast,calibrate, false);
 }
@@ -1348,7 +1350,8 @@ void W3DDisplay::init( void )
 
 #if defined(ZH_RENDERER_SDL_GPU)
     DEBUG_LOG(("W3DDisplay::init - renderer runtime: SDL GPU (%s)\n", Renderer_GPU_Driver()));
-    DEBUG_LOG(("W3DDisplay::init - multisampling: %ux\n", DX8Wrapper::Get_MultiSample_Level()));
+    DEBUG_LOG(("W3DDisplay::init - multisampling: %ux (%ux requested)\n", DX8Wrapper::Get_MultiSample_Level(),
+        msaaSamplesForLevel(TheGlobalData->m_msaaLevel)));
     DEBUG_LOG(("W3DDisplay::init - vsync requested: %s\n", DX8Wrapper::Get_Requested_VSync() ? "on" : "off"));
 #else
     DEBUG_LOG(("W3DDisplay::init - renderer runtime: %s\n", Direct3D11_Present_Is_Enabled() ? "Direct3D 11" : "Direct3D 9"));
