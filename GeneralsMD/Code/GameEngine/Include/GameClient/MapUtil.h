@@ -37,6 +37,7 @@
 #include "Common/UnicodeString.h"
 
 #include "Common/STLTypedefs.h"
+#include <string>
 
 class GameWindow;
 class AsciiString;
@@ -91,6 +92,7 @@ public:
 	Coord3DList m_supplyPositions;
 	Coord3DList m_techPositions;
 	AsciiString m_fileName;
+	std::string m_steamRevision; ///< In memory only. Verify the cached CRC at least once each run.
 };
 
 class MapCache : public std::map<AsciiString, MapMetaData>
@@ -115,9 +117,8 @@ private:
 	Bool clearUnseenMaps( AsciiString dirName );
 	void loadStandardMaps(void);
 	Bool loadUserMaps(void);				// returns true if we needed to (re)parse a map
-//	Bool addMap( AsciiString dirName, AsciiString fname, WinTimeStamp timestamp,
-//		UnsignedInt filesize, Bool isOfficial );	///< returns true if it had to (re)parse the map
-	Bool addMap( AsciiString dirName, AsciiString fname, FileInfo *fileInfo, Bool isOfficial); ///< returns true if it had to (re)parse the map
+	Bool addMap( AsciiString dirName, AsciiString fname, FileInfo *fileInfo, Bool isOfficial,
+		const char *steamTitle = NULL ); ///< returns true if it had to (re)parse the map
 	void writeCacheINI( Bool userDir );
 
 	static const char * m_mapCacheName;			///< the Maps folder's, shipped in the archives

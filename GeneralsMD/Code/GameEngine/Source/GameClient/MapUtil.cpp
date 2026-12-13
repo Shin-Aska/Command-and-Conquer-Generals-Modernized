@@ -32,12 +32,18 @@
 // INCLUDES ///////////////////////////////////////////////////////////////////////////////////////
 #include "PreRTS.h"	// This must go first in EVERY cpp file int the GameEngine
 #include "zhio.h"
+#include <algorithm>
+#include <climits>
 
 #include "Lib/WideCharFns.h"
 
 #include "Common/crc.h"
 #include "Common/ClassicContent.h"
 #include "Common/FileSystem.h"
+#include "Common/ArchiveFileSystem.h"
+#ifdef _WIN32
+#include "winsteam.h"
+#endif
 #include "Common/LocalFileSystem.h"
 #include "Common/file.h"
 #include "Common/GlobalData.h"
@@ -677,6 +683,20 @@ Bool MapCache::loadUserMaps()
 		++it;
 	}
 
+	// Resolve the actual game installs, including a separate Steam library for
+	// Generals. Keep Steam maps out of the shipping cache.
+	std::vector<SteamMaps::Entry> steamMaps;
+	if (!TheGlobalData->m_buildMapCache && !TheGlobalData->getPath_UserData().isEmpty())
+	{
+		std::vector<std::string> roots{TheLocalFileSystem->getCurrentDirectory().str(),
+			TheArchiveFileSystem->m_baseGameDirectory.str()};
+#ifdef _WIN32
+		roots.push_back(WinSteam::zeroHourRoot());
+		roots.push_back(WinSteam::generalsRoot());
+#endif
+		steamMaps = TheFileSystem->steamMaps.refresh(mapDir.str(), roots);
+	}
+
 	FilenameList filenameList;
 	FilenameListIter iter;
 	AsciiString toplevelPattern;
@@ -755,6 +775,17 @@ Bool MapCache::loadUserMaps()
 			}
 		}
 		iter++;
+	}
+
+	for (const auto &item : steamMaps)
+	{
+		AsciiString path(item.path.c_str());
+		path.toLower();
+		FileInfo info;
+		if (path.getLength() >= _MAX_PATH || !TheFileSystem->getFileInfo(path, &info))
+			continue;
+		m_seen[path] = TRUE;
+		parsedAMap |= addMap(mapDir, path, &info, FALSE, item.title.c_str());
 	}
 
 	//
@@ -842,8 +873,54 @@ static Bool generatedMapDisplayName( const MapCache& cache, const AsciiString& f
 	return TRUE;
 }
 
-//Bool MapCache::addMap( AsciiString dirName, AsciiString fname, WinTimeStamp timestamp, UnsignedInt filesize, Bool isOfficial )
-Bool MapCache::addMap( AsciiString dirName, AsciiString fname, FileInfo *fileInfo, Bool isOfficial)
+// Localize names again on a cache hit. Steam's title belongs to the current
+// download, so it is never written to the INI as a localization key.
+static void setMapDisplayName( const MapCache &cache, const AsciiString &fname, MapMetaData &md, const char *steamTitle )
+{
+	if (steamTitle)
+	{
+		WideChar title[256];
+		WideCharFromUtf8(steamTitle, title, ARRAY_SIZE(title));
+		md.m_displayName.set(title);
+	}
+	else if (md.m_nameLookupTag.isEmpty())
+		md.m_displayName.translate(AsciiString(mapFileNamePart(fname)));
+	else
+		md.m_displayName = fetchMapName(fname, md.m_nameLookupTag);
+
+	if (md.m_numPlayers >= 2)
+	{
+		UnicodeString extension;
+		extension.format(u" (%d)", md.m_numPlayers);
+		md.m_displayName.concat(extension);
+	}
+	generatedMapDisplayName(cache, md.m_fileName, md.m_numPlayers, md.m_displayName);
+}
+
+// The menu refreshes repeatedly. Recheck the content on first use or if
+// Steam changed the source file, its timestamp or either of the rules files.
+static std::string steamMapRevision(const AsciiString &fname, const FileInfo &level)
+{
+	auto &steam = TheFileSystem->steamMaps;
+	std::string revision = steam.readPath(fname.str());
+	auto append = [&](const FileInfo &info) {
+		revision += "|" + std::to_string(info.timestampHigh) + ":" + std::to_string(info.timestampLow)
+			+ ":" + std::to_string(info.sizeLow);
+	};
+	append(level);
+	for (Int i = 0; i < MAP_RULES_FILE_COUNT; ++i)
+	{
+		const auto path = steam.readPath(mapRulesPath(fname, i).str());
+		FileInfo info = {};
+		if (!path.empty())
+			TheLocalFileSystem->getFileInfo(AsciiString(path.c_str()), &info);
+		append(info);
+	}
+	return revision;
+}
+
+Bool MapCache::addMap( AsciiString dirName, AsciiString fname, FileInfo *fileInfo, Bool isOfficial,
+	const char *steamTitle )
 {
 	if (fileInfo == NULL) {
 		return FALSE;
@@ -854,49 +931,22 @@ Bool MapCache::addMap( AsciiString dirName, AsciiString fname, FileInfo *fileInf
 	lowerFname.toLower();
 	MapCache::iterator it = find(lowerFname);
 
-	MapMetaData md;
 	UnsignedInt filesize = fileInfo->sizeLow;
+	const std::string revision = steamTitle ? steamMapRevision(fname, *fileInfo) : std::string();
 
 	if (it != end())
 	{
 		// Found the map in our cache.  Check to see if it has changed.
-		md = it->second;
+		MapMetaData &md = it->second;
 
-		if ((md.m_filesize == filesize) &&
-				(md.m_CRC != 0))
+		if (md.m_filesize == filesize && md.m_CRC != 0 &&
+			(md.m_steamRevision == revision || (steamTitle && md.m_CRC == calcCRC(dirName, fname))))
 		{
-			// the cache is keyed on the map file's size, which says nothing about its rules files
-			if (hasMapRules( fname ))
-				(*this)[lowerFname].m_CRC = calcCRC( dirName, fname );
-
-			// Force a lookup so that we don't display the English localization in all builds.
-			if (md.m_nameLookupTag.isEmpty())
-			{
-				// unofficial maps or maps without names
-				AsciiString tempdisplayname;
-				tempdisplayname = mapFileNamePart(fname);
-				(*this)[lowerFname].m_displayName.translate(tempdisplayname);
-				if (md.m_numPlayers >= 2)
-				{
-					UnicodeString extension;
-					extension.format(u" (%d)", md.m_numPlayers);
-					(*this)[lowerFname].m_displayName.concat(extension);
-				}
-			}
-			else
-			{
-				// maps with name tags, official or with their own map.str
-				(*this)[lowerFname].m_displayName = fetchMapName(fname, md.m_nameLookupTag);
-				if (md.m_numPlayers >= 2)
-				{
-					UnicodeString extension;
-					extension.format(u" (%d)", md.m_numPlayers);
-					(*this)[lowerFname].m_displayName.concat(extension);
-				}
-			}
-			generatedMapDisplayName( *this, lowerFname, md.m_numPlayers, (*this)[lowerFname].m_displayName );
-//			DEBUG_LOG(("MapCache::addMap - found match for map %s\n", lowerFname.str()));
-			return FALSE;	// OK, it checks out.
+			if (!steamTitle && hasMapRules(fname))
+				md.m_CRC = calcCRC(dirName, fname);
+			md.m_steamRevision = revision;
+			setMapDisplayName(*this, fname, md, steamTitle);
+			return FALSE;
 		}
 		DEBUG_LOG(("%s didn't match file in MapCache\n", fname.str()));
 		DEBUG_LOG(("size: %d / %d\n", filesize, md.m_filesize));
@@ -915,7 +965,8 @@ Bool MapCache::addMap( AsciiString dirName, AsciiString fname, FileInfo *fileInf
 	// list instead.  A shipped map that does not load under -buildMapCache is still an error.
 	try
 	{
-		loadMap(fname);
+		if (!loadMap(fname))
+			throw ERROR_CORRUPT_FILE_FORMAT;
 	}
 	catch (ErrorCode ec)
 	{
@@ -923,7 +974,7 @@ Bool MapCache::addMap( AsciiString dirName, AsciiString fname, FileInfo *fileInf
 			throw;
 		DEBUG_LOG(("MapCache::addMap(): skipping '%s', it does not load (ErrorCode 0x%08x)\n", fname.str(), (UnsignedInt)ec));
 		resetMap();
-		return FALSE;
+		return erase(lowerFname) != 0;
 	}
 	catch (...)
 	{
@@ -931,10 +982,12 @@ Bool MapCache::addMap( AsciiString dirName, AsciiString fname, FileInfo *fileInf
 			throw;
 		DEBUG_LOG(("MapCache::addMap(): skipping '%s', it does not load (not an ErrorCode)\n", fname.str()));
 		resetMap();
-		return FALSE;
+		return erase(lowerFname) != 0;
 	}
 
 	// The map is now loaded.  Pick out what we need.
+	MapMetaData md;
+	md.m_steamRevision = revision;
 	md.m_fileName = lowerFname;
 	md.m_filesize = filesize;
 	md.m_isOfficial = isOfficial;
@@ -947,37 +1000,9 @@ Bool MapCache::addMap( AsciiString dirName, AsciiString fname, FileInfo *fileInf
 	md.m_techPositions = m_techPositions;
 	md.m_CRC = calcCRC(dirName, fname);
 
-	Bool exists = false;
-	AsciiString munkee = worldDict.getAsciiString(TheKey_mapName, &exists);
-	md.m_nameLookupTag = munkee;
-	if (!exists || munkee.isEmpty())
-	{
-		DEBUG_LOG(("Missing TheKey_mapName!\n"));
-		AsciiString tempdisplayname;
-		tempdisplayname = mapFileNamePart(fname);
-		md.m_displayName.translate(tempdisplayname);
-		if (md.m_numPlayers >= 2)
-		{
-			UnicodeString extension;
-			extension.format(u" (%d)", md.m_numPlayers);
-			md.m_displayName.concat(extension);
-		}
-		TheGameText->reset();
-	}
-	else
-	{
-		// fname is already the whole path; dirName joined to it named a folder that is never there
-		md.m_displayName = fetchMapName(fname, munkee);
-		if (md.m_numPlayers >= 2)
-		{
-			UnicodeString extension;
-			extension.format(u" (%d)", md.m_numPlayers);
-			md.m_displayName.concat(extension);
-		}
-		DEBUG_LOG(("Map name is now '%s'\n", WideCharAsUtf8( md.m_displayName.str() ).str()));
-		TheGameText->reset();
-	}
-	generatedMapDisplayName( *this, lowerFname, md.m_numPlayers, md.m_displayName );
+	md.m_nameLookupTag = steamTitle ? AsciiString::TheEmptyString : worldDict.getAsciiString(TheKey_mapName);
+	setMapDisplayName(*this, fname, md, steamTitle);
+	TheGameText->reset();
 
 	getExtent(&(md.m_extent));
 
@@ -1106,119 +1131,84 @@ Int populateMapListboxNoReset( GameWindow *listbox, Bool useSystemMaps, Bool isM
 
 	Int selectionIndex = 0; // always select *something*
 
-	MapCache::iterator it = TheMapCache->begin();
+	// A title is not a unique map ID. Keep the actual entries so that two
+	// subscriptions with the same title and player count are both selectable.
 	const AsciiString mapDir = mapListDir(useSystemMaps);
+	std::vector<MapCache::iterator> rows;
+	for (auto it = TheMapCache->begin(); it != TheMapCache->end(); ++it)
+		if (mapListOffers(it->first, it->second, mapDir, isMultiplayer, minPlayers))
+			rows.push_back(it);
+	std::stable_sort(rows.begin(), rows.end(), [](MapCache::iterator a, MapCache::iterator b) {
+		if (a->second.m_numPlayers != b->second.m_numPlayers)
+			return a->second.m_numPlayers < b->second.m_numPlayers;
+		return rts::less_than_nocase<UnicodeString>()(a->second.m_displayName, b->second.m_displayName);
+	});
 
-typedef std::set<UnicodeString, rts::less_than_nocase<UnicodeString> > MapNameList;
-typedef MapNameList::iterator MapNameListIter;
+	// ListboxData stores its capacity in a Short. A combined collection can
+	// outgrow the layout's original limit, including rows already appended.
+	const Int start = GadgetListBoxGetNumEntries(listbox);
+	if (rows.size() > size_t(SHRT_MAX - start))
+		rows.resize(SHRT_MAX - start);
+	const Int needed = start + (Int)rows.size();
+	const auto *data = static_cast<const ListboxData *>(listbox->winGetUserData());
+	if (data && needed > data->listLength)
+		GadgetListBoxSetListLength(listbox, needed);
 
-typedef std::map<UnicodeString, AsciiString> MapDisplayToFileNameList;
-typedef MapDisplayToFileNameList::iterator MapDisplayToFileNameListIter;
-
-	MapNameList tempCache;
-	MapDisplayToFileNameList filenameMap;
-	UnsignedInt numMapsListed = 0;
-	UnsignedInt curNumPlayersInMap = 0;
-
-	while (numMapsListed < TheMapCache->size()) {
-
-		DEBUG_LOG(("Adding maps with %d players\n", curNumPlayersInMap));
-		it = TheMapCache->begin();
-		while (it != TheMapCache->end()) {
-			const MapMetaData *md = &(it->second);
-			if (md != NULL) {
-				if (md->m_numPlayers == curNumPlayersInMap) {
-					tempCache.insert(it->second.m_displayName);
-					filenameMap[it->second.m_displayName] = it->first;
-					DEBUG_LOG(("Adding map %s to temp cache.\n", it->first.str()));
-					++numMapsListed;
-				}
-			}
-			++it;
-		}
-
-		MapNameListIter tempit = tempCache.begin();
-
-		while (tempit != tempCache.end())
+	for (auto it : rows)
+	{
+		mapDisplayName = it->second.m_displayName;
+		Int index = -1;
+		Int imageItemData = -1;
+		if (numColumns > 1 && it->second.m_isMultiplayer)
 		{
-
-			AsciiString asciiMapName;
-			asciiMapName = filenameMap[*tempit];
-			it = TheMapCache->find(asciiMapName);
-			/*
-			if (it != TheMapCache->end())
+			Int numEasy = battleHonors->getEnduranceMedal(it->first.str(), SLOT_EASY_AI);
+			Int numMedium = battleHonors->getEnduranceMedal(it->first.str(), SLOT_MED_AI);
+			Int numBrutal = battleHonors->getEnduranceMedal(it->first.str(), SLOT_BRUTAL_AI);
+			if (numBrutal)
 			{
-				DEBUG_LOG(("populateMapListbox(): looking at %s (displayName = %ls), mp = %d (== %d?) mapDir=%s (ok=%d)\n",
-					it->first.str(), it->second.m_displayName.str(), it->second.m_isMultiplayer, isMultiplayer,
-					mapDir.str(), it->first.startsWith(mapDir.str())));
-			}
-			*/
-			
-			DEBUG_ASSERTCRASH(it != TheMapCache->end(), ("Map %s not found in map cache.", *tempit));
-			// the broken maps, the lane maps and the other folder's and kind's stay out (mapListOffers)
-			if (it != TheMapCache->end() && mapListOffers(it->first, it->second, mapDir, isMultiplayer, minPlayers))
-			{
-				/// @todo: mapDisplayName = TheGameText->fetch(it->second.m_displayName.str());
-				mapDisplayName = it->second.m_displayName;
-				Int index = -1;
-				Int imageItemData = -1;
-				if (numColumns > 1 && it->second.m_isMultiplayer)
+				int maxBrutalSlots = it->second.m_numPlayers - 1;
+				if (numBrutal == maxBrutalSlots)
 				{
-					Int numEasy = battleHonors->getEnduranceMedal(it->first.str(), SLOT_EASY_AI);
-					Int numMedium = battleHonors->getEnduranceMedal(it->first.str(), SLOT_MED_AI);
-					Int numBrutal = battleHonors->getEnduranceMedal(it->first.str(), SLOT_BRUTAL_AI);
-					if (numBrutal)
-					{
-						int maxBrutalSlots = it->second.m_numPlayers - 1;
-						if (numBrutal == maxBrutalSlots)
-						{
-							index = GadgetListBoxAddEntryImage( listbox, maxBrutalImage, index, 0, w, h, TRUE);
-							imageItemData = 4;
-						}
-						else	
-						{
-							index = GadgetListBoxAddEntryImage( listbox, brutalImage, index, 0, w, h, TRUE);
-							imageItemData = 3;
-						}
-					}
-					else if (numMedium)
-					{
-						imageItemData = 2;
-						index = GadgetListBoxAddEntryImage( listbox, mediumImage, index, 0, w, h, TRUE);
-					}
-					else if (numEasy)
-					{
-						imageItemData = 1;
-						index = GadgetListBoxAddEntryImage( listbox, easyImage, index, 0, w, h, TRUE);
-					}
-					else
-					{
-						imageItemData = 0;
-						index = GadgetListBoxAddEntryImage( listbox, NULL, index, 0, w, h, TRUE);
-					}
+					index = GadgetListBoxAddEntryImage( listbox, maxBrutalImage, index, 0, w, h, TRUE);
+					imageItemData = 4;
 				}
-				index = GadgetListBoxAddEntryText( listbox, mapDisplayName, color, index, numColumns-1 );
-
-				if (it->first == mapToSelect)
+				else
 				{
-					selectionIndex = index;
-				}
-
-				// now set the char* as the item data.  this works because the map cache isn't being
-				// modified while a map listbox is up.
-				GadgetListBoxSetItemData( listbox, (void *)(it->first.str()), index );
-
-				if (numColumns > 1)
-				{
-					GadgetListBoxSetItemData( listbox, (void *)(intptr_t)imageItemData, index, 1 );
+					index = GadgetListBoxAddEntryImage( listbox, brutalImage, index, 0, w, h, TRUE);
+					imageItemData = 3;
 				}
 			}
-			++tempit;
+			else if (numMedium)
+			{
+				imageItemData = 2;
+				index = GadgetListBoxAddEntryImage( listbox, mediumImage, index, 0, w, h, TRUE);
+			}
+			else if (numEasy)
+			{
+				imageItemData = 1;
+				index = GadgetListBoxAddEntryImage( listbox, easyImage, index, 0, w, h, TRUE);
+			}
+			else
+			{
+				imageItemData = 0;
+				index = GadgetListBoxAddEntryImage( listbox, NULL, index, 0, w, h, TRUE);
+			}
+		}
+		index = GadgetListBoxAddEntryText( listbox, mapDisplayName, color, index, numColumns-1 );
+
+		if (it->first == mapToSelect)
+		{
+			selectionIndex = index;
 		}
 
-		tempCache.clear();
-		filenameMap.clear();
-		++curNumPlayersInMap;
+		// now set the char* as the item data.  this works because the map cache isn't being
+		// modified while a map listbox is up.
+		GadgetListBoxSetItemData( listbox, (void *)(it->first.str()), index );
+
+		if (numColumns > 1)
+		{
+			GadgetListBoxSetItemData( listbox, (void *)(intptr_t)imageItemData, index, 1 );
+		}
 	}
 
 	if (battleHonors)
@@ -1294,17 +1284,19 @@ AsciiString getDefaultMap( Bool isMultiplayer )
 		 every "maps\..." one; the first multiplayer entry was then the Apocalypse or Direct Strike map a mode
 		 room had just made, and a classic room with no remembered map opened on it.  The default is a map on
 		 disk, never a generated one. */
-	MapCache::iterator it = TheMapCache->begin();
-	while (it != TheMapCache->end())
+	// A new subscription or an existing Steam profile should not change the
+	// default on first launch. A saved choice is handled by the caller.
+	AsciiString fallback;
+	for (auto it = TheMapCache->begin(); it != TheMapCache->end(); ++it)
 	{
-		if (isMultiplayer == it->second.m_isMultiplayer && !isGeneratedMapPath(it->first))
-		{
+		if (isMultiplayer != it->second.m_isMultiplayer || isGeneratedMapPath(it->first))
+			continue;
+		if (it->second.m_steamRevision.empty())
 			return it->first;
-		}
-		++it;
+		if (fallback.isEmpty())
+			fallback = it->first;
 	}
-
-	return AsciiString::TheEmptyString;
+	return fallback;
 }
 
 

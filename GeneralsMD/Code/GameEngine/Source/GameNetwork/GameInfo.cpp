@@ -935,27 +935,8 @@ void GameInfo::setMap( AsciiString mapName )
 				fp = NULL;
 			}
 
-			AsciiString newMapName;
-			if (mapName.getLength() > 0)
-			{
-				AsciiString token;
-				mapName.nextToken(&token, "\\/");
-				// add all the tokens except the last one.
-				// that way we don't add the filename, just the
-				// directory name, we can do this since the filename
-				// is just the directory name with the file extention
-				// added onto it.
-				while (mapName.find('\\') != NULL)
-				{
-					if (newMapName.getLength() > 0)
-					{
-						newMapName.concat('/');
-					}
-					newMapName.concat(token);
-					mapName.nextToken(&token, "\\/");
-				}
-			}
-			newMapName.concat("/map.ini");
+			// Use the same path as the transfer, including the leading slash on POSIX.
+			AsciiString newMapName = GetINIFromMap(m_mapName);
 			DEBUG_LOG(("GameInfo::setMap() - Looking for '%s'\n", newMapName.str()));
 			fp = TheFileSystem->openFile(newMapName.str());
 			if (fp)

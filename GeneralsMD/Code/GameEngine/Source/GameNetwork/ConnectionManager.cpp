@@ -2805,7 +2805,7 @@ void ConnectionManager::sendDisconnectChat(UnicodeString text) {
 
 UnsignedShort ConnectionManager::sendFileAnnounce(AsciiString path, SlotMask playerMask)
 {
-	File *theFile = TheLocalFileSystem->openFile(path.str());
+	File *theFile = TheFileSystem->openFile(path.str(), File::READ | File::BINARY);
 	if (!theFile || !theFile->size())
 	{
 		UnicodeString log;
@@ -2843,7 +2843,7 @@ UnsignedShort ConnectionManager::sendFileAnnounce(AsciiString path, SlotMask pla
 
 void ConnectionManager::sendFile(AsciiString path, SlotMask playerMask, UnsignedShort commandID)
 {
-	File *theFile = TheLocalFileSystem->openFile(path.str());
+	File *theFile = TheFileSystem->openFile(path.str(), File::READ | File::BINARY);
 	if (!theFile || !theFile->size())
 	{
 		UnicodeString log;
