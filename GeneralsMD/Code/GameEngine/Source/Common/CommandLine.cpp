@@ -1964,10 +1964,8 @@ Int parseTurbo(char *args[], int)
 	 * terrain window scrolling, shroud updates, models and textures loading the first time they come
 	 * on screen - is invisible to a run that stares at one spot, which is exactly the blind spot a
 	 * stutter likes to live in.  Default 5 seconds if no number is given. */
-/* -msaa [N]: multisampled back buffer.  Bare means 4x, a number means N (2..16), and anything the
-	 device will not give is degraded on its own inside DX8Wrapper.  It is stored as the same index
-	 the options menu writes to Options.ini, so the switch and the setting are one value; the switch
-	 wins because the command line is parsed after the preferences file. */
+/* -msaa [N] uses the same levels as the options menu and rounds down to an available level.
+	 The command line overrides the preferences file. */
 Int parseMSAA(char *args[], int num)
 {
 	if (TheWritableGlobalData)

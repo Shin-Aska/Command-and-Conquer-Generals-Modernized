@@ -233,13 +233,11 @@ OPTION_INT_ACCESSORS( m_shadowQuality )
 OPTION_INT_ACCESSORS( m_graphicsQuality )
 
 //-----------------------------------------------------------------------------
-static const unsigned TheMsaaSamples[ OPTION_MSAA_LEVEL_COUNT ] = { 0, 2, 4, 8, 16 };
-
 unsigned msaaSamplesForLevel( Int level )
 {
 	if( level <= 0 || level >= OPTION_MSAA_LEVEL_COUNT )
 		return 0;
-	return TheMsaaSamples[ level ];
+	return 1u << level;
 }
 
 //-----------------------------------------------------------------------------
@@ -284,7 +282,7 @@ Int msaaLevelForSamples( unsigned samples )
 	Int level = 0;
 	for( Int i = 1; i < OPTION_MSAA_LEVEL_COUNT; ++i )
 	{
-		if( TheMsaaSamples[ i ] <= samples )
+		if( msaaSamplesForLevel( i ) <= samples )
 			level = i;
 	}
 	return level;
@@ -608,10 +606,8 @@ const OptionDef TheOptionCatalog[] =
 		OPTION_ENUM, APPLY_DEVICE_RESET, 0, FULLSCREEN_SCALING_COUNT - 1,
 		get_m_fullscreenScaling, set_m_fullscreenScaling },
 
-	// Multisampling, as an index into 0/2/4/8/16 rather than a sample count - the device offers
-	// those and nothing between them, so a slider would spend most of its travel on values that
-	// silently round down.  W3DDisplay::init hands it to whichever device presents, once.  The
-	// Direct3D 11 scene takes it on its post-process target and drops its FXAA while it has samples.
+	// The menu and saved preferences share the same limit. Older 16x selections
+	// load as 8x on Windows SDL GPU through the normal option clamp.
 	{ "MSAA",											OPT_WND( "ComboBoxMSAA" ), "GUI:MSAA",
 		OPTION_ENUM, APPLY_RESTART, 0, OPTION_MSAA_LEVEL_COUNT - 1,
 		get_m_msaaLevel, set_m_msaaLevel },

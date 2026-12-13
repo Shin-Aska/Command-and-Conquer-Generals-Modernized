@@ -16158,7 +16158,7 @@ GUI:MSAA4
 END
 
 TOOLTIP:MSAA
-"Adoucit les marches d'escalier le long des contours des modèles. Seul le moteur de rendu Direct3D 9 l'utilise : le moteur par défaut adoucit les contours de lui-même et ignore ce réglage. Un niveau que votre carte ne propose pas descend au plus élevé qu'elle propose. S'applique au prochain lancement du jeu."
+"Lisse les contours des modèles. Si votre carte graphique ne prend pas en charge le niveau choisi, le jeu utilise le niveau inférieur le plus proche disponible. Redémarrez le jeu pour appliquer les changements."
 END
 
 GUI:Bloom

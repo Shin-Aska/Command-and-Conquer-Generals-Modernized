@@ -24891,7 +24891,12 @@ TEST(msaa_levels_map_to_the_counts_a_device_offers)
 	CHECK_EQ( (Int)msaaSamplesForLevel( 1 ), 2 );
 	CHECK_EQ( (Int)msaaSamplesForLevel( 2 ), 4 );
 	CHECK_EQ( (Int)msaaSamplesForLevel( 3 ), 8 );
+#if defined(_WIN32) && defined(ZH_RENDERER_SDL_GPU)
+	CHECK_EQ( findOptionDef( "MSAA" )->hi, 3 );
+	CHECK_EQ( msaaLevelForSamples( 16 ), 3 );
+#else
 	CHECK_EQ( (Int)msaaSamplesForLevel( 4 ), 16 );
+#endif
 
 	// out of range is off, not a read past the table
 	CHECK_EQ( (Int)msaaSamplesForLevel( -1 ), 0 );
@@ -24906,6 +24911,24 @@ TEST(msaa_levels_map_to_the_counts_a_device_offers)
 	CHECK_EQ( msaaLevelForSamples( 1 ), 0 );
 	CHECK_EQ( msaaLevelForSamples( 6 ), 2 );
 	CHECK_EQ( msaaLevelForSamples( 64 ), OPTION_MSAA_LEVEL_COUNT - 1 );
+}
+
+TEST(msaa_legacy_16x_preference_loads_at_the_highest_available_level)
+{
+	GlobalData *saved = TheWritableGlobalData;
+	GlobalData *scratch = NEW GlobalData;
+	TheWritableGlobalData = scratch;
+
+	UserPreferences pref;
+	pref[ AsciiString( "MSAA" ) ] = AsciiString( "4" );
+	loadOptionsFromPreferences( pref );
+	const OptionDef *msaa = findOptionDef( "MSAA" );
+	CHECK_EQ( msaa->get(), OPTION_MSAA_LEVEL_COUNT - 1 );
+	CHECK_EQ( msaa->get(), msaaLevelForSamples( 16 ) );
+	CHECK_EQ( optionEntryForValue( *msaa, msaa->get() ), msaa->hi );
+
+	delete scratch;
+	TheWritableGlobalData = saved;
 }
 
 TEST(vsync_is_off_until_the_player_asks)

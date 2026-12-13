@@ -14454,7 +14454,7 @@ GUI:MSAA0
 END
 
 TOOLTIP:MSAA
-"Glättet die Treppenstufen an Modellkanten. Nur der Direct3D-9-Renderer nutzt es: Der Standard-Renderer glättet Kanten selbst und ignoriert diese Einstellung. Eine Stufe, die deine Karte nicht bietet, fällt auf die höchste verfügbare zurück. Gilt ab dem nächsten Spielstart."
+"Glättet die Kanten von Modellen. Wenn deine Grafikkarte die gewählte Stufe nicht unterstützt, verwendet das Spiel die nächstniedrigere verfügbare Stufe. Änderungen werden beim nächsten Spielstart wirksam."
 END
 
 GUI:Bloom

@@ -15307,7 +15307,7 @@ GUI:MSAA0
 END
 
 TOOLTIP:MSAA
-"Model kenarlarındaki merdiven basamaklarını yumuşatır. Bunu yalnızca Direct3D 9 çizicisi kullanır: varsayılan çizici kenarları kendisi yumuşatır ve bu ayara bakmaz. Ekran kartınızın sunmadığı bir seviye, sunduğu en yüksek seviyeye düşer. Oyun bir sonraki açılışında uygulanır."
+"Modellerin tırtıklı kenarlarını yumuşatır. Ekran kartınız seçilen seviyeyi desteklemiyorsa oyun, desteklenen en yakın alt seviyeyi kullanır. Değişiklikleri uygulamak için oyunu yeniden başlatın."
 END
 
 GUI:Bloom

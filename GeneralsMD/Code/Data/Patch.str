@@ -552,7 +552,7 @@ GUI:MSAA4
 END
 
 TOOLTIP:MSAA
-"Smooths the stair steps along model edges. Only the Direct3D 9 renderer uses it: the default renderer smooths edges on its own and ignores this setting. A level your card does not offer drops to the highest one it does. Applies the next time the game starts."
+"Smooths jagged model edges. If your graphics card cannot use the selected level, the game uses the highest supported level below it. Restart the game to apply changes."
 END
 
 GUI:Bloom

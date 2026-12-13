@@ -122,9 +122,12 @@ extern AsciiString formatOptionValue( const OptionDef& def, Int value );
 extern void saveAcceptedWaterPreference( UserPreferences& pref, const OptionDef& def, Int value );
 
 //-----------------------------------------------------------------------------
-// Multisampling is stored as an index rather than a sample count, because that is what a combo box
-// hands back and because the counts are not a range: 3x and 5x do not exist.
+// Level zero disables MSAA. Higher levels select powers of two, starting at 2x.
+#if defined(_WIN32) && defined(ZH_RENDERER_SDL_GPU)
+enum { OPTION_MSAA_LEVEL_COUNT = 4 }; // SDL_GPU_SAMPLECOUNT_8 is the highest available level.
+#else
 enum { OPTION_MSAA_LEVEL_COUNT = 5 };
+#endif
 
 /** Samples per pixel for a stored MSAA level.  0 is off. */
 extern unsigned msaaSamplesForLevel( Int level );
