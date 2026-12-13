@@ -84,3 +84,50 @@ TEST(timed_menu_shutdown_runs_once_despite_repeated_or_conflicting_navigation)
 	} // Destroy Shell and all animation processors while the display is still available.
 	TheDisplay = savedDisplay;
 }
+
+TEST(shell_update_survives_return_from_score_screen_past_lan_room)
+{
+	CHECK(bootOnce());
+	Display *savedDisplay = TheDisplay;
+	GlobalData *savedData = TheWritableGlobalData;
+	Shell *savedShell = TheShell;
+	CinematicCameraDisplay display;
+	TheDisplay = &display;
+	TheWritableGlobalData = NEW GlobalData;
+	{
+		TimedMenuShell shell;
+		TheShell = &shell;
+		WindowLayout *menu = newInstance(WindowLayout);
+		WindowLayout *lobby = newInstance(WindowLayout);
+		WindowLayout *room = newInstance(WindowLayout);
+		WindowLayout *score = newInstance(WindowLayout);
+		static Int order;
+		order = 0;
+		menu->setUpdate([](WindowLayout *, void *) { order = order * 10 + 1; });
+		lobby->setUpdate([](WindowLayout *, void *) { order = order * 10 + 2; });
+		// LanGameOptionsMenuInit immediately returns to the lobby after a match.
+		room->setInit([](WindowLayout *, void *) { TheShell->popImmediate(); });
+		room->setUpdate([](WindowLayout *, void *) { CHECK(FALSE); });
+		// The score screen processes OK from its update callback.
+		score->setUpdate([](WindowLayout *, void *) { TheShell->pop(); });
+		score->setShutdown([](WindowLayout *layout, void *) { TheShell->shutdownComplete(layout); });
+		shell.attach(menu);
+		shell.attach(lobby);
+		shell.attach(room);
+		shell.attach(score);
+		// The first call can just start the shell's 30 Hz clock.
+		const UnsignedInt start = Clock_Milliseconds();
+		do {
+			shell.update();
+			if (shell.getScreenCount() == 2) break;
+			std::this_thread::sleep_for(std::chrono::milliseconds(2));
+		} while (Clock_Milliseconds() - start < 1000);
+		CHECK_EQ(shell.getScreenCount(), 2);
+		CHECK(shell.top() == lobby);
+		CHECK_EQ(order, 21);
+	}
+	TheShell = savedShell;
+	delete TheWritableGlobalData;
+	TheWritableGlobalData = savedData;
+	TheDisplay = savedDisplay;
+}

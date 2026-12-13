@@ -228,6 +228,10 @@ void Shell::update( void )
 		for( Int i = m_screenCount - 1; i >= 0; i-- )
 		{
 
+			// A callback can pop multiple screens, e.g. the score screen and LAN room.
+			if( i >= m_screenCount )
+				continue;
+
 			DEBUG_ASSERTCRASH( m_screenStack[ i ], ("Top of shell stack is NULL!\n") );
 			m_screenStack[ i ]->runUpdate( NULL );
 
