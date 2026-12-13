@@ -54,6 +54,8 @@ extern "C" int _set_FMA3_enable(int);
 #endif
 
 // USER INCLUDES //////////////////////////////////////////////////////////////
+// Parse <filesystem> before WinMain.h pulls in BaseType.h's min/max macros on MinGW.
+#include "Common/ModManager.h"
 #include "WinMain.h"
 #include "Lib/BaseType.h"
 #include "stringex.h"
@@ -64,7 +66,6 @@ extern "C" int _set_FMA3_enable(int);
 #include "Common/GameSounds.h"
 #include "Common/Debug.h"
 #include "Common/EarlyCommandLine.h"
-#include "Common/ModManager.h"
 #include "Common/ModProfile.h"
 #include "Common/EarlyOptions.h"
 #include "winsteam.h"
