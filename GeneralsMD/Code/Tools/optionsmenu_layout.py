@@ -14,6 +14,7 @@ its own output. It is deterministic and never needs the installed game's loose f
 """
 
 import os
+from pathlib import Path
 import re
 import sys
 
@@ -1066,6 +1067,26 @@ def read_strings():
     return keys
 
 
+def graphics_text_problems():
+    """Check both tooltip formats in the English patch and the translated menus."""
+    data = Path(STRINGS).parent
+    entries = re.compile(r'^([\w:]+)[ \t]*\n[ \t]*"(.*)"', re.MULTILINE)
+    obsolete = re.compile(r'Direct\s*3D|DirectX|\b(?:D3D|DX)\s*(?:9|11)\b|SDL GPU', re.I)
+    required = ("TOOLTIP:Bloom", "TOOLTIP:ShadowQuality", "TOOLTIP:SunShafts",
+                "TOOLTIP:GroundFoliage", "TOOLTIP:UseHardwareRayTracing",
+                "ERROR:VulkanFailurePrompt", "ERROR:VulkanFailureMessage")
+    for path in [Path(STRINGS), *sorted(data.glob("*/Generals.str"))]:
+        name = path.relative_to(data)
+        strings = dict(entries.findall(path.read_text(encoding="utf-8-sig")))
+        for key in required:
+            if not strings.get(key):
+                yield f"{name} is missing {key}"
+        for key, text in strings.items():
+            if key.startswith(("TOOLTIP:", "OPTIONTIP:", "GUI:OptionsNeed", "GUI:OptionsReason")):
+                if obsolete.search(text) or key == "TOOLTIP:SunShaftsLinux":
+                    yield f"{name} has obsolete renderer guidance in {key}"
+
+
 def enum_count(name):
     """The value of an enum constant like WINDOW_MODE_COUNT, out of whichever header declares it:
     WINDOW_MODE_COUNT = 3, or the last of a list with no values, enum { HUD_LAYOUT_CLASSIC, ..., HUD_LAYOUT_COUNT }."""
@@ -1139,7 +1160,7 @@ def selfcheck():
     layout = wndlayout.load(LAYOUT)
     controls = set((node.name or "").split(":")[-1] for node in layout.root.walk())
 
-    problems = []
+    problems = list(graphics_text_problems())
     if len(rows) < 9:
         problems.append("only %d catalog rows parsed, the regex has stopped matching" % len(rows))
 
@@ -1213,7 +1234,7 @@ def selfcheck():
         for key in ("GUI:%s" % setting_of(name), "TOOLTIP:%s" % setting_of(name)):
             if key not in keys:
                 problems.append("%s needs %s in Patch.str" % (name, key))
-    # every row of the quality slider names a control on Graphics, Effects, Display or the Linux Water page
+    # every row of the quality slider names a control on Graphics, Effects, Display or Water
     # and has a value for every step; a row one value short still compiles, with a 0 in the last step
     steps = enum_count("GRAPHICS_QUALITY_STEPS")
     quality = read_quality_table()

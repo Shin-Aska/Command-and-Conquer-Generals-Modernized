@@ -50,15 +50,18 @@ jobs:
           if (!(Select-String -LiteralPath "$build/CMakeCache.txt" -Quiet -Pattern '^ZH_GAME_RENDERER:STRING=SDL_GPU$')) {
               throw 'Expected SDL_GPU as the default renderer'
           }
+          if (!(Select-String -LiteralPath "$build/CMakeCache.txt" -Quiet -Pattern '^ZH_SDL_GPU_DRIVER:STRING=vulkan$')) {
+              throw 'Expected Vulkan as the default SDL GPU driver'
+          }
           @{buildDir=$build; runDir="$env:RUNNER_TEMP/publish"; profileDir="$env:RUNNER_TEMP/profile"} |
               ConvertTo-Json | Set-Content windows-game.local.json
 
       - name: Build and run checks without Steam data
         run: |
           $build = "$env:RUNNER_TEMP/build"
-          cmake --build $build --parallel 2 --target generals test_winsteam test_modmanager sdlgpu_standalone_smoke
+          cmake --build $build --parallel 2 --target generals test_winsteam test_modmanager sdlgpu_standalone_smoke test_gameengine
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          ctest --test-dir $build --no-tests=error --output-on-failure -R '^(test_winsteam|test_windows_overlay|test_modmanager|sdlgpu_standalone_smoke)$'
+          ctest --test-dir $build --no-tests=error --output-on-failure -R '^(test_winsteam|test_windows_overlay|test_modmanager|sdlgpu_standalone_smoke|optionsmenu_selfcheck|vulkan_options_.*)$'
 
       - name: Package and check both standalone editions and the portable ZIP
         run: |
