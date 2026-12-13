@@ -1,6 +1,8 @@
 
 # Ignore RUNable folder
 [Rr]un
+# stage_overlay.py preserves retired files beside the local Run directory.
+/Run-old-overlay-*/
 
 # Build output folders.  Directories only (trailing slash): unanchored, these also ignored any new
 # FILE whose name began with Debug, Release, Profile, Internal or Hybrid - a new Debug*.h was
