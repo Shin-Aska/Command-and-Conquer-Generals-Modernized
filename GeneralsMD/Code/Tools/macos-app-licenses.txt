@@ -35,6 +35,7 @@ wwlib                 game
 wwmath                game
 wwsaveload            game
 wwutil                game
+zhmods                game
 
 # vendored
 avcodec               ffmpeg

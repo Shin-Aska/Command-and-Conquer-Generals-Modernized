@@ -30,7 +30,9 @@
 ///////////////////////////////////////////////////////////////////////////////////////////////////
 
 // INCLUDES ///////////////////////////////////////////////////////////////////////////////////////
-#include "PreRTS.h"	// This must go first in EVERY cpp file int the GameEngine
+#include "PreRTS.h"
+#include "Common/ModManager.h"
+#include "Common/ModProfile.h"	// This must go first in EVERY cpp file int the GameEngine
 
 #include "gamespy/ghttp/ghttp.h"
 
@@ -882,7 +884,7 @@ void MainMenuInit( WindowLayout *layout, void *userData )
 	if( buttonOnline )
 	{
 		const Bool canGoOnline = CanGoOnline();
-		buttonOnline->winEnable( canGoOnline );
+		buttonOnline->winEnable( canGoOnline && !Mods::active() );
 		buttonOnline->winSetTooltip( canGoOnline ? UnicodeString::TheEmptyString : TheGameText->fetch( "TOOLTIP:OnlineNeedsLauncher" ) );
 	}
 	buttonNetwork = TheWindowManager->winGetWindowFromId( parentMainMenu, networkID );
@@ -1061,6 +1063,14 @@ void MainMenuInit( WindowLayout *layout, void *userData )
 	TheWindowManager->winSetFocus( parentMainMenu );
 
 
+	if (Mods::active()) {
+		if (buttonMultiPlayer) {
+			buttonMultiPlayer->winEnable(FALSE);
+			buttonMultiPlayer->winSetTooltip(TheGameText->fetch("GUI:ModsBlocked"));
+		}
+		if (buttonNetwork) buttonNetwork->winEnable(FALSE);
+	}
+	Mods::menuReady();
 }  // end MainMenuInit
 
 //-------------------------------------------------------------------------------------------------

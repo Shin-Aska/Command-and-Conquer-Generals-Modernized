@@ -2067,6 +2067,7 @@ GameEngine/Include/Common/CRCDebug.h
 GameEngine/Include/Common/ClassicContent.h
 GameEngine/Include/Common/ClientUpdateModule.h
 GameEngine/Include/Common/CommandLine.h
+GameEngine/Include/Common/CommandSetLimits.h
 GameEngine/Include/Common/CommandStore.h
 GameEngine/Include/Common/ControlServer.h
 GameEngine/Include/Common/CopyProtection.h
@@ -2132,6 +2133,8 @@ GameEngine/Include/Common/MessageStream.h
 GameEngine/Include/Common/MiniLog.h
 GameEngine/Include/Common/MiscAudio.h
 GameEngine/Include/Common/MissionStats.h
+GameEngine/Include/Common/ModManager.h
+GameEngine/Include/Common/ModProfile.h
 GameEngine/Include/Common/ModelState.h
 GameEngine/Include/Common/Module.h
 GameEngine/Include/Common/ModuleFactory.h
@@ -2183,6 +2186,7 @@ GameEngine/Include/Common/SpecialPowerType.h
 GameEngine/Include/Common/StackDump.h
 GameEngine/Include/Common/StateMachine.h
 GameEngine/Include/Common/StatsCollector.h
+GameEngine/Include/Common/SteamMaps.h
 GameEngine/Include/Common/StreamingArchiveFile.h
 GameEngine/Include/Common/SubsystemInterface.h
 GameEngine/Include/Common/SystemInfo.h
@@ -2812,6 +2816,7 @@ GameEngine/Source/Common/Recorder.cpp
 GameEngine/Source/Common/SkirmishBattleHonors.cpp
 GameEngine/Source/Common/StateMachine.cpp
 GameEngine/Source/Common/StatsCollector.cpp
+GameEngine/Source/Common/SteamMaps.cpp
 GameEngine/Source/Common/System/ArchiveFile.cpp
 GameEngine/Source/Common/System/ArchiveFileSystem.cpp
 GameEngine/Source/Common/System/AsciiString.cpp
@@ -2941,6 +2946,7 @@ GameEngine/Source/GameClient/GUI/GUICallbacks/Menus/MapSelectMenu.cpp
 GameEngine/Source/GameClient/GUI/GUICallbacks/Menus/NetworkDirectConnect.cpp
 GameEngine/Source/GameClient/GUI/GUICallbacks/Menus/OptionsMenu.cpp
 GameEngine/Source/GameClient/GUI/GUICallbacks/Menus/OptionsMenuHotkeys.cpp
+GameEngine/Source/GameClient/GUI/GUICallbacks/Menus/OptionsMenuMods.cpp
 GameEngine/Source/GameClient/GUI/GUICallbacks/Menus/PopupCommunicator.cpp
 GameEngine/Source/GameClient/GUI/GUICallbacks/Menus/PopupHostGame.cpp
 GameEngine/Source/GameClient/GUI/GUICallbacks/Menus/PopupJoinGame.cpp
@@ -4999,6 +5005,12 @@ Main/RTS.RC
 Main/WinMain.cpp
 Main/WinMain.h
 Main/resource.h
+Mods/Bzip.cpp
+Mods/Import.cpp
+Mods/Lzma.cpp
+Mods/Lzma.h
+Mods/ModManager.cpp
+Mods/Reborn.cpp
 Portraits/Art/Textures/HDPortrait_AngryMobFireBomb.tga
 Portraits/Art/Textures/HDPortrait_AngryMobFireBomb_L.tga
 Portraits/Art/Textures/HDPortrait_BuildingCreated.tga
@@ -6129,6 +6141,7 @@ Tests/run_generals_smoke.sh
 Tests/run_ini_crlf_check.sh
 Tests/run_lane_roster_check.ps1
 Tests/run_locomotor_check.sh
+Tests/run_mod_check.py
 Tests/run_net_check.sh
 Tests/run_ragdoll_impacts_check.sh
 Tests/run_ragdoll_paradrop_check.sh
@@ -6239,6 +6252,7 @@ Tests/test_milesaudiomanager.cpp
 Tests/test_minimap_input.inc
 Tests/test_model_preview.cpp
 Tests/test_modern_water_config.cpp
+Tests/test_modmanager.cpp
 Tests/test_msvc_float_casts.cpp
 Tests/test_observer_camera.inc
 Tests/test_observerhud.cpp
@@ -6312,6 +6326,7 @@ Tests/test_shader_sdl.cpp
 Tests/test_single_player.inc
 Tests/test_smooth_motion.cpp
 Tests/test_sorting_billboards.cpp
+Tests/test_steam_maps.inc
 Tests/test_sun_repeat_geometry.cpp
 Tests/test_sun_shadow_sorting.cpp
 Tests/test_supply_center_save.inc

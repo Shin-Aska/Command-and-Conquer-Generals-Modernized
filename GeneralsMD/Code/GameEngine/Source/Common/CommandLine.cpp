@@ -42,6 +42,7 @@
 #include "GameNetwork/NetworkUtil.h" // for ResolveIP, which -lanip parses its address with
 #include "Common/FileSystem.h"
 #include "Common/ClassicContent.h"
+#include "Common/ModProfile.h"
 #include "Common/RandomMapGenerator.h" // for -randommap
 #include "Common/RandomMapTemplate.h" // for -randommap's template
 
@@ -3389,6 +3390,8 @@ void parseCommandLine(int argc, char *argv[])
 			arg++;
 		}
 	}
+	// Mod sessions are offline even when a launcher supplies a lobby or host.
+	if (TheWritableGlobalData && Mods::active()) TheWritableGlobalData->m_noMultiplayer = TRUE;
 	refuseMultiplayer();
 }
 

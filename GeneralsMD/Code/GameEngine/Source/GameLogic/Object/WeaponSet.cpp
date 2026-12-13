@@ -84,6 +84,7 @@ template<> const char* WeaponSetFlags::s_bitNameList[] =
 	"WEAPON_RIDER6",
 	"WEAPON_RIDER7",
 	"WEAPON_RIDER8",
+	"CRATEUPGRADE_THREE",
 
 	NULL
 };

@@ -55,6 +55,7 @@
 #include "Common/STLTypedefs.h"
 #include "Common/RetailLanguages.h"
 #include "Common/SubsystemInterface.h"
+#include "Common/SteamMaps.h"
 
 #include <mutex>
 
@@ -145,6 +146,8 @@ public:
 	Bool getFileInfo(const AsciiString& filename, FileInfo *fileInfo) const; ///< fills in the FileInfo struct for the file given. returns TRUE if successful.
 
 	Bool createDirectory(AsciiString directory); ///< create a directory of the given name.
+
+	SteamMaps steamMaps;
 
 	/// language when Data\<language>\Language.ini is loose or in an archive, otherwise the first
 	/// retail language that has one (english first), otherwise empty.

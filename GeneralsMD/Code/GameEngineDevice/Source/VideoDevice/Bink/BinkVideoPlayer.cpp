@@ -54,6 +54,8 @@
 #include "Common/GameMemory.h"
 #include "Common/GlobalData.h"
 #include "Common/Registry.h"
+#include "Common/ModManager.h"
+#include "Common/ModProfile.h"
 #if defined(_WIN32)
 #include <windows.h>
 #include "winsteam.h"
@@ -277,6 +279,12 @@ void BinkVideoPlayer::setVolume( Real volume )
 
 static HBINK openMovieFile(const char *path)
 {
+	// Bink opens a physical path directly instead of going through FileSystem.
+	if (Mods::active()) {
+		const auto &loose = Mods::current().loose;
+		const auto found = loose.find(Mods::key(path));
+		if (found != loose.end()) path = found->second.c_str();
+	}
 #if defined(_WIN32)
 	return BinkOpen(WinSteam::moviePath(path).c_str(), BINKPRELOADALL);
 #else

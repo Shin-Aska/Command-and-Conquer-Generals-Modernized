@@ -24,6 +24,7 @@
 
 #include "PreRTS.h"	// This must go first in EVERY cpp file int the GameEngine
 
+#include "Common/ModProfile.h"
 #include "Common/CommandStore.h"
 #include "Common/FileSystem.h"
 #include "Common/INI.h"
@@ -68,7 +69,7 @@ void CommandStore::init( void )
 	ini.load( AsciiString( "Data\\INI\\CommandSet.ini" ), INI_LOAD_OVERWRITE, NULL );
 
 	// Original-army corrections and metadata for optional input helpers, without added factions or talents
-	ini.load( AsciiString( "Data\\INI\\ClassicCommands.ini" ), INI_LOAD_MULTIFILE, NULL );
+	if (!Mods::active()) ini.load( AsciiString( "Data\\INI\\ClassicCommands.ini" ), INI_LOAD_MULTIFILE, NULL );
 
 	Int buttons = 0;
 	for( const CommandButton *b = m_commandButtons; b; b = b->getNext() )

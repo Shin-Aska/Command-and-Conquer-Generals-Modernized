@@ -79,7 +79,7 @@ void RiderChangeContainModuleData::parseRiderInfo( INI* ini, void *instance, voi
 	const char* name = ini->getNextToken();
 
 	//Template name
-	rider->m_templateName.format( name );
+	rider->m_templateName = name;
 
 	//Model condition state
 	INI::parseIndexList( ini, instance, &(rider->m_modelConditionFlagType), ModelConditionFlags::getBitNames() );
@@ -92,7 +92,7 @@ void RiderChangeContainModuleData::parseRiderInfo( INI* ini, void *instance, voi
 
 	//Command set override
 	name = ini->getNextToken();
-	rider->m_commandSet.format( name );
+	rider->m_commandSet = name;
 
 	//Locomotor set type
 	rider->m_locomotorSetType = (LocomotorSetType)INI::scanIndexList( ini->getNextToken(), TheLocomotorSetNames );
@@ -100,6 +100,23 @@ void RiderChangeContainModuleData::parseRiderInfo( INI* ini, void *instance, voi
 
 // ------------------------------------------------------------------------------------------------
 // ------------------------------------------------------------------------------------------------
+static void parseRiderAlias(INI *ini, void *, void *store, const void *)
+{
+	static_cast<RiderInfo *>(store)->m_aliases.push_back(AsciiString(ini->getNextToken()));
+}
+
+Bool RiderInfo::matches(const ThingTemplate *type) const
+{
+	if (m_templateName.isEmpty()) return FALSE;
+	const ThingTemplate *rider = TheThingFactory->findTemplate(m_templateName);
+	if (rider && rider->isEquivalentTo(type)) return TRUE;
+	for (const auto &name : m_aliases) {
+		rider = TheThingFactory->findTemplate(name);
+		if (rider && rider->isEquivalentTo(type)) return TRUE;
+	}
+	return FALSE;
+}
+
 void RiderChangeContainModuleData::buildFieldParse(MultiIniFieldParse& p)
 {
   TransportContainModuleData::buildFieldParse(p);
@@ -114,6 +131,26 @@ void RiderChangeContainModuleData::buildFieldParse(MultiIniFieldParse& p)
 		{ "Rider6",					parseRiderInfo,					NULL, offsetof( RiderChangeContainModuleData, m_riders[5] ) },
 		{ "Rider7",					parseRiderInfo,					NULL, offsetof( RiderChangeContainModuleData, m_riders[6] ) },
 		{ "Rider8",					parseRiderInfo,					NULL, offsetof( RiderChangeContainModuleData, m_riders[7] ) },
+		{ "Rider9",					parseRiderInfo,					NULL, offsetof( RiderChangeContainModuleData, m_riders[8] ) },
+		{ "Rider10",					parseRiderInfo,					NULL, offsetof( RiderChangeContainModuleData, m_riders[9] ) },
+		{ "Rider11",					parseRiderInfo,					NULL, offsetof( RiderChangeContainModuleData, m_riders[10] ) },
+		{ "Rider12",					parseRiderInfo,					NULL, offsetof( RiderChangeContainModuleData, m_riders[11] ) },
+		{ "Rider13",					parseRiderInfo,					NULL, offsetof( RiderChangeContainModuleData, m_riders[12] ) },
+		{ "Rider14",					parseRiderInfo,					NULL, offsetof( RiderChangeContainModuleData, m_riders[13] ) },
+		{ "RiderAlias1",			parseRiderAlias,				NULL, offsetof( RiderChangeContainModuleData, m_riders[0] ) },
+		{ "RiderAlias2",			parseRiderAlias,				NULL, offsetof( RiderChangeContainModuleData, m_riders[1] ) },
+		{ "RiderAlias3",			parseRiderAlias,				NULL, offsetof( RiderChangeContainModuleData, m_riders[2] ) },
+		{ "RiderAlias4",			parseRiderAlias,				NULL, offsetof( RiderChangeContainModuleData, m_riders[3] ) },
+		{ "RiderAlias5",			parseRiderAlias,				NULL, offsetof( RiderChangeContainModuleData, m_riders[4] ) },
+		{ "RiderAlias6",			parseRiderAlias,				NULL, offsetof( RiderChangeContainModuleData, m_riders[5] ) },
+		{ "RiderAlias7",			parseRiderAlias,				NULL, offsetof( RiderChangeContainModuleData, m_riders[6] ) },
+		{ "RiderAlias8",			parseRiderAlias,				NULL, offsetof( RiderChangeContainModuleData, m_riders[7] ) },
+		{ "RiderAlias9",			parseRiderAlias,				NULL, offsetof( RiderChangeContainModuleData, m_riders[8] ) },
+		{ "RiderAlias10",			parseRiderAlias,				NULL, offsetof( RiderChangeContainModuleData, m_riders[9] ) },
+		{ "RiderAlias11",			parseRiderAlias,				NULL, offsetof( RiderChangeContainModuleData, m_riders[10] ) },
+		{ "RiderAlias12",			parseRiderAlias,				NULL, offsetof( RiderChangeContainModuleData, m_riders[11] ) },
+		{ "RiderAlias13",			parseRiderAlias,				NULL, offsetof( RiderChangeContainModuleData, m_riders[12] ) },
+		{ "RiderAlias14",			parseRiderAlias,				NULL, offsetof( RiderChangeContainModuleData, m_riders[13] ) },
     { "ScuttleDelay",   SPEED_FIELD( RiderChangeContainModuleData, m_scuttleFrames ) },
     { "ScuttleStatus",  INI::parseIndexList,		ModelConditionFlags::getBitNames(), offsetof( RiderChangeContainModuleData, m_scuttleState ) },
 		{ 0, 0, 0, 0 }
@@ -176,13 +213,12 @@ Bool RiderChangeContain::isValidContainerFor(const Object* rider, Bool checkCapa
 		const RiderChangeContainModuleData *data = getRiderChangeContainModuleData();
 		for( int i = 0; i < MAX_RIDERS; i++ )
 		{
-			const ThingTemplate *thing = TheThingFactory->findTemplate( data->m_riders[ i ].m_templateName );
-			if( thing->isEquivalentTo( rider->getTemplate() ) )
+			if( data->m_riders[i].matches(rider->getTemplate()) )
 			{
 				//We found a valid rider, so return success - unless Pro Rules refuse this one the saddle.
 				//The bike's own initial payload is created before m_payloadCreated is set, so the
 				//rider the factory builds the bike with is never refused; only a later boarding is.
-				return !( TheGameLogic->isProRules() && m_payloadCreated && ProRulesBanRider( thing->getName() ) );
+				return !( TheGameLogic->isProRules() && m_payloadCreated && ProRulesBanRider( data->m_riders[i].m_templateName ) );
 			}
 		}
 	}
@@ -219,8 +255,7 @@ void RiderChangeContain::onContaining( Object *rider, Bool wasSelected )
 	const RiderChangeContainModuleData *data = getRiderChangeContainModuleData();
 	for( int i = 0; i < MAX_RIDERS; i++ )
 	{
-		const ThingTemplate *thing = TheThingFactory->findTemplate( data->m_riders[ i ].m_templateName );
-		if( thing->isEquivalentTo( rider->getTemplate() ) )
+		if( data->m_riders[i].matches(rider->getTemplate()) )
 		{
 
 			//This is our rider, so set the correct model condition.
@@ -296,8 +331,7 @@ void RiderChangeContain::onRemoving( Object *rider )
 	const RiderChangeContainModuleData *data = getRiderChangeContainModuleData();
 	for( int i = 0; i < MAX_RIDERS; i++ )
 	{
-		const ThingTemplate *thing = TheThingFactory->findTemplate( data->m_riders[ i ].m_templateName );
-		if( thing->isEquivalentTo( rider->getTemplate() ) )
+		if( data->m_riders[i].matches(rider->getTemplate()) )
 		{
 			//This is our rider, so clear the current model condition.
 			bike->clearModelConditionFlags( MAKE_MODELCONDITION_MASK2( data->m_riders[ i ].m_modelConditionFlagType, MODELCONDITION_DOOR_1_CLOSING ) );

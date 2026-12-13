@@ -171,6 +171,12 @@ template<> const char* ModelConditionFlags::s_bitNameList[] =
 	"USER_2",
 	
 	"DISGUISED",
+	"RIDER9",
+	"RIDER10",
+	"RIDER11",
+	"RIDER12",
+	"RIDER13",
+	"WEAPONSET_CRATEUPGRADE_THREE",
 	
 	NULL
 };

@@ -25,6 +25,8 @@
 ////////////////////////////////////////////////////////////////////////////////
 
 #include "PreRTS.h"	// This must go first in EVERY cpp file int the GameEngine
+#include "Common/ModProfile.h"
+#include "Common/ModManager.h"
 #include "zhio.h"
 
 #include "Lib/WideCharFns.h"
@@ -758,6 +760,11 @@ void RecorderClass::startRecording(GameDifficulty diff, Int originalGameMode, In
 	// refuses another rate and plays the speed back
 	m_recordedOptions = theSlotList;
 	theSlotList.concat(replayLogicRateField(gameSpeedPercent));
+	if (Mods::active()) {
+		theSlotList.concat("MOD=");
+		theSlotList.concat(Mods::current().digest.c_str());
+		theSlotList.concat(";");
+	}
 	logGameStart(theSlotList);
 	DEBUG_LOG(("RecorderClass::startRecording - theSlotList = %s\n", theSlotList.str()));
 
@@ -1009,10 +1016,33 @@ Bool RecorderClass::readReplayHeader(ReplayHeader& header)
 	header.versionTimeString = readUnicodeString();
 	fread(&header.versionNumber, sizeof(UnsignedInt), 1, m_file);
 	fread(&header.exeCRC, sizeof(UnsignedInt), 1, m_file);
-	fread(&header.iniCRC, sizeof(UnsignedInt), 1, m_file);
+	if (fread(&header.iniCRC, sizeof(UnsignedInt), 1, m_file) != 1 ||
+	    (Mods::active() && header.forPlayback && header.iniCRC != TheGlobalData->m_iniCRC)) {
+		DEBUG_LOG(("Recorder: incomplete header or incompatible mod content.\n"));
+		fclose(m_file);
+		m_file = NULL;
+		return FALSE;
+	}
 
 	// Read in the GameInfo
 	header.gameOptions = readAsciiString();
+	// Keep Vanilla replay bytes unchanged. Strip the final content stamp before
+	// decoding the game options, even when just listing the replays.
+	std::string options(header.gameOptions.str());
+	const auto stamp = options.rfind(";MOD=");
+	std::string digest;
+	if (stamp != std::string::npos) {
+		digest = options.substr(stamp + 5);
+		if (!digest.empty() && digest.back() == ';') digest.pop_back();
+		header.gameOptions = options.substr(0, stamp + 1).c_str();
+	}
+	if (header.forPlayback && (Mods::active() != (stamp != std::string::npos) ||
+	    (Mods::active() && digest != Mods::current().digest))) {
+		DEBUG_LOG(("Recorder: replay requires different mod content.\n"));
+		fclose(m_file);
+		m_file = NULL;
+		return FALSE;
+	}
 	if (takeReplayHeaderField(header.gameOptions, "AR=", 0) != 0)
 	{
 		DEBUG_LOG(("UNSUPPORTED CONTENT: Art of Defense reference-defence replays require their original Reforged build.\n"));

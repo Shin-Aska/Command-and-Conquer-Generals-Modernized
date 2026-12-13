@@ -340,7 +340,9 @@ void run_suite(const std::string & root, const char * where)
 		bool comparedBase = false;
 		for (size_t i = 0; i < baseOrder.size(); ++i) {
 			const Archive &base = archives[baseOrder[i]];
-			if (!ends_with_nocase(base.name, providers[member])) continue;
+			// Require a complete basename. Steam also ships PatchWindow.big,
+			// with a different MainMenu.wnd from the private Window.big member.
+			if (!ends_with_nocase(base.name, std::string("\\") + providers[member])) continue;
 			const std::map<std::string, size_t>::const_iterator entry = base.byPath.find(lower(members[member]));
 			if (entry == base.byPath.end()) continue;
 			const Entry &expected = base.entries[entry->second];

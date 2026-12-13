@@ -54,6 +54,8 @@
 #include "Common/CriticalSection.h"
 #include "Common/Debug.h"
 #include "Common/EarlyCommandLine.h"
+#include "Common/ModManager.h"
+#include "Common/ModProfile.h"
 #include "Common/EarlyOptions.h"
 #include "Common/Errors.h"
 #include "Common/ExecutableDirectory.h"
@@ -398,12 +400,13 @@ static Bool chooseOverlays( int argc, char *argv[], std::vector<std::string> &ov
 static Bool takeOneCopyLock( void )
 {
 	char path[ 4096 ];
-	if (!findUserDataDirectory( path, sizeof( path ) ))
+	if (!findVanillaUserDataDirectory( path, sizeof( path ) ))
 		return TRUE;	// nowhere to keep the lock: do not stop the game over it
 	strncat( path, "Generals-" GENERALS_GUID ".lock", sizeof( path ) - strlen( path ) - 1 );
 	const int fd = zh_open( path, O_CREAT | O_RDWR, 0644 );
 	if (fd < 0)
 		return TRUE;
+	fcntl(fd, F_SETFD, FD_CLOEXEC);
 	if (flock( fd, LOCK_EX | LOCK_NB ) != 0)
 	{
 		const Bool heldElsewhere = (errno == EWOULDBLOCK);
@@ -418,6 +421,8 @@ static Bool takeOneCopyLock( void )
 //=============================================================================
 int main( int argc, char *argv[] )
 {
+	char initialDirectory[PATH_MAX] = {};
+	if (!getcwd(initialDirectory, sizeof(initialDirectory))) initialDirectory[0] = 0;
 	GameSpeed_markMainStarted();
 #if defined(_DEBUG) || defined(_INTERNAL)
 	{
@@ -476,6 +481,16 @@ int main( int argc, char *argv[] )
 		PosixPath_Set_Root_Read_Only( !writableRoot );
 		if (writableRoot)
 			fprintf( stderr, "generals: -writableRoot: the install root is WRITABLE for this run\n" );
+
+		// Protect catalog recovery and pending removals before mounting any content.
+		if (!findEarlyCommandLineOption(L"-multiInstance") && !takeOneCopyLock())
+			return 0;
+		bool vanillaOnly = false;
+		for (int i = 1; i < argc; ++i)
+			if (!strcasecmp(argv[i], "-vanilla")) vanillaOnly = true;
+		char vanilla[4096];
+		if (findVanillaUserDataDirectory(vanilla, sizeof(vanilla)))
+			Mods::startup(vanilla, vanillaOnly);
 
 		// The window mode, as WinMain settles it: Options.ini's saved mode, then the command line over it.
 		{
@@ -572,18 +587,6 @@ int main( int argc, char *argv[] )
 			AsciiString(VERSION_BUILDUSER), AsciiString(VERSION_BUILDLOC),
 			AsciiString(__TIME__), AsciiString(__DATE__));
 
-		/* -multiInstance lets a second copy start, as on Windows: one copy at a time is right for a
-			 player and wrong for a test, where a network game needs two processes on one machine. */
-		const Bool oneCopyIsEnough = (findEarlyCommandLineOption( L"-multiInstance" ) == NULL);
-		if (oneCopyIsEnough && !takeOneCopyLock())
-		{
-			DEBUG_LOG(("Generals is already running...Bail!\n"));
-			delete TheVersion;
-			TheVersion = NULL;
-			shutdownMemoryManager();
-			DEBUG_SHUTDOWN();
-			return 0;
-		}
 		DEBUG_LOG(("Create GeneralsMutex okay.\n"));
 
 		DEBUG_LOG(("CRC message is %d\n", GameMessage::MSG_LOGIC_CRC));
@@ -626,6 +629,21 @@ int main( int argc, char *argv[] )
 	TheDmaCriticalSection = NULL;
 	TheMemoryPoolCriticalSection = NULL;
 
+	if (Mods::restarting()) {
+		// Reuse the launched package, its arguments and its portable/Flatpak environment.
+		if (initialDirectory[0] && chdir(initialDirectory) != 0) return 1;
+		int next = 1;
+		for (int i=1; i<argc; ++i)
+			if (strcasecmp(argv[i], "-vanilla")) argv[next++] = argv[i];
+		argv[next] = nullptr;
+#ifdef __linux__
+		execv("/proc/self/exe", argv);
+#else
+		execvp(argv[0],argv);
+#endif
+		fprintf(stderr, "Please restart Generals Modernized manually.\n");
+		return 1;
+	}
 	return GameEngine_exitStatus();
 
 }  // end main

@@ -60,6 +60,8 @@
 #include "Common/PlayerList.h"
 #include "Common/Player.h"
 #include "Common/GameAudio.h"
+#include "Common/ModManager.h"
+#include "Common/ModProfile.h"
 #include "Common/GameEngine.h"
 #include "Common/INI.h"
 #include "Common/INIException.h"
@@ -1251,7 +1253,7 @@ void GameEngine::init( int argc, char *argv[] )
 		//We need to toast the latter in order for the game to patch properly.
 		// (C1: moved here from just after createFileSystem, to go through TheLocalFileSystem; nothing
 		// between the two places touched the file, and the archives still mount after it is gone.)
-		TheLocalFileSystem->deleteFile( "Data\\INI\\INIZH.big" );
+		if (!Mods::active()) TheLocalFileSystem->deleteFile( "Data\\INI\\INIZH.big" );
 
 
     	#ifdef DUMP_PERF_STATS///////////////////////////////////////////////////////////////////////////
@@ -1482,9 +1484,11 @@ void GameEngine::init( int argc, char *argv[] )
 
 		initSubsystem(TheThingFactory,"TheThingFactory", createThingFactory(), &xferCRC, "Data\\INI\\Default\\Object.ini", NULL, "Data\\INI\\Object");
 		// Apply Classic fixes to the installed data independently of the graphics preference.
-		ini.load( AsciiString( "Data\\INI\\ClassicVisuals.ini" ), INI_LOAD_MULTIFILE, &xferCRC );
-		ini.load( AsciiString( "Data\\INI\\ClassicDataFixes.ini" ), INI_LOAD_MULTIFILE, &xferCRC );
-		ini.load( AsciiString( "Data\\INI\\ClassicGameplayFixes.ini" ), INI_LOAD_MULTIFILE, &xferCRC );
+		if (!Mods::active()) {
+			ini.load( AsciiString( "Data\\INI\\ClassicVisuals.ini" ), INI_LOAD_MULTIFILE, &xferCRC );
+			ini.load( AsciiString( "Data\\INI\\ClassicDataFixes.ini" ), INI_LOAD_MULTIFILE, &xferCRC );
+			ini.load( AsciiString( "Data\\INI\\ClassicGameplayFixes.ini" ), INI_LOAD_MULTIFILE, &xferCRC );
+		}
 
 	#ifdef DUMP_PERF_STATS///////////////////////////////////////////////////////////////////////////
 	GetPrecisionTimer(&endTime64);//////////////////////////////////////////////////////////////////
@@ -1575,7 +1579,8 @@ void GameEngine::init( int argc, char *argv[] )
 		checksumFileContents( xferCRC, "Data\\INI\\Default\\CommandButton.ini" );
 		checksumFileContents( xferCRC, "Data\\INI\\CommandButton.ini" );
 		checksumFileContents( xferCRC, "Data\\INI\\CommandSet.ini" );
-		checksumFileContents( xferCRC, "Data\\INI\\ClassicCommands.ini" );
+		if (!Mods::active()) checksumFileContents( xferCRC, "Data\\INI\\ClassicCommands.ini" );
+		else xferCRC.xferUser(const_cast<char *>(Mods::current().digest.data()), 64);
 		// TheChallengeGenerals loads it without the checksum, and its StartsEnabled decides the Random
 		// pool's candidates and whether a seat gets its starting buildings (GameLogic::startNewGame)
 		checksumFileContents( xferCRC, "Data\\INI\\ChallengeMode.ini" );
@@ -1589,6 +1594,29 @@ void GameEngine::init( int argc, char *argv[] )
 
 		// Report effective templates after all startup overrides, so installed and staged data can
 		// be checked without inferring gameplay values from an overlay's source text.
+		if (TheGlobalData->m_headless) {
+			const ThingTemplate *supply = TheThingFactory->findTemplate("AmericaSupplyCenter", FALSE);
+			DEBUG_LOG(("EFFECTIVE DATA AmericaSupplyCenter.UpgradeCameo1=%s\n",
+				supply ? supply->getUpgradeCameoName(0).str() : "absent"));
+			if (Mods::active()) {
+				// Check the actual archive tree after the last mount, including
+				// overrides where the bytes in both archives happen to match.
+				const auto &mount = Mods::current();
+				for (auto *set = TheCommandStore->friend_getCommandSets(); set; set = set->friend_getNext()) {
+					const auto *last = set->getCommandButton(MAX_COMMANDS_PER_SET-1);
+					if (last) DEBUG_LOG(("MOD COMMAND %s slot %d = %s\n", set->getName().str(),
+						MAX_COMMANDS_PER_SET, last->getName().str()));
+				}
+				unsigned wrong = 0;
+				for (const auto &member : mount.members) {
+					const AsciiString source = TheArchiveFileSystem->getArchiveFilenameForFile(member.first.c_str());
+					if (source.str() != mount.archives[member.second]) {
+						if (wrong++ < 10) DEBUG_LOG(("MOD SOURCE mismatch %s in %s\n",member.first.c_str(),source.str()));
+					}
+				}
+				DEBUG_LOG(("MOD SOURCES checked %u, mismatches %u\n", unsigned(mount.members.size()), wrong));
+			}
+		}
 		const ThingTemplate *classicTunnel = TheThingFactory->findTemplate("GLATunnelNetwork", FALSE);
 		const ThingTemplate *classicQuad = TheThingFactory->findTemplate("GLAVehicleQuadCannon", FALSE);
 		const WeaponTemplate *classicBuggy = TheWeaponStore->findWeaponTemplateByNameKey(
@@ -1800,6 +1828,8 @@ void GameEngine::init( int argc, char *argv[] )
 	{
 		RELEASE_CRASH(("Uncaught Exception during initialization."));
 	}
+
+	if (TheGlobalData->m_headless) Mods::menuReady();
 
 	// Options > Skip Intro: -nologo's path, straight to the main menu with no EA logo and no sizzle.
 	if(TheGlobalData->m_skipIntro && TheGlobalData->m_playIntro)

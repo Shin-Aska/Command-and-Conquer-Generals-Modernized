@@ -64,6 +64,8 @@ extern "C" int _set_FMA3_enable(int);
 #include "Common/GameSounds.h"
 #include "Common/Debug.h"
 #include "Common/EarlyCommandLine.h"
+#include "Common/ModManager.h"
+#include "Common/ModProfile.h"
 #include "Common/EarlyOptions.h"
 #include "winsteam.h"
 #include "Common/Errors.h"
@@ -1575,6 +1577,34 @@ Int APIENTRY WinMain( HINSTANCE hInstance, HINSTANCE hPrevInstance,
 			pEnd--;
 		}
 		::SetCurrentDirectory(buffer);
+		//Create a mutex with a unique name to Generals in order to determine if
+		//our app is already running.
+		//WARNING: DO NOT use this number for any other application except Generals.
+		/* -multiInstance lets a second copy start.  One copy at a time is right for a player and
+			 wrong for a test: a network game needs two machines, and on this one that means two
+			 processes, each bound to its own address out of 127.0.0.0/8. */
+		const Bool oneCopyIsEnough = (findEarlyCommandLineOption( L"-multiInstance" ) == NULL);
+
+		GeneralsMutex = CreateMutex(NULL, FALSE, GENERALS_GUID);
+		if (oneCopyIsEnough && GetLastError() == ERROR_ALREADY_EXISTS)
+		{
+			HWND ccwindow = FindWindow(GENERALS_GUID, NULL);
+			if (ccwindow)
+			{
+				SetForegroundWindow(ccwindow);
+				ShowWindow(ccwindow, SW_RESTORE);
+			}
+			if (GeneralsMutex != NULL)
+			{
+				CloseHandle(GeneralsMutex);
+				GeneralsMutex = NULL;
+			}
+
+			return 0;
+		}
+		char vanilla[4096];
+		if (findVanillaUserDataDirectory(vanilla, sizeof(vanilla)))
+			Mods::startup(vanilla, findEarlyCommandLineOption(L"-vanilla") != NULL);
 
 
 		// The window style is settled by CreateWindow below, which happens before the engine and
@@ -1758,36 +1788,6 @@ Int APIENTRY WinMain( HINSTANCE hInstance, HINSTANCE hPrevInstance,
 #endif
 
 
-		//Create a mutex with a unique name to Generals in order to determine if
-		//our app is already running.
-		//WARNING: DO NOT use this number for any other application except Generals.
-		/* -multiInstance lets a second copy start.  One copy at a time is right for a player and
-			 wrong for a test: a network game needs two machines, and on this one that means two
-			 processes, each bound to its own address out of 127.0.0.0/8. */
-		const Bool oneCopyIsEnough = (findEarlyCommandLineOption( L"-multiInstance" ) == NULL);
-
-		GeneralsMutex = CreateMutex(NULL, FALSE, GENERALS_GUID);
-		if (oneCopyIsEnough && GetLastError() == ERROR_ALREADY_EXISTS)
-		{
-			HWND ccwindow = FindWindow(GENERALS_GUID, NULL);
-			if (ccwindow)
-			{
-				SetForegroundWindow(ccwindow);
-				ShowWindow(ccwindow, SW_RESTORE);
-			}
-			if (GeneralsMutex != NULL)
-			{
-				CloseHandle(GeneralsMutex);
-				GeneralsMutex = NULL;
-			}
-
-			DEBUG_LOG(("Generals is already running...Bail!\n"));
-			delete TheVersion;
-			TheVersion = NULL;
-			shutdownMemoryManager();
-			DEBUG_SHUTDOWN();
-			return 0;
-		}
 		DEBUG_LOG(("Create GeneralsMutex okay.\n"));
 
 #ifdef DO_COPY_PROTECTION
@@ -1864,6 +1864,22 @@ Int APIENTRY WinMain( HINSTANCE hInstance, HINSTANCE hPrevInstance,
 	TheMemoryPoolCriticalSection = NULL;
 	TheDebugLogCriticalSection = NULL;	// critSec5 is a static: gone after this return, while exit can still log
 
+	if (Mods::restarting()) {
+		if (GeneralsMutex) CloseHandle(GeneralsMutex);
+		wchar_t exe[32768];
+		STARTUPINFOW info = {};
+		PROCESS_INFORMATION process = {};
+		info.cb = sizeof(info);
+		std::wstring args(GetCommandLineW());
+		// -vanilla is a one-launch recovery switch. Preserve all other quoting.
+		while (const wchar_t *end = findCommandLineOptionIn(args.c_str(), L"-vanilla"))
+			args.erase(size_t(end - args.c_str()) - 8, 8);
+		if (GetModuleFileNameW(NULL,exe,32768) &&
+			CreateProcessW(exe, &args[0], NULL, NULL, FALSE, 0, NULL, NULL, &info, &process)) {
+			CloseHandle(process.hThread);
+			CloseHandle(process.hProcess);
+		} else MessageBoxW(NULL,L"Please restart the game manually.",L"Generals Modernized",MB_OK);
+	}
 	return 0;
 
 }  // end WinMain

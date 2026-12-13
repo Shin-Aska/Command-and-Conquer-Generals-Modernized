@@ -1,0 +1,128 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Exercise Steam's on-disk layout without a client, subscriptions or game data.
+TEST(steam_maps_keep_workshop_files_together_and_refresh_installed_items)
+{
+	CHECK(bootOnce());
+	namespace fs = std::filesystem;
+	const auto root = fs::temp_directory_path() /
+		("gm-steam-maps-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+	if (!fs::create_directory(root)) { CHECK(false); return; }
+	struct Cleanup
+	{
+		fs::path root;
+		~Cleanup()
+		{
+			TheFileSystem->steamMaps.refresh(root.string(), {});
+			std::error_code error;
+			fs::remove_all(root, error);
+		}
+	} cleanup{root};
+
+	const auto maps = root / "Profile" / "Maps";
+	const auto zh = root / "Steam library" / "steamapps";
+	const auto base = root / "Second" / "steamapps";
+	const auto game = zh / "common" / "Zero Hour";
+	const auto generals = base / "common" / "Generals";
+	const auto workshop = zh / "workshop";
+	const auto content = workshop / "content" / "2732960";
+	const auto item = content / "3485000123";
+	const auto pack = base / "workshop/content/2229870/44/Maps";
+	const auto profile = game / "Command and Conquer Generals Zero Hour Data/Maps";
+	const auto manifest = workshop / "appworkshop_2732960.acf";
+	for (const auto &dir : {maps, generals, profile / "Old Map", profile / "Other Map",
+		maps / "OTHER MAP", item, content / "999", content / "staging", pack / "A", pack / "B"})
+		fs::create_directories(dir);
+	std::ofstream(profile / "Old Map/Old Map.map") << "profile";
+	std::ofstream(profile / "Other Map/Other Map.map") << "shadowed";
+	std::ofstream(profile / "Other Map/map.ini") << "wrong rules";
+	std::ofstream(maps / "OTHER MAP/OTHER MAP.map") << "local";
+	std::ofstream(item / "RandomPrefix_Field.MAP") << "field";
+	std::ofstream(item / "RandomPrefix_Field.tga") << "preview";
+	std::ofstream(item / "RandomPrefix_Field.WAK") << "water";
+	std::ofstream(item / "MAP.ini") << "rules";
+	std::ofstream(item / "map.str") << "labels";
+	std::ofstream(item / "solo.ini") << "solo";
+	std::ofstream(item / "steam.ini") << "[Steam]\r\nTitle=The Field\r\n[Description]\r\nTitle=wrong\r\n";
+	std::ofstream(item / "Extra.big") << "archive";
+	std::ofstream(content / "999/Stale.map") << "old";
+	std::ofstream(content / "staging/Partial.map") << "partial";
+	std::ofstream(pack / "B/B.map") << "b";
+	std::ofstream(pack / "A/A.map") << "a";
+	std::ofstream(manifest) << "\"AppWorkshop\"\n{\n\"WorkshopItemsInstalled\"\n{\n"
+		"\t\"3485000123\"\n\t{\n\t\t\"size\" \"5\"\n\t}\n}\n"
+		"\"WorkshopItemDetails\"\n{\n\"999\"\n{\n}\n}\n}\n";
+#ifndef _WIN32
+	const auto proton = zh / "compatdata/2732960/pfx/drive_c/users/steamuser/Documents/Command and Conquer Generals Zero Hour Data";
+	fs::create_directories(proton);
+	fs::create_directory_symlink(profile, proton / "Maps");
+	fs::create_symlink(item / "RandomPrefix_Field.MAP", item / "Link.map");
+#endif
+
+	auto &steam = TheFileSystem->steamMaps;
+	const auto refresh = [&]() {
+		return steam.refresh(maps.string(), {game.string() + "/", generals.string(), game.string()});
+	};
+	const auto entries = refresh();
+	CHECK_EQ(entries.size(), 4);
+	std::set<std::string> titles;
+	for (const auto &entry : entries) titles.insert(entry.title);
+	CHECK(titles.count("Old Map") && titles.count("The Field [Steam]"));
+	CHECK(titles.count("A [Steam]") && titles.count("B [Steam]"));
+	const std::string dir = maps.string() + "\\workshop_3485000123\\";
+	const std::string level = dir + "workshop_3485000123.map";
+	CHECK(steam.readPath(level.c_str()) == (item / "RandomPrefix_Field.MAP").string());
+	CHECK(steam.readPath((dir + "workshop_3485000123.tga").c_str()) == (item / "RandomPrefix_Field.tga").string());
+	CHECK(!steam.readPath((dir + "workshop_3485000123.wak").c_str()).empty());
+	CHECK(!steam.readPath((dir + "map.str").c_str()).empty());
+	CHECK(!steam.readPath((dir + "solo.ini").c_str()).empty());
+	CHECK(steam.readPath((dir + "steam.ini").c_str()).empty());
+	CHECK(steam.readPath((dir + "Extra.big").c_str()).empty());
+	CHECK(steam.readPath((dir + "../map.ini").c_str()).empty());
+	CHECK(steam.readPath((maps.string() + "/other map/map.ini").c_str()).empty());
+	CHECK(!steam.readPath((maps.string() + "/OLD MAP/old map.map").c_str()).empty());
+	const std::string rules = dir + "map.ini";
+	CHECK(TheFileSystem->doesFileExist(rules.c_str()));
+	File *file = TheFileSystem->openFile(rules.c_str(), File::READ | File::BINARY);
+	CHECK(file != NULL);
+	if (file)
+	{
+		char data[5];
+		CHECK_EQ(file->read(data, sizeof(data)), 5);
+		CHECK_MEM(data, "rules", sizeof(data));
+		file->close();
+	}
+	CHECK(!fs::exists(maps / "workshop_3485000123"));
+	const AsciiString portable("userdata\\maps\\workshop_3485000123\\workshop_3485000123.map");
+	CHECK(GameInfoMapPathFromField(GameInfoLobbyMapField(portable)) == portable);
+
+	std::ofstream(manifest) << "\"WorkshopItemsInstalled\"\n{\n}\n";
+	CHECK_EQ(refresh().size(), 3);
+	CHECK(steam.readPath(level.c_str()).empty());
+	CHECK(!TheFileSystem->doesFileExist(rules.c_str()));
+	CHECK(fs::exists(item / "RandomPrefix_Field.MAP"));
+	fs::remove(manifest);
+	fs::remove_all(content / "999");
+	fs::remove(item / "MAP.ini");
+	CHECK_EQ(refresh().size(), 4);
+	CHECK(!steam.readPath(level.c_str()).empty());
+	CHECK(steam.readPath(rules.c_str()).empty());
+
+	// Both publishers picked the same display name. Distinguish them in
+	// the picker without changing either map's path in saves and replays.
+	fs::create_directories(content / "4567");
+	std::ofstream(content / "4567/The Field.map") << "second";
+	titles.clear();
+	for (const auto &entry : refresh()) titles.insert(entry.title);
+	CHECK(titles.count("The Field [Steam #3485000123]"));
+	CHECK(titles.count("The Field [Steam #4567]"));
+	CHECK(steam.readPath(level.c_str()) == (item / "RandomPrefix_Field.MAP").string());
+	fs::create_directory(maps / "Workshop_4567");
+	std::ofstream(maps / "Workshop_4567/Workshop_4567.map") << "local transfer";
+	titles.clear();
+	for (const auto &entry : refresh()) titles.insert(entry.title);
+	CHECK(titles.count("The Field [Steam]"));
+	CHECK(steam.readPath((maps / "Workshop_4567/Workshop_4567.map").string().c_str()).empty());
+	CHECK(steam.readPath((maps / "Workshop_4567/map.ini").string().c_str()).empty());
+	CHECK(steam.refresh(maps.string(), {(root / "Non-Steam").string()}).empty());
+	CHECK(steam.readPath(level.c_str()).empty());
+}

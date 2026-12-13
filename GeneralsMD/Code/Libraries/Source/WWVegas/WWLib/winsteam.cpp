@@ -97,12 +97,12 @@ const WinSteam::Installs &installed()
 }
 
 // Legacy engine file APIs take paths in the process ANSI code page.
-std::string enginePath(fs::path path)
+std::string enginePath(fs::path path, bool directory = true)
 {
     if (path.empty()) return {};
     path.make_preferred();
     const bool utf8 = GetACP() == CP_UTF8;
-    auto encode = [utf8](const std::wstring &name) -> std::string {
+    auto encode = [utf8, directory](const std::wstring &name) -> std::string {
         const DWORD flags = utf8 ? 0 : WC_NO_BEST_FIT_CHARS;
         BOOL substituted = FALSE;
         int length = WideCharToMultiByte(CP_ACP, flags, name.c_str(), -1, nullptr, 0, nullptr, nullptr);
@@ -110,7 +110,8 @@ std::string enginePath(fs::path path)
         std::string result(length, '\0');
         if (!WideCharToMultiByte(CP_ACP, flags, name.c_str(), -1, &result[0], length,
                                  nullptr, utf8 ? nullptr : &substituted) || substituted) return {};
-        result.back() = '\\';
+        if (directory) result.back() = '\\';
+        else result.pop_back();
         return result;
     };
     auto result = encode(path.native());
@@ -189,15 +190,25 @@ std::string WinSteam::readPath(const char *path)
     return root + path;
 }
 
+std::string WinSteam::engineFile(const std::wstring &name)
+{
+    return enginePath(name, false);
+}
+
+std::wstring WinSteam::nativePath(const std::string &resolved)
+{
+    const int size = MultiByteToWideChar(CP_ACP, 0, resolved.c_str(), -1, nullptr, 0);
+    if (size <= 1) return {};
+    std::wstring wide(size, L'\0');
+    MultiByteToWideChar(CP_ACP, 0, resolved.c_str(), -1, &wide[0], size);
+    wide.pop_back();
+    return wide;
+}
+
 std::string WinSteam::moviePath(const char *path)
 {
     const auto resolved = readPath(path);
     if (GetACP() == CP_UTF8) return resolved;
-    const int size = MultiByteToWideChar(CP_ACP, 0, resolved.c_str(), -1, nullptr, 0);
-    if (size <= 1) return resolved;
-    std::wstring wide(size, L'\0');
-    MultiByteToWideChar(CP_ACP, 0, resolved.c_str(), -1, &wide[0], size);
-    wide.pop_back();
-    const auto utf8 = fs::path(wide).u8string();
+    const auto utf8 = fs::path(nativePath(resolved)).u8string();
     return std::string(utf8.begin(), utf8.end());
 }

@@ -44,6 +44,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #endif
+#include "Common/ModProfile.h"
 #include "Common/HDPackSelection.h"
 #include "Platform/MSVCCompat.h"	// strcasecmp and strncasecmp, taught to MSVC
 #include "zhio.h"		// zh_fopen: the user data directory's path is spelled the Windows way (C1, D4)
@@ -139,7 +140,7 @@ inline bool isDirectoryWritable( const char *directory )
 	* nothing can be written there the same leaf under %LOCALAPPDATA% is used instead, which no
 	* folder protection covers; the settings the player had in Documents are then left behind, but
 	* a game that cannot save settings could not have kept them anyway. */
-inline bool findUserDataDirectory( char *out, size_t outSize )
+inline bool findVanillaUserDataDirectory( char *out, size_t outSize )
 {
 	if (outSize == 0)
 		return false;
@@ -327,7 +328,7 @@ inline bool composeUserDataDirectory( UserFolderConvention convention, const cha
 	return true;
 }
 
-inline bool findUserDataDirectory( char *out, size_t outSize )
+inline bool findVanillaUserDataDirectory( char *out, size_t outSize )
 {
 	if (outSize == 0)
 		return false;
@@ -358,7 +359,7 @@ inline bool findUserDataDirectory( char *out, size_t outSize )
 	* of the file takes its path from here (C1 (d): registry.cpp and WWDownload included). */
 inline bool findRegistryFile( char *out, size_t outSize )
 {
-	if (!findUserDataDirectory( out, outSize ))
+	if (!findVanillaUserDataDirectory( out, outSize ))
 		return false;
 	if (::strlen( out ) + ::strlen( "Registry.ini" ) + 1 > outSize)
 	{
@@ -468,6 +469,16 @@ inline bool findDesktopDirectory( char *out, size_t outSize )
 	return composeDesktopDirectory( PLATFORM_USER_FOLDERS, home, ::getenv( "XDG_CONFIG_HOME" ), out, outSize );
 }
 #endif
+
+inline bool findUserDataDirectory( char *out, size_t outSize )
+{
+	if (!Mods::active())
+		return findVanillaUserDataDirectory(out, outSize);
+	if (::strlen(Mods::profileOverride()) >= outSize)
+		return false;
+	::strcpy(out, Mods::profileOverride());
+	return true;
+}
 
 /** Where the value starts if this preferences line sets `key` - "key = value", the key in any case,
 	* blanks around either - and NULL if it does not.  The value runs to the line's end; the caller cuts

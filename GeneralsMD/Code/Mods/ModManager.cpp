@@ -1,0 +1,465 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "Common/ModManager.h"
+#include "Common/ModProfile.h"
+#include <algorithm>
+#include <cstdlib>
+#include <cstring>
+#include <cstdio>
+#include <fstream>
+#include <iomanip>
+#include <memory>
+#include <random>
+#include <set>
+#include <sstream>
+#include <stdexcept>
+#ifdef _WIN32
+#include <windows.h>
+#include <shlobj.h>
+#endif
+
+namespace Mods {
+namespace {
+std::unique_ptr<Manager> store;
+Mount mount;
+std::string activeId, notice;
+bool restartRequested = false;
+
+void check(bool ok, const char *reason)
+{
+    if (!ok) throw std::runtime_error(reason);
+}
+
+bool hex(const std::string &id, size_t n = 24)
+{
+    return id.size() == n && id.find_first_not_of("0123456789abcdef") == id.npos;
+}
+
+void plain(const fs::path &path)
+{
+    check(!fs::is_symlink(fs::symlink_status(path)), "Mod storage cannot use a link.");
+#ifdef _WIN32
+    auto flags = GetFileAttributesW(path.c_str());
+    check(flags == INVALID_FILE_ATTRIBUTES || !(flags & FILE_ATTRIBUTE_REPARSE_POINT),
+          "Mod storage cannot use a junction.");
+#endif
+}
+
+void folder(const fs::path &path)
+{
+    plain(path);
+    fs::create_directories(path);
+    check(fs::is_directory(path), "Mod storage is unavailable.");
+}
+
+bool installedGame(const fs::path &path)
+{
+    return fs::exists(path/"INIZH.big") || fs::exists(path/"INI.big") ||
+           fs::exists(path/"TexturesZH.big") || fs::exists(path/"Textures.big") ||
+           fs::exists(path/"inizh.big") || fs::exists(path/"ini.big") || fs::exists(path/"textures.big");
+}
+
+void atomicWrite(const fs::path &file, const std::string &text)
+{
+    auto temp = file;
+    temp += ".tmp";
+    plain(file);
+    plain(temp);
+    fs::remove(temp);
+    std::ofstream out(temp,std::ios::binary);
+    out << text;
+    out.close();
+    check(bool(out), "Could not write mod settings.");
+#ifdef _WIN32
+    check(MoveFileExW(temp.c_str(),file.c_str(),MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0,
+          "Could not replace mod settings.");
+#else
+    fs::rename(temp,file);
+#endif
+}
+
+void seed(const fs::path &vanilla, const fs::path &profile)
+{
+    if (fs::exists(profile)) return;
+    folder(profile);
+    std::ifstream settings(vanilla/"Options.ini");
+    std::string line, preferences;
+    while (std::getline(settings,line)) {
+        auto sep = line.find('=');
+        if (sep == line.npos) continue;
+        auto name = key(line.substr(0,sep));
+        name.erase(std::remove_if(name.begin(),name.end(),[](char c){return c==' ' || c=='\t';}),name.end());
+        if (name=="resolution" || name=="windowmode" || name=="musicvolume" ||
+            name=="sfxvolume" || name=="sfx3dvolume" || name=="voicevolume" || name=="gamma" ||
+            name=="staticgamelod" || name=="classicgraphics")
+            preferences += line + "\n";
+    }
+    if (!preferences.empty()) atomicWrite(profile/"Options.ini",preferences);
+}
+
+std::string clean(std::string s)
+{
+    for (char &c : s) if (static_cast<unsigned char>(c) < 32) c = ' ';
+    return s.substr(0,96);
+}
+} // namespace
+
+const Mod *Library::find(const std::string &id) const
+{
+    for (const auto &m : mods) if (m.id == id && m.installed) return &m;
+    return nullptr;
+}
+
+Manager::Manager(fs::path root, fs::path vanilla) :
+    directory(fs::absolute(root).lexically_normal()), base(std::move(vanilla)) {}
+
+void Manager::prepare() const
+{
+    plain(directory);
+    auto p = fs::weakly_canonical(directory);
+    while (p != p.root_path()) {
+        check(!installedGame(p), "Choose mod storage outside the game installation.");
+        p = p.parent_path();
+    }
+    folder(directory);
+    folder(directory/"mods");
+    folder(directory/"profiles");
+}
+
+fs::path Manager::content(const std::string &id) const
+{
+    check(hex(id), "Invalid mod ID.");
+    auto path = directory/"mods"/id;
+    plain(path.parent_path());
+    plain(path);
+    return path;
+}
+
+fs::path Manager::profile(const std::string &id) const
+{
+    check(hex(id), "Invalid profile ID.");
+    auto path = directory/"profiles"/id;
+    plain(path.parent_path());
+    plain(path);
+    return path;
+}
+
+Library Manager::read() const
+{
+    Library catalog;
+    auto path = directory/"Mods.ini";
+    plain(directory);
+    plain(path);
+    if (!fs::exists(path)) return catalog;
+    check(fs::file_size(path) <= 1024*1024, "Mod catalog is too large.");
+    std::ifstream in(path);
+    std::string line;
+    std::set<std::string> ids;
+    check(bool(std::getline(in,line)) && line=="[Mods]", "Cannot read Mods.ini.");
+    while (std::getline(in,line)) {
+        if (line.compare(0,10,"ActiveMod=")==0) catalog.selected=line.substr(10);
+        else if (line.compare(0,7,"Remove=")==0) catalog.pendingRemoval=line.substr(7);
+        else if (line=="DeleteProfile=1") catalog.deleteProfile=true;
+        else if (line.compare(0,4,"Mod=")==0) {
+            std::istringstream row(line.substr(4));
+            Mod m;
+            check(bool(row >> m.id >> m.digest >> m.installed >> std::quoted(m.name) >> std::quoted(m.blocker)) &&
+                  hex(m.id) && hex(m.digest,64) && ids.insert(m.id).second, "Invalid mod catalog entry.");
+            catalog.mods.push_back(m);
+        } else throw std::runtime_error("Unrecognized entry in Mods.ini.");
+    }
+    check((catalog.selected.empty() || catalog.find(catalog.selected)) &&
+          (catalog.pendingRemoval.empty() || catalog.find(catalog.pendingRemoval)) && in.eof(),
+          "Invalid mod selection in Mods.ini.");
+    return catalog;
+}
+
+void Manager::save(const Library &catalog) const
+{
+    std::ostringstream text;
+    text << "[Mods]\nActiveMod=" << catalog.selected << "\nRemove=" << catalog.pendingRemoval << '\n';
+    if (catalog.deleteProfile) text << "DeleteProfile=1\n";
+    for (const auto &m : catalog.mods)
+        text << "Mod=" << m.id << ' ' << m.digest << ' ' << m.installed << ' '
+             << std::quoted(m.name) << ' ' << std::quoted(m.blocker) << '\n';
+    atomicWrite(directory/"Mods.ini",text.str());
+}
+
+Mod Manager::importMod(const fs::path &file, Progress &progress, const std::string &replace)
+{
+    prepare();
+    auto catalog = read();
+    if (fs::is_directory(file)) {
+        auto parent = fs::weakly_canonical(directory);
+        while (parent != parent.root_path()) {
+            check(!fs::equivalent(file,parent), "Choose a mod folder outside the manager's parent tree.");
+            parent = parent.parent_path();
+        }
+    }
+    auto stage = directory/("stage-" + std::to_string(std::random_device{}()));
+    check(fs::create_directory(stage), "Cannot create mod staging directory.");
+    struct Cleanup {
+        fs::path path;
+        ~Cleanup() { std::error_code ec; fs::remove_all(path,ec); }
+    } cleanup{stage};
+    extract(file,stage,progress);
+    auto data = inspect(stage,&progress);
+    Mod next{data.digest.substr(0,24), data.title.empty() ? clean(file.stem().u8string()) : data.title,
+             data.digest, data.blocker};
+    bool repair = false;
+    for (const auto &m : catalog.mods) {
+        if (m.digest != data.digest) continue;
+        if (m.installed && fs::exists(content(m.id))) {
+            // Re-import also repairs a managed copy damaged after publication.
+            try {
+                if (inspect(content(m.id),&progress).digest == m.digest) return m;
+            } catch (const std::runtime_error &) {
+                check(!progress.cancel, "Import cancelled.");
+            }
+            check(m.id != activeId, "Switch to Vanilla before repairing this mod.");
+            repair = true;
+        }
+        next.id = m.id;
+        break;
+    }
+    if (!replace.empty() && !repair) {
+        check(catalog.find(replace) && replace != activeId, "Switch to Vanilla before updating this mod.");
+        next.id = replace;
+    }
+    // An earlier version can be imported separately after a confirmed update.
+    // The updated profile already owns the original digest's ID in that case.
+    if (replace.empty() && !repair) {
+        for (const auto &m : catalog.mods) {
+            if (m.id != next.id || m.digest == next.digest) continue;
+            next.id = next.digest.substr(24,24);
+            check(!catalog.find(next.id), "Conflicting mod identities.");
+            break;
+        }
+    }
+    auto target = content(next.id);
+    auto backup = directory/("backup-" + next.id);
+    check(!progress.cancel, "Import cancelled.");
+    bool exists = fs::exists(target);
+    if (exists) {
+        check((repair || next.id == replace) && !fs::exists(backup), "Mod folder already exists.");
+        fs::rename(target,backup);
+    }
+    try {
+        fs::rename(stage,target);
+        auto it = std::find_if(catalog.mods.begin(), catalog.mods.end(),[&](const Mod &m){return m.id==next.id;});
+        if (it == catalog.mods.end()) catalog.mods.push_back(next);
+        else *it = next;
+        save(catalog);
+    } catch (...) {
+        if (fs::exists(target)) fs::rename(target,stage);
+        if (exists) fs::rename(backup,target);
+        throw;
+    }
+    if (exists) fs::remove_all(backup);
+    return next;
+}
+
+void Manager::select(const std::string &id)
+{
+    prepare();
+    auto library = read();
+    if (!id.empty()) {
+        auto *m = library.find(id);
+        check(m && id != library.pendingRemoval && fs::is_directory(content(id)), "This mod is unavailable.");
+        if (!m->blocker.empty()) throw std::runtime_error(m->blocker);
+    }
+    library.selected = id;
+    save(library);
+}
+
+void Manager::remove(const std::string &id, bool eraseProfile, const std::string &running)
+{
+    prepare();
+    auto catalog = read();
+    check(catalog.find(id)!=nullptr, "Cannot remove this selection.");
+    if (id == running) {
+        catalog.selected.clear();
+        catalog.pendingRemoval = id;
+        catalog.deleteProfile = eraseProfile;
+        save(catalog);
+        return;
+    }
+    if (catalog.selected == id) catalog.selected = running;
+    if (catalog.pendingRemoval == id) {
+        catalog.pendingRemoval.clear();
+        catalog.deleteProfile = false;
+    }
+    auto files = content(id);
+    auto user = profile(id);
+    for (auto &m : catalog.mods) if (m.id == id) m.installed = false;
+    save(catalog);
+    fs::remove_all(files);
+    if (eraseProfile) fs::remove_all(user);
+}
+
+Mount Manager::launch(bool vanillaOnly, std::string &id)
+{
+    id.clear();
+    if (vanillaOnly || !fs::exists(directory)) return {};
+    if (!fs::exists(directory/"Mods.ini") && !fs::exists(directory/"mods")) return {};
+    prepare();
+    // The launch lock is held and no import worker has been started yet.
+    // Only the manager's numeric staging directories may be discarded.
+    for (const auto &entry : fs::directory_iterator(directory)) {
+        auto name = entry.path().filename().u8string();
+        if (name.compare(0,6,"stage-") || name.size() <= 6 || name.size() > 16 ||
+            name.find_first_not_of("0123456789",6) != name.npos || !entry.is_directory()) continue;
+        plain(entry.path());
+        fs::remove_all(entry.path());
+    }
+    Library catalog;
+    bool corrupt = false;
+    try {
+        catalog = read();
+    } catch (const std::runtime_error &) {
+        auto file = directory/"Mods.ini";
+        plain(file);
+        check(fs::is_regular_file(file),"Cannot read Mods.ini.");
+        auto backup = directory/("Mods.ini.damaged-" + std::to_string(std::random_device{}()));
+        check(!fs::exists(backup),"Cannot back up Mods.ini.");
+        fs::rename(file,backup);
+        corrupt = true;
+    }
+    // A crash between rename and publication can leave a complete copy
+    // without a catalog row. Re-index it, never auto-select recovered data.
+    bool changed = corrupt;
+    for (const auto &entry : fs::directory_iterator(directory/"mods")) {
+        auto key = entry.path().filename().u8string();
+        if (!hex(key) || std::any_of(catalog.mods.begin(), catalog.mods.end(),
+            [&](const Mod &m) { return m.id == key; })) continue;
+        try {
+            auto data = inspect(content(key));
+            if (!corrupt && data.digest.substr(0,24) != key) continue;
+            catalog.mods.push_back({key,data.title.empty() ? "Recovered " + key.substr(0,8) : data.title,
+                                    data.digest,data.blocker});
+            changed = true;
+        } catch (const std::runtime_error &) {
+            // An invalid orphan must not prevent use of the other mods.
+        }
+    }
+    if (changed) save(catalog);
+    if (corrupt) {
+        ready();
+        throw std::runtime_error("Damaged Mods.ini backed up. Check the recovered mods before selecting one.");
+    }
+    if (!catalog.pendingRemoval.empty()) {
+        remove(catalog.pendingRemoval,catalog.deleteProfile,{});
+        catalog = read();
+    }
+    for (const auto &item : catalog.mods) {
+        auto backup = directory/("backup-"+item.id);
+        if (!item.installed || !fs::exists(backup)) continue;
+        plain(backup);
+        auto path = content(item.id);
+        auto matches = [&](const fs::path &dir) {
+            try { return fs::exists(dir) && inspect(dir).digest == item.digest; }
+            catch (const std::runtime_error &) { return false; }
+        };
+        if (matches(path)) fs::remove_all(backup);
+        else if (matches(backup)) {
+            fs::remove_all(path);
+            fs::rename(backup,path);
+        }
+    }
+    // Upgrade old 18-slot / BIGR compatibility decisions in place. Do not
+    // unlock an already imported copy if its content has since changed.
+    bool refreshed = false;
+    for (auto &item : catalog.mods) {
+        if (!item.installed || (item.blocker.find("This engine supports 18 slots.") == std::string::npos &&
+            item.blocker.find("BIGR data imported.") != 0)) continue;
+        try {
+            auto data = inspect(content(item.id));
+            item.blocker = data.digest == item.digest ? data.blocker : "Mod files changed. Please reimport.";
+        } catch (const std::runtime_error &) {
+            item.blocker = "Mod files unavailable. Please reimport.";
+        }
+        refreshed = true;
+    }
+    if (refreshed) save(catalog);
+    if (catalog.selected.empty()) {
+        ready();
+        return {};
+    }
+    auto marker = directory/"Starting";
+    try {
+        check(!fs::exists(marker),"Previous mod startup was interrupted. Running Vanilla.");
+        auto mod = catalog.find(catalog.selected);
+        check(mod && mod->blocker.empty(),"Mod cannot be activated.");
+        auto result = inspect(content(mod->id),nullptr,true);
+        check(result.blocker.empty() && result.digest==mod->digest, "Mod files changed. Please reimport.");
+        auto user = profile(mod->id);
+        seed(base,user);
+        atomicWrite(user/".write-test","ok");
+        fs::remove(user/".write-test");
+        atomicWrite(marker,mod->id);
+        id = mod->id;
+        return result;
+    } catch (...) {
+        catalog.selected.clear();
+        save(catalog);
+        ready();
+        throw;
+    }
+}
+
+void Manager::ready() { fs::remove(directory/"Starting"); }
+
+Manager &manager()
+{
+    if (!store) throw std::runtime_error("No user data directory available.");
+    return *store;
+}
+const Mount &current() { return mount; }
+const std::string &running() { return activeId; }
+const std::string &message() { return notice; }
+
+void startup(const std::string &vanilla, bool vanillaOnly)
+{
+    try {
+        std::string path = vanilla;
+#ifndef _WIN32
+        // The engine appends a Windows separator even to a POSIX directory.
+        if (!path.empty() && path.back() == '\\') path.pop_back();
+        while (path.size() > 1 && path.back() == '/') path.pop_back();
+#endif
+        fs::path base = fs::absolute(path), root;
+        if (const char *forced = std::getenv("ZH_USER_DATA_DIR"); forced && *forced)
+            root = base/"generals-modernized";
+        else {
+#ifdef _WIN32
+            wchar_t local[MAX_PATH];
+            check(SUCCEEDED(SHGetFolderPathW(nullptr,CSIDL_LOCAL_APPDATA,nullptr,0,local)),
+                  "Local AppData is unavailable.");
+            root = fs::path(local)/"GeneralsModernized";
+#else
+            root = base.parent_path()/"generals-modernized";
+#endif
+        }
+        store = std::make_unique<Manager>(root,base);
+        mount = store->launch(vanillaOnly,activeId);
+        if (activeId.empty()) return;
+        std::string dir = store->profile(activeId).string()+"\\";
+        check(dir.size()<1024, "Mod profile path is too long.");
+        std::strcpy(profileOverride(),dir.c_str());
+    } catch (const std::exception &e) {
+        activeId.clear();
+        mount = {};
+        notice = e.what();
+        std::fprintf(stderr,"Mods: %s\n",notice.c_str());
+    }
+}
+
+void requestRestart() { restartRequested = true; }
+bool restarting() { return restartRequested; }
+
+void menuReady()
+{
+    if (!active()) return;
+    try { manager().ready(); }
+    catch (const std::exception &e) { notice=e.what(); }
+}
+} // namespace Mods

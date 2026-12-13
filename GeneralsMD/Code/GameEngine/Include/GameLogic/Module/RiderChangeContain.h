@@ -35,8 +35,9 @@
 
 // USER INCLUDES //////////////////////////////////////////////////////////////////////////////////
 #include "GameLogic/Module/TransportContain.h"
+#include <vector>
 
-#define MAX_RIDERS 8 //***NOTE: If you change this, make sure you update the parsing section!
+#define MAX_RIDERS 14 //***NOTE: If you change this, make sure you update the parsing section!
 
 enum WeaponSetType : Int;
 enum ObjectStatusType : Int;
@@ -45,6 +46,8 @@ enum LocomotorSetType : Int;
 struct RiderInfo
 {
 	AsciiString m_templateName;
+	std::vector<AsciiString> m_aliases;
+	Bool matches(const ThingTemplate *type) const;
 	WeaponSetType m_weaponSetFlag;
 	ModelConditionFlagType m_modelConditionFlagType; 
 	ObjectStatusType m_objectStatusType;

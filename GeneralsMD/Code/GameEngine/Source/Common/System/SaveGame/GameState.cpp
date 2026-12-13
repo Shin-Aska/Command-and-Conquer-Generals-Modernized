@@ -31,6 +31,8 @@
 
 // INCLUDES ///////////////////////////////////////////////////////////////////////////////////////
 #include "PreRTS.h"
+#include "Common/ModManager.h"
+#include "Common/ModProfile.h"
 #include "zhio.h"
 #include "Common/file.h"
 #include "Common/FileSystem.h"
@@ -2021,19 +2023,30 @@ void GameState::gameStatePostProcessLoad( void )
 	* 3: Added the game speed
 	* 4: Nothing new in the block; see GAME_STATE_VERSION
 	* 5: Nothing new in the block either; 48 players, see GAME_STATE_VERSION
-	* 6: Added the logic rate */
+	* 6: Added the logic rate
+	* 7: A modded session records its content digest. Vanilla still writes 6. */
 // ------------------------------------------------------------------------------------------------
 void GameState::xfer( Xfer *xfer )
 {
 
 	// version
-	XferVersion currentVersion = GAME_STATE_VERSION;
-	XferVersion version = currentVersion;
-	xfer->xferVersion( &version, currentVersion );
+	const XferVersion modVersion = GAME_STATE_VERSION + 1;
+	XferVersion version = Mods::active() ? modVersion : GAME_STATE_VERSION;
+	xfer->xferVersion( &version, modVersion );
 
 	// get structure for our current game info
 	SaveGameInfo *saveGameInfo = getSaveGameInfo();
 	saveGameInfo->version = version;
+	if (version == modVersion) {
+		char digest[64] = {};
+		if (xfer->getXferMode() != XFER_LOAD)
+			memcpy(digest, Mods::current().digest.data(), sizeof(digest));
+		xfer->xferUser(digest, sizeof(digest));
+		if (!Mods::active() || Mods::current().digest.compare(0, sizeof(digest), digest, sizeof(digest)) != 0)
+			saveGameInfo->version = 0; // refuse before clearing the running game
+	} else if (Mods::active()) {
+		saveGameInfo->version = 0;
+	}
 
 	// version 3: the game speed, read back by loadGame. It goes first because the rest of this
 	// block ends in branches.

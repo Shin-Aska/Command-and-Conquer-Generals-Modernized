@@ -49,6 +49,8 @@
 
 #include "PreRTS.h"
 #include "Common/file.h"
+#include "Common/ModManager.h"
+#include "Common/ModProfile.h"
 #include "Common/FileSystem.h"
 
 #include "Common/ArchiveFileSystem.h"
@@ -204,6 +206,30 @@ File*		FileSystem::openFile( const Char *filename, Int access )
 {
 	USE_PERF_TIMER(FileSystem)
 	File *file = NULL;
+	// A transfer may create a normal user map. Never redirect writes into Steam.
+	if (!(access & (File::WRITE | File::CREATE | File::TRUNCATE | File::APPEND))) {
+		const auto source = steamMaps.readPath(filename);
+		if (!source.empty())
+			return TheLocalFileSystem->openFile(source.c_str(), access);
+	}
+	if (Mods::active() && !(access & (File::WRITE | File::CREATE | File::TRUNCATE | File::APPEND))) {
+		const auto path = Mods::key(filename);
+		const auto &mod = Mods::current();
+		const auto adapted = mod.adapted.find(path);
+		if (adapted != mod.adapted.end()) {
+			RAMFile *ini = newInstance(RAMFile);
+			const auto &text = adapted->second;
+			if (ini->openFromMemory(text.data(), (Int)text.size(), AsciiString(filename))) return ini;
+			ini->close();
+			ini->deleteInstance();
+			return NULL;
+		}
+		const auto loose = mod.loose.find(path);
+		if (loose != mod.loose.end())
+			return TheLocalFileSystem->openFile(loose->second.c_str(), access);
+		if (mod.members.count(path))
+			return TheArchiveFileSystem->openFile(filename);
+	}
 	if (TheArchiveFileSystem && ArchiveFileSystem::isHDPortraitFile(filename))
 		return (access & (File::WRITE | File::CREATE)) ? NULL : TheArchiveFileSystem->openHDPortraitFile(filename);
 	if (TheArchiveFileSystem && ArchiveFileSystem::isOriginalMenuFile(filename))
@@ -743,6 +769,15 @@ Bool FileSystem::takesArchivedModel( const Char *filename )
 
 Bool FileSystem::doesFileExist(const Char *filename) const
 {
+	// Workshop downloads can change while the menus are open. Bypass m_fileExist.
+	const auto source = steamMaps.readPath(filename);
+	if (!source.empty())
+		return TheLocalFileSystem->doesFileExist(source.c_str());
+	if (Mods::active()) {
+		const auto path = Mods::key(filename);
+		if (Mods::current().loose.count(path) || Mods::current().members.count(path))
+			return TRUE;
+	}
 	if (TheArchiveFileSystem && ArchiveFileSystem::isHDPortraitFile(filename)) {
 		FileInfo info;
 		return TheArchiveFileSystem->getHDPortraitFileInfo(filename, &info);
@@ -787,6 +822,21 @@ void FileSystem::getFileListInDirectory(const AsciiString& directory, const Asci
 	USE_PERF_TIMER(FileSystem)
 	TheLocalFileSystem->getFileListInDirectory(AsciiString(""), directory, searchName, filenameList, searchSubdirectories);
 	TheArchiveFileSystem->getFileListInDirectory(AsciiString(""), directory, searchName, filenameList, searchSubdirectories);
+	if (Mods::active()) {
+		auto dir = Mods::key(directory.str());
+		if (!dir.empty() && dir.back() != '/') dir += '/';
+		const auto pattern = Mods::key(searchName.str());
+		for (const auto &entry : Mods::current().loose) {
+			auto path = entry.first;
+			if (path.compare(0, dir.size(), dir)) continue;
+			auto at = path.rfind('/');
+			if (!searchSubdirectories && at + 1 != dir.size()) continue;
+			const auto leaf = path.substr(at + 1);
+			if (!Mods::matches(leaf, pattern)) continue;
+			std::replace(path.begin(), path.end(), '/', '\\');
+			filenameList.insert(AsciiString(path.c_str()));
+		}
+	}
 }
 
 //============================================================================
@@ -799,6 +849,23 @@ Bool FileSystem::getFileInfo(const AsciiString& filename, FileInfo *fileInfo) co
 		return FALSE;
 	}
 	memset(fileInfo, 0, sizeof(fileInfo));
+	const auto source = steamMaps.readPath(filename.str());
+	if (!source.empty())
+		return TheLocalFileSystem->getFileInfo(AsciiString(source.c_str()), fileInfo);
+	if (Mods::active()) {
+		const auto path = Mods::key(filename.str());
+		const auto &mod = Mods::current();
+		const auto adapted = mod.adapted.find(path);
+		if (adapted != mod.adapted.end()) {
+			fileInfo->sizeLow = static_cast<UnsignedInt>(adapted->second.size());
+			return TRUE;
+		}
+		const auto loose = mod.loose.find(path);
+		if (loose != mod.loose.end())
+			return TheLocalFileSystem->getFileInfo(AsciiString(loose->second.c_str()), fileInfo);
+		if (mod.members.count(path))
+			return TheArchiveFileSystem->getFileInfo(filename, fileInfo);
+	}
 	if (TheArchiveFileSystem && ArchiveFileSystem::isHDPortraitFile(filename.str()))
 		return TheArchiveFileSystem->getHDPortraitFileInfo(filename.str(), fileInfo);
 

@@ -60,6 +60,8 @@ enum WeaponSetType : int
 	WEAPONSET_RIDER7,
 	WEAPONSET_RIDER8,
 
+	WEAPONSET_CRATEUPGRADE_THREE,
+
 	WEAPONSET_COUNT			///< keep last, please
 };
 

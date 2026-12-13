@@ -94,6 +94,12 @@ enum ObjectStatusTypes
 	OBJECT_STATUS_FIRES_ON_THE_MOVE,		///< a turreted unit on attack move keeps driving and lets its turret take what is in reach (Turkiye talent 8A, the Firtina) (fork)
 	// add more status types here and don't forget to add to the string table ObjectStatusMaskType::s_bitNameList[]
 
+	OBJECT_STATUS_RIDER9,
+	OBJECT_STATUS_RIDER10,
+	OBJECT_STATUS_RIDER11,
+	OBJECT_STATUS_RIDER12,
+	OBJECT_STATUS_RIDER13,
+
 	OBJECT_STATUS_COUNT
 
 };

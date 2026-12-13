@@ -43,6 +43,8 @@
 #include "Common/MessageBoxFlags.h"
 #endif
 #include "Common/AudioAffect.h"
+#include "Common/ModManager.h"
+#include "Common/ModProfile.h"
 #include "Common/ArchiveFile.h"
 #include "Common/ArchiveFileSystem.h"
 #include "Common/file.h"
@@ -266,7 +268,15 @@ void Win32BIGFileSystem::init() {
 
 	// The shipped portraits are opt-in at startup and never found by a root/wildcard scan.
 	// Their members are private texture resources, not another gameplay/INI overlay.
-	if (getEarlyHDPortraitsEnabled()) {
+	if (Mods::active()) {
+		// Overlay in reverse order: the lexically first archive wins conflicts.
+		const auto &archives = Mods::current().archives;
+		for (auto it = archives.rbegin(); it != archives.rend(); ++it) {
+			ArchiveFile *archive = openArchiveFile(it->c_str());
+			if (!archive) throw std::runtime_error("Cannot mount mod archive " + *it);
+			mountOverRetail(archive, AsciiString(it->c_str()));
+		}
+	} else if (getEarlyHDPortraitsEnabled()) {
 		std::vector<std::string> candidates;
 #if defined(_WIN32)
 		char executable[MAX_PATH * 2];
@@ -323,7 +333,12 @@ ArchiveFile * Win32BIGFileSystem::openArchiveFile(const Char *filename) {
 	char buffer[_MAX_PATH];
 	fp->read(buffer, 4); // read the "BIG" at the beginning of the file.
 	buffer[4] = 0;
-	if (strcmp(buffer, BIGFileIdentifier) != 0) {
+	// BIGR uses the same directory and offsets as BIGF. Only accept it
+	// for an archive from the validated, active mod, never a retail scan.
+	const auto &mounted = Mods::current().archives;
+	const bool modArchive = Mods::active() && strcmp(buffer, "BIGR") == 0 &&
+		std::find(mounted.begin(), mounted.end(), filename) != mounted.end();
+	if (strcmp(buffer, BIGFileIdentifier) != 0 && !modArchive) {
 #if defined(_WIN32)
 		DEBUG_CRASH(("Error reading BIG file identifier in file %s", filename));
 #else

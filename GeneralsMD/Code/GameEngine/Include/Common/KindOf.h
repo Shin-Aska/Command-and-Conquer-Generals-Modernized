@@ -174,6 +174,12 @@ enum KindOfType : int
 	KINDOF_IGNORE_DOCKING_BONES,		///< Structure will not look up docking bones. Patch 1.03 hack.
 	KINDOF_NO_ATTACK_WARNING,				///< Damage to this raises no "under attack" alarm, ping or EVA line.
 
+	KINDOF_NAVAL_YARD,
+	KINDOF_CAN_ATTACK_RIDER,
+	KINDOF_MOBILE_STRUCTURE,
+	KINDOF_MOVES_REVERSE,
+	KINDOF_AIRCRAFT_CARRIER_RO,
+
 	KINDOF_COUNT										// total number of kindofs
 	
 }; 
