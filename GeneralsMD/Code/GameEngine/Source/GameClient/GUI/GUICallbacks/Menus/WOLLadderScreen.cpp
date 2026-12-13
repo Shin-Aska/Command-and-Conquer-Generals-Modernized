@@ -72,40 +72,7 @@ static GameWindow *windowLadder = NULL;
 /// the screen a tab asked for, pushed over the hub once this one is popped; NULL for Back and Home
 static const char *nextScreen = NULL;
 
-/** A push button made in code with model's look, or none to be drawn by its own draw function; name (the
-	* layout's "WOLLadderScreen.wnd:..." form) lets a script find it (ui_walk.py, the -control socket's
-	* uitree), NULL for none. */
-static GameWindow *makeButton( GameWindow *parent, GameWindow *model, Int x, Int y, Int w, Int h, const char *label,
-	const char *name )
-{
-	WinInstanceData inst;
-	inst.init();
-	BitSet( inst.m_style, GWS_PUSH_BUTTON | GWS_MOUSE_TRACK );
-	WinInstanceData *look = model ? model->winGetInstanceData() : NULL;
-	if (look)
-	{
-		for (Int i = 0; i < MAX_DRAW_DATA; ++i)
-		{
-			inst.m_enabledDrawData[i] = look->m_enabledDrawData[i];
-			inst.m_disabledDrawData[i] = look->m_disabledDrawData[i];
-			inst.m_hiliteDrawData[i] = look->m_hiliteDrawData[i];
-		}
-		inst.m_enabledText = look->m_enabledText;
-		inst.m_disabledText = look->m_disabledText;
-		inst.m_hiliteText = look->m_hiliteText;
-	}
-	if (name)
-	{
-		inst.m_decoratedNameString = name;
-		inst.m_id = (Int)TheNameKeyGenerator->nameToKey( inst.m_decoratedNameString );
-	}
-	GameWindow *button = TheWindowManager->gogoGadgetPushButton( parent,
-		WIN_STATUS_ENABLED | (look ? WIN_STATUS_IMAGE : 0), x, y, w, h, &inst,
-		model ? model->winGetFont() : NULL, look == NULL );
-	if (button)
-		GadgetButtonSetText( button, TheGameText->fetch( label ) );
-	return button;
-}
+using UIStyle::makeButton;
 
 GameWindow *WOLMakeButtonLike( GameWindow *parent, GameWindow *model, Int x, Int y, Int w, Int h, const char *label )
 {

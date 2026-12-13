@@ -15713,6 +15713,34 @@ GUI:StartCustomMission
 "LANCER PARTIE"
 END
 
+TOOLTIP:CustomMission
+"Jouez aux missions solo du dossier Maps ou du Steam Workshop."
+END
+
+GUI:OpenMissionsFolder
+"Ouvrir le dossier des missions"
+END
+
+GUI:RefreshMissions
+"Actualiser"
+END
+
+GUI:NoCustomMissions
+"Aucune mission personnalisée"
+END
+
+GUI:CustomMissionHelp
+"Placez chaque mission dans son propre dossier, par exemple Maps/Outpost/Outpost.map, puis sélectionnez Actualiser. Les missions solo installées via le Steam Workshop apparaissent aussi ici."
+END
+
+GUI:MissionsFolderError
+"Impossible d’ouvrir le dossier Maps du profil actuel."
+END
+
+GUI:SPNoPreview
+"Aucun aperçu"
+END
+
 GUI:Stop
 "Arrêter"
 END

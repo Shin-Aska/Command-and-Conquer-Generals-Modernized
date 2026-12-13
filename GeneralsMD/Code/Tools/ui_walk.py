@@ -89,8 +89,8 @@ INPUT_KINDS = ("button", "check", "radio", "hslider", "vslider", "list", "entry"
 GADGET_KINDS = INPUT_KINDS + ("static", "progress")
 # box buttons that would leave the walk (quit, start a mission, accept a change): not pressed
 COMMITS = re.compile(r"(Yes|Ok|OK|Accept|Start|Play|Quit|Exit)$")
-# never pressed anywhere: the player card's COMMUNICATOR opens the web profile in the browser
-NEVER = re.compile(r"ButtonCommunicator$")
+# These launch an external browser or file manager.
+NEVER = re.compile(r"(ButtonCommunicator|MapSelectMenu\.wnd:ButtonOpenFolder)$")
 # buttons a restore may press to step back, in this order
 BACKS = ("Cancel", "No", "Back", "Close", "Ok", "OK")
 
@@ -124,6 +124,9 @@ SKIRMISH = "SkirmishGameOptionsMenu.wnd:"
 SCREENS = {
     # nodescend: a control whose new controls have a walk of their own (options)
     "main": dict(args=[], nav=[], nodescend=["MainMenu.wnd:ButtonOptions"]),
+    "missions": dict(args=[], nav=["MainMenu.wnd:ButtonSinglePlayer", "MainMenu.wnd:ButtonCustomMission"],
+                     nodescend=["MapSelectMenu.wnd:ButtonBack", "MapSelectMenu.wnd:ButtonOK"],
+                     prefix="MapSelectMenu.wnd:"),
     "classic": dict(args=["-skirmishlobby"], nav=[]),
     "advanced": dict(args=["-skirmishlobby"], nav=[SKIRMISH + "TabAdvancedRules"],
                      reopen=SKIRMISH + "TabAdvancedRules", accept=SKIRMISH + "ButtonAdvancedClose", parts_only=True,
@@ -924,7 +927,7 @@ class Walk(object):
         print("    buttons: %s" % (short([b["n"] for b in buttons], 8) or "none"), flush=True)
         for b in buttons:
             if NEVER.search(b["n"]):
-                self.record("  [%s] %s" % (layout, leaf(b["n"])), "skipped", "opens the browser", path + [trigger])
+                self.record("  [%s] %s" % (layout, leaf(b["n"])), "skipped", "opens an external app", path + [trigger])
                 continue
             if COMMITS.search(leaf(b["n"])):
                 self.record("  [%s] %s" % (layout, leaf(b["n"])), "skipped", "commits", path + [trigger])

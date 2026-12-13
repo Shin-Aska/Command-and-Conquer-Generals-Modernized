@@ -126,6 +126,7 @@ void DoCompressTest( void );
 // window ids -------------------------------------------------------------------------------------
 static NameKeyType mainMenuID = NAMEKEY_INVALID;
 static NameKeyType skirmishID = NAMEKEY_INVALID;
+static NameKeyType customMissionID = NAMEKEY_INVALID;
 static NameKeyType onlineID = NAMEKEY_INVALID;
 static NameKeyType networkID = NAMEKEY_INVALID;
 static NameKeyType optionsID = NAMEKEY_INVALID;
@@ -805,6 +806,39 @@ static void revealMainMenu( void )
 	TheMouse->setVisibility(TRUE);
 	notShown = FALSE;
 }
+// Steam's Zero Hour menu has the button already. The original Generals skin and
+// older layouts end with Skirmish and Back. Add a row only once per layout,
+// keeping the installed menu's art and any extra rows a mod put before Back.
+static void ensureCustomMissionButton()
+{
+	GameWindow *button = TheWindowManager->winGetWindowFromId(parentMainMenu, customMissionID);
+	if (!button && buttonSkirmish)
+	{
+		GameWindow *back = TheWindowManager->winGetWindowFromId(parentMainMenu, buttonSingleBackID);
+		GameWindow *panel = buttonSkirmish->winGetParent();
+		if (!back || !panel || back->winGetParent() != panel) return;
+		Int x, y, w, h, backX, backY;
+		buttonSkirmish->winGetPosition(&x, &y);
+		buttonSkirmish->winGetSize(&w, &h);
+		back->winGetPosition(&backX, &backY);
+		if (backY <= y || w <= 0 || h <= 0) return;
+		const Int step = min(backY - y, h + max(1, h / 9));
+		button = UIStyle::makeButton(panel, buttonSkirmish, x, backY, w, h,
+			"GUI:CustomMission", "MainMenu.wnd:ButtonCustomMission");
+		if (!button) return;
+		back->winSetPosition(backX, backY + step);
+		for (GameWindow *frame : {panel, dropDownWindows[DROPDOWN_SINGLE]})
+		{
+			if (!frame) continue;
+			frame->winGetSize(&w, &h);
+			frame->winSetSize(w, h + step);
+			if (frame == dropDownWindows[DROPDOWN_SINGLE]) break;
+		}
+	}
+	if (button)
+		button->winSetTooltip(TheGameText->fetch("TOOLTIP:CustomMission"));
+}
+
 //-------------------------------------------------------------------------------------------------
 /** Initialize the main menu */
 //-------------------------------------------------------------------------------------------------
@@ -828,6 +862,7 @@ void MainMenuInit( WindowLayout *layout, void *userData )
 	mainMenuID = TheNameKeyGenerator->nameToKey( AsciiString( "MainMenu.wnd:MainMenuParent" ) );
 //	campaignID = TheNameKeyGenerator->nameToKey( AsciiString("MainMenu.wnd:ButtonCampaign") );
 	skirmishID = TheNameKeyGenerator->nameToKey( AsciiString("MainMenu.wnd:ButtonSkirmish") );
+	customMissionID = NAMEKEY("MainMenu.wnd:ButtonCustomMission");
 	onlineID = TheNameKeyGenerator->nameToKey( AsciiString("MainMenu.wnd:ButtonOnline") );
 	networkID = TheNameKeyGenerator->nameToKey( AsciiString("MainMenu.wnd:ButtonNetwork") );
 	optionsID = TheNameKeyGenerator->nameToKey( AsciiString("MainMenu.wnd:ButtonOptions") );
@@ -930,6 +965,7 @@ void MainMenuInit( WindowLayout *layout, void *userData )
 	dropDownWindows[DROPDOWN_DIFFICULTY] = TheWindowManager->winGetWindowFromId( parentMainMenu, TheNameKeyGenerator->nameToKey( AsciiString("MainMenu.wnd:MapBorder4") ) );
 	dropDownWindows[DROPDOWN_MISSION] = missionFrame[0];
 	dropDownWindows[DROPDOWN_CAMPAIGN] = TheWindowManager->winGetWindowFromId( parentMainMenu, TheNameKeyGenerator->nameToKey( AsciiString("MainMenu.wnd:MapBorder6") ) );
+	ensureCustomMissionButton();
 	// i is used after the loop; VC6 for-scope let it escape.
 	Int i;
 	// a mod's MainMenu.wnd has retail's MapBorder..MapBorder4 and none of ours
@@ -1505,7 +1541,7 @@ WindowMsgHandledType MainMenuSystem( GameWindow *window, UnsignedInt msg,
 
 				//showSelectiveButtons(SHOW_NONE);
 			}
-*/			else if(controlID == skirmishID)
+*/			else if(controlID == skirmishID || controlID == customMissionID)
 			{
 				if(dontAllowTransitions && !campaignSelected)
 				{
@@ -1623,7 +1659,7 @@ WindowMsgHandledType MainMenuSystem( GameWindow *window, UnsignedInt msg,
 
 				//showSelectiveButtons(SHOW_NONE);
 			}
-*/			else if(controlID == skirmishID)
+*/			else if(controlID == skirmishID || controlID == customMissionID)
 			{
 				if(dontAllowTransitions && !campaignSelected && showLogo)
 				{
@@ -1694,7 +1730,7 @@ WindowMsgHandledType MainMenuSystem( GameWindow *window, UnsignedInt msg,
 			if( control == buttonCampaign )
 			{
 				buttonPushed = TRUE;
-				TheShell->push(AsciiString( "Menus/MapSelectMenu.wnd" ));
+				OpenMapSelectMenu(FALSE);
 				// As soon as we have a campaign, add it in here!;
 			}
 #ifdef TEST_COMPRESSION
@@ -1823,7 +1859,7 @@ WindowMsgHandledType MainMenuSystem( GameWindow *window, UnsignedInt msg,
 				TheTransitionHandler->reverse("MainMenuLoadReplayMenuBackTransition");
 				TheShell->push(AsciiString("Menus/ReplayMenu.wnd"));
 			}
-			else if( controlID == skirmishID )
+			else if( controlID == skirmishID || controlID == customMissionID )
 			{
 				if(campaignSelected || dontAllowTransitions)
 					break;
@@ -1833,6 +1869,11 @@ WindowMsgHandledType MainMenuSystem( GameWindow *window, UnsignedInt msg,
 				TheTransitionHandler->remove("MainMenuFactionSkirmish");
 
 				TheTransitionHandler->reverse("MainMenuSinglePlayerMenuBackSkirmish");
+				if (controlID == customMissionID)
+				{
+					OpenMapSelectMenu(TRUE);
+					break;
+				}
 #ifdef _CAMPEA_DEMO
 				TheCampaignManager->setCampaign( "MD_CAMPEA_DEMO" );
 /*

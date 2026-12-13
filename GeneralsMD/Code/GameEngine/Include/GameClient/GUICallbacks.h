@@ -69,6 +69,7 @@ extern void ResolutionDrillApply( Int xres, Int yres );
 extern void ResolutionDrillDismiss( Bool accept );
 
 // Map Select Menu --------------------------------------------------------------------------------
+extern void OpenMapSelectMenu( Bool customMissions );
 extern void MapSelectMenuInit( WindowLayout *layout, void *userData );
 extern void MapSelectMenuUpdate( WindowLayout *layout, void *userData );
 extern void MapSelectMenuShutdown( WindowLayout *layout, void *userData );

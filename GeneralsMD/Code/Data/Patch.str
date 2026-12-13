@@ -15,6 +15,30 @@ GUI:StartCustomMission
 "START GAME"
 END
 
+TOOLTIP:CustomMission
+"Play single-player missions from your Maps folder or Steam Workshop."
+END
+
+GUI:OpenMissionsFolder
+"Open Missions Folder"
+END
+
+GUI:RefreshMissions
+"Refresh"
+END
+
+GUI:NoCustomMissions
+"No custom missions found"
+END
+
+GUI:CustomMissionHelp
+"Put each mission in its own folder, such as Maps/Outpost/Outpost.map, then select Refresh. Single-player missions installed through Steam Workshop also appear here."
+END
+
+GUI:MissionsFolderError
+"Could not open the Maps folder for the current profile."
+END
+
 GUI:Stop
 "Stop"
 END

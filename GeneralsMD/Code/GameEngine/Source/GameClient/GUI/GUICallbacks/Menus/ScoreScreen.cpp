@@ -1617,8 +1617,10 @@ void finishSinglePlayerInit( void )
 
 	if (buttonOk)
 		buttonOk->winHide(FALSE);
+	// Standalone missions return to the picker. There is no campaign mission
+	// for Retry or End Campaign to advance to.
 	if (buttonContinue)
-		buttonContinue->winHide(FALSE);
+		buttonContinue->winHide(TheCampaignManager->getCurrentCampaign() == NULL);
 	if (textEntryChat)
 		textEntryChat->winHide(TRUE);
 	if (buttonEmote)

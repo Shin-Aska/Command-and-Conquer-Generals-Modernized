@@ -14189,6 +14189,34 @@ GUI:StartCustomMission
 "SPIEL STARTEN"
 END
 
+TOOLTIP:CustomMission
+"Spiele Einzelspielermissionen aus dem Ordner Maps oder dem Steam Workshop."
+END
+
+GUI:OpenMissionsFolder
+"Missionsordner öffnen"
+END
+
+GUI:RefreshMissions
+"Aktualisieren"
+END
+
+GUI:NoCustomMissions
+"Keine eigenen Missionen gefunden"
+END
+
+GUI:CustomMissionHelp
+"Lege jede Mission in einem eigenen Ordner ab, z. B. Maps/Outpost/Outpost.map, und wähle Aktualisieren. Über den Steam Workshop installierte Einzelspielermissionen erscheinen ebenfalls hier."
+END
+
+GUI:MissionsFolderError
+"Der Ordner Maps des aktuellen Profils konnte nicht geöffnet werden."
+END
+
+GUI:SPNoPreview
+"Keine Vorschau"
+END
+
 GUI:StopDescription
 "Stoppt, was die ausgewählten Einheiten gerade tun."
 END

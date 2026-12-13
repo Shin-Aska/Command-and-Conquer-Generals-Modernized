@@ -42,7 +42,8 @@ TEST(steam_maps_keep_workshop_files_together_and_refresh_installed_items)
 	std::ofstream(item / "MAP.ini") << "rules";
 	std::ofstream(item / "map.str") << "labels";
 	std::ofstream(item / "solo.ini") << "solo";
-	std::ofstream(item / "steam.ini") << "[Steam]\r\nTitle=The Field\r\n[Description]\r\nTitle=wrong\r\n";
+	std::ofstream(item / "steam.ini") << "[Steam]\r\nTitle=The Field\r\n[Description]\r\nTitle=wrong\r\n"
+		"0=Meet the convoy\r\nat the crossing.\r\n1=Keep it moving.\r\n[Tags]\r\n0=Map\r\n";
 	std::ofstream(item / "Extra.big") << "archive";
 	std::ofstream(content / "999/Stale.map") << "old";
 	std::ofstream(content / "staging/Partial.map") << "partial";
@@ -71,6 +72,7 @@ TEST(steam_maps_keep_workshop_files_together_and_refresh_installed_items)
 	const std::string dir = maps.string() + "\\workshop_3485000123\\";
 	const std::string level = dir + "workshop_3485000123.map";
 	CHECK(steam.readPath(level.c_str()) == (item / "RandomPrefix_Field.MAP").string());
+	CHECK(steam.description(level.c_str()) == "Meet the convoy at the crossing. Keep it moving.");
 	CHECK(steam.readPath((dir + "workshop_3485000123.tga").c_str()) == (item / "RandomPrefix_Field.tga").string());
 	CHECK(!steam.readPath((dir + "workshop_3485000123.wak").c_str()).empty());
 	CHECK(!steam.readPath((dir + "map.str").c_str()).empty());
@@ -95,9 +97,21 @@ TEST(steam_maps_keep_workshop_files_together_and_refresh_installed_items)
 	const AsciiString portable("userdata\\maps\\workshop_3485000123\\workshop_3485000123.map");
 	CHECK(GameInfoMapPathFromField(GameInfoLobbyMapField(portable)) == portable);
 
+#ifndef _WIN32
+	// Linux play roots can be directories of individually linked BIG files.
+	const auto staged = root / "play-root";
+	fs::create_directory(staged);
+	std::ofstream(game / "MapsZH.big") << "archive";
+	fs::create_symlink(game / "MapsZH.big", staged / "MapsZH.big");
+	CHECK_EQ(steam.refresh(maps.string(), {staged.string()}).size(), 2);
+	CHECK(steam.readPath(level.c_str()) == (item / "RandomPrefix_Field.MAP").string());
+	CHECK(steam.description(level.c_str()) == "Meet the convoy at the crossing. Keep it moving.");
+#endif
+
 	std::ofstream(manifest) << "\"WorkshopItemsInstalled\"\n{\n}\n";
 	CHECK_EQ(refresh().size(), 3);
 	CHECK(steam.readPath(level.c_str()).empty());
+	CHECK(steam.description(level.c_str()).empty());
 	CHECK(!TheFileSystem->doesFileExist(rules.c_str()));
 	CHECK(fs::exists(item / "RandomPrefix_Field.MAP"));
 	fs::remove(manifest);
@@ -125,4 +139,36 @@ TEST(steam_maps_keep_workshop_files_together_and_refresh_installed_items)
 	CHECK(steam.readPath((maps / "Workshop_4567/map.ini").string().c_str()).empty());
 	CHECK(steam.refresh(maps.string(), {(root / "Non-Steam").string()}).empty());
 	CHECK(steam.readPath(level.c_str()).empty());
+}
+
+TEST(custom_missions_offer_local_and_workshop_solo_maps_only)
+{
+	CHECK(bootOnce());
+	GlobalData *savedGlobals = TheWritableGlobalData;
+	if (!savedGlobals) TheWritableGlobalData = NEW GlobalData;
+	MapCache *savedCache = TheMapCache;
+	MapCache cache;
+	TheMapCache = &cache;
+	auto add = [&](AsciiString dir, const char *name, Int players, Bool official) {
+		AsciiString path;
+		path.format("%s\\%s\\%s.map", dir.str(), name, name);
+		path.toLower();
+		auto &md = cache[path];
+		md.m_displayName.translate(AsciiString(name));
+		md.m_numPlayers = players;
+		md.m_isMultiplayer = players >= 2;
+		md.m_isOfficial = official;
+	};
+	// countMapListMaps and populateMapListboxNoReset share the filter.
+	add(cache.getMapDir(), "Campaign", 1, TRUE);
+	add(cache.getUserMapDir(), "Skirmish", 2, FALSE);
+	add(cache.getUserMapDir(), "workshop_44", 4, FALSE);
+	CHECK_EQ(countMapListMaps(FALSE, FALSE), 0);
+	add(cache.getUserMapDir(), "Outpost", 1, FALSE);
+	add(cache.getUserMapDir(), "workshop_55", 1, FALSE);
+	CHECK_EQ(countMapListMaps(FALSE, FALSE), 2);
+	CHECK_EQ(countMapListMaps(FALSE, TRUE), 2);
+	CHECK_EQ(countMapListMaps(TRUE, FALSE), 1);
+	TheMapCache = savedCache;
+	if (!savedGlobals) { delete TheWritableGlobalData; TheWritableGlobalData = NULL; }
 }

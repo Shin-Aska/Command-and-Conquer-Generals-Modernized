@@ -20,8 +20,11 @@ public:
 	std::vector<Entry> refresh(const std::string &userMaps, const std::vector<std::string> &gameRoots);
 	// Empty for any name outside the current set of map files and their companions.
 	std::string readPath(const char *name) const;
+	// Plain text for the mission browser. steam.ini itself is not a game file.
+	std::string description(const char *map) const;
 
 private:
 	mutable std::mutex m_lock;
 	std::map<std::string, std::string> m_files;
+	std::map<std::string, std::string> m_descriptions;
 };

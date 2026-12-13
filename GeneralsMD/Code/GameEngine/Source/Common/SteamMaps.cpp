@@ -87,22 +87,50 @@ bool installedItems(const fs::path &manifest, std::set<std::string> &ids)
 	return true;
 }
 
-std::string steamTitle(const Files &files)
+struct SteamInfo
+{
+	std::string title, description;
+};
+
+SteamInfo steamInfo(const Files &files)
 {
 	const auto ini = files.find("steam.ini");
 	if (ini == files.end()) return {};
 	std::ifstream input(ini->second);
-	char line[512];
-	while (input.getline(line, sizeof(line)))
+	SteamInfo info;
+	bool description = false;
+	char line[2049];
+	for (int lines = 0; lines < 128 && input.getline(line, sizeof(line)); ++lines)
 	{
 		std::string field = trim(line);
+		if (!lines && field.compare(0, 3, "\xEF\xBB\xBF") == 0) field.erase(0, 3);
 		if (field.empty()) continue;
-		if (field.front() == '[' && key(field) != "[steam]") break;
+		if (field.front() == '[' && field.back() == ']')
+		{
+			description = key(field) == "[description]";
+			if (!description && key(field) != "[steam]") break;
+			continue;
+		}
 		const auto equals = field.find('=');
-		if (equals != field.npos && key(trim(field.substr(0, equals))) == "title")
-			return trim(field.substr(equals + 1));
+		if (!description)
+		{
+			if (equals != field.npos && key(trim(field.substr(0, equals))) == "title")
+				info.title = trim(field.substr(equals + 1));
+			continue;
+		}
+		// World Builder splits paragraphs into numbered fields. A field
+		// can continue over more than one physical line.
+		if (equals != field.npos)
+		{
+			if (!itemId(trim(field.substr(0, equals)))) continue;
+			field = trim(field.substr(equals + 1));
+		}
+		if (field.empty()) continue;
+		if (!info.description.empty()) info.description += ' ';
+		info.description.append(field, 0, 2048 - info.description.size());
+		if (info.description.size() == 2048) break;
 	}
-	return {};
+	return info;
 }
 
 // Most items have one map directly inside the item ID. Packs can also have
@@ -145,6 +173,7 @@ struct Catalog
 	std::vector<SteamMaps::Entry> maps;
 	std::map<std::string, std::vector<WorkshopItem>> itemsByTitle;
 	std::map<std::string, std::string> files;
+	std::map<std::string, std::string> descriptions;
 	std::set<fs::path> profiles;
 
 	explicit Catalog(const std::string &userMaps) : userMaps(userMaps)
@@ -213,12 +242,20 @@ struct Catalog
 		{
 			const auto &siblings = folders.at(map.parent_path());
 			const std::string mapId = id + (levels.size() == 1 ? "" : packSuffix(item, map));
-			std::string title = steamTitle(siblings);
-			if (title.empty() && levels.size() == 1 && map.parent_path() != item)
-				title = steamTitle(folders[item]);
-			if (title.empty()) title = map.stem().u8string();
-			if (add(map, siblings, "workshop_" + mapId, title))
-				itemsByTitle[key(title)].push_back({maps.size() - 1, mapId});
+			SteamInfo info = steamInfo(siblings);
+			if (levels.size() == 1 && map.parent_path() != item && (info.title.empty() || info.description.empty()))
+			{
+				SteamInfo parent = steamInfo(folders[item]);
+				if (info.title.empty()) info.title = std::move(parent.title);
+				if (info.description.empty()) info.description = std::move(parent.description);
+			}
+			if (info.title.empty()) info.title = map.stem().u8string();
+			if (add(map, siblings, "workshop_" + mapId, info.title))
+			{
+				itemsByTitle[key(info.title)].push_back({maps.size() - 1, mapId});
+				if (!info.description.empty())
+					descriptions.emplace(key(maps.back().path), std::move(info.description));
+			}
 		}
 	}
 
@@ -246,6 +283,15 @@ std::vector<SteamMaps::Entry> SteamMaps::refresh(const std::string &userMaps,
 {
 	Catalog catalog(userMaps);
 	std::set<fs::path> libraries;
+	auto addGame = [&](const fs::path &game) {
+		const auto common = game.parent_path();
+		if (key(common.filename().u8string()) != "common" ||
+			key(common.parent_path().filename().u8string()) != "steamapps") return false;
+		libraries.insert(common.parent_path());
+		for (const auto &g : games)
+			catalog.addProfile(game / g.profile / "Maps");
+		return true;
+	};
 	for (const auto &root : gameRoots)
 	{
 		if (root.empty()) continue;
@@ -254,13 +300,13 @@ std::vector<SteamMaps::Entry> SteamMaps::refresh(const std::string &userMaps,
 		auto game = fs::canonical(nativePath(root), ec);
 		if (ec) continue;
 		if (!game.has_filename()) game = game.parent_path();
-		const auto common = game.parent_path();
-		if (key(common.filename().u8string()) == "common" &&
-			key(common.parent_path().filename().u8string()) == "steamapps")
+		if (addGame(game)) continue;
+		// A staged Linux install can link the individual retail archives
+		// instead of the directory. Follow only the game's map archives.
+		for (const char *name : {"MapsZH.big", "Maps.big"})
 		{
-			libraries.insert(common.parent_path());
-			for (const auto &g : games)
-				catalog.addProfile(game / g.profile / "Maps");
+			const auto archive = fs::canonical(game / name, ec);
+			if (!ec && archive.parent_path() != game) addGame(archive.parent_path());
 		}
 	}
 
@@ -294,7 +340,17 @@ std::vector<SteamMaps::Entry> SteamMaps::refresh(const std::string &userMaps,
 	// Publish the new index in one step. No I/O under the reader lock.
 	std::lock_guard<std::mutex> lock(m_lock);
 	m_files.swap(catalog.files);
+	m_descriptions.swap(catalog.descriptions);
 	return std::move(catalog.maps);
+}
+
+std::string SteamMaps::description(const char *map) const
+{
+	if (!map) return {};
+	const auto lookup = key(map);
+	std::lock_guard<std::mutex> lock(m_lock);
+	const auto found = m_descriptions.find(lookup);
+	return found == m_descriptions.end() ? std::string() : found->second;
 }
 
 std::string SteamMaps::readPath(const char *name) const

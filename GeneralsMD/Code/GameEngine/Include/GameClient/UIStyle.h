@@ -51,6 +51,9 @@ namespace UIStyle
 	Color menuColor( Color color );
 	/// Skin lookup for shell and match-menu callbacks, preserving non-skin resources and explicit WND overlays.
 	const Image *menuImage( const AsciiString &name, GameWindow *owner = NULL );
+	/// A named push button using an existing control's art, text colours and font.
+	GameWindow *makeButton( GameWindow *parent, GameWindow *model, Int x, Int y, Int w, Int h,
+		const char *label, const char *name );
 	/// Apply only to a newly created shell/match-menu layout, never to the gameplay window tree.
 	/// Keeps native controls, fonts, geometry and state data; only shared menu art/colours change.
 	void applyMenuTheme( GameWindow *root );

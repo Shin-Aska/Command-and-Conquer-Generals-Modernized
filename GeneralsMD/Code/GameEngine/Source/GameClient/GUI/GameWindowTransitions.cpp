@@ -403,6 +403,8 @@ void TransitionGroup::addWindow( TransitionWindow *transWin )
 
 void TransitionGroup::copyWindow( const AsciiString &from, const AsciiString &to )
 {
+	for (const auto *window : m_transitionWindowList)
+		if (!window->m_winName.compareNoCase(to)) return;
 	TransitionWindowList copies;
 	for( TransitionWindowList::iterator it = m_transitionWindowList.begin(); it != m_transitionWindowList.end(); ++it )
 	{
@@ -457,6 +459,9 @@ void GameWindowTransitionsHandler::load(void )
 	INI ini;
 	// Read from INI all the ControlBarSchemes
 	ini.load( AsciiString( "Data\\INI\\WindowTransitions.ini" ), INI_LOAD_OVERWRITE, NULL );
+	// Older installs have no transition for the extra row we add to Solo Play.
+	for (auto *group : m_transitionGroupList)
+		group->copyWindow("MainMenu.wnd:ButtonSkirmish", "MainMenu.wnd:ButtonCustomMission");
 }
 
 void GameWindowTransitionsHandler::reset( void )

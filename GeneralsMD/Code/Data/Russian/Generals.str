@@ -15869,6 +15869,34 @@ GUI:StartCustomMission
 "НАЧАТЬ ИГРУ"
 END
 
+TOOLTIP:CustomMission
+"Играйте в одиночные миссии из папки Maps или Мастерской Steam."
+END
+
+GUI:OpenMissionsFolder
+"Открыть папку миссий"
+END
+
+GUI:RefreshMissions
+"Обновить"
+END
+
+GUI:NoCustomMissions
+"Пользовательские миссии не найдены"
+END
+
+GUI:CustomMissionHelp
+"Поместите каждую миссию в отдельную папку, например Maps/Outpost/Outpost.map, и нажмите «Обновить». Здесь также появятся одиночные миссии, установленные из Мастерской Steam."
+END
+
+GUI:MissionsFolderError
+"Не удалось открыть папку Maps текущего профиля."
+END
+
+GUI:SPNoPreview
+"Нет изображения"
+END
+
 GUI:StopDescription
 "Останавливает действия выбранных юнитов."
 END

@@ -14986,6 +14986,30 @@ GUI:StartCustomMission
 "OYUNU BAŞLAT"
 END
 
+TOOLTIP:CustomMission
+"Maps klasöründeki veya Steam Atölyesi’ndeki tek oyunculu görevleri oyna."
+END
+
+GUI:OpenMissionsFolder
+"Görev klasörünü aç"
+END
+
+GUI:RefreshMissions
+"Yenile"
+END
+
+GUI:NoCustomMissions
+"Özel görev bulunamadı"
+END
+
+GUI:CustomMissionHelp
+"Her görevi Maps/Outpost/Outpost.map örneğindeki gibi ayrı bir klasöre yerleştirip Yenile’yi seçin. Steam Atölyesi üzerinden yüklenen tek oyunculu görevler de burada görünür."
+END
+
+GUI:MissionsFolderError
+"Geçerli profilin Maps klasörü açılamadı."
+END
+
 GUI:StopDescription
 "Seçili birliklerin yaptığı işi durdurur."
 END
