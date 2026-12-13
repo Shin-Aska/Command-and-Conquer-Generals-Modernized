@@ -212,7 +212,7 @@ TEST(hd_portraits_catalog_matches_early_reader_and_ignores_legacy_pack_keys)
 		CHECK_EQ(portraits->kind, OPTION_BOOL);
 		CHECK_EQ(portraits->apply, APPLY_RESTART);
 		CHECK_EQ(optionDefaultValue(*portraits), 1);
-		CHECK(findGraphicsQualityRow("CheckHDPortraits") == NULL);
+		CHECK_EQ(findGraphicsQualityRow("CheckHDPortraits")->values[GRAPHICS_QUALITY_STEPS-1], 1);
 		for (const char *choice : {"yes", "True", "ON", "y", "t", "1", "no", "false", "off", "0", "invalid"}) {
 			FILE *fp = ::tmpfile();
 			CHECK(fp != NULL);

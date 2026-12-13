@@ -62,7 +62,7 @@
 namespace
 {
 
-enum { BAR_SLOTS = MAX_COMMANDS_PER_SET };	///< ButtonCommand01 to 18; which of them the bar uses is ControlBar::hasCommandWindow
+enum { BAR_SLOTS = MAX_COMMANDS_PER_SET };	///< ControlBar::hasCommandWindow selects the slots with visible buttons.
 
 struct BarObject
 {

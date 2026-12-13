@@ -1507,6 +1507,15 @@ const FieldParse CommandSet::m_commandSetFieldParseTable[] =
 	{ "16",			CommandSet::parseCommandButton, (void *)15,		offsetof( CommandSet, m_command ) },
 	{ "17",			CommandSet::parseCommandButton, (void *)16,		offsetof( CommandSet, m_command ) },
 	{ "18",			CommandSet::parseCommandButton, (void *)17,		offsetof( CommandSet, m_command ) },
+	{ "19",			CommandSet::parseCommandButton, (void *)18,		offsetof( CommandSet, m_command ) },
+	{ "20",			CommandSet::parseCommandButton, (void *)19,		offsetof( CommandSet, m_command ) },
+	{ "21",			CommandSet::parseCommandButton, (void *)20,		offsetof( CommandSet, m_command ) },
+	{ "22",			CommandSet::parseCommandButton, (void *)21,		offsetof( CommandSet, m_command ) },
+	{ "23",			CommandSet::parseCommandButton, (void *)22,		offsetof( CommandSet, m_command ) },
+	{ "24",			CommandSet::parseCommandButton, (void *)23,		offsetof( CommandSet, m_command ) },
+	{ "25",			CommandSet::parseCommandButton, (void *)24,		offsetof( CommandSet, m_command ) },
+	{ "26",			CommandSet::parseCommandButton, (void *)25,		offsetof( CommandSet, m_command ) },
+	{ "27",			CommandSet::parseCommandButton, (void *)26,		offsetof( CommandSet, m_command ) },
 	{ NULL,			NULL,														 NULL,				0	}  // keep this last
 
 };
@@ -1629,6 +1638,7 @@ void CommandSet::friend_clearCommands()
 //-------------------------------------------------------------------------------------------------
 const CommandButton* CommandSet::getCommandButton(Int i) const 
 { 
+	if (i < 0 || i >= MAX_COMMANDS_PER_SET) return NULL;
 	const CommandButton* button;
   // Check for TheGameLogic == null, cause it is in Worldbuilder, and wb gets command bar info. jba.
 	if (TheGameLogic && TheGameLogic->findControlBarOverride(m_name, i, button))
@@ -6457,14 +6467,13 @@ void ControlBar::initSpecialPowershortcutBar( Player *player)
 	}
 	m_specialPowerShortcutParent = NULL;
 	m_currentlyUsedSpecialPowersButtons = 0;
-	const PlayerTemplate *pt = player->getPlayerTemplate();
+	const PlayerTemplate *pt = player ? player->getPlayerTemplate() : NULL;
 
-	if(!player || !pt|| !player->isLocalPlayer()
+	if(!pt || !player->isLocalPlayer()
 			|| pt->getSpecialPowerShortcutButtonCount() == 0  
 			|| pt->getSpecialPowerShortcutWinName().isEmpty()
 			|| !player->isPlayerActive())
 		return;
-	m_currentlyUsedSpecialPowersButtons = pt->getSpecialPowerShortcutButtonCount();
 	AsciiString layoutName, tempName, windowName, parentName;
 	layoutName = pt->getSpecialPowerShortcutWinName();
 	m_specialPowerLayout = TheWindowManager->winCreateLayout(layoutName);
@@ -6480,7 +6489,8 @@ void ControlBar::initSpecialPowershortcutBar( Player *player)
 	tempName = layoutName;
 	tempName.concat(":GenPowersShortcutBarParent");
 	NameKeyType id = TheNameKeyGenerator->nameToKey( tempName );
-	m_specialPowerShortcutParent = TheWindowManager->winGetWindowFromId( NULL, id );//m_scienceLayout->getFirstWindow();
+	m_specialPowerShortcutParent = TheWindowManager->winGetWindowFromId( NULL, id );
+	if (!m_specialPowerShortcutParent) return;
 
 	//
 	// The bar is authored at 752..800 x 3..429 and the loader stretches x and y by different
@@ -6511,13 +6521,15 @@ void ControlBar::initSpecialPowershortcutBar( Player *player)
 	tempName.concat(":ButtonCommand%d");
 	parentName = layoutName;
 	parentName.concat(":ButtonParent%d");
-	m_currentlyUsedSpecialPowersButtons = MIN(pt->getSpecialPowerShortcutButtonCount(), MAX_SPECIAL_POWER_SHORTCUTS);
+	// Only bind the contiguous button/parent pairs the selected layout provides.
+	// Retail has eleven windows. Reborn Omega supplies twenty-seven.
 	for( i = 0; i < MAX_SPECIAL_POWER_SHORTCUTS; i++ )
 	{
 		windowName.format( tempName, i+1 );
 		id = TheNameKeyGenerator->nameToKey( windowName.str() );
 		m_specialPowerShortcutButtons[ i ] = 
 			TheWindowManager->winGetWindowFromId( m_specialPowerShortcutParent, id );
+		if (!m_specialPowerShortcutButtons[i]) break;
 		m_specialPowerShortcutButtons[ i ]->winSetStatus( WIN_STATUS_USE_OVERLAY_STATES );
 		// Oh god... this is a total hack for shortcut buttons to handle rendering text top left corner...
 		m_specialPowerShortcutButtons[ i ]->winSetStatus( WIN_STATUS_SHORTCUT_BUTTON );
@@ -6538,6 +6550,8 @@ void ControlBar::initSpecialPowershortcutBar( Player *player)
 		id = TheNameKeyGenerator->nameToKey( windowName.str() );
 		m_specialPowerShortcutButtonParents[ i ] =
 			TheWindowManager->winGetWindowFromId( m_specialPowerShortcutParent, id );
+		if (!m_specialPowerShortcutButtonParents[i]) break;
+		if (i < pt->getSpecialPowerShortcutButtonCount()) ++m_currentlyUsedSpecialPowersButtons;
 	}  // end for i
 
 	arrangeSpecialPowerShortcutGrid();
@@ -6577,9 +6591,12 @@ static const Image *mirroredPowerTrayPiece( const char *piece, const Image *stan
 
 /// the Classic tray's powers to a row: the Classic layout (HUD_LAYOUT_RETAIL) stands them in one column
 /// climbing from the bottom.  Only the picture: the two-key chords still read them three to a group
-static Int powerTrayColumns( void )
+static Int powerTrayColumns( Int capacity )
 {
-	return TheGlobalData != NULL && TheGlobalData->m_hudLayout == HUD_LAYOUT_RETAIL ? 1 : SPECIAL_POWER_SHORTCUT_COLS;
+	// A single retail column accommodates eleven icons. Extended trays wrap
+	// into the same three-column rows as the keyboard chords.
+	return capacity <= 11 && TheGlobalData != NULL && TheGlobalData->m_hudLayout == HUD_LAYOUT_RETAIL
+		? 1 : SPECIAL_POWER_SHORTCUT_COLS;
 }
 
 static void drawPowerTraySlot( GameWindow *window, WinInstanceData *instData )
@@ -6666,7 +6683,7 @@ void ControlBar::arrangeSpecialPowerShortcutGrid( void )
 	Int left, top, foot, bottom;
 	powerTrayMetrics( tray, &origin, &cell, &left, &top, &foot, &bottom );
 	// the Classic layout's single column, in the same tray as the stacked one
-	const Bool column = powerTrayColumns() == 1;
+	const Bool column = powerTrayColumns(m_currentlyUsedSpecialPowersButtons) == 1;
 	// the world's right edge: the HudWidth area's, the screen's at Full.  Short of the screen's edge
 	// the tray is closed there by an edge of its own, and the cells stand that much further in
 	HudLayoutRects hud;
@@ -6688,7 +6705,7 @@ void ControlBar::arrangeSpecialPowerShortcutGrid( void )
 			shown[ count++ ] = slotIndex;
 	}
 
-	const Int cols = powerTrayColumns();
+	const Int cols = powerTrayColumns(m_currentlyUsedSpecialPowersButtons);
 	const Int rows = ( count + cols - 1 ) / cols;
 	Int rowLength[ MAX_SPECIAL_POWER_SHORTCUTS + 1 ];
 	for( Int r = 0; r <= rows; r++ )
@@ -6799,8 +6816,8 @@ void ControlBar::powerTrayMetrics( const Image *const *tray, ICoord2D *origin, I
 	*top = edgeTop ? REAL_TO_INT_CEIL( edgeTop->getImageHeight() * k ) : 0;
 	*foot = edgeFoot ? REAL_TO_INT_CEIL( edgeFoot->getImageHeight() * k ) : 0;
 
-	const Int cols = powerTrayColumns();
-	const Int rows = ( MAX_SPECIAL_POWER_SHORTCUTS + cols - 1 ) / cols;
+	const Int cols = powerTrayColumns(m_currentlyUsedSpecialPowersButtons);
+	const Int rows = ( m_currentlyUsedSpecialPowersButtons + cols - 1 ) / cols;
 	*bottom =TheDisplay->getHeight() - REAL_TO_INT( ( 1080 - POWER_TRAY_FOOT_Y ) * k );
 	HudLayoutRects hud;
 	getHudLayoutRects( &hud );
@@ -6859,7 +6876,8 @@ void ControlBar::populateSpecialPowerShortcut( Player *player)
 	Int currentButton = 0;
 	std::vector<SpecialPowerType> shownPowerTypes;
 	const CommandButton *commandButton;
-	for( i = 0; i < m_currentlyUsedSpecialPowersButtons; i++ )
+	const Int candidates = MIN(player->getPlayerTemplate()->getSpecialPowerShortcutButtonCount(), MAX_COMMANDS_PER_SET);
+	for( i = 0; i < candidates && currentButton < m_currentlyUsedSpecialPowersButtons; i++ )
 	{
 
 		// get command button

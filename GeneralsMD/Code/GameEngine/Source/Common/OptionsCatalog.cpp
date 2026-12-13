@@ -696,7 +696,7 @@ const OptionDef TheOptionCatalog[] =
 		OPTION_BOOL, APPLY_RESTART, 0, 1,
 		get_m_classicGraphics, set_m_classicGraphics },
 
-	// Bundled portraits are independent of renderer quality, Classic Graphics and presets.
+	// Bundled portraits can also be selected independently of graphics quality.
 	{ "HDPortraits", OPT_WND("CheckHDPortraits"), "GUI:HDPortraits",
 		OPTION_BOOL, APPLY_RESTART, 0, 1, get_m_hdPortraits, set_m_hdPortraits },
 
@@ -1098,13 +1098,8 @@ const Int TheOptionCatalogCount = (sizeof( TheOptionCatalog ) / sizeof( TheOptio
 // and Atmosphere change a map's mood, and Atmosphere, Firelight and StructureCollapse still carry
 // faults listed in docs/plans/TODO.md, so those three wait for Ultra.
 //
-// Trees have no row: GameLogic reads the setting as a map loads, so it stays with the memory test
-// as EA had it and a preset never turns them off.  The behind-buildings marker has none either; it
-// is there to read the battlefield, not to cost frame time.  Water style has none: the fight above
-// had no sea, so Modern water read as free, and v3.4.0 gave it to every preset from Medium up and
-// to every Options.ini without the key.  The main menu's shell map is mostly sea, and there the
-// same card spent 11 to 45 ms a pass against 3.3 to 6 ms with Classic water.  It stays the opt-in
-// GlobalData's constructor makes it.
+// Trees retain EA's memory check. Ultra also sets the independent portrait and marker
+// preferences. A negative entry leaves that choice alone at other steps.
 //-----------------------------------------------------------------------------
 const Int TheGraphicsQualityAnchors[] = { 0, 4, 7, 10 };
 
@@ -1128,7 +1123,7 @@ const GraphicsQualityRow TheGraphicsQualityTable[] =
 	{ "CheckParticleBounce",		0.0f,  {    0,    0,    0,    1,    1,    1,    1,    1,    1,    1,    1 } },
 	{ "CheckInfantryShadows",		0.0f,  {    0,    0,    0,    0,    0,    1,    1,    1,    1,    1,    1 } },
 	{ "CheckVolumetricSmoke",		0.0f,  {    0,    0,    0,    0,    0,    1,    1,    1,    1,    1,    1 } },
-	{ "ComboBoxMSAA",						0.0f,  {    0,    0,    0,    0,    0,    1,    1,    2,    2,    3,    3 } },
+	{ "ComboBoxMSAA",						0.0f,  {    0,    0,    0,    0,    0,    1,    1,    2,    2,    3,    OPTION_MSAA_LEVEL_COUNT - 1 } },
 	{ "CheckNoDynamicLOD",			0.0f,  {    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    1 } },
 	{ "CheckInternalHdr",				0.0f,  {    0,    0,    0,    0,    0,    0,    0,    0,    1,    1,    1 } },
 	{ "CheckHemiAmbient",				0.0f,  {    0,    0,    0,    0,    0,    0,    0,    0,    1,    1,    1 } },
@@ -1141,7 +1136,7 @@ const GraphicsQualityRow TheGraphicsQualityTable[] =
 	// Assault 0.696 off, 0.722 on, inside the baselines' wander
 	{ "CheckTerrainRelief",			0.0f,  {    0,    0,    0,    0,    0,    0,    0,    0,    1,    1,    1 } },
 	{ "ComboBoxTextureFilter",	0.1f,  {    0,    1,    2,    2,    2,    2,    2,    2,    2,    2,    2 } },
-	{ "ComboBoxBloom",					0.1f,  {    0,    1,    2,    2,    2,    2,    2,    2,    2,    2,    2 } },
+	{ "ComboBoxBloom",					0.1f,  {    0,    1,    2,    2,    2,    2,    2,    2,    2,    2,    BLOOM_LEVEL_COUNT - 1 } },
 	{ "SliderAnisotropy",				0.1f,  {    2,    4,    8,   16,   16,   16,   16,   16,   16,   16,   16 } },
 	{ "CheckParticleShadows",		0.15f, {    0,    0,    0,    0,    0,    0,    0,    1,    1,    1,    1 } },
 	// 1.81 against 1.98 ms GPU in two pairs on the sweep's fight from a far camera (2026-11-21,
@@ -1152,7 +1147,7 @@ const GraphicsQualityRow TheGraphicsQualityTable[] =
 	{ "CheckPropShadows",				0.2f,  {    0,    0,    0,    0,    0,    0,    1,    1,    1,    1,    1 } },
 	{ "CheckWaterSplashes",			0.2f,  {    0,    0,    0,    0,    0,    0,    0,    0,    1,    1,    1 } },
 	{ "CheckAtmosphere",				0.2f,  {    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    1 } },
-	{ "ComboBoxShadowQuality",	0.25f, {    0,    0,    0,    0,    0,    0,    1,    1,    1,    2,    2 } },
+	{ "ComboBoxShadowQuality",	0.25f, {    0,    0,    0,    0,    0,    0,    1,    1,    1,    2,    SHADOW_QUALITY_RAY_TRACED } },
 	// from the DX11 GPU frame lines at 1920x1080 with -noFPSLimit, on against off: about 0.1 ms in a
 	// normal match (0.08 to 0.13), 0.2 to 0.4 in a fire-heavy one (0.07 to 0.55 at the ends)
 	{ "CheckHeatHaze",					0.25f, {    0,    0,    0,    0,    0,    0,    0,    0,    1,    1,    1 } },
@@ -1165,12 +1160,23 @@ const GraphicsQualityRow TheGraphicsQualityTable[] =
 	// 0.10 ms: four pairs on trailer chaos 2026-11-29, +0.05 to +0.19 (the 0.79 and 0.33 of 2026-11-01 were load)
 	{ "CheckGroundMarks",				0.10f, {    0,    0,    0,    0,    0,    0,    0,    0,    0,    1,    1 } },
 	{ "CheckWeather",						0.65f, {    0,    0,    0,    0,    0,    0,    0,    0,    0,    1,    1 } },
-	{ "ComboBoxSmoke",					0.75f, {    0,    0,    0,    0,    0,    0,    0,    0,    0,    1,    1 } },
+	{ "ComboBoxSmoke",					0.75f, {    0,    0,    0,    0,    0,    0,    0,    0,    0,    1,    SMOKE_LEVEL_COUNT - 1 } },
 	// measured 5000 against the slider's floor of 100 (1.6 ms) and against 1000 (0.5 ms)
 	{ "ParticleCapSlider",			1.6f,  {  500, 1000, 1500, 1500, 1500, 2000, 2500, 3000, 3500, 4000, 5000 } },
 	// the shadow map's whole cost: the scene 4.06 to 2.14 ms and the shadow pass 0.6 to 0
 	{ "Check3DShadows",					2.5f,  {    0,    0,    0,    0,    0,    1,    1,    1,    1,    1,    1 } },
-	// SDL water quality choices. The reflection mode remains the player's chosen look.
+	// Additional effects and the Graphics > More page. Hardware RT is conditional
+	// on a successful probe of the active device in OptionsMenu.
+	{ "CheckAircraftSurfaceEffects",  0.0f, {  0,  0,  0,  0,  0,  0,  0,  1,  1,  1,  1 } },
+	{ "CheckRagdoll",                 0.0f, {  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  1 } },
+	{ "CheckBehindBuilding",          0.0f, { -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,  1 } },
+	{ "CheckHDPortraits",             0.0f, { -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,  1 } },
+#if defined(__linux__) || defined(ZH_RENDERER_SDL_VULKAN)
+	{ "CheckUseHardwareRayTracing",   0.0f, {  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  1 } },
+#endif
+	{ "ComboBoxWaterStyle",           0.0f, {  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  1 } },
+	{ "ComboBoxWaterReflection",      0.0f, {  0,  0,  0,  0,  0,  1,  1,  2,  2,  2,  WATER_REFLECTION_COUNT - 1 } },
+	{ "CheckUnderwaterClarity",       0.0f, {  0,  0,  0,  0,  0,  0,  0,  1,  1,  1,  1 } },
 	{ "CheckWaterReflectionEnabled",		0.0f, {    0,    0,    0,    0,    1,    1,    1,    1,    1,    1,    1 } },
 	{ "ComboBoxWaterRefractionQuality",	0.0f, {    1,    1,    1,    1,    1,    1,    0,    0,    0,    0,    0 } },
 	// RTX 4060, 1920x1080, USA2/SWANGLE: baseline 11.85/6.09 ms; nomips alone

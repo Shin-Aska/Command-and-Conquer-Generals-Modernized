@@ -308,15 +308,19 @@ TEST(key_grid_packs_a_factorys_units_left_and_its_upgrades_on_a_row)
 	CHECK_EQ( places[ 8 ], (Int)COMMAND_PLACE_E );
 	CHECK_EQ( places[ 9 ], (Int)COMMAND_PLACE_SELL );
 
-	// a full set of seventeen: every one on a place, no place twice
+	// A full 18-key grid including Sell. Extra command slots have no physical key.
 	KeyGridSlot full[ SLOTS ];
 	for( Int i = 0; i < SLOTS; i++ )
-		full[ i ] = i < 8 ? upgrade : unit;
+		full[ i ] = i >= COMMAND_PLACE_COUNT ? empty : i < 8 ? upgrade : unit;
 	full[ 17 ] = sell;
 	ControlBar_keyGridPlaces( full, SLOTS, places );
 	Bool seen[ COMMAND_PLACE_COUNT ] = { FALSE };
 	for( Int i = 0; i < SLOTS; i++ )
 	{
+		if (i >= COMMAND_PLACE_COUNT) {
+			CHECK_EQ(places[i], -1);
+			continue;
+		}
 		CHECK( places[ i ] >= 0 && places[ i ] < COMMAND_PLACE_COUNT );
 		if( places[ i ] >= 0 && places[ i ] < COMMAND_PLACE_COUNT )
 		{
@@ -324,6 +328,11 @@ TEST(key_grid_packs_a_factorys_units_left_and_its_upgrades_on_a_row)
 			seen[ places[ i ] ] = TRUE;
 		}
 	}
+	// A sparse command set can still present the last slot on the first free key.
+	for (Int i = 0; i < SLOTS; ++i) full[i] = empty;
+	full[SLOTS-1] = unit;
+	ControlBar_keyGridPlaces(full, SLOTS, places);
+	CHECK_EQ(places[SLOTS-1], (Int)COMMAND_PLACE_Q);
 }
 
 /* Skills (the owner's of 2026-11-28): special powers, weapons to fire and the like on a row of their own,
@@ -418,7 +427,7 @@ TEST(key_grid_puts_skills_on_a_row_from_the_top)
 	// the row under them (Z X C V B), and the five upgrades climb into what is left (F G H, then T Y)
 	KeyGridSlot full[ SLOTS ];
 	for( Int i = 0; i < SLOTS; i++ )
-		full[ i ] = i < 5 ? power : i < 10 ? upgrade : unit;
+		full[ i ] = i >= COMMAND_PLACE_COUNT ? empty : i < 5 ? power : i < 10 ? upgrade : unit;
 	full[ 17 ] = sell;
 	ControlBar_keyGridPlaces( full, SLOTS, places );
 	static const Int UNITS7[ 7 ] = { COMMAND_PLACE_Q, COMMAND_PLACE_A, COMMAND_PLACE_W, COMMAND_PLACE_S, COMMAND_PLACE_E,

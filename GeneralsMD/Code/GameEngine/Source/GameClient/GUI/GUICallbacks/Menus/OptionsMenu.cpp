@@ -266,7 +266,7 @@ static NameKeyType optionsReturnFocusID = NAMEKEY_INVALID;
 // this is the two arrays that name them and the one function that decides which one you are
 // looking at.  Shell::optionsLayoutFile names the file, OptionsMenuClassic.wnd.
 //-------------------------------------------------------------------------------------------------
-enum { OPTIONS_PAGE_EFFECTS = 2, OPTIONS_PAGE_WATER = 3, OPTIONS_PAGE_COUNT = 9 };
+enum { OPTIONS_PAGE_EFFECTS = 2, OPTIONS_PAGE_WATER = 3, OPTIONS_PAGE_COUNT = 10 };
 
 static const char *TheOptionsPageNames[ OPTIONS_PAGE_COUNT ] =
 {
@@ -279,6 +279,7 @@ static const char *TheOptionsPageNames[ OPTIONS_PAGE_COUNT ] =
 	"OptionsMenu.wnd:PageInterface",
 	"OptionsMenu.wnd:PageNetwork",
 	"OptionsMenu.wnd:PageHotkeys",
+	"OptionsMenu.wnd:PageMods",
 };
 
 static const char *TheOptionsTabNames[ OPTIONS_PAGE_COUNT ] =
@@ -292,6 +293,7 @@ static const char *TheOptionsTabNames[ OPTIONS_PAGE_COUNT ] =
 	"OptionsMenu.wnd:TabInterface",
 	"OptionsMenu.wnd:TabNetwork",
 	"OptionsMenu.wnd:TabHotkeys",
+	"OptionsMenu.wnd:TabMods",
 };
 
 static GameWindow *		optionsPage[ OPTIONS_PAGE_COUNT ]	= { NULL };
@@ -299,7 +301,7 @@ static GameWindow *		optionsTab[ OPTIONS_PAGE_COUNT ]	= { NULL };
 static NameKeyType		optionsTabID[ OPTIONS_PAGE_COUNT ] =
 {
 	NAMEKEY_INVALID, NAMEKEY_INVALID, NAMEKEY_INVALID, NAMEKEY_INVALID, NAMEKEY_INVALID, NAMEKEY_INVALID,
-	NAMEKEY_INVALID, NAMEKEY_INVALID, NAMEKEY_INVALID
+	NAMEKEY_INVALID, NAMEKEY_INVALID, NAMEKEY_INVALID, NAMEKEY_INVALID
 };
 
 // Tabs can have a supplemental page within the same Options layout.
@@ -318,6 +320,12 @@ static void refreshOptionsDependencies( void );
 static void forgetOptionsControls( void );
 
 // The Hotkeys page, OptionsMenuHotkeys.cpp.  Its keys are written on Accept like the rest.
+void OptionsModsInit();
+void OptionsModsUpdate();
+void OptionsModsClose();
+Bool OptionsModsHandle(UnsignedInt msg, GameWindow *control, WindowMsgData row);
+Bool OptionsModsAccept();
+void OptionsModsDefaults();
 void OptionsHotkeysInit( void );
 Bool OptionsHotkeysSystem( UnsignedInt msg, GameWindow *control, WindowMsgData row );
 Bool OptionsHotkeysKey( UnsignedByte key, Int state );
@@ -2491,7 +2499,7 @@ static Bool isGraphicsDetailControl( const GameWindow *control )
 
 //-------------------------------------------------------------------------------------------------
 // The Performance / Quality slider.  TheGraphicsQualityTable (OptionsCatalog.cpp) says what every
-// graphics control on the Graphics and Effects pages shows at each of its steps, and the four
+// graphics control across Graphics, More, Effects and Water shows at each step. The four
 // presets in the detail box are four of those steps.  Moving the slider fills in the controls and
 // puts the detail box on the preset the step is, or on Custom between them; Accept then applies
 // whatever the controls show, as it does for a preset or for boxes ticked by hand.
@@ -2530,7 +2538,7 @@ static Bool isGraphicsQualityControl( const GameWindow *control )
 {
 	for( Int row = 0; row < TheGraphicsQualityTableCount; ++row )
 		if( graphicsQualityWidget( TheGraphicsQualityTable[ row ] ) == control )
-			return TRUE;
+			return TheGraphicsQualityTable[row].values[GadgetSliderGetPosition(graphicsQualitySlider())] >= 0;
 
 	return FALSE;
 }
@@ -2593,14 +2601,36 @@ static Int graphicsQualityShownValue( GameWindow *control )
 	return GadgetSliderGetPosition( control );
 }
 
+// Use the same device limits when applying a preset and when recognizing it on reopen.
+static Int graphicsQualityValue( const GraphicsQualityRow &row, Int step )
+{
+	const Int value = row.values[step];
+	if (value == SHADOW_QUALITY_RAY_TRACED && strcmp(row.control, "ComboBoxShadowQuality") == 0
+		&& rayTracedShadowsHidden(*findOptionDef("ShadowQuality")))
+		return SHADOW_QUALITY_HIGH;
+#if defined(__linux__) || defined(ZH_RENDERER_SDL_VULKAN)
+	if (value == 1 && strcmp(row.control, "CheckUseHardwareRayTracing") == 0) {
+		std::string error;
+		if (!HardwareRayTracing::Probe(error)) {
+			DEBUG_LOG(("Ultra: hardware ray tracing unavailable: %s\n", error.c_str()));
+			return 0;
+		}
+	}
+#endif
+	return value;
+}
+
 /** Whether every control the slider sets shows this step's value. */
 static Bool graphicsQualityStepShown( Int step )
 {
+	if (step == TheGraphicsQualityAnchors[STATIC_GAME_LOD_ULTRA] && GadgetCheckBoxIsChecked(classicGraphicsCheckBox())) return FALSE;
 	for( Int row = 0; row < TheGraphicsQualityTableCount; ++row )
 	{
-		GameWindow *control = graphicsQualityDrivenWidget( TheGraphicsQualityTable[ row ] );
-		if( control && graphicsQualityShownValue( control ) != TheGraphicsQualityTable[ row ].values[ step ] )
-			return FALSE;
+		const GraphicsQualityRow &quality = TheGraphicsQualityTable[row];
+		GameWindow *control = graphicsQualityDrivenWidget(quality);
+		if (!control) continue;
+		const Int value = graphicsQualityValue(quality, step);
+		if (value >= 0 && graphicsQualityShownValue(control) != value) return FALSE;
 	}
 
 	return TRUE;
@@ -2714,14 +2744,21 @@ static void setGraphicsQualityControl( GameWindow *control, Int value )
 /** Put one step of the quality slider in every control TheGraphicsQualityTable names, and the detail
 	* box on the preset that step is, or on Custom between two of them.  A control the slider leaves
 	* (graphicsQualityDrivenWidget) keeps what it shows, and so Accept leaves its setting alone. */
-static void showGraphicsQualityStep( Int step )
+static void showGraphicsQualityStep( Int step, Bool explicitChoice = TRUE )
 {
 	ignoreSelected = TRUE;
+	// Only a deliberate trip to Ultra opts into Modern. Loading preferences
+	// or resetting defaults must keep the player's startup renderer choice.
+	if (explicitChoice && step == TheGraphicsQualityAnchors[STATIC_GAME_LOD_ULTRA]
+		&& !optionsControlLocked(classicGraphicsCheckBox()))
+		GadgetCheckBoxSetChecked(classicGraphicsCheckBox(), FALSE);
 	for( Int row = 0; row < TheGraphicsQualityTableCount; ++row )
 	{
-		GameWindow *control = graphicsQualityDrivenWidget( TheGraphicsQualityTable[ row ] );
-		if( control != NULL )
-			setGraphicsQualityControl( control, TheGraphicsQualityTable[ row ].values[ step ] );
+		const GraphicsQualityRow &quality = TheGraphicsQualityTable[row];
+		GameWindow *control = graphicsQualityDrivenWidget(quality);
+		if (!control) continue;
+		const Int value = graphicsQualityValue(quality, step);
+		if (value >= 0) setGraphicsQualityControl(control, value);
 	}
 	// trees are no step's: a preset gives them whenever the memory test passed, as applyStaticLODLevel does
 	if( detailIndexAtStep( step ) != CUSTOMDETAIL && checkProps->winGetEnabled() )
@@ -2736,7 +2773,7 @@ static void showGraphicsQualityStep( Int step )
 
 /** A preset picked in the detail box: the quality slider moves to its step and the controls show
 	* that step.  Custom leaves both where they are. */
-static void showDetailPreset( Int index )
+static void showDetailPreset( Int index, Bool explicitChoice = TRUE )
 {
 	if( index == CUSTOMDETAIL )
 		return;
@@ -2745,7 +2782,7 @@ static void showDetailPreset( Int index )
 	ignoreSelected = TRUE;
 	GadgetSliderSetPosition( graphicsQualitySlider(), step );
 	ignoreSelected = FALSE;
-	showGraphicsQualityStep( step );
+	showGraphicsQualityStep( step, explicitChoice );
 }
 
 /** The Classic Graphics box clicked, outside a match.  Unticked, the page shows the High preset, which
@@ -2767,11 +2804,16 @@ static void showClassicGraphicsChoice( void )
 	for( Int row = 0; row < TheGraphicsQualityTableCount; ++row )
 	{
 		GameWindow *control = graphicsQualityWidget( TheGraphicsQualityTable[ row ] );
-		if( graphicsQualityRowIsReforged( TheGraphicsQualityTable[ row ] ) && !optionsControlLocked( control ) )
+		if( TheGraphicsQualityTable[row].values[0] >= 0 && graphicsQualityRowIsReforged( TheGraphicsQualityTable[ row ] ) && !optionsControlLocked( control ) )
 			setGraphicsQualityControl( control, TheGraphicsQualityTable[ row ].values[ 0 ] );
 	}
+	// Ultra always describes a Modern configuration.
+	Int index = CUSTOMDETAIL;
+	GadgetComboBoxGetSelectedPos(comboBoxDetail, &index);
+	if (index == ULTRADETAIL) GadgetComboBoxSetSelectedPos(comboBoxDetail, CUSTOMDETAIL);
 	ignoreSelected = FALSE;
 	showSunShaftsAvailable();
+	updateDetailNote();
 	updateSliderReadouts();
 	refreshOptionsDependencies();
 }
@@ -2796,7 +2838,7 @@ static void showClassicDefaults( void )
 	if( comboBoxDetail->winGetEnabled() )
 	{
 		GadgetCheckBoxSetChecked( classicGraphicsCheckBox(), TRUE );
-		showDetailPreset( STATIC_GAME_LOD_ULTRA - TheGameLODManager->findStaticLODLevel() );
+		showDetailPreset( STATIC_GAME_LOD_ULTRA - TheGameLODManager->findStaticLODLevel(), FALSE );
 	}
 
 	ignoreSelected = TRUE;
@@ -3420,6 +3462,7 @@ void OptionsMenuInit( WindowLayout *layout, void *userData )
 
 	fillCatalogWidgets();
 	OptionsHotkeysInit();
+	OptionsModsInit();
 	// Reset last opening's match locks before applying the current context below.
 	comboBoxLANIP->winEnable(TRUE);
 	if( comboBoxOnlineIP ) comboBoxOnlineIP->winEnable(TRUE);
@@ -3553,6 +3596,7 @@ void OptionsMenuInit( WindowLayout *layout, void *userData )
 //-------------------------------------------------------------------------------------------------
 void OptionsMenuShutdown( WindowLayout *layout, void *userData )
 {
+	OptionsModsClose();
     releaseOptionsInput();
 /* moved into the back button stuff
 	if (pref)
@@ -3578,6 +3622,7 @@ void OptionsMenuShutdown( WindowLayout *layout, void *userData )
 //-------------------------------------------------------------------------------------------------
 void OptionsMenuUpdate( WindowLayout *layout, void *userData )
 {
+	OptionsModsUpdate();
 
 }  // end OptionsMenuUpdate
 
@@ -3729,6 +3774,7 @@ WindowMsgHandledType OptionsMenuSystem( GameWindow *window, UnsignedInt msg,
 		case GLM_SELECTED:
 		case GLM_DOUBLE_CLICKED:
 		{
+			if (!ignoreSelected && OptionsModsHandle(msg, (GameWindow *)mData1, mData2)) return MSG_HANDLED;
 			if( ignoreSelected || !OptionsHotkeysSystem( msg, (GameWindow *)mData1, mData2 ) )
 				return MSG_IGNORED;
 			break;
@@ -3771,7 +3817,7 @@ WindowMsgHandledType OptionsMenuSystem( GameWindow *window, UnsignedInt msg,
 					showOptionsPage(page);
 					return MSG_HANDLED;
 				}
-			if( OptionsHotkeysSystem( msg, control, mData2 ) )
+			if( OptionsModsHandle(msg, control, mData2) || OptionsHotkeysSystem( msg, control, mData2 ) )
 				return MSG_HANDLED;
 			// a box another row waits on: Cast Shadows, Legacy Sound
 			if( BitTest( control->winGetStyle(), GWS_CHECK_BOX ) )
@@ -3802,6 +3848,7 @@ WindowMsgHandledType OptionsMenuSystem( GameWindow *window, UnsignedInt msg,
 			}  // end if
 			else if (controlID == buttonAccept )
 			{
+				if (!OptionsModsAccept()) return MSG_HANDLED;
 				saveOptions();
 				// Hotkeys.ini, and every key read again from it
 				OptionsHotkeysSave();
@@ -3842,13 +3889,14 @@ WindowMsgHandledType OptionsMenuSystem( GameWindow *window, UnsignedInt msg,
 			}
 			else if (controlID == buttonDefaults )
 			{
+				OptionsModsDefaults();
 				setDefaults();
 				showClassicDefaults();
 			}
 #if defined(__linux__) || defined(ZH_RENDERER_SDL_VULKAN)
             else if (controlID == NAMEKEY("OptionsMenu.wnd:CheckUseHardwareRayTracing"))
             {
-                validateHardwareRayTracingChoice(control,TRUE);
+                if (validateHardwareRayTracingChoice(control,TRUE)) markDetailCustom();
             }
 #endif
 			else if( control == classicGraphicsCheckBox() )
@@ -3858,6 +3906,7 @@ WindowMsgHandledType OptionsMenuSystem( GameWindow *window, UnsignedInt msg,
 			else if( controlID == NAMEKEY( "OptionsMenu.wnd:CheckUnderwaterClarity" ) )
 			{
 				showWaterRefractionAvailable();
+				markDetailCustom();
 			}
 			else if( isGraphicsDetailControl( control ) || isGraphicsQualityControl( control ) )
 			{

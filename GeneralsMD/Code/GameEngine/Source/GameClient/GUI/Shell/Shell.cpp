@@ -219,6 +219,11 @@ void Shell::update( void )
 	if( now - lastUpdate >= ((1000.0f / shellUpdateDelay ) - 1) )
 	{
 
+		// The modal Options layout lives outside the screen stack. Its Mods
+		// page receives asynchronous picker and import results on this thread.
+		if (m_optionsLayout && !m_optionsLayout->isHidden())
+			m_optionsLayout->runUpdate(NULL);
+
 		// run the updates for every window layout on the stack
 		for( Int i = m_screenCount - 1; i >= 0; i-- )
 		{
@@ -1028,6 +1033,7 @@ WindowLayout *Shell::getOptionsLayout( Bool create )
 // ------------------------------------------------------------------------------------------------
 void Shell::destroyOptionsLayout() {
 	if (m_optionsLayout != NULL) {
+		m_optionsLayout->runShutdown(NULL);
 		m_optionsLayout->destroyWindows();
 		m_optionsLayout->deleteInstance();
 		m_optionsLayout = NULL;

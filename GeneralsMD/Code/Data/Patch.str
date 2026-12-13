@@ -218,11 +218,11 @@ GUI:GraphicsQuality
 END
 
 TOOLTIP:GraphicsQuality
-"Left is the fastest picture, right the best looking. Dragging it sets the boxes on this page and on Effects, the cheap ones first, and the four presets are points along it. Change a box afterwards and the preset reads Custom. Applies when you press Accept; some settings wait for the next map or the next launch."
+"Drag right for higher quality. Ultra selects Modern graphics and enables supported effects across Graphics, More, Effects and Water. Press Accept to apply. Some changes need a restart."
 END
 
 GUI:DetailNote0
-"Every box on, the most particles and thick smoke, and detail never drops in a big fight. Picking it only fills in the boxes; Accept applies it."
+"Enables Modern graphics and all supported effects, including Hardware RT where available. Press Accept to apply. Some changes need a restart."
 END
 
 GUI:DetailNote1
@@ -2629,6 +2629,130 @@ END
 
 // The options menu's Hotkeys page (OptionsMenuHotkeys.cpp), the launcher's Hotkeys page in the game.
 // GUI:HotkeysClash takes the key and the buttons' names; the family lines take a number.
+GUI:OptionsTabMods
+"Mods"
+END
+
+GUI:ModsLibrary
+"Installed mods"
+END
+
+GUI:ModsPriority
+"File priority"
+END
+
+GUI:ModsImport
+"Import Mods"
+END
+
+GUI:ModsFolder
+"Import Folder"
+END
+
+GUI:ModsRemove
+"Remove Mod"
+END
+
+GUI:ModsConfirm
+"Confirm Removal"
+END
+
+GUI:ModsCancel
+"Cancel"
+END
+
+GUI:ModsErase
+"Also delete saves, replays and settings"
+END
+
+GUI:ModsUpdate
+"Update selected mod on import"
+END
+
+GUI:ModsReplace
+"Update"
+END
+
+GUI:ModsUpdatePrompt
+"Replace the selected mod's files? The profile will stay, but older saves and replays may be incompatible."
+END
+
+GUI:ModsVanilla
+"Vanilla"
+END
+
+GUI:ModsRunning
+"Running"
+END
+
+GUI:ModsNext
+"Next launch"
+END
+
+GUI:ModsUnavailable
+"Unavailable"
+END
+
+GUI:ModsOrderDefault
+"Generals Modernized uses the standard Zero Hour rules and gameplay fixes."
+END
+
+GUI:ModsOrderActive
+"Loose mod files, then mod archives, Zero Hour and Generals. Modernized gameplay fixes are off."
+END
+
+GUI:ModsOrderReborn
+"Loose files, mod archives, then retail data. Some Reborn commands and effects require its custom executable and are unavailable here."
+END
+
+GUI:ModsNotice
+"Choose one mod and press Accept to switch on restart. Each mod has its own saves, replays and settings."
+END
+
+GUI:ModsRemoval
+"Remove the imported copy? Your original files will stay in place."
+END
+
+GUI:ModsRemovalActive
+"Remove this mod on restart and return to Vanilla? Your original files will stay in place."
+END
+
+GUI:ModsBusy
+"Importing game data"
+END
+
+GUI:ModsPicking
+"Choose a mod file or folder."
+END
+
+GUI:ModsRestartPrompt
+"Restart to apply your mod selection?"
+END
+
+GUI:ModsRestart
+"Restart Now"
+END
+
+GUI:ModsLater
+"Later"
+END
+
+GUI:ModsPending
+"The selection will take effect the next time you start the game."
+END
+
+GUI:ModsImported
+"Imported game data only. Press Accept to play the selected mod on restart."
+END
+
+GUI:ModsDisabled
+"Return to the main menu to switch mods."
+END
+
+GUI:ModsBlocked
+"Modded multiplayer is unavailable."
+END
+
 GUI:OptionsTabHotkeys
 "Hotkeys"
 END

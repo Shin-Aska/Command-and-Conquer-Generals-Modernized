@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate the native nine-tab Options screen, authored on the original 800x600 grid.
+"""Generate the native ten-tab Options screen, authored on the original 800x600 grid.
 
 The tabs use the v4.2.0 native art and geometry. Effects and Water each fit on one page.
 Graphics, Controls and Interface expose additional settings through their More button.
@@ -26,7 +26,7 @@ from wndlayout import clone
 # and the version line all start and stop.  The frame is as tall as the tallest group column needs -
 # Effects' Shadows column and Graphics' Quality column both end 312 pixels below their heading, on the
 # page's last pixel - plus the title, the tabs and the buttons, and it is centred on the 600 line: 58
-# above it, 58 below.  A column that runs past the page is refused when the layout is built.  Nine tabs
+# above it, 58 below.  A column that runs past the page is refused when the layout is built.  Ten tabs
 # share the inner width.
 PANEL = (20, 58, 760, 484)          # left, top, width, height
 INNER_LEFT, INNER_WIDTH = 36, 728
@@ -47,6 +47,7 @@ TABS = [
     ("PageInterface", "TabInterface", "GUI:OptionsTabInterface"),
     ("PageNetwork",  "TabNetwork",  "GUI:OptionsTabNetwork"),
     ("PageHotkeys",  "TabHotkeys",  "GUI:OptionsTabHotkeys"),
+    ("PageMods",     "TabMods",     "GUI:OptionsTabMods"),
 ]
 
 # The Hotkeys page is two lists rather than groups of settings: every command on the left, and on the
@@ -788,6 +789,40 @@ def make_list(templates, spec, columns):
     return listbox
 
 
+def build_mods_page(page, templates):
+    for name, key, x, width in (("Library", "ModsLibrary", 40, 366),
+                                ("Priority", "ModsPriority", 426, 334)):
+        heading = make_heading(templates, "GroupHeadingMods" + name, "GUI:" + key)
+        heading.place(x - TEXT_NUDGE, HEADING_TOP, width, ROW_HEIGHT)
+        page.children.append(heading)
+    page.children.append(make_list(templates, ("ListboxMods", 40, 180, 366, 166), (65, 35)))
+    for name, rect in (("ModsOrder", (424, 178, 336, 56)), ("ModsStatus", (38, 394, 722, 60))):
+        note = make_note(templates[LABEL], name)
+        note.place(*rect)
+        page.children.append(note)
+    for name, left, top, width in (("Import", 426, 242, 162), ("Folder", 598, 242, 162),
+                                    ("Remove", 426, 282, 334), ("Cancel", 426, 350, 334)):
+        button = clone(templates["ButtonFirewallRefresh"], _named("ButtonMod" + name))
+        button.children = []
+        button.place(left, top, width, 32)
+        button.put_prop("TEXT", '"GUI:Mods%s"' % name)
+        drop_prop(button, "TOOLTIPTEXT")
+        restyle(button, templates["ButtonDefaults"])
+        page.children.append(button)
+    check = clone(templates[CHECK], _named("CheckModErase"))
+    check.children = []
+    check.put_prop("TEXT", '"GUI:ModsErase"')
+    drop_prop(check, "TOOLTIPTEXT")
+    check.place(426, 318, 334, 28)
+    page.children.append(check)
+    update = clone(templates[CHECK], _named("CheckModUpdate"))
+    update.children = []
+    update.put_prop("TEXT", '"GUI:ModsUpdate"')
+    drop_prop(update, "TOOLTIPTEXT")
+    update.place(40, 350, 366, 28)
+    page.children.append(update)
+
+
 def build_hotkeys_page(page, templates):
     for index, (key, left) in enumerate(HOTKEY_HEADINGS):
         heading = make_heading(templates, "GroupHeadingHotkeys%d" % index, key)
@@ -926,6 +961,7 @@ def build(layout):
     for page_name, name, column, top in HIDDEN_PARKED:
         put(page_name, name, COLUMNS[column], top, COLUMN_WIDTH, ROW_HEIGHT, hidden=True)
     build_hotkeys_page(pages["PageHotkeys"], templates)
+    build_mods_page(pages["PageMods"], templates)
     # Only generated/deprecated controls may remain. Missing a modern control is an error,
     # rather than silently discarding it when the menu is regenerated.
     retired = {"LabelHudLayout", "ComboBoxHudLayout", "CheckMapAwareWaveHeading",
@@ -1002,14 +1038,20 @@ def read_quality_table():
         text = fp.read().decode("latin-1")
     table = text[text.index("TheGraphicsQualityTable[] ="):]
     table = table[:table.index("};")]
-    return [(match.group("control"), [int(value) for value in match.group("values").split(",")])
+    return [(match.group("control"), [bound(value) for value in match.group("values").split(",")])
             for match in _QUALITY_ROW.finditer(table)]
 
 
 def bound(text):
-    """A catalog row's bound as written: a number, or an enum constant less one."""
+    """A catalog bound or preset value can be a number, an enum, or an enum count minus one."""
     text = text.strip()
-    return int(text) if text.lstrip("-").isdigit() else enum_count(text.split()[0]) - 1
+    match = re.fullmatch(r"([A-Z][A-Z0-9_]*)(\s*-\s*1)?", text)
+    if not match:
+        return int(text)
+    value = enum_count(match.group(1))
+    if value is None:
+        raise ValueError("unknown option constant: %s" % text)
+    return value - 1 if match.group(2) else value
 
 
 def read_strings():
@@ -1066,7 +1108,7 @@ def read_runtime_controls():
     """Literal widget IDs in live Options callbacks, including non-catalog legacy controls."""
     folder = os.path.join(_CODE, "GameEngine", "Source", "GameClient", "GUI", "GUICallbacks", "Menus")
     required = set()
-    for filename in ("OptionsMenu.cpp", "OptionsMenuHotkeys.cpp"):
+    for filename in ("OptionsMenu.cpp", "OptionsMenuHotkeys.cpp", "OptionsMenuMods.cpp"):
         with open(os.path.join(folder, filename), encoding="utf-8") as fp:
             source = fp.read()
         source = re.sub(r"/\*.*?\*/|//[^\n]*", "", source, flags=re.S)

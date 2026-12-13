@@ -6505,8 +6505,11 @@ TEST(hotkeys_command_bar_grid_keys_by_window_slot)
 {
 	// two rows read down the columns, seven on the bar, nine on the wide one
 	static const char TOP[] = "QWERTYUIO", BOTTOM[] = "ASDFGHJKL";
-	for( Int slot = 0; slot < MAX_COMMANDS_PER_SET; slot++ )
+	const Int gridSlots = 2 * (sizeof(TOP) - 1);
+	for( Int slot = 0; slot < gridSlots; slot++ )
 		CHECK_EQ( HotKeyManager::commandBarGridKey( slot, -1 ), (WideChar)( slot % 2 == 0 ? TOP : BOTTOM )[ slot / 2 ] );
+	for( Int slot = gridSlots; slot < MAX_COMMANDS_PER_SET; slot++ )
+		CHECK_EQ( HotKeyManager::commandBarGridKey( slot, -1 ), 0 );
 	CHECK_EQ( HotKeyManager::commandBarGridKey( 13, -1 ), (WideChar)'J' );		// ButtonCommand14, the narrow bar's last
 	CHECK_EQ( HotKeyManager::commandBarGridKey( 14, -1 ), (WideChar)'I' );		// 15, the wide bar's eighth column
 	CHECK_EQ( HotKeyManager::commandBarGridKey( 17, -1 ), (WideChar)'L' );		// 18, its ninth, bottom
@@ -6518,12 +6521,12 @@ TEST(hotkeys_command_bar_grid_keys_by_window_slot)
 	const Int types[ MAX_COMMANDS_PER_SET ] = { B, U, N, O, B, U, U, N, O, N, U, N, N, N, N, N, N, N };
 	Int ranks[ MAX_COMMANDS_PER_SET ];
 	HotKeyManager::commandBarUpgradeRanks( types, MAX_COMMANDS_PER_SET, ranks );
-	static const Int RANKS[ MAX_COMMANDS_PER_SET ] = { -1, 0, -1, 1, -1, 2, 3, -1, 4, -1, 5, -1, -1, -1, -1, -1, -1, -1 };
+	static const Int RANKS[ gridSlots ] = { -1, 0, -1, 1, -1, 2, 3, -1, 4, -1, 5, -1, -1, -1, -1, -1, -1, -1 };
 	for( Int slot = 0; slot < MAX_COMMANDS_PER_SET; slot++ )
-		CHECK_EQ( ranks[ slot ], RANKS[ slot ] );
+		CHECK_EQ( ranks[ slot ], slot < gridSlots ? RANKS[ slot ] : -1 );
 	static const char KEYS[] = "QXWCEVBFNGYHUJIKOL";
 	for( Int slot = 0; slot < MAX_COMMANDS_PER_SET; slot++ )
-		CHECK_EQ( HotKeyManager::commandBarGridKey( slot, ranks[ slot ] ), (WideChar)KEYS[ slot ] );
+		CHECK_EQ( HotKeyManager::commandBarGridKey( slot, ranks[ slot ] ), slot < gridSlots ? (WideChar)KEYS[ slot ] : 0 );
 
 	std::map< std::string, WideChar > keys;
 	const AsciiString guard( "Command_Guard" ), exit( "Command_TransportExit" ), mines( "Command_UpgradeChinaMines" );
@@ -15181,6 +15184,8 @@ TEST(the_cell_cap_grows_only_past_eight_players)
 	RandomMapGenerator::clampSettings( settings );
 	CHECK_EQ( settings.m_playableCells, 984 );
 }
+
+#include "test_steam_maps.inc"
 
 /* A map cache entry names one Player_N_Start line per start spot.  The reader knew eight, so a
 	 twelve-player map threw on Player_9_Start and the whole cache file failed to load. */
@@ -24496,8 +24501,7 @@ TEST(modern_water_quality_slider_high_is_the_sdl_default_and_low_is_modern_low)
     const GraphicsQualityRow *detail = findGraphicsQualityRow("ComboBoxWaterReflectionDetail");
     CHECK(reflections && refraction && shore && filtering && waves && detail);
     if (!reflections || !refraction || !shore || !filtering || !waves || !detail) return;
-    // the reflection mode is a look, and Path traced is experimental
-    CHECK(findGraphicsQualityRow("ComboBoxWaterReflection") == NULL);
+    CHECK_EQ(findGraphicsQualityRow("ComboBoxWaterReflection")->values[GRAPHICS_QUALITY_STEPS-1], WATER_REFLECTION_COUNT-1);
 
     GlobalData *saved = TheWritableGlobalData;
     GlobalData *scratch = NEW GlobalData;
@@ -24636,7 +24640,7 @@ TEST(aircraft_surface_effects_default_on_and_persist_in_both_graphics_modes)
 	CHECK_EQ( effects->apply, APPLY_LIVE );
 	CHECK_STR( effects->widgetName, "OptionsMenu.wnd:CheckAircraftSurfaceEffects" );
 	CHECK( !isModernWaterOption( *effects ) );
-	CHECK( findGraphicsQualityRow( "CheckAircraftSurfaceEffects" ) == NULL );
+	CHECK_EQ( findGraphicsQualityRow( "CheckAircraftSurfaceEffects" )->values[GRAPHICS_QUALITY_STEPS-1], 1 );
 
 	GlobalData *saved = TheWritableGlobalData;
 	GlobalData *scratch = NEW GlobalData;
@@ -25301,8 +25305,20 @@ TEST(graphics_quality_slider_only_ever_turns_settings_up)
 		for( Int step = 1; step < GRAPHICS_QUALITY_STEPS; ++step )
 			CHECK( falls ? quality.values[ step ] <= quality.values[ step - 1 ] : quality.values[ step ] >= quality.values[ step - 1 ] );
 	}
-	// Modern water is opt-in: a preset gave it to the sea of the main menu's shell map at 11 to 45 ms a pass
-	CHECK( findGraphicsQualityRow( "ComboBoxWaterStyle" ) == NULL );
+	const Int ultra = TheGraphicsQualityAnchors[STATIC_GAME_LOD_ULTRA];
+	for (const char *control : {"CheckRagdoll", "CheckBehindBuilding", "CheckUnderwaterClarity",
+			"ComboBoxWaterStyle", "CheckFullDetailAtDistance", "CheckHDPortraits",
+#if defined(__linux__) || defined(ZH_RENDERER_SDL_VULKAN)
+			"CheckUseHardwareRayTracing",
+#endif
+			"CheckAircraftSurfaceEffects"}) {
+		const auto *quality = findGraphicsQualityRow(control);
+		CHECK(quality && quality->values[ultra] == 1);
+	}
+	CHECK_EQ(findGraphicsQualityRow("ComboBoxBloom")->values[ultra], BLOOM_LEVEL_COUNT-1);
+	CHECK_EQ(findGraphicsQualityRow("ComboBoxMSAA")->values[ultra], OPTION_MSAA_LEVEL_COUNT-1);
+	CHECK_EQ(findGraphicsQualityRow("ComboBoxSmoke")->values[ultra], SMOKE_LEVEL_COUNT-1);
+	CHECK_EQ(findGraphicsQualityRow("ComboBoxShadowQuality")->values[ultra], SHADOW_QUALITY_RAY_TRACED);
 
 	// the looks of 2026-10-31 rise above High, which stays the picture the Classic box's untick gives,
 	// and every one is on at Ultra and a fork's row, so a Classic page keeps them off
@@ -28988,6 +29004,44 @@ TEST(game_speed_set_to_200_and_back_reads_what_it_read)
 #include "test_options_menu.inc"
 #include "test_single_player.inc"
 #include "test_online_self.inc"
+
+TEST(control_server_saves_wait_for_the_new_match_frame)
+{
+	CHECK(bootOnce());
+	CountdownTestContext context;
+	auto *world = context.world;
+	const Int oldMode = world->getGameMode();
+	const UnsignedInt oldFrame = world->getFrame();
+
+	// Play was clicked after the lobby had already passed the requested frame.
+	world->setGameMode(GAME_NONE);
+	world->setFrame(283);
+	CHECK(!ControlServer_canSaveAt(240));
+	world->setGameMode(GAME_SHELL);
+	CHECK(!ControlServer_canSaveAt(240));
+	world->setGameMode(GAME_SKIRMISH);
+	world->setLoadingMap(TRUE);
+	CHECK(!ControlServer_canSaveAt(0));
+	CHECK(!ControlServer_canSaveAt(240));
+
+	world->setFrame(0);
+	world->setLoadingMap(FALSE);
+	CHECK(ControlServer_canSaveAt(0));
+	world->setFrame(239);
+	CHECK(!ControlServer_canSaveAt(240));
+	world->setFrame(240);
+	CHECK(ControlServer_canSaveAt(240));
+	world->setFrame(241);
+	CHECK(ControlServer_canSaveAt(240));
+	world->setLoadingSave(TRUE);
+	CHECK(!ControlServer_canSaveAt(240));
+	world->setLoadingSave(FALSE);
+	world->setClearingGameData(TRUE);
+	CHECK(!ControlServer_canSaveAt(0));
+	world->setClearingGameData(FALSE);
+	world->setGameMode(oldMode);
+	world->setFrame(oldFrame);
+}
 
 #include "GameClient/Snow.h"
 

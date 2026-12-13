@@ -253,10 +253,8 @@ enum { MISSION_GAME_SPEED_COUNT = 4 };
 // steps on it (TheGraphicsQualityAnchors), so GameLODManager::init takes the presets' values for the
 // GameLOD.ini fields from here too.  A new graphics setting is one more row.
 //
-// Not in it: the resolution, the window, the monitor, VSync, gamma and ClassicGraphics, which are
-// the screen and a choice of art rather than a price paid in frame time, the behind-buildings
-// marker, which is there to read the battlefield, and trees, which GameLogic reads as a map loads.
-// A setting the simulation reads stays out of the slider.
+// Display setup and simulation settings stay out of the slider. Selecting Ultra also
+// switches the page to Modern. Negative entries preserve independent preferences.
 enum { GRAPHICS_QUALITY_STEPS = 11 };
 
 struct GraphicsQualityRow

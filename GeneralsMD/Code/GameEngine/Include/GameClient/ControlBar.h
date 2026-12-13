@@ -37,6 +37,7 @@
 // USER INCLUDES //////////////////////////////////////////////////////////////////////////////////
 #include "Common/AudioEventRTS.h"
 #include "Common/CommandStore.h"
+#include "Common/CommandSetLimits.h"
 #include "Common/GameType.h"
 #include "Common/LogicThread.h"
 #include "Common/Overridable.h"
@@ -451,8 +452,6 @@ Int getBuildBatchCount( void );
 // the nine queue buttons that show it
 UnsignedInt getQueueCap( const ProductionUpdateInterface *pu );
 
-enum { MAX_COMMANDS_PER_SET = 18 };  // user interface max is 14 (but internally it's 18 for script only buttons!)
-
 /** The command grid, six places across and three down, read along the rows.  A place is its key:
 	* COMMAND_SLOTnn is bound to place nn - 1, Q W E R T Y over A S D F G H over Z X C V B N as shipped.
 	* See ControlBar_commandPlaces. */
@@ -574,7 +573,7 @@ enum { PURCHASE_SCIENCE_RANK_3_PER_COLUMN = 3 };
 enum { PURCHASE_SCIENCE_COLUMN_DEPTH = 1 + PURCHASE_SCIENCE_RANK_3_PER_COLUMN + 1 };
 enum { MAX_STRUCTURE_INVENTORY_BUTTONS = 10 }; // there are this many physical buttons in "inventory" windows for structures
 enum { MAX_BUILD_QUEUE_BUTTONS = 9 };// physical button count for the build queue
-enum { MAX_SPECIAL_POWER_SHORTCUTS = 11};
+enum { MAX_SPECIAL_POWER_SHORTCUTS = MAX_COMMANDS_PER_SET };
 enum { SPECIAL_POWER_SHORTCUT_COLS = 3 };	///< general's powers side by side in one row; the rest wrap upward
 class CommandSet : public Overridable
 {
