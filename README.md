@@ -8,7 +8,7 @@ It is a fork of [Zero Hour Reforged](https://github.com/olcayseygan/CnCGeneralsZ
 
 ## Requirements
 
-- The original game files for both **Generals** and **Zero Hour**. The Steam editions are the tested setup: [Generals](https://store.steampowered.com/app/2229870/) · [Zero Hour](https://store.steampowered.com/app/2732960/)
+- The original game files for both **Generals** and **Zero Hour**. [Generals on Steam](https://store.steampowered.com/app/2229870/) · [Zero Hour on Steam](https://store.steampowered.com/app/2732960/)
 - A graphics driver that supports Vulkan.
 
 ## Download
@@ -17,7 +17,7 @@ Get the [latest release](https://github.com/Shin-Aska/Command-and-Conquer-Genera
 
 Each platform has a full download with HD portraits and a smaller download that uses the portraits from your installed games.
 
-Release notes: [1.1.1](docs/releases/v1.1.1-classic.md) · [1.1.0](docs/releases/v1.1.0-classic.md)
+[Release notes for 1.2.0](https://github.com/Shin-Aska/Command-and-Conquer-Generals-Modernized/releases/tag/v1.2.0-classic)
 
 ### Windows (x64)
 
@@ -33,33 +33,32 @@ Steam installs are detected automatically, even when the two games are in differ
 
 | File | Notes |
 | --- | --- |
-| `generals-modernized-1.1.1-x86_64.AppImage` | HD portraits. |
-| `generals-modernized-1.1.1-x86_64-original-portraits.AppImage` | Original portraits, smaller download. |
+| `generals-modernized-1.2.0-x86_64.AppImage` | HD portraits. |
+| `generals-modernized-1.2.0-x86_64-original-portraits.AppImage` | Original portraits, smaller download. |
 | Portable ZIP or tarball | Extract it and run `sh ./generals-modernized.sh`. |
 
 ```sh
-chmod +x generals-modernized-1.1.1-x86_64.AppImage
-./generals-modernized-1.1.1-x86_64.AppImage
+chmod +x generals-modernized-1.2.0-x86_64.AppImage
+./generals-modernized-1.2.0-x86_64.AppImage
 ```
 
 DEB, RPM, Arch and Flatpak packages are also available. Native packages require glibc 2.31 or newer and fontconfig. See [Linux packages](PORTING.md#linux-packages).
 
 ## Non-Steam copies
 
+Generals Modernized can use existing EA app, Origin, disc and The First Decade installations. You can leave both games where they are.
+
+If the game can't find your files, select the Zero Hour folder containing `INIZH.big`. If asked for Generals, select the folder containing `Textures.big`. The game remembers these folders.
+
+On either platform, add `-chooseInstall` to your launch options. If the game finds multiple installations, it asks which one to use for that launch only. With one installation, it starts directly. To specify the folder yourself, use `-root "<path to Zero Hour>"`.
+
 ### Linux
 
-If the game can't find your installs, a folder picker opens. Select the Zero Hour folder containing `INIZH.big`, then, if asked, the Generals folder containing `Textures.big`. This works for EA App, Origin, disc and The First Decade copies.
-
-The game also checks for the Generals archives in `ZH_Generals/` inside the Zero Hour folder, and in a sibling folder named `Command and Conquer Generals` or `Command & Conquer Generals`.
+The game checks `~/Games` and Steam libraries. With `-chooseInstall`, it also searches common Wine prefixes. For a portable setup, put the Zero Hour files in `GameData/` beside the AppImage or launcher and the Generals archives in `GameData/ZH_Generals/`.
 
 ### Windows
 
-The standard launcher only looks for Steam installs. Other copies can be set up by hand. These steps are based on the source code and have not been playtested yet:
-
-1. Extract the Windows portable ZIP to its own folder.
-2. Copy the Zero Hour `.big` files, including `INIZH.big`, next to `generals.exe`. Also copy `langdata.dat` if it exists, and loose game data such as movies under `Data\`, keeping their relative paths. Where a path already exists, keep the Modernized file.
-3. Create a `ZH_Generals\` folder next to `generals.exe` and copy the original Generals `.big` files into it, including `Textures.big`.
-4. Open PowerShell in the extracted folder and run `.\Play.cmd -multiInstance`.
+The game checks registered installations and both `Program Files` and `Program Files (x86)`. For the EA app, you can select the parent folder containing both games. Use `-chooseData` to change the saved folders, or pair `-root` with `-generalsRoot "<path to Generals>"` for a single launch.
 
 ## Multiplayer
 
@@ -74,7 +73,7 @@ Use the same Modernized build on every machine. Determinism has only been checke
 
 ## Screenshots
 
-![A battle replay showing rockets and explosions across a wooded battlefield](.github/media/readme/battle-replay.png)
+![An aircraft carrier and two battleships face Chinese artillery, Emperor tanks and infantry on a wooded coast](.github/media/readme/battle-replay.png)
 
 | Generals main menu | Zero Hour main menu with Modern water |
 | --- | --- |
