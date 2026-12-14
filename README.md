@@ -60,6 +60,30 @@ The game checks `~/Games` and Steam libraries. With `-chooseInstall`, it also se
 
 The game checks registered installations and both `Program Files` and `Program Files (x86)`. For the EA app, you can select the parent folder containing both games. Use `-chooseData` to change the saved folders, or pair `-root` with `-generalsRoot "<path to Generals>"` for a single launch.
 
+## Mods
+
+You can play one mod at a time, offline only. Each mod has its own saves, replays and settings.
+
+From the main menu, open **Options → Mods**. Use **Import Folder** for an unpacked mod. **Import Mods** accepts ZIP files, BIG archives (`.big`, `.gib`, `.pak`) and some Clickteam and Inno Setup installers. Select the mod, press **Accept** and restart. Choose **Vanilla** the same way to switch back.
+
+### Older Generals and Zero Hour mods
+
+**Rise of the Reds**, **Contra**, **ShockWave** and **Reborn Omega** are known to work.
+
+Generals Modernized reads the original INI files and BIG archives. Loose mod files take priority over mod archives. The game looks for missing files in Zero Hour first, then Generals. Mods that only add or change units work best.
+
+The importer loads game data without running custom executables or DLLs, so total conversions may need an adapter. We added an adapter for Reborn Omega and expanded command sets to 27 slots. Some Reborn Omega commands and effects still require its custom executable. We can add adapters for other mods if enough players request them.
+
+### Make your own mod
+
+Keep the original paths under `Data/`, `Art/`, `Audio/`, `Maps/` or `Window/`. Include only the files you add or change.
+
+1. Use a BIG archive editor to extract `AmericaVehicle.ini` from Zero Hour's `INIZH.big`. Save it outside the game folder as `CheapDozers/Data/INI/Object/AmericaVehicle.ini`.
+2. In a text editor, find `Object AmericaVehicleDozer` and change its `BuildCost` from `1000` to `500`. Keep the rest of the file intact.
+3. Import the `CheapDozers` folder, press **Accept** and restart. In a USA skirmish, a Construction Dozer should now cost $500 at the Command Center.
+
+The importer makes a copy. To test edits, restart in **Vanilla**, select your mod and check **Update selected mod on import** before importing the folder again.
+
 ## Multiplayer
 
 Use the same Modernized build on every machine. Determinism has only been checked with the same build on a single machine. Remote play and compatibility across platforms or releases are untested. See the [test notes](docs/linux.md#upstream-integration-validation-2026-11-16).
