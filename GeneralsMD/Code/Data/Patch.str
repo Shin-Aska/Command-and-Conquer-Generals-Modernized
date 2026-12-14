@@ -2713,8 +2713,36 @@ GUI:ModsPriority
 "File priority"
 END
 
+GUI:ModsWater
+"Water rendering"
+END
+
+GUI:ModsWaterAuto
+"Automatic"
+END
+
+GUI:ModsWaterKeep
+"Preserve mod effects"
+END
+
+GUI:ModsWaterAutoHelp
+"Modern water replaces the extra reflections in RA and TD Redux. Original keeps them."
+END
+
+GUI:ModsWaterKeepHelp
+"Keep the mod's water effects with either water style, including the Redux reflection layers."
+END
+
+GUI:ModsPreferMod
+"Prefer the mod"
+END
+
+GUI:ModsPreferGame
+"Prefer the game"
+END
+
 GUI:ModsImport
-"Import Mods"
+"Import File"
 END
 
 GUI:ModsFolder
@@ -2734,11 +2762,11 @@ GUI:ModsCancel
 END
 
 GUI:ModsErase
-"Also delete saves, replays and settings"
+"Delete profile"
 END
 
 GUI:ModsUpdate
-"Update selected mod on import"
+"Update this mod"
 END
 
 GUI:ModsReplace
@@ -2765,28 +2793,28 @@ GUI:ModsUnavailable
 "Unavailable"
 END
 
-GUI:ModsOrderDefault
-"Generals Modernized uses the standard Zero Hour rules and gameplay fixes."
+GUI:ModsOrderMod
+"Load the game first, then let the mod add or replace files. Recommended for full conversions."
 END
 
-GUI:ModsOrderActive
-"Loose mod files, then mod archives, Zero Hour and Generals. Modernized gameplay fixes are off."
+GUI:ModsOrderGame
+"Keep the game's files and add new mod files. If unit rules conflict, keep the game's whole set."
 END
 
 GUI:ModsOrderReborn
-"Loose files, mod archives, then retail data. Some Reborn commands and effects require its custom executable and are unavailable here."
+"Some Reborn commands and effects require its own executable."
 END
 
 GUI:ModsNotice
-"Choose one mod and press Accept to switch on restart. Each mod has its own saves, replays and settings."
+"Choose settings before importing or press Accept to apply them to the selected mod. Saves and replays require the same file priority."
 END
 
 GUI:ModsRemoval
-"Remove the imported copy? Your original files will stay in place."
+"Remove the imported copy? Your original files will stay in place. Select 'Delete profile' to also remove this mod's saves, replays and settings."
 END
 
 GUI:ModsRemovalActive
-"Remove this mod on restart and return to Vanilla? Your original files will stay in place."
+"Remove this mod on restart and return to Vanilla? Your original files will stay in place. Select 'Delete profile' to also remove this mod's saves, replays and settings."
 END
 
 GUI:ModsBusy
@@ -2798,7 +2826,7 @@ GUI:ModsPicking
 END
 
 GUI:ModsRestartPrompt
-"Restart to apply your mod selection?"
+"Restart to apply your mod and file priority?"
 END
 
 GUI:ModsRestart

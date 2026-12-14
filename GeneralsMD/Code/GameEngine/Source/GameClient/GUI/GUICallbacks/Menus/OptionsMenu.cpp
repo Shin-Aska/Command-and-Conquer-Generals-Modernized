@@ -3728,7 +3728,7 @@ WindowMsgHandledType OptionsMenuSystem( GameWindow *window, UnsignedInt msg,
 					break;
 				GameWindow *control = (GameWindow *)mData1;
 				Int controlID = control->winGetWindowId();
-				if( OptionsHotkeysSystem( msg, control, mData2 ) )
+				if( OptionsModsHandle( msg, control, mData2 ) || OptionsHotkeysSystem( msg, control, mData2 ) )
 					break;
 
 				if (controlID == comboBoxDetailID)

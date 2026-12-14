@@ -42,6 +42,9 @@
 #include "Common/INI.h"
 #include "Common/GlobalData.h"
 #include "Common/ArchiveFileSystem.h"
+#include "Common/ModManager.h"
+#include "Common/ModProfile.h"
+#include "Common/Registry.h"
 #include "Common/file.h"
 #include "GameClient/Image.h"
 #include "GameClient/OriginalMainMenu.h"
@@ -328,6 +331,14 @@ void ImageCollection::load( Int textureSize )
 
 const Image *ImageCollection::findOriginalMenuImage(const AsciiString& name)
 {
+	// Keep the selected layout and its private retail art for everything
+	// except the menu images that the active mod actually replaces.
+	if (Mods::active() && OriginalMainMenu::skinImage(name.str()))
+	{
+		const Image *image = findImageByName(name);
+		if (image && Mods::current().hasTexture(image->getFilename().str(), GetRegistryLanguage().str()))
+			return image;
+	}
 	AsciiString original("OriginalGeneralsMenu_");
 	original.concat(name);
 	const Image *image = findImageByName(original);

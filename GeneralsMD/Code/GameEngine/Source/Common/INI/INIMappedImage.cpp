@@ -31,6 +31,9 @@
 #include "PreRTS.h"	// This must go first in EVERY cpp file int the GameEngine
 
 #include "Common/INI.h"
+#include "Common/ModManager.h"
+#include "Common/ModProfile.h"
+#include "Common/Registry.h"
 #include "GameClient/Image.h"
 
 ///////////////////////////////////////////////////////////////////////////////////////////////////
@@ -59,6 +62,16 @@ void INI::parseMappedImageDefinition( INI* ini )
 		return;
 	}
 	Image *image = const_cast<Image*>(TheMappedImageCollection->findImageByName( name ));
+	// The packaged title is loaded after the shell atlas. Keep the atlas's
+	// GeneralsLogo coordinates when an active mod supplied its texture.
+	if (image && Mods::active() && name.compareNoCase("GeneralsLogo") == 0 &&
+		Mods::key(ini->getFilename().str()) == "data/ini/mappedimages/handcreated/generalsmodernizedtitles.ini" &&
+		!Mods::current().contains(ini->getFilename().str()) &&
+		Mods::current().hasTexture(image->getFilename().str(), GetRegistryLanguage().str()))
+	{
+		name = "GeneralsModernizedLogo";
+		image = const_cast<Image*>(TheMappedImageCollection->findImageByName(name));
+	}
 	if(image)
 		DEBUG_ASSERTCRASH(!image->getRawTextureData(), ("We are trying to parse over an existing image that contains a non-null rawTextureData, you should fix that"));
 

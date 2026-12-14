@@ -36,6 +36,7 @@
 #define SCROLL_UV
 
 // INCLUDES ///////////////////////////////////////////////////////////////////////////////////////
+#include "Common/ModManager.h"
 #include "Platform/SunShadow.h"
 #include "Platform/RenderWaterFoam.h"
 #include "Platform/ModernWaterBuild.h"
@@ -81,6 +82,7 @@
 #include "Platform/WaterTerrainCulling.h"
 #include "Platform/WaterWaveCage.h"
 #include "Platform/WaterWaveCageMesh.h"
+#include "Common/ThingTemplate.h"
 #include "GameLogic/Object.h"
 #include "GameLogic/TerrainLogic.h"
 #include "GameLogic/Module/PhysicsUpdate.h"
@@ -1078,8 +1080,13 @@ void WaterRenderObjClass::takeReadsForRender(void)
 
 if (WaterScreenReflection::Supported() && m_waterTrackSystem) m_waterTrackSystem->takeReadsForRender();
 	if (!m_modernReadsReady) return;
+	const bool replaceWater = Mods::current().replaceWaterOverlays(usesModernMapWater());
 	for (const Object *object=TheGameLogic->getFirstObject();object;object=object->getNextObject()) {
 		if (object->isDestroyed()) continue;
+		// Redux reflection planes have map-sized boxes that would flatten the waves
+		// even after we stop drawing their decorative surface.
+		if (replaceWater && object->isKindOf(KINDOF_INERT) && object->isKindOf(KINDOF_IMMOBILE) &&
+			Mods::isReduxWaterPlane(object->getTemplate()->getName().str())) continue;
 		const Coord3D &position=*object->getPosition();
 		if (object->isKindOf(KINDOF_STRUCTURE) || object->isKindOf(KINDOF_BRIDGE) || object->isKindOf(KINDOF_IMMOBILE)) {
 			const GeometryInfo &geometry=object->getGeometryInfo();

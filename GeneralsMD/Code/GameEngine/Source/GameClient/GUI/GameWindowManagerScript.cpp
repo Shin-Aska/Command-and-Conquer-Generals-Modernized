@@ -2959,10 +2959,11 @@ File *originalMainMenuFile(const char *path)
 		size_t end = text.find_first_of(", \t\r\n", start);
 		if (end == std::string::npos) end = text.size();
 		const std::string name = text.substr(start, end-start);
-		if (TheMappedImageCollection->findOriginalMenuImage(name.c_str()))
+		if (const Image *image = TheMappedImageCollection->findOriginalMenuImage(name.c_str()))
 		{
-			text.insert(start, "OriginalGeneralsMenu_");
-			end += strlen("OriginalGeneralsMenu_");
+			const AsciiString resolved = image->getName();
+			text.replace(start, end-start, resolved.str());
+			end = start + resolved.getLength();
 		}
 		at = end;
 	}

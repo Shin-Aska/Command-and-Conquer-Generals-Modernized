@@ -62,8 +62,8 @@ Bool readWholeFile( const char *path, std::vector<UnsignedByte> &bytes )
 	if (file == NULL)
 		return FALSE;
 	const Int size = file->size();
-	bytes.resize( size > 0 ? size : 0 );
-	const Bool ok = size > 0 && file->read( &bytes[0], size ) == size;
+	bytes.resize( size > 0 && size <= 4 * 1024 * 1024 ? size : 0 );
+	const Bool ok = !bytes.empty() && file->read( bytes.data(), size ) == size;
 	file->close();
 	return ok;
 }
@@ -355,7 +355,8 @@ void SdlMouse::initCursorResources( void )
 						(Int)decoded.frames.size(), (Int)decoded.steps.size(), theCursors[cursor][direction] != NULL ));
 				}
 			}
-			DEBUG_ASSERTCRASH( theCursors[cursor][direction], ("MissingCursor %s %s\n", path, why.c_str()) );
+			if (!theCursors[cursor][direction])
+				DEBUG_LOG(( "SDL: missing cursor %s, using arrow (%s)\n", path, why.c_str() ));
 		}
 	}
 }
@@ -404,6 +405,8 @@ void SdlMouse::setCursor( MouseCursor cursor )
 		SDL_Cursor *made = theCursors[cursor][direction];
 		if( made == NULL )
 			made = theCursors[ARROW][0];
+		if (made == NULL)
+			made = SDL_GetDefaultCursor();
 		if (made != NULL)
 			SDL_SetCursor( made );
 		SDL_ShowCursor();

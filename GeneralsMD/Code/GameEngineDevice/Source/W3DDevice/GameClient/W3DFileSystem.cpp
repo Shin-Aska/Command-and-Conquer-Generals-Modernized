@@ -42,6 +42,8 @@
 // for now we maintain old legacy files
 // #define MAINTAIN_LEGACY_FILES
 
+#include "Common/ModManager.h"
+#include "Common/ModProfile.h"
 #include "Common/Debug.h"
 #include "Common/file.h"
 #include "stringex.h"
@@ -205,6 +207,16 @@ char const * GameFileClass::Set_Name( char const *filename )
 		static const char *localizedPathFormat = "Data/%s/Art/Textures/";
 		snprintf(m_filePath, ARRAY_SIZE(m_filePath), localizedPathFormat, GetRegistryLanguage().str());
 		strlcat( m_filePath, filename, ARRAY_SIZE(m_filePath) );
+
+		// A mod's neutral shell atlas takes precedence over translated retail
+		// artwork. A localized replacement in the same mod still wins.
+		if (Mods::active() && Mods::current().priority == Mods::FilePriority::Mod &&
+			!Mods::current().contains(m_filePath))
+		{
+			const std::string neutral = std::string(TGA_DIR_PATH) + filename;
+			if (Mods::current().contains(neutral))
+				strlcpy(m_filePath, neutral.c_str(), ARRAY_SIZE(m_filePath));
+		}
 
 	}  // end else if
 

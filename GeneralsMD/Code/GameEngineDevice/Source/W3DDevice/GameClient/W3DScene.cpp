@@ -34,6 +34,7 @@
 ///////////////////////////////////////////////////////////////////////////////
 
 // SYSTEM INCLUDES ////////////////////////////////////////////////////////////
+#include "Common/ModManager.h"
 #include "Platform/RigidOrderedRanges.h"
 #include "Platform/RenderLighting.h"
 #include "Platform/RenderPost.h"
@@ -716,6 +717,11 @@ void RTS3DScene::Visibility_Check(CameraClass * camera)
 	m_numNonOccluderOrOccludee=0;
 	m_visibleObjects.clear();
 
+	// Redux maps draw animated reflection models over the actual water. Cull
+	// them in both passes without touching the objects or their hidden flags.
+	const bool replaceWater = Mods::current().replaceWaterOverlays(
+		TheWaterRenderObj && TheWaterRenderObj->usesModernMapWater());
+
 	Int currentFrame=0;
 	if (TheGameLogic) currentFrame = TheGameLogic->getFrame();
 	if (currentFrame <= TheGlobalData->m_defaultOcclusionDelay)
@@ -742,9 +748,10 @@ void RTS3DScene::Visibility_Check(CameraClass * camera)
 
 			// The Modern mirror admits ordinary scene models, but the cursor and order feedback
 			// are still UI even when their models live in the world scene.
-			if (modernFullMirror && (robj == TheWaterRenderObj ||
+			if ((replaceWater && Mods::isReduxWaterOverlay(robj->Get_Name())) ||
+				(modernFullMirror && (robj == TheWaterRenderObj ||
 				(draw && draw->isNoSaveForDraw()) ||
-				(TheInGameUI && ((W3DInGameUI *)TheInGameUI)->isWorldSpaceUI(robj, draw))))
+				(TheInGameUI && ((W3DInGameUI *)TheInGameUI)->isWorldSpaceUI(robj, draw)))))
 			{
 				robj->Set_Visible(false);
 				continue;
@@ -795,6 +802,10 @@ void RTS3DScene::Visibility_Check(CameraClass * camera)
 			prefetchAhead(it);
 			keepLODWhole(robj);
 
+			if (replaceWater && Mods::isReduxWaterOverlay(robj->Get_Name())) {
+				robj->Set_Visible(false);
+				continue;
+			}
 			if (robj->Is_Force_Visible()) {
 				robj->Set_Visible(true);
 			} else if (robj->Is_Hidden()) {

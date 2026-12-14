@@ -33,6 +33,7 @@
 #include "PreRTS.h"
 #include "Common/ModManager.h"
 #include "Common/ModProfile.h"	// This must go first in EVERY cpp file int the GameEngine
+#include <algorithm>
 
 #include "gamespy/ghttp/ghttp.h"
 
@@ -212,6 +213,7 @@ static NameKeyType buttonCampaignZHID = NAMEKEY_INVALID;
 static NameKeyType buttonCampaignGeneralsID = NAMEKEY_INVALID;
 static NameKeyType buttonCampaignBackID = NAMEKEY_INVALID;
 static Bool campaignPickShown = FALSE;
+static Bool modReplacesChallenge = FALSE;
 
 static Bool buttonPushed = FALSE;
 static Bool isShuttingDown = FALSE;
@@ -343,6 +345,8 @@ Bool MainMenuCampaignInstalled( Campaign *campaign )
 
 static Bool generalsCampaignInstalled( const char *campaign )
 {
+	// The stock campaigns do not use a conversion's factions or mission scripts.
+	if (modReplacesChallenge && !Mods::current().contains("data/ini/campaignreforged.ini")) return FALSE;
 	return TheCampaignManager && MainMenuCampaignInstalled(TheCampaignManager->findCampaign(campaign));
 }
 
@@ -840,6 +844,53 @@ static void ensureCustomMissionButton()
 		button->winSetTooltip(TheGameText->fetch("TOOLTIP:CustomMission"));
 }
 
+// Both Redux conversions use the GLA campaign for Special Operations and give
+// it the Challenge label. Keep the native menu and its callbacks, but put the
+// label on the campaign that actually contains the missions.
+static Bool setupModCampaignMenu()
+{
+	if (!Mods::current().contains("data/ini/campaign.ini") || !TheCampaignManager ||
+		TheCampaignManager->findCampaign("CHALLENGE_0")) return FALSE;
+	Campaign *third = TheCampaignManager->findCampaign("GLA");
+	if (!third || !third->getNextMission(NULL) || third->m_campaignNameLabel.isEmpty()) return FALSE;
+	Bool found = FALSE;
+	const UnicodeString label = TheGameText->fetch(third->m_campaignNameLabel, &found);
+	if (!found || label.isEmpty() || label.compareNoCase(TheGameText->fetch("GUI:Generals_Challenge")) != 0)
+		return FALSE;
+
+	GameWindow *rows[] = {buttonUSA, buttonChina, buttonGLA, buttonSkirmish,
+		TheWindowManager->winGetWindowFromId(parentMainMenu, customMissionID),
+		TheWindowManager->winGetWindowFromId(parentMainMenu, buttonSingleBackID), buttonChallenge};
+	GameWindow *panel = buttonSkirmish ? buttonSkirmish->winGetParent() : NULL;
+	if (!panel) return FALSE;
+	Int x[7], y[7];
+	for (Int i = 0; i < 7; ++i)
+	{
+		if (!rows[i] || rows[i]->winGetParent() != panel) return FALSE;
+		rows[i]->winGetPosition(&x[i], &y[i]);
+	}
+	// The two native layouts put Challenge in different rows. Reuse their
+	// actual spacing, including after returning from another menu on this layout.
+	std::sort(y, y + 7);
+	for (Int i = 0; i < 6; ++i) rows[i]->winSetPosition(x[i], y[i]);
+	GadgetButtonSetText(buttonGLA, label);
+	buttonUSA->winSetTooltip(TheGameText->fetch("TOOLTIP:Campaign1"));
+	buttonChina->winSetTooltip(TheGameText->fetch("TOOLTIP:Campaign2"));
+	buttonGLA->winSetTooltip(TheGameText->fetch("TOOLTIP:Campaign3"));
+	// As with unused mission buttons, transitions can show a hidden button.
+	buttonChallenge->winEnable(FALSE);
+	buttonChallenge->winSetPosition(TheDisplay->getWidth() * 2, y[5]);
+	for (GameWindow *frame : {panel, dropDownWindows[DROPDOWN_SINGLE]})
+	{
+		if (!frame) continue;
+		Int w, h;
+		frame->winGetSize(&w, &h);
+		frame->winSetSize(w, h - (y[6] - y[5]));
+		if (frame == dropDownWindows[DROPDOWN_SINGLE]) break;
+	}
+	return TRUE;
+}
+
 //-------------------------------------------------------------------------------------------------
 /** Initialize the main menu */
 //-------------------------------------------------------------------------------------------------
@@ -967,6 +1018,7 @@ void MainMenuInit( WindowLayout *layout, void *userData )
 	dropDownWindows[DROPDOWN_MISSION] = missionFrame[0];
 	dropDownWindows[DROPDOWN_CAMPAIGN] = TheWindowManager->winGetWindowFromId( parentMainMenu, TheNameKeyGenerator->nameToKey( AsciiString("MainMenu.wnd:MapBorder6") ) );
 	ensureCustomMissionButton();
+	modReplacesChallenge = setupModCampaignMenu();
 	// i is used after the loop; VC6 for-scope let it escape.
 	Int i;
 	// a mod's MainMenu.wnd has retail's MapBorder..MapBorder4 and none of ours
@@ -1972,7 +2024,7 @@ WindowMsgHandledType MainMenuSystem( GameWindow *window, UnsignedInt msg,
 			}  // end else if
 			else if(controlID == buttonChallengeID)
 			{
-				if(campaignSelected || dontAllowTransitions)
+				if(modReplacesChallenge || campaignSelected || dontAllowTransitions)
 					break;
 
 				// set up for the difficulty select into challenge menu

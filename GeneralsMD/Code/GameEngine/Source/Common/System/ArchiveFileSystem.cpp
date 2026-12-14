@@ -50,8 +50,6 @@
 #include "PreRTS.h"
 #include "Common/ArchiveFile.h"
 #include "Common/HDPackSelection.h"
-#include "Common/ModManager.h"
-#include "Common/ModProfile.h"
 #include "Common/ArchiveFileSystem.h"
 #include "Common/AsciiString.h"
 #include "Common/file.h"
@@ -623,8 +621,6 @@ void ArchiveFileSystem::loadIntoDirectoryTree(const ArchiveFile *archiveFile, co
 	if (isHDPortraitArchive(archiveFilename)) return; // only the explicit private mount may expose portraits
 	if (!isArchiveAllowed(archiveFilename)) return;
 	const Bool artOnly = isForkArchive(archiveFilename);
-	const auto &mounted = Mods::current().archives;
-	const bool mod = Mods::active() && std::find(mounted.begin(), mounted.end(), archiveFilename.str()) != mounted.end();
 
 	FilenameList filenameList;
 
@@ -636,12 +632,6 @@ void ArchiveFileSystem::loadIntoDirectoryTree(const ArchiveFile *archiveFile, co
 		// add this filename to the directory tree.
 		AsciiString path = *it;
 		path.toLower();
-		// Mount only files exposed by the validated index. This also preserves
-		// the native menu when a mod ships an incompatible skirmish layout.
-		if (mod && !Mods::current().members.count(Mods::key(path.str()))) {
-			++it;
-			continue;
-		}
 		if (artOnly) {
 			// Optional artwork must never supply gameplay INIs, scripts, maps or layouts. Language
 			// archives may carry Data/<language>/Art as well as the ordinary Art root.

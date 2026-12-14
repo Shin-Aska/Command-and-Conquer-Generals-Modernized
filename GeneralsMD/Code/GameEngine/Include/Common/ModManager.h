@@ -3,15 +3,21 @@
 #include <atomic>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <map>
+#include <optional>
 #include <string>
 #include <vector>
 
 namespace Mods {
 namespace fs = std::filesystem;
+enum class FilePriority { Mod, Game };
+enum class WaterRendering { Automatic, Preserve };
 struct Mod {
     std::string id, name, digest, blocker;
     bool installed = true;
+    FilePriority priority = FilePriority::Mod;
+    WaterRendering water = WaterRendering::Automatic;
 };
 struct Library {
     std::string selected, pendingRemoval;
@@ -30,7 +36,18 @@ struct Mount {
     std::map<std::string, std::string> adapted; // runtime-only translations of selected INI files
     std::string digest, blocker, title;
     size_t entries = 0;
+    FilePriority priority = FilePriority::Mod;
+    WaterRendering water = WaterRendering::Automatic;
+    bool reduxWater = false;
+
+    bool contains(const std::string &path) const;
+    bool hasTexture(const std::string &filename, const std::string &language) const;
+    bool replaceWaterOverlays(bool modern) const {
+        return modern && reduxWater && water == WaterRendering::Automatic;
+    }
 };
+bool isReduxWaterOverlay(const char *model);
+bool isReduxWaterPlane(const char *objectTemplate);
 std::string key(std::string path);
 bool matches(const std::string &name, const std::string &pattern);
 bool protectedAsset(const std::string &path);
@@ -45,8 +62,10 @@ public:
     fs::path content(const std::string &id) const;
     fs::path profile(const std::string &id) const;
     Library read() const;
-    Mod importMod(const fs::path &source, Progress &progress, const std::string &replace = {});
-    void select(const std::string &id);
+    Mod importMod(const fs::path &source, Progress &progress, const std::string &replace = {},
+                  std::optional<FilePriority> priority = {}, std::optional<WaterRendering> water = {});
+    void select(const std::string &id, std::optional<FilePriority> priority = {},
+                std::optional<WaterRendering> water = {});
     void remove(const std::string &id, bool eraseProfile, const std::string &running);
     Mount launch(bool vanillaOnly, std::string &id);
     void ready();
@@ -56,12 +75,14 @@ private:
     void save(const Library &catalog) const;
 };
 
-// Only startup changes the current mount. UI operations affect the next process.
+// File changes affect the next process. Render-only preferences can change on Accept.
 Manager &manager();
 const Mount &current();
 const std::string &running();
 const std::string &message();
 void startup(const std::string &vanilla, bool vanillaOnly);
+// Resolve once against the completed game file index, before adding any mod archives.
+void resolveFilePriority(const std::function<bool(const char *)> &gameHasFile);
 void menuReady();
 void requestRestart();
 bool restarting();

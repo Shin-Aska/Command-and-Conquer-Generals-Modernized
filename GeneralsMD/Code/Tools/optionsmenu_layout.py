@@ -797,18 +797,26 @@ def make_list(templates, spec, columns):
 
 
 def build_mods_page(page, templates):
-    for name, key, x, width in (("Library", "ModsLibrary", 40, 366),
-                                ("Priority", "ModsPriority", 426, 334)):
+    for name, key, x, top, width in (("Library", "ModsLibrary", 40, HEADING_TOP, 366),
+                                     ("Priority", "ModsPriority", 426, HEADING_TOP, 334),
+                                     ("Water", "ModsWater", 426, 248, 334)):
         heading = make_heading(templates, "GroupHeadingMods" + name, "GUI:" + key)
-        heading.place(x - TEXT_NUDGE, HEADING_TOP, width, ROW_HEIGHT)
+        heading.place(x - TEXT_NUDGE, top, width, ROW_HEIGHT)
         page.children.append(heading)
-    page.children.append(make_list(templates, ("ListboxMods", 40, 180, 366, 166), (65, 35)))
-    for name, rect in (("ModsOrder", (424, 178, 336, 56)), ("ModsStatus", (38, 394, 722, 60))):
+    page.children.append(make_list(templates, ("ListboxMods", 40, 180, 366, 132), (65, 35)))
+    for name, top in (("Priority", 180), ("Water", 278)):
+        combo = clone(templates[COMBO], _named("ComboBoxMod" + name))
+        combo.place(426, top, 334, 24)
+        drop_prop(combo, "TOOLTIPTEXT")
+        combo.set_prop("COMBOBOXDATA", "ISEDITABLE: 0, MAXCHARS: 64, MAXDISPLAY: 2, ASCIIONLY: 0, LETTERSANDNUMBERS: 0")
+        page.children.append(combo)
+    for name, rect in (("ModsOrder", (420, 206, 340, 40)), ("ModsWaterHelp", (420, 304, 340, 40)),
+                       ("ModsStatus", (38, 416, 722, 38))):
         note = make_note(templates[LABEL], name)
         note.place(*rect)
         page.children.append(note)
-    for name, left, top, width in (("Import", 426, 242, 162), ("Folder", 598, 242, 162),
-                                    ("Remove", 426, 282, 334), ("Cancel", 426, 350, 334)):
+    for name, left, top, width in (("Import", 426, 346, 162), ("Folder", 598, 346, 162),
+                                    ("Remove", 426, 382, 334), ("Cancel", 40, 382, 366)):
         button = clone(templates["ButtonFirewallRefresh"], _named("ButtonMod" + name))
         button.children = []
         button.place(left, top, width, 32)
@@ -820,13 +828,13 @@ def build_mods_page(page, templates):
     check.children = []
     check.put_prop("TEXT", '"GUI:ModsErase"')
     drop_prop(check, "TOOLTIPTEXT")
-    check.place(426, 318, 334, 28)
+    check.place(40, 350, 366, 28)
     page.children.append(check)
     update = clone(templates[CHECK], _named("CheckModUpdate"))
     update.children = []
     update.put_prop("TEXT", '"GUI:ModsUpdate"')
     drop_prop(update, "TOOLTIPTEXT")
-    update.place(40, 350, 366, 28)
+    update.place(40, 316, 366, 28)
     page.children.append(update)
 
 

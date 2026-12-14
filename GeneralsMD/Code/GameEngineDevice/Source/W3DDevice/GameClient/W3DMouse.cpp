@@ -710,7 +710,7 @@ void W3DMouse::setCursorDirection(MouseCursor cursor)
 			offset.normalize();
 			Real theta = atan2(offset.y, offset.x);
 			theta = fmod(theta+M_PI*2,M_PI*2);
-			Int numDirections=m_cursorInfo[m_currentCursor].numDirections;
+			Int numDirections=m_cursorInfo[cursor].numDirections;
 			//Figure out which of our predrawn cursor orientations best matches the
 			//actual cursor direction.  Frame 0 is assumed to point right and continue
 			//clockwise.

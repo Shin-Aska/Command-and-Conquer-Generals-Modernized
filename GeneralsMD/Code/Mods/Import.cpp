@@ -33,6 +33,62 @@ std::string key(std::string s)
     return s;
 }
 
+bool Mount::contains(const std::string &path) const
+{
+    const auto name = key(path);
+    return loose.count(name) || members.count(name);
+}
+
+// Exact W3D model names for the six ocean and six inland planes, day and night.
+// This runs during culling, so reject other names without allocating strings.
+bool isReduxWaterOverlay(const char *model)
+{
+    if (!model) return false;
+    const char *prefix;
+    switch (*model) {
+        case 'O': case 'o': prefix = "OCNWATRREF"; break;
+        case 'W': case 'w': prefix = "WATERREFLECT"; break;
+        default: return false;
+    }
+    auto upper = [](char c) { return c >= 'a' && c <= 'z' ? c - 'a' + 'A' : int(c); };
+    while (*prefix)
+        if (upper(*model++) != *prefix++) return false;
+    if (!*model) return true;
+    if (*model++ != '_' || !*model) return false;
+    switch (upper(*model++)) {
+        case 'N': return !*model;
+        case 'S': case 'L': case 'M': case 'B': case 'H':
+            return !*model || (upper(*model) == 'N' && !model[1]);
+        default: return false;
+    }
+}
+
+// The water obstacle pass reads template names on the logic side, before
+// the renderer has selected a day/night model for each plane.
+bool isReduxWaterPlane(const char *objectTemplate)
+{
+    if (!objectTemplate) return false;
+    std::string_view name(objectTemplate);
+    if (name.substr(0, 5) == "Ocean") name.remove_prefix(5);
+    constexpr std::string_view base = "WaterReflectionPlane";
+    if (name.substr(0, base.size()) != base) return false;
+    name.remove_prefix(base.size());
+    return name.empty() || name == "Small" || name == "Long" || name == "Medium" ||
+           name == "Big" || name == "Huge";
+}
+
+bool Mount::hasTexture(const std::string &filename, const std::string &language) const
+{
+    // Mapped images name the TGA even when the mod ships only its DDS.
+    const auto name = key(filename);
+    const auto dot = name.rfind('.');
+    if (dot == name.npos || (name.substr(dot) != ".tga" && name.substr(dot) != ".dds")) return false;
+    const auto texture = "art/textures/" + name.substr(0,dot);
+    const auto localized = "data/" + key(language) + "/" + texture;
+    return contains(texture + ".dds") || contains(texture + ".tga") ||
+           contains(localized + ".dds") || contains(localized + ".tga");
+}
+
 bool matches(const std::string &name, const std::string &pattern)
 {
     size_t i=0, j=0, star=std::string::npos, retry=0;
@@ -108,7 +164,7 @@ std::string ext(const std::string &s)
 bool archive(const std::string &name)
 {
     auto e = ext(name);
-    return e == ".big" || e == ".gib" || e == ".pak";
+    return e == ".big" || e == ".gib" || e == ".pak" || e == ".tdr";
 }
 
 bool dataFile(const std::string &file)
@@ -358,11 +414,17 @@ void installer(const fs::path &file, Writer &dest)
     require(count && count <= MaxFiles);
     size_t at = 4;
     for (unsigned i = 0; i < count; ++i) {
-        require(at + 2 <= table.size());
+        require(at + 4 <= table.size());
         const auto *record = table.data() + at;
-        size_t length = le16(record), prefix = i == 0 ? 40 : 64;
-        require(length > prefix && length <= table.size() - at);
+        const size_t length = le32(record);
+        require(length > 40 && length <= table.size() - at);
         at += length;
+        // Clickteam 0x143a records may have version/language data and three
+        // FILETIMEs between the fixed header and the filename.
+        size_t prefix = 40;
+        if (record[8] & 0x06) prefix += 20;
+        if (record[8] & 0x08) prefix += 24;
+        require(length > prefix);
         auto *end = std::find(record + prefix, record + length, 0);
         require(end != record + length);
         auto name = safe(std::string(record + prefix, end));
@@ -604,6 +666,7 @@ Mount inspect(const fs::path &root, Progress *progress, bool forLaunch)
             if (name == "!shw_ini.gib") result.title = "ShockWave 1.201";
             if (name == "!rotr_ini.gib") result.title = "Rise of the Reds 1.85";
             if (name == "rebornomega_data.pak") result.title = "Reborn Omega";
+            if (name == "00_ccrardxart.gib" || name == "00_cctdrdxart.tdr") result.reduxWater = true;
         } else {
             require(result.loose.emplace(name,path.string()).second, "Ambiguous loose files.");
             if (reborn && rebornIni(name)) {

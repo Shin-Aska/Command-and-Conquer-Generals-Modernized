@@ -29,10 +29,14 @@
 ///////////////////////////////////////////////////////////////////////////////////////////////////
 
 #define WIN32_LEAN_AND_MEAN
+#include "Common/ModManager.h"
+#include "Common/ModProfile.h"
 #include "winsteam.h"
 #include <windows.h>
 
 #include "Common/Debug.h"
+#include "Common/FileSystem.h"
+#include "Common/file.h"
 #include "GameClient/Display.h"
 #include "GameClient/GameClient.h"
 #include "Win32Device/GameClient/Win32Mouse.h"
@@ -344,6 +348,14 @@ Win32Mouse::~Win32Mouse( void )
 
 	// remove our global reference that was for the WndProc() only
 	TheWin32Mouse = NULL;
+	for (auto &directions : cursorResources)
+		for (auto &handle : directions)
+			if (handle)
+			{
+				if (GetCursor() == handle) SetCursor(LoadCursor(NULL, IDC_ARROW));
+				DestroyCursor(handle);
+				handle = NULL;
+			}
 
 }  // end ~Win32Mouse
 
@@ -510,6 +522,25 @@ Bool Win32Mouse::warpCursor( Int x, Int y )
 	return TRUE;
 }
 
+// Read through the same mount as Mouse.ini, including cursors inside BIG files.
+// Windows accepts the entire RIFF animation as a cursor resource.
+static HCURSOR loadModCursor(const char *path)
+{
+	if (!Mods::active() || !Mods::current().contains(path) || !TheFileSystem)
+		return NULL;
+	File *file = TheFileSystem->openFile(path, File::READ | File::BINARY);
+	if (!file) return NULL;
+	const Int size = file->size();
+	std::vector<BYTE> bytes;
+	if (size >= 12 && size <= 4 * 1024 * 1024)
+		bytes.resize(size);
+	const bool read = !bytes.empty() && file->read(bytes.data(), size) == size;
+	file->close();
+	if (!read || memcmp(bytes.data(), "RIFF", 4) || memcmp(bytes.data()+8, "ACON", 4))
+		return NULL;
+	return (HCURSOR)CreateIconFromResourceEx(bytes.data(), size, FALSE, 0x00030000, 0, 0, LR_DEFAULTSIZE);
+}
+
 /**Preload all the cursors we may need during the game.  This must be done before the D3D device
 is created to avoid cursor corruption on buggy ATI Radeon cards. */
 void Win32Mouse::initCursorResources(void)
@@ -530,11 +561,19 @@ void Win32Mouse::initCursorResources(void)
 				// DPI, more only where Windows asks for it.  The Reforged files hold a 48 and a 32, each with
 				// its own hotspot; without the flag LoadImage kept the first, 48, and every cursor drew half
 				// again too big.  EA's are 32 only and load as before.
+				HCURSOR &handle = cursorResources[cursor][direction];
+				handle = loadModCursor(resourcePath);
+				if (handle)
+				{
+					DEBUG_LOG(("Win32Mouse: loaded mod cursor %s\n", resourcePath));
+					continue;
+				}
 				const std::string file = WinSteam::readPath(resourcePath);
-				cursorResources[cursor][direction]=(HCURSOR)LoadImageA(NULL, file.c_str(), IMAGE_CURSOR, 0, 0, LR_LOADFROMFILE | LR_DEFAULTSIZE);
-				if (cursor == NORMAL && direction == 0 && cursorResources[cursor][direction])
+				handle = (HCURSOR)LoadImageA(NULL, file.c_str(), IMAGE_CURSOR, 0, 0, LR_LOADFROMFILE | LR_DEFAULTSIZE);
+				if (cursor == NORMAL && direction == 0 && handle)
 					DEBUG_LOG(("Win32Mouse: loaded normal cursor from %s\n", file.c_str()));
-				DEBUG_ASSERTCRASH(cursorResources[cursor][direction], ("MissingCursor %s\n",resourcePath));
+				if (!handle)
+					DEBUG_LOG(("Win32Mouse: missing cursor %s, using arrow\n", resourcePath));
 			}
 		}
 //		SetCursor(cursorResources[cursor][m_directionFrame]);
@@ -549,7 +588,15 @@ void Win32Mouse::setCursor( MouseCursor cursor )
 	// extend
 	Mouse::setCursor( cursor );
 
-	m_nativeCursor = cursor != NONE && m_visible ? cursorResources[cursor][m_directionFrame] : NULL;
+	m_nativeCursor = NULL;
+	if (cursor != NONE && m_visible)
+	{
+		const Int direction = m_directionFrame >= 0 && m_directionFrame < m_cursorInfo[cursor].numDirections
+			? m_directionFrame : 0;
+		m_nativeCursor = cursorResources[cursor][direction];
+		if (!m_nativeCursor) m_nativeCursor = cursorResources[ARROW][0];
+		if (!m_nativeCursor) m_nativeCursor = LoadCursor(NULL, IDC_ARROW);
+	}
 	if (m_cursorInWindow && !m_lostFocus)
 		refreshClientCursor();
 	

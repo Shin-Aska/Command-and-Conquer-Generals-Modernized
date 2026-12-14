@@ -2,6 +2,7 @@
 // Synthetic packages run everywhere. ZH_MOD_FIXTURES opts into private, original
 // downloads on a developer's machine. Never put game data in a test package.
 #include "Common/ModManager.h"
+#include "ZLib/zlib.h"
 #include <cstdlib>
 #ifdef _WIN32
 #include "winsteam.h"
@@ -73,6 +74,37 @@ std::string zip(const std::string &name)
     auto size = unsigned(out.size())-offset;
     word(0x06054b50,4); word(0,4); word(1); word(1); word(size,4); word(offset,4); word(0);
     return out;
+}
+// Clickteam's file table is compressed separately from the stored payloads.
+std::string clickteam(const std::string &extendedName, size_t prefix = 84)
+{
+    auto word = [](size_t n) {
+        return std::string{char(n), char(n>>8), char(n>>16), char(n>>24)};
+    };
+    std::string table = word(4), payload;
+    auto add = [&](unsigned flags, size_t header, const std::string &name, const std::string &data) {
+        std::string record(header,'\0');
+        record[8] = char(flags);
+        record.replace(24,12,word(data.size()) + word(payload.size()) + word(data.size()+1));
+        // Binary timestamps contain bytes that would be illegal in a path.
+        if (header >= 64) record.replace(header-24,24,24,'\1');
+        record += name + '\0';
+        record.replace(0,4,word(record.size()));
+        table += record;
+        payload += '\0' + data;
+    };
+    add(0,40,"Uninstall.exe","unused");
+    add(0x08,64,"Example.TDR",big("Data\\INI\\Example.ini","example"));
+    add(0x8e,84,"DebugWindow.dll","unused");
+    add(0x8e,prefix,extendedName,"loose");
+    std::string packed(table.size()*2,'\0');
+    uLongf size = packed.size();
+    expect(compress(reinterpret_cast<Bytef *>(packed.data()), &size,
+                    reinterpret_cast<const Bytef *>(table.data()), table.size()) == Z_OK,
+           "Cannot compress Clickteam test table.");
+    packed.resize(size);
+    return "MZwww.clickteam.comwwgT00" + word(0x143a) + word(size+5) + word(table.size()) + '\1' +
+           packed + word(0x7f7f) + word(payload.size()) + word(payload.size()) + payload;
 }
 void synthetic(const fs::path &root)
 {
@@ -184,6 +216,17 @@ void synthetic(const fs::path &root)
     rejected([&]{manager.importMod(root/"bad.zip",p);});
     put(root/"bad.exe","MZ??");
     rejected([&]{manager.importMod(root/"bad.exe",p);});
+    auto installer = root/"example.exe";
+    put(installer,clickteam("Data\\Loose.ini"));
+    auto installed = manager.content(manager.importMod(installer,p).id);
+    auto data = inspect(installed);
+    expect(data.archives.size()==1 && data.members.count(key(member)) &&
+           data.loose.size()==1 && get(installed/"Data/Loose.ini")=="loose" &&
+           !fs::exists(installed/"DebugWindow.dll"),"Clickteam metadata or TDR import failed.");
+    put(installer,clickteam("Data\\bad?.ini"));
+    rejected([&]{manager.importMod(installer,p);});
+    put(installer,clickteam("Data\\Loose.ini",64));
+    rejected([&]{manager.importMod(installer,p);});
     p.cancel=true;
     rejected([&]{manager.importMod(input,p);});
     for (const auto &entry : fs::directory_iterator(manager.root()))
@@ -198,6 +241,160 @@ void synthetic(const fs::path &root)
     rejected([&]{manager.importMod(input,p);});
 #endif
 }
+void modArtwork(const fs::path &root)
+{
+    Manager manager(root/"artwork",root/"base");
+    const auto input = root/"skin";
+    put(input/"Data/Cursors/Pointer.ani","pointer");
+    put(input/"UI.big",big("Data\\Cursors\\Scroll0.ani","scroll"));
+    put(input/"Art.big",big("Art\\Textures\\SCSmShellUserInterface512_001.dds","atlas"));
+    put(input/"Data/English/Art/Textures/Banner.tga","banner");
+    Progress p;
+    const auto mod = manager.importMod(input,p);
+    manager.select(mod.id);
+    std::string id;
+    const auto mount = manager.launch(false,id);
+    expect(mount.contains("data\\cursors\\POINTER.ANI") && mount.contains("Data/Cursors/Scroll0.ANI") &&
+           !mount.contains("Data/Cursors/Scroll1.ani"),"Loose or archived cursor lookup failed.");
+    expect(mount.hasTexture("SCSmShellUserInterface512_001.tga","German") &&
+           mount.hasTexture("Banner.tga","english") && !mount.hasTexture("Banner.tga","German") &&
+           !mount.hasTexture("GeneralsModernizedTitles.tga","English"),"Incorrect mod artwork lookup.");
+    manager.ready();
+}
+
+void reduxWater(const fs::path &root)
+{
+    for (const std::string base : {"OCNWATRREF","waterreflect"})
+        for (const std::string suffix : {"","_N","_S","_sn","_L","_Ln","_M","_MN","_b","_BN","_H","_HN"})
+            expect(isReduxWaterOverlay((base+suffix).c_str()),"Missed a Redux reflection model.");
+    for (auto model : {"","OCN","WATERREFLECT_","OCNWATRREF_X","WATERREFLECT_HULL","WATERREFLECT_NN",
+                       "WATERREFLECT_HN1","Waterfall","OCNWATRREFLECTION","WATERRIPPLES"})
+        expect(!isReduxWaterOverlay(model),"Unrelated model would be hidden.");
+    expect(!isReduxWaterOverlay(nullptr) && !Mount{}.replaceWaterOverlays(true),"Affected Vanilla.");
+    for (const std::string base : {"OceanWaterReflectionPlane","WaterReflectionPlane"})
+        for (const std::string suffix : {"","Small","Long","Medium","Big","Huge"})
+            expect(isReduxWaterPlane((base+suffix).c_str()),"Missed a Redux water obstacle.");
+    for (auto name : {"","WaterReflection","WaterReflectionPlaneBridge","OceanWaterReflectionPlaneLonger","OceanRock"})
+        expect(!isReduxWaterPlane(name),"Skipped an unrelated water obstacle.");
+    expect(!isReduxWaterPlane(nullptr),"Matched a missing template.");
+
+    const auto user = root/"water-user";
+    Manager library(user/"generals-modernized",user);
+    Progress p;
+    put(root/"RA/00_CCRARDXART.gib",big("Art\\W3D\\OCNWATRREF_H.w3d","ocean"));
+    put(root/"TD/00_CCTDRDXART.tdr",big("Art\\W3D\\WATERREFLECT.w3d","lake"));
+    put(root/"Other/Art.big",big("Art\\W3D\\OCNWATRREF_H.w3d","ocean"));
+    const auto ra = library.importMod(root/"RA",p);
+    const auto td = library.importMod(root/"TD",p,{},FilePriority::Mod,WaterRendering::Preserve);
+    const auto other = library.importMod(root/"Other",p);
+    expect(!inspect(library.content(other.id)).replaceWaterOverlays(true),"Affected an unrelated archive.");
+    expect(library.read().find(ra.id)->water == WaterRendering::Automatic &&
+           library.importMod(root/"TD",p).water == WaterRendering::Preserve,"Water options leaked or reset.");
+    library.select(td.id);
+    std::string id;
+    const auto kept = library.launch(false,id);
+    library.ready();
+    expect(kept.reduxWater && !kept.replaceWaterOverlays(true) && kept.digest == td.digest,
+           "Preserve changed the image policy or save identity.");
+    put(root/"TD/Data/INI/Extra.ini","update");
+    const auto updated = library.importMod(root/"TD",p,td.id);
+    expect(updated.water == WaterRendering::Preserve,"Mod update reset water preference.");
+    library.select(ra.id);
+#ifdef _WIN32
+    _putenv_s("ZH_USER_DATA_DIR",user.string().c_str());
+#else
+    setenv("ZH_USER_DATA_DIR",user.c_str(),1);
+#endif
+    startup(user.string(),false);
+    menuReady();
+    expect(current().replaceWaterOverlays(true) && !current().replaceWaterOverlays(false),
+           "Automatic must follow the active water renderer.");
+    manager().select(ra.id,{},WaterRendering::Preserve);
+    expect(!current().replaceWaterOverlays(true) && current().digest == ra.digest &&
+           library.read().find(ra.id)->water == WaterRendering::Preserve,"Live water preference was lost.");
+    manager().select(td.id,{},WaterRendering::Automatic);
+    expect(!current().replaceWaterOverlays(true),"A pending mod selection affected the running mod.");
+    startup(user.string(),false);
+    menuReady();
+    expect(current().replaceWaterOverlays(true) && current().digest == updated.digest,
+           "TD Redux did not use Automatic on restart.");
+}
+
+void filePriority(const fs::path &root)
+{
+    const auto user = root/"priority-user";
+    Manager library(user/"generals-modernized",user);
+    const auto input = root/"priority-mod";
+    put(input/"Data/INI/Mouse.ini","loose");
+    put(input/"Data/Cursors/Extra.ani","extra");
+    put(input/"RebornOmega_Data.pak",big("Data\\INI\\Mouse.ini","archived"));
+    put(input/"Art.big",big("Art\\Textures\\Logo.dds","logo"));
+    put(input/"Extra.big",big("Data\\INI\\Object\\Extra.ini","Object Extra\nEnd\n"));
+    put(input/"Data/INI/Locomotor.ini","Locomotor ExtraLoco\nEnd\n");
+    Progress progress;
+    const auto mod = library.importMod(input,progress,{},FilePriority::Game);
+    expect(mod.priority == FilePriority::Game && library.read().find(mod.id)->priority == FilePriority::Game,
+           "Import did not remember game priority.");
+    library.select(mod.id);
+    std::string id;
+    auto first = library.launch(false,id);
+    library.ready();
+    expect(first.priority == FilePriority::Game && first.digest != mod.digest &&
+           library.read().find(id)->digest == mod.digest,"Priority changed content identity or reused a save stamp.");
+    expect(library.importMod(input,progress).priority == FilePriority::Game,"Duplicate reset file priority.");
+    library.importMod(input,progress,{},FilePriority::Mod);
+    auto second = library.launch(false,id);
+    library.ready();
+    expect(second.priority == FilePriority::Mod && second.digest == mod.digest &&
+           library.read().mods.size() == 1,"Duplicate import ignored a new priority or changed the profile.");
+
+    const auto settings = library.root()/"Mods.ini";
+    auto legacy = get(settings);
+    legacy.erase(legacy.rfind(" mod"),4);
+    put(settings,legacy);
+    expect(library.read().find(id)->priority == FilePriority::Mod,"Legacy catalog lost mod overrides.");
+    library.select(id,FilePriority::Game);
+    put(input/"Data/Cursors/Extra.ani","updated");
+    const auto updated = library.importMod(input,progress,id);
+    expect(updated.priority == FilePriority::Game && updated.id == id, "Update lost file priority.");
+    put(root/"other.big",big("Data\\INI\\Own.ini","other"));
+    const auto other = library.importMod(root/"other.big",progress);
+    expect(other.priority == FilePriority::Mod && library.read().find(id)->priority == FilePriority::Game,
+           "File priority leaked between mods.");
+
+    // Exercise the startup-only filter with a game index containing both a
+    // loose/archived collision and a texture that exists only in an archive.
+#ifdef _WIN32
+    _putenv_s("ZH_USER_DATA_DIR",user.string().c_str());
+#else
+    setenv("ZH_USER_DATA_DIR",user.c_str(),1);
+#endif
+    startup(user.string(),false);
+    expect(running() == id && current().contains("Data/INI/Mouse.ini") &&
+           current().adapted.count("data/ini/mouse.ini"),"Test mod failed to start.");
+    resolveFilePriority([](const char *path) {
+        const std::string name(path);
+        return name == "data/ini/mouse.ini" || name == "art/textures/logo.dds";
+    });
+    expect(!current().contains("Data/INI/Mouse.ini") && !current().adapted.count("data/ini/mouse.ini") &&
+           !current().hasTexture("Logo.tga","English") && current().contains("Data/Cursors/Extra.ani") &&
+           current().contains("Data/INI/Object/Extra.ini") && current().adapted.count("data/ini/object/extra.ini"),
+           "Game priority kept an override or discarded a mod-only file.");
+    menuReady();
+    startup(user.string(),false);
+    resolveFilePriority([](const char *path) { return std::string(path) == "data/ini/locomotor.ini"; });
+    expect(!current().contains("Data/INI/Object/Extra.ini") && !current().adapted.count("data/ini/object/extra.ini") &&
+           current().contains("Data/Cursors/Extra.ani"),"Mixed in objects that need the mod's locomotors.");
+    menuReady();
+    library.select(id,FilePriority::Mod);
+    expect(current().priority == FilePriority::Game,"Changing the selection modified the running mount.");
+    startup(user.string(),false);
+    resolveFilePriority([](const char *) { return true; });
+    expect(current().contains("Data/INI/Mouse.ini") && current().hasTexture("Logo.tga","English") &&
+           current().digest == updated.digest, "Restoring mod overrides lost files or save compatibility.");
+    menuReady();
+}
+
 void extendedCommands(const fs::path &root)
 {
     Manager manager(root/"extended",root/"base");
@@ -311,7 +508,10 @@ int main(int argc, char **argv)
             std::cout << game.id << '\n';
         } else {
             synthetic(temp.path);
+            modArtwork(temp.path);
             extendedCommands(temp.path);
+            reduxWater(temp.path);
+            filePriority(temp.path);
         }
         return 0;
     } catch (const std::exception &e) {

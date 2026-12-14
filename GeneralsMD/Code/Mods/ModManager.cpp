@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "Common/ModManager.h"
 #include "Common/ModProfile.h"
+#include "sha256.h"
 #include <algorithm>
 #include <cstdlib>
 #include <cstring>
@@ -164,6 +165,17 @@ Library Manager::read() const
             Mod m;
             check(bool(row >> m.id >> m.digest >> m.installed >> std::quoted(m.name) >> std::quoted(m.blocker)) &&
                   hex(m.id) && hex(m.digest,64) && ids.insert(m.id).second, "Invalid mod catalog entry.");
+            // Older catalogs omit this field and already use mod overrides.
+            std::string priority;
+            if (row >> priority) {
+                check(priority == "game" || priority == "mod", "Invalid mod file priority.");
+                if (priority == "game") m.priority = FilePriority::Game;
+                std::string water;
+                if (row >> water) {
+                    check(water == "auto" || water == "preserve", "Invalid water rendering setting.");
+                    if (water == "preserve") m.water = WaterRendering::Preserve;
+                }
+            }
             catalog.mods.push_back(m);
         } else throw std::runtime_error("Unrecognized entry in Mods.ini.");
     }
@@ -180,11 +192,14 @@ void Manager::save(const Library &catalog) const
     if (catalog.deleteProfile) text << "DeleteProfile=1\n";
     for (const auto &m : catalog.mods)
         text << "Mod=" << m.id << ' ' << m.digest << ' ' << m.installed << ' '
-             << std::quoted(m.name) << ' ' << std::quoted(m.blocker) << '\n';
+             << std::quoted(m.name) << ' ' << std::quoted(m.blocker)
+             << (m.priority == FilePriority::Game ? " game" : " mod")
+             << (m.water == WaterRendering::Preserve ? " preserve" : "") << '\n';
     atomicWrite(directory/"Mods.ini",text.str());
 }
 
-Mod Manager::importMod(const fs::path &file, Progress &progress, const std::string &replace)
+Mod Manager::importMod(const fs::path &file, Progress &progress, const std::string &replace,
+                       std::optional<FilePriority> priority, std::optional<WaterRendering> water)
 {
     prepare();
     auto catalog = read();
@@ -206,14 +221,24 @@ Mod Manager::importMod(const fs::path &file, Progress &progress, const std::stri
     Mod next{data.digest.substr(0,24), data.title.empty() ? clean(file.stem().u8string()) : data.title,
              data.digest, data.blocker};
     bool repair = false;
-    for (const auto &m : catalog.mods) {
+    for (auto &m : catalog.mods) {
         if (m.digest != data.digest) continue;
         if (m.installed && fs::exists(content(m.id))) {
             // Re-import also repairs a managed copy damaged after publication.
+            bool intact = false;
             try {
-                if (inspect(content(m.id),&progress).digest == m.digest) return m;
+                intact = inspect(content(m.id),&progress).digest == m.digest;
             } catch (const std::runtime_error &) {
                 check(!progress.cancel, "Import cancelled.");
+            }
+            if (intact) {
+                if ((priority && *priority != m.priority) || (water && *water != m.water)) {
+                    check(!progress.cancel, "Import cancelled.");
+                    if (priority) m.priority = *priority;
+                    if (water) m.water = *water;
+                    save(catalog);
+                }
+                return m;
             }
             check(m.id != activeId, "Switch to Vanilla before repairing this mod.");
             repair = true;
@@ -246,6 +271,8 @@ Mod Manager::importMod(const fs::path &file, Progress &progress, const std::stri
     try {
         fs::rename(stage,target);
         auto it = std::find_if(catalog.mods.begin(), catalog.mods.end(),[&](const Mod &m){return m.id==next.id;});
+        next.priority = priority.value_or(it == catalog.mods.end() ? FilePriority::Mod : it->priority);
+        next.water = water.value_or(it == catalog.mods.end() ? WaterRendering::Automatic : it->water);
         if (it == catalog.mods.end()) catalog.mods.push_back(next);
         else *it = next;
         save(catalog);
@@ -258,17 +285,24 @@ Mod Manager::importMod(const fs::path &file, Progress &progress, const std::stri
     return next;
 }
 
-void Manager::select(const std::string &id)
+void Manager::select(const std::string &id, std::optional<FilePriority> priority,
+                     std::optional<WaterRendering> water)
 {
     prepare();
     auto library = read();
     if (!id.empty()) {
-        auto *m = library.find(id);
-        check(m && id != library.pendingRemoval && fs::is_directory(content(id)), "This mod is unavailable.");
+        auto m = std::find_if(library.mods.begin(),library.mods.end(),
+                              [&](const Mod &item) { return item.id == id && item.installed; });
+        check(m != library.mods.end() && id != library.pendingRemoval && fs::is_directory(content(id)),
+              "This mod is unavailable.");
         if (!m->blocker.empty()) throw std::runtime_error(m->blocker);
+        if (priority) m->priority = *priority;
+        if (water) m->water = *water;
     }
     library.selected = id;
     save(library);
+    // No change to simulation inputs, archive lookup or save/replay identity.
+    if (this == store.get() && !id.empty() && id == activeId && water) mount.water = *water;
 }
 
 void Manager::remove(const std::string &id, bool eraseProfile, const std::string &running)
@@ -391,6 +425,20 @@ Mount Manager::launch(bool vanillaOnly, std::string &id)
         check(mod && mod->blocker.empty(),"Mod cannot be activated.");
         auto result = inspect(content(mod->id),nullptr,true);
         check(result.blocker.empty() && result.digest==mod->digest, "Mod files changed. Please reimport.");
+        result.priority = mod->priority;
+        result.water = mod->water;
+        if (result.priority == FilePriority::Game) {
+            // Saves and replays require the same effective rules. Keep the old
+            // fingerprint for mod overrides and the catalog's content hash intact.
+            Sha256 hash;
+            const auto identity = "game-priority:" + result.digest;
+            hash.Update(identity.data(),identity.size());
+            unsigned char bytes[32];
+            char hex[65];
+            hash.Final(bytes);
+            Sha256::Hex(bytes,hex);
+            result.digest = hex;
+        }
         auto user = profile(mod->id);
         seed(base,user);
         atomicWrite(user/".write-test","ok");
@@ -414,6 +462,35 @@ Manager &manager()
     return *store;
 }
 const Mount &current() { return mount; }
+void resolveFilePriority(const std::function<bool(const char *)> &gameHasFile)
+{
+    if (mount.priority != FilePriority::Game) return;
+    // The engine loads Data/INI/Object recursively as one table. Conversions
+    // split it across files with new names that depend on their replacement
+    // factions and locomotors. Keep that table together when the game wins it.
+    auto objectIni = [](const std::string &path) {
+        return path.rfind("data/ini/object/",0) == 0 && path.compare(path.size()-4,4,".ini") == 0;
+    };
+    auto replacesObjects = [&](const auto &entry) {
+        const auto &path = entry.first;
+        return (objectIni(path) || path == "data/ini/locomotor.ini" || path == "data/ini/playertemplate.ini") &&
+               gameHasFile(path.c_str());
+    };
+    const bool gameObjects = std::any_of(mount.members.begin(),mount.members.end(),replacesObjects) ||
+                             std::any_of(mount.loose.begin(),mount.loose.end(),replacesObjects);
+    // Filter the launch index, never the imported files. All readers (including
+    // cursors, movies and menu art) then agree with open, stat and enumeration.
+    auto filter = [&](auto &files) {
+        for (auto it = files.begin(); it != files.end();) {
+            if ((gameObjects && objectIni(it->first)) || gameHasFile(it->first.c_str())) {
+                mount.adapted.erase(it->first);
+                it = files.erase(it);
+            } else ++it;
+        }
+    };
+    filter(mount.members);
+    filter(mount.loose);
+}
 const std::string &running() { return activeId; }
 const std::string &message() { return notice; }
 

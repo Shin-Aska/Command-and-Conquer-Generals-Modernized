@@ -263,17 +263,29 @@ void Win32BIGFileSystem::init() {
     prioritizeLargerFiles(TGA_DIR_PATH, "TexturesZH.big", "Textures.big");
 
 
-	// The shipped portraits are opt-in at startup and never found by a root/wildcard scan.
-	// Their members are private texture resources, not another gameplay/INI overlay.
 	if (Mods::active()) {
+		// The archive tree still contains only game data here. FileSystem's
+		// normal lookup already sees the mod and would match its own files.
+		const auto &mod = Mods::current();
+		const size_t before = mod.members.size() + mod.loose.size();
+		Mods::resolveFilePriority([this](const char *path) {
+			// W3D tries DDS before TGA, including for localized UI artwork.
+			// A mod DDS must not displace a game TGA under game priority.
+			return doesFileExist(path) || isRetailTexture(path) || TheLocalFileSystem->doesFileExist(path);
+		});
+		DEBUG_LOG(("MOD PRIORITY %s, skipped %u conflicting mod entries\n",
+			mod.priority == Mods::FilePriority::Game ? "game" : "mod",
+			unsigned(before - mod.members.size() - mod.loose.size())));
 		// Overlay in reverse order: the lexically first archive wins conflicts.
-		const auto &archives = Mods::current().archives;
+		const auto &archives = mod.archives;
 		for (auto it = archives.rbegin(); it != archives.rend(); ++it) {
 			ArchiveFile *archive = openArchiveFile(it->c_str());
 			if (!archive) throw std::runtime_error("Cannot mount mod archive " + *it);
 			mountOverRetail(archive, AsciiString(it->c_str()));
 		}
 	} else if (getEarlyHDPortraitsEnabled()) {
+		// The shipped portraits are opt-in at startup and never found by a root/wildcard scan.
+		// Their members are private texture resources, not another gameplay/INI overlay.
 		std::vector<std::string> candidates;
 #if defined(_WIN32)
 		char executable[MAX_PATH * 2];
@@ -333,9 +345,8 @@ ArchiveFile * Win32BIGFileSystem::openArchiveFile(const Char *filename) {
 	// BIGR uses the same directory and offsets as BIGF. Only accept it
 	// for an archive from the validated, active mod, never a retail scan.
 	const auto &mounted = Mods::current().archives;
-	const bool modArchive = Mods::active() && strcmp(buffer, "BIGR") == 0 &&
-		std::find(mounted.begin(), mounted.end(), filename) != mounted.end();
-	if (strcmp(buffer, BIGFileIdentifier) != 0 && !modArchive) {
+	const bool modArchive = Mods::active() && std::find(mounted.begin(), mounted.end(), filename) != mounted.end();
+	if (strcmp(buffer, BIGFileIdentifier) != 0 && !(modArchive && strcmp(buffer, "BIGR") == 0)) {
 #if defined(_WIN32)
 		DEBUG_CRASH(("Error reading BIG file identifier in file %s", filename));
 #else
@@ -417,6 +428,10 @@ ArchiveFile * Win32BIGFileSystem::openArchiveFile(const Char *filename) {
 				return NULL;
 			}
 		} while (buffer[pathIndex] != 0);
+
+		// Directory scans enumerate individual archives. Apply the validated
+		// mount here so scans and direct opens see the same set of mod files.
+		if (modArchive && !Mods::current().members.count(Mods::key(buffer))) continue;
 
 		Int filenameIndex = pathIndex;
 		// the index test first: a name with no separator used to read buffer[-1] before the test stopped it
