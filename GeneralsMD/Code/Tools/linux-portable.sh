@@ -212,7 +212,7 @@ cat > "$OUT/generals-modernized.sh" <<'LAUNCHER'
 # Portable mode: while a UserData folder is beside this file (in an AppImage: beside the AppImage), the game keeps
 # its settings, saves, replays, logs and Registry.ini (where the Zero Hour folder is remembered) there, not in
 # ~/.local/share; delete UserData to use ~/.local/share instead.  A Zero Hour copied into GameData beside this
-# file (INIZH.big at its top, Generals in GameData/ZH_Generals) is used without being asked for.
+# file is preferred automatically and is a candidate when the player uses -chooseInstall.
 here="$(dirname "$(readlink -f "$0")")"
 beside="$here"
 [ -n "${APPIMAGE:-}" ] && beside="$(dirname "$(readlink -f "$APPIMAGE")")"
@@ -223,7 +223,8 @@ fi
 # an unzipper that dropped the executable bit (some desktop archive managers do)
 [ -x "$here/bin/generals" ] || chmod +x "$here/bin/generals" 2>/dev/null
 if [ -f "$beside/GameData/INIZH.big" ]; then
-	case " $* " in *" -root "*) ;; *) set -- -root "$beside/GameData" "$@";; esac
+	# An explicit -root always wins. Keep GameData distinguishable from that override.
+	export ZH_PORTABLE_GAME_DATA="$beside/GameData"
 fi
 exec "$here/bin/generals" "$@"
 LAUNCHER
@@ -298,6 +299,9 @@ WHERE YOUR ZERO HOUR IS
     any Steam library, the SD card's included, as Steam installs it
   with the original Generals in a ZH_Generals folder inside it, or in a folder named "Command & Conquer
   Generals" beside it.
+
+  Use -chooseInstall to choose between detected installations for one launch. With only one
+  usable installation, the game starts directly. Your saved folders stay the same.
 
   If it is elsewhere, the first start asks for the folder (in Desktop Mode) and remembers it. In the
   Steam Deck's Game Mode there is no folder dialog: give the folder in Steam's launch options instead.

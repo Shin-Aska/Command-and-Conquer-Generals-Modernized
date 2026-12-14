@@ -140,7 +140,7 @@ if __name__ == "__main__":
     if sys.platform == "win32":
         paths = subprocess.check_output([manager, "--steam-roots"], cwd=game.parent, encoding="utf-8").splitlines()
         if len(paths) != 2 or not all(paths):
-            print("Both Steam games are required by the Windows standalone test")
+            print("Both game installations are required by the Windows standalone test")
             sys.exit(77)
         roots = list(map(Path, paths))
     else:

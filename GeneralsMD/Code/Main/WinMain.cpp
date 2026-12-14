@@ -43,6 +43,8 @@
 extern "C" int _set_FMA3_enable(int);
 #endif
 #include <ole2.h>
+#include <shellapi.h>
+#include <shobjidl.h>
 #include <dbt.h>
 #include <vector>
 #if defined(__MINGW64__)
@@ -1453,7 +1455,7 @@ static void runDirectorReplays( int argc, char **argv )
 // from the launcher's appId, com.zhreforged.launcher>, and a one-click per-user install always lands in
 // %LOCALAPPDATA%\Programs\<its package name>, which is the fallback for a registry that lost the key.
 // Started detached with its own folder as working directory; the game then quits.  False when neither
-// place holds the exe or it would not start. A standalone Steam-backed package can then start directly.
+// place holds the exe or it would not start. Standalone packages start directly.
 static Bool startLauncher( void )
 {
 	static const wchar_t LAUNCHER_EXE[] = L"ZHReforged.exe";
@@ -1487,6 +1489,160 @@ static Bool startLauncher( void )
 		return TRUE;
 	}
 	return FALSE;
+}
+
+// This runs before SDL or the game's UI is initialized.
+static bool chooseGameFolder(bool baseGame, std::wstring &folder)
+{
+	const HRESULT initialized = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+	IFileOpenDialog *dialog = nullptr;
+	HRESULT result = CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dialog));
+	if (SUCCEEDED(result)) {
+		FILEOPENDIALOGOPTIONS options = 0;
+		result = dialog->GetOptions(&options);
+		if (SUCCEEDED(result))
+			result = dialog->SetOptions(options | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_NOCHANGEDIR);
+		dialog->SetTitle(baseGame ? L"Choose the Generals folder containing Textures.big"
+		                           : L"Choose the Zero Hour folder containing INIZH.big or the EA collection folder");
+		if (SUCCEEDED(result)) result = dialog->Show(nullptr);
+		IShellItem *item = nullptr;
+		if (SUCCEEDED(result)) result = dialog->GetResult(&item);
+		if (SUCCEEDED(result)) {
+			PWSTR name = nullptr;
+			result = item->GetDisplayName(SIGDN_FILESYSPATH, &name);
+			if (SUCCEEDED(result)) folder = name;
+			CoTaskMemFree(name);
+			item->Release();
+		}
+		dialog->Release();
+	}
+	if (SUCCEEDED(initialized)) CoUninitialize();
+	if (FAILED(result) && result != HRESULT_FROM_WIN32(ERROR_CANCELLED))
+		MessageBoxW(nullptr, L"Could not open the folder picker. Start with -root followed by the Zero Hour folder.",
+		            L"Generals Modernized", MB_OK | MB_ICONERROR);
+	return SUCCEEDED(result);
+}
+
+// Show the source and location together so two copies of the same edition
+// can be distinguished. The read-only fields below show both full paths.
+static std::wstring installLabel(const WinSteam::Installs &games)
+{
+	std::filesystem::path folder(games.zeroHour);
+	folder.make_preferred();
+	const wchar_t *source = L"Standalone";
+	for (const auto &part : folder) {
+		if (!_wcsicmp(part.c_str(), L"steamapps")) source = L"Steam";
+		else if (!_wcsicmp(part.c_str(), L"EA Games")) source = L"EA app";
+		else if (!_wcsicmp(part.c_str(), L"Origin Games")) source = L"Origin";
+	}
+	return std::wstring(source) + L"    \u2014    " + folder.native();
+}
+
+// Return the one-based index, zero on Cancel or -1 on dialog failure.
+static INT_PTR CALLBACK installDialog(HWND dialog, UINT message, WPARAM wParam, LPARAM lParam)
+{
+	using Choices = std::vector<WinSteam::Installs>;
+	if (message == WM_CLOSE) {
+		EndDialog(dialog, 0);
+		return TRUE;
+	}
+	if (message != WM_INITDIALOG && message != WM_COMMAND) return FALSE;
+	const HWND list = GetDlgItem(dialog, IDC_INSTALL_LIST);
+	if (message == WM_INITDIALOG) {
+		SetWindowLongPtrW(dialog, DWLP_USER, lParam);
+		for (const auto &games : *reinterpret_cast<const Choices *>(lParam)) {
+			const auto label = installLabel(games);
+			if (SendMessageW(list, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(label.c_str())) < 0) {
+				EndDialog(dialog, -1);
+				return TRUE;
+			}
+		}
+		SendMessageW(list, LB_SETCURSEL, 0, 0);
+	} else if (LOWORD(wParam) == IDCANCEL) {
+		EndDialog(dialog, 0);
+		return TRUE;
+	} else if (LOWORD(wParam) != IDOK && LOWORD(wParam) != IDC_INSTALL_LIST) {
+		return FALSE;
+	}
+	const auto *choices = reinterpret_cast<const Choices *>(GetWindowLongPtrW(dialog, DWLP_USER));
+	const LRESULT index = SendMessageW(list, LB_GETCURSEL, 0, 0);
+	if (index < 0 || static_cast<size_t>(index) >= choices->size()) return FALSE;
+	if (message == WM_COMMAND && (LOWORD(wParam) == IDOK || HIWORD(wParam) == LBN_DBLCLK)) {
+		EndDialog(dialog, index + 1);
+		return TRUE;
+	}
+	if (message == WM_INITDIALOG || HIWORD(wParam) == LBN_SELCHANGE) {
+		const auto &games = (*choices)[index];
+		SetDlgItemTextW(dialog, IDC_INSTALL_ZH, std::filesystem::path(games.zeroHour).make_preferred().c_str());
+		SetDlgItemTextW(dialog, IDC_INSTALL_BASE, std::filesystem::path(games.generals).make_preferred().c_str());
+		return TRUE;
+	}
+	return FALSE;
+}
+
+static bool selectGameData(const std::filesystem::path &launchDirectory)
+{
+	const bool unattended = isUnattendedProcess();
+	auto fail = [unattended](const char *message) {
+		if (unattended) fprintf(stderr, "Generals Modernized: %s\n", message);
+		else MessageBoxA(nullptr, message, "Generals Modernized", MB_OK | MB_ICONERROR);
+		return false;
+	};
+	// Keep quoted paths (and characters outside the ANSI code page) intact.
+	int argc = 0;
+	LPWSTR *argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+	if (!argv) return fail("Could not read the game command line.");
+	WinSteam::Installs requested;
+	bool choose = false, chooseInstall = false, invalid = false;
+	for (int i = 1; i < argc; ++i) {
+		if (!_wcsicmp(argv[i], L"-chooseData")) choose = true;
+		if (!_wcsicmp(argv[i], L"-chooseInstall")) chooseInstall = true;
+		const bool base = !_wcsicmp(argv[i], L"-generalsRoot");
+		if (!base && _wcsicmp(argv[i], L"-root")) continue;
+		if (++i == argc || !*argv[i] || *argv[i] == L'-') { invalid = true; break; }
+		(base ? requested.generals : requested.zeroHour) = (launchDirectory / argv[i]).native();
+	}
+	LocalFree(argv);
+	if (invalid || (requested.zeroHour.empty() && !requested.generals.empty()) ||
+	    (choose && (!requested.zeroHour.empty() || unattended)))
+		return fail("Use -root \"Zero Hour folder\" with an optional -generalsRoot \"Generals folder\", or run -chooseData interactively.");
+
+	const bool explicitRoot = !requested.zeroHour.empty();
+	WinSteam::Installs games;
+	if (explicitRoot) games = WinSteam::findFolders(requested);
+	else if (!choose) {
+		if (chooseInstall && !unattended) {
+			std::vector<WinSteam::Installs> choices;
+			games = WinSteam::resolve(WinSteam::systemPaths(true), &choices);
+			if (choices.size() > 1) {
+				const INT_PTR answer = DialogBoxParamW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(IDD_CHOOSE_INSTALL),
+					nullptr, installDialog, reinterpret_cast<LPARAM>(&choices));
+				if (answer < 0) return fail("Could not open the installation list. Use -root to specify the game folder.");
+				if (answer == 0) return false;
+				games = choices[answer - 1];
+			}
+		} else games = WinSteam::resolve();
+	}
+	const bool picking = !games.complete();
+	while (!games.complete()) {
+		const bool base = !games.zeroHour.empty();
+		if (unattended || explicitRoot)
+			return fail(base ? "Generals data missing. Specify -generalsRoot with the folder containing Textures.big."
+			                 : "Game data missing. Specify -root with the folder containing INIZH.big and, if needed, -generalsRoot with the folder containing Textures.big.");
+		std::wstring folder;
+		if (!chooseGameFolder(base, folder)) return false;
+		games = base ? WinSteam::findFolders({games.zeroHour, folder}) : WinSteam::findFolders({folder, {}});
+		if (games.zeroHour.empty() || (base && games.generals.empty()))
+			MessageBoxW(nullptr, base ? L"That folder does not contain Generals (Textures.big)."
+			                          : L"That folder does not contain Zero Hour (INIZH.big).",
+			            L"Generals Modernized", MB_OK | MB_ICONWARNING);
+	}
+	if (!WinSteam::selectInstalls(games))
+		return fail("Cannot use these folders. Keep Generals Modernized in a separate folder and choose paths Windows can represent in the current language.");
+	if (picking && !WinSteam::remember(games))
+		MessageBoxW(nullptr, L"The game will start, but the folder selection could not be saved.",
+		            L"Generals Modernized", MB_OK | MB_ICONWARNING);
+	return true;
 }
 
 // WinMain ====================================================================
@@ -1530,15 +1686,10 @@ Int APIENTRY WinMain( HINSTANCE hInstance, HINSTANCE hPrevInstance,
 			!isUnattendedProcess())
 	{
 		const bool standalone = findEarlyCommandLineOption( L"-standalone" ) != NULL;
-		if( !standalone && startLauncher() )
+		if( !standalone && !findEarlyCommandLineOption(L"-root") &&
+		    !findEarlyCommandLineOption(L"-chooseData") && !findEarlyCommandLineOption(L"-chooseInstall") &&
+		    startLauncher() )
 			return 0;
-		if( !WinSteam::hasBothGames() )
-		{
-			::MessageBoxA( NULL, standalone
-				? "Install Command & Conquer Generals and Zero Hour through Steam to play Generals Modernized."
-				: "Start Generals Modernized from its launcher, or install Generals and Zero Hour through Steam.", "Generals Modernized", MB_OK | MB_ICONINFORMATION );
-			return 1;
-		}
 	}
 
 #ifdef _PROFILE
@@ -1564,20 +1715,18 @@ Int APIENTRY WinMain( HINSTANCE hInstance, HINSTANCE hPrevInstance,
 		TheMemoryPoolCriticalSection = &critSec4;
 		TheDebugLogCriticalSection = &critSec5;
 
-		/// @todo remove this force set of working directory later
-		Char buffer[ _MAX_PATH ];
-		GetModuleFileName( NULL, buffer, sizeof( buffer ) );
-		Char *pEnd = buffer + strlen( buffer );
-		while( pEnd != buffer ) 
-		{
-			if( *pEnd == '\\' ) 
-			{
-				*pEnd = 0;
-				break;
-			}
-			pEnd--;
+		// Resolve relative -root arguments against the caller's directory. All
+		// package reads and writes below are relative to the executable.
+		std::error_code pathError;
+		const auto launchDirectory = std::filesystem::current_path(pathError);
+		wchar_t exe[32768];
+		const DWORD length = GetModuleFileNameW(nullptr, exe, ARRAY_SIZE(exe));
+		if (!length || length >= ARRAY_SIZE(exe) ||
+		    !SetCurrentDirectoryW(std::filesystem::path(exe).parent_path().c_str())) {
+			if (isUnattendedProcess()) fprintf(stderr, "Could not open the Generals Modernized package directory.\n");
+			else MessageBoxW(nullptr, L"Could not open the game directory.", L"Generals Modernized", MB_OK | MB_ICONERROR);
+			return 1;
 		}
-		::SetCurrentDirectory(buffer);
 		//Create a mutex with a unique name to Generals in order to determine if
 		//our app is already running.
 		//WARNING: DO NOT use this number for any other application except Generals.
@@ -1603,6 +1752,8 @@ Int APIENTRY WinMain( HINSTANCE hInstance, HINSTANCE hPrevInstance,
 
 			return 0;
 		}
+		if (!findEarlyCommandLineOption(L"-DX") && !selectGameData(launchDirectory))
+			return 1;
 		char vanilla[4096];
 		if (findVanillaUserDataDirectory(vanilla, sizeof(vanilla)))
 			Mods::startup(vanilla, findEarlyCommandLineOption(L"-vanilla") != NULL);

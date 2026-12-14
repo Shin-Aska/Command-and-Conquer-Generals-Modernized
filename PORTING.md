@@ -331,13 +331,25 @@ The Windows IDE commands stage builds in `$HOME/Games/GeneralsModernized`. They 
 `%LOCALAPPDATA%/GeneralsModernized/ide-profile` for new profiles and reuse an existing
 profile under the former project name if the new profile is absent. To override these
 paths or the build directory, create `windows-game.local.json` in the repository root.
-Publishing can create the package folder on first use. On Windows, the executable finds the Steam client in the registry
-and reads its library list and the app manifests for Generals (2229870) and Zero Hour (2732960).
-The games can be installed in different Steam libraries. Stock archives and loose data are read
-from the installs. Package overlays take precedence, and writes stay in the package or profile.
+Publishing can create the package folder on first use.
+
+Windows checks for game data beside the executable, a saved folder choice, Steam libraries,
+registered installs and the standard locations under both Program Files directories, in that
+order. It chooses Generals and Zero Hour together. Steam can have the games in different
+libraries. The EA app can register one parent folder containing both games.
+
+Use `-chooseInstall` to choose between multiple detected installations for one launch.
+The list includes matching Windows Installed Apps entries. With only one usable installation
+the game starts directly. This choice leaves the saved folders unchanged.
+
+If detection fails, choose the Zero Hour folder containing `INIZH.big` or the EA collection
+folder. If prompted, choose the Generals folder containing `Textures.big`. Run with
+`-chooseData` to change the saved selection. For a single launch, use `-root "D:\Games\Zero Hour"`
+and optionally `-generalsRoot "E:\Games\Generals"`. Unattended runs never open a picker.
+Package overlays take precedence, and writes stay in the package or profile.
 The Windows engine uses ANSI filenames. When a library path contains characters outside the
 active code page, discovery uses its Windows short path if one exists.
-Existing packages with local Zero Hour archives and retail Generals installations still work.
+
 The local configuration file is gitignored. Relative paths resolve from
 the repository root. For example:
 
@@ -365,14 +377,14 @@ The PowerShell equivalent is
 Publishing requires NSIS 3. Install it in its default location, add it to PATH, or set
 `nsisCompiler` in `windows-game.local.json` to the full path to `makensis.exe`. The publisher writes `GeneralsModernized.exe` with HD portraits and
 `GeneralsModernized-OriginalPortraits.exe` with the installed games' portraits in the `Standalone` folder under
-your configured `runDir`. Copy either file anywhere and double-click it on a Windows x64 machine with both Steam games installed
+your configured `runDir`. Copy either file anywhere and double-click it on a Windows x64 machine with both games installed
 and a Vulkan-capable driver. It carries the Windows runtime DLLs and the Modernized overlay.
 
 Add `-PortableZip` to the publishing command to also create `GeneralsModernized-windows-x64.zip`.
 Extract the complete ZIP and open `Play.cmd` to start from that folder.
 
 The first launch of the standalone EXE extracts the runtime to `%LOCALAPPDATA%\GeneralsModernized\packages\<payload hash>`.
-Later launches reuse it. The game discovers Steam libraries and uses its normal Windows player
+Later launches reuse it. The game uses its normal Windows player
 profile. An explicit `ZH_USER_DATA_DIR` still overrides the profile. The launcher forwards game arguments and the game’s exit code. Players need only the EXE,
 the installed games and the graphics driver. With the game closed, you can delete an old
 payload hash directory to recover space. Launching that version again recreates its cache.
@@ -421,6 +433,12 @@ Decade) with the original Generals it builds on. The engine finds the install in
    `InstallPath`. In the Flatpak the chooser is the desktop portal's, which shares only the folder chosen.
    The Steam Deck's Game Mode has no dialog, so the game asks for `-root` in Steam's launch options instead;
 5. unpackaged builds: the executable's directory, as on Windows.
+
+On Linux, `-chooseInstall` lists distinct installations for the current launch, including
+portable `GameData`, saved folders, Steam libraries, manual copies and common Wine prefixes.
+One match starts directly. With no matches, the usual folder chooser applies. An explicit
+`-root` takes precedence. Unattended runs skip the list. Selecting from the list leaves
+`Registry.ini` unchanged.
 
 The fork's own data (its INIs, strings, windows and the upscaled art) is an **overlay** searched before the
 install: inside the app bundle, beside the executable in the Linux package, or `-overlay <dir>` for a

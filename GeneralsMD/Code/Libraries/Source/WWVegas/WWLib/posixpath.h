@@ -78,6 +78,11 @@ enum PosixPathIntent
 void PosixPath_Set_Overlays(const std::vector<std::string> & real_directories);
 std::vector<std::string> PosixPath_Overlays();
 
+// The Generals folder paired with this launch's selected Zero Hour installation.
+// Empty for normal registry-based discovery. Set before the engine starts.
+void PosixPath_Set_Generals_Root(const std::string & directory);
+std::string PosixPath_Generals_Root();
+
 // Selected user art is registered as individual archives, never as a loose-file overlay.
 // Absolute physical paths; consumed only by the archive loader after retail archives.
 void PosixPath_Set_Art_Archives(const std::vector<std::string> & real_archives);

@@ -372,6 +372,24 @@ std::vector<std::string> & art_archives()
     static std::vector<std::string> paths;
     return paths;
 }
+
+std::string & generals_root()
+{
+    static std::string path;
+    return path;
+}
+}
+
+void PosixPath_Set_Generals_Root(const std::string & directory)
+{
+    std::lock_guard<std::mutex> guard(g_lock);
+    generals_root() = directory;
+}
+
+std::string PosixPath_Generals_Root()
+{
+    std::lock_guard<std::mutex> guard(g_lock);
+    return generals_root();
 }
 
 void PosixPath_Set_Art_Archives(const std::vector<std::string> & real_archives)

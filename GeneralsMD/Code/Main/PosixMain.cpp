@@ -229,6 +229,98 @@ static bool chooseFolderWithSdl( PosixInstallQuestion question, const std::strin
 	return answer.state == 1;
 }
 
+#ifdef __linux__
+// Keep the buttons short, even for a long Steam library or Wine prefix.
+// Numbering distinguishes two copies from the same store.
+static const char *installLabel( const std::string &root )
+{
+	if (root.find( "/steamapps/common/" ) != std::string::npos) return "Steam";
+	if (root.find( "/EA Games/" ) != std::string::npos) return "EA app";
+	if (root.find( "/Origin Games/" ) != std::string::npos) return "Origin";
+	if (root.substr( root.rfind( '/' ) + 1 ) == "GameData") return "Portable";
+	return "Standalone";
+}
+
+// SDL's X11 message box sizes itself to the longest line, even off screen.
+// Keep every folder visible and break long components only between UTF-8 characters.
+static std::string wrapInstallPath( const std::string &path )
+{
+	constexpr size_t width = 66;
+	std::string text;
+	size_t start = 0;
+	while (path.size() - start > width)
+	{
+		size_t end = path.rfind( '/', start + width - 1 );
+		if (end != std::string::npos && end > start)
+			++end;
+		else
+		{
+			end = start + width;
+			while (end > start && (path[end] & 0xc0) == 0x80) --end;
+			if (end == start) end += width; // a filename with invalid UTF-8
+		}
+		text.append( path, start, end - start );
+		text += "\n               ";
+		start = end;
+	}
+	text.append( path, start, std::string::npos );
+	return text;
+}
+
+static int chooseInstallationWithSdl( const std::vector<PosixInstallation> &installs, void *context )
+{
+	auto &failure = *static_cast<std::string *>( context );
+	if (!SDL_InitSubSystem( SDL_INIT_VIDEO ))
+	{
+		failure = std::string( "Could not open the installation list. " ) + SDL_GetError();
+		return -1;
+	}
+	// SDL's Linux backends limit the number of buttons. Page through larger lists.
+	constexpr size_t pageSize = 3;
+	constexpr int previous = -2, next = -3;
+	size_t first = 0;
+	int answer;
+	for (;;)
+	{
+		std::string message = "Choose an installation for this launch.";
+		std::string labels[pageSize];
+		SDL_MessageBoxButtonData buttons[pageSize + 3];
+		int count = 0;
+		for (size_t i = first; i < installs.size() && i < first + pageSize; ++i)
+		{
+			const auto &game = installs[i];
+			auto &label = labels[i - first];
+			label = std::to_string( i + 1 ) + ". " + installLabel( game.root );
+			message += "\n\n" + label + "\n  Zero Hour    " + wrapInstallPath( game.root )
+				+ "\n  Generals     " + wrapInstallPath( game.generals );
+			buttons[count++] = {i == first ? SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT : 0u,
+				static_cast<int>( i ), label.c_str()};
+		}
+		if (first > 0) buttons[count++] = {0, previous, "Previous"};
+		if (first + pageSize < installs.size()) buttons[count++] = {0, next, "Next"};
+		buttons[count++] = {SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT, -1, "Cancel"};
+		SDL_MessageBoxData dialog = {};
+		dialog.flags = SDL_MESSAGEBOX_INFORMATION | SDL_MESSAGEBOX_BUTTONS_LEFT_TO_RIGHT;
+		dialog.title = "Generals Modernized";
+		dialog.message = message.c_str();
+		dialog.numbuttons = count;
+		dialog.buttons = buttons;
+		answer = -1;
+		if (!SDL_ShowMessageBox( &dialog, &answer ))
+		{
+			failure = std::string( "Could not show the installation list. " ) + SDL_GetError();
+			answer = -1;
+			break;
+		}
+		if (answer == next) first += pageSize;
+		else if (answer == previous) first -= pageSize;
+		else break;
+	}
+	SDL_QuitSubSystem( SDL_INIT_VIDEO );
+	return answer;
+}
+#endif
+
 /** The chooser's stand-in for tests (no test run may need a human at any machine).
 	* ZH_TEST_CHOOSER_ANSWERS names a file of answers, one folder a line; each time the chooser is asked it
 	* takes the next line, and "cancel" or the end of the file cancels.  Nothing is shown: the reason the last
@@ -309,6 +401,12 @@ static Bool chooseInstallRoot( int argc, char *argv[], const std::vector<std::st
 	const bool gameMode = inSteamGameMode();
 	request.chooser = unattended || gameMode ? NULL : chooseFolderWithSdl;
 	request.chooserContext = &dialogFailure;
+#ifdef __linux__
+	if (const char *portable = getenv( "ZH_PORTABLE_GAME_DATA" ))
+		request.portableRoot = portable;
+	if (!unattended)
+		request.chooseFromList = chooseInstallationWithSdl;
+#endif
 	ScriptedAnswers script;
 	const char *answers = getenv( "ZH_TEST_CHOOSER_ANSWERS" );
 	const bool scripted = answers != NULL && answers[0] != 0;
@@ -321,6 +419,7 @@ static Bool chooseInstallRoot( int argc, char *argv[], const std::vector<std::st
 		}
 		request.insideAppBundle = true;		// a packaged first launch, whatever the executable's place
 		request.chooser = chooseFolderFromScript;
+		request.chooseFromList = nullptr;	// the scripted context replaces the SDL dialog context
 		request.chooserContext = &script;
 	}
 
@@ -330,7 +429,9 @@ static Bool chooseInstallRoot( int argc, char *argv[], const std::vector<std::st
 		// the dialog's own failure, when it failed, says more than "none was chosen"; Game Mode has no dialog
 		std::string problem = dialogFailure.empty() ? choice.problem
 			: dialogFailure + "\n\nStart the game with -root <folder> to name the Zero Hour folder instead.";
-		if (gameMode && !unattended && !scripted)
+		if (choice.source == ROOT_FROM_INSTALL_LIST && dialogFailure.empty())
+			return FALSE;	// Cancel or window close
+		if (gameMode && !unattended && !scripted && dialogFailure.empty())
 			problem = GAME_MODE_NO_ROOT;
 		fprintf( stderr, "generals: %s\n", problem.c_str() );
 		if (request.insideAppBundle && !unattended && !scripted)
@@ -348,6 +449,12 @@ static Bool chooseInstallRoot( int argc, char *argv[], const std::vector<std::st
 		fprintf( stderr, "generals: could not remember %s in Registry.ini; it will be asked for again\n", choice.generals.c_str() );
 	if (choice.root.size() + 1 > outSize)
 		return FALSE;
+	if (choice.source == ROOT_FROM_INSTALL_LIST)
+	{
+		PosixPath_Set_Generals_Root( choice.generals );
+		fprintf( stderr, "generals: using Zero Hour in %s and Generals in %s for this launch\n",
+			choice.root.c_str(), choice.generals.c_str() );
+	}
 	strcpy( out, choice.root.c_str() );
 	return TRUE;
 }

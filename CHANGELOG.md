@@ -7,6 +7,13 @@ tracks which Linux features were accepted upstream.
 
 ---
 
+## Windows and Linux unreleased
+
+- Windows now finds EA app and disc installations that used to prompt players
+  to install both games through Steam. On Windows and Linux, players with
+  multiple installations can choose one for a single launch without changing
+  their saved folders.
+
 ## Linux unreleased
 
 - Debian, RPM and Arch packages now register as `generals-modernized`. The launcher,

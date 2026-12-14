@@ -31,6 +31,7 @@
 #include <unistd.h>
 
 #include "Common/EarlyOptions.h"	// findEarlyOptionValueIn: Registry.ini's reader
+#include "posixpath.h"
 #include "zhio.h"
 
 namespace {
@@ -173,6 +174,122 @@ std::string argumentValue( const std::vector<std::string> &arguments, const char
 	return std::string();
 }
 
+bool wantsInstallList( const PosixInstallRequest &request )
+{
+	if (!request.chooseFromList)
+		return false;
+	for (const auto &arg : request.arguments)
+		if (strcasecmp( arg.c_str(), "-chooseInstall" ) == 0)
+			return true;
+	return false;
+}
+
+// Match the archive reader's case-insensitive spelling. Keep the actual folder,
+// even for a relative sibling or a symlink, for both the dialog and the loader.
+std::string archiveFolder( const std::string &folder, const char *archive )
+{
+	std::string resolved;
+	struct stat status;
+	if (folder.empty() || !PosixPath_Resolve( folder.c_str(), POSIX_PATH_EXISTING, resolved )
+		|| zh_stat( join( resolved, archive ).c_str(), &status ) != 0 || !S_ISREG( status.st_mode ))
+		return {};
+	return realOf( resolved );
+}
+
+std::vector<PosixInstallation> installationList( const PosixInstallRequest &request, const std::string &registered )
+{
+	std::vector<PosixInstallation> installs;
+	std::vector<std::string> forbidden;
+	for (const auto &dir : request.forbidden)
+		forbidden.push_back( realOf( dir ) );
+
+	const auto allowed = [&]( const std::string &dir, bool portable ) {
+		for (const auto &excluded : forbidden)
+			if (isInside( dir, excluded ) && !(portable && isInside( dir, join( excluded, "GameData" ) )))
+				return false;
+		return !dir.empty();
+	};
+	const auto libraries = steamLibraries( request.home );
+	const auto add = [&]( const std::string &candidate, bool saved = false, bool portable = false ) {
+		const auto root = archiveFolder( candidate, ZERO_HOUR_ARCHIVE );
+		if (!allowed( root, portable ))
+			return;
+		for (const auto &seen : installs)
+			if (seen.root == root)
+				return;
+
+		// Only the saved Zero Hour may use the player's separately saved Generals.
+		// Otherwise an unrelated, incomplete copy could borrow that base game.
+		std::string base = archiveFolder( root, BASE_GAME_ARCHIVE );
+		std::string previous;
+		if (base.empty() && saved && readRegistryValue( request.registryFile, "Generals\\InstallPath", previous ))
+		{
+			base = archiveFolder( previous, BASE_GAME_ARCHIVE );
+			if (base.empty())
+				base = archiveFolder( join( previous, FIRST_DECADE_GENERALS_FOLDER ), BASE_GAME_ARCHIVE );
+		}
+		// Steam and the EA collection may also ship a reduced ZH_Generals.
+		// Prefer their full sibling game when both are available.
+		const bool steam = candidate.find( "/steamapps/common/" ) != std::string::npos;
+		if (base.empty() && (steam || candidate.find( "/EA Games/" ) != std::string::npos))
+			base = archiveFolder( join( root, "../Command and Conquer Generals" ), BASE_GAME_ARCHIVE );
+		for (const char *relative : BASE_GAME_FOLDERS)
+		{
+			if (!base.empty())
+				break;
+			if (*relative)
+				base = archiveFolder( join( root, relative ), BASE_GAME_ARCHIVE );
+		}
+		if (base.empty())
+			base = archiveFolder( join( root, "../Generals" ), BASE_GAME_ARCHIVE );
+		if (base.empty() && steam)
+		{
+			for (const auto &library : libraries)
+			{
+				base = archiveFolder( join( library, "steamapps/common/Command and Conquer Generals" ), BASE_GAME_ARCHIVE );
+				if (!base.empty())
+					break;
+			}
+		}
+		if (allowed( base, portable ))
+			installs.push_back( {root, base} );
+	};
+
+	add( request.portableRoot, false, true );
+	add( registered, true );
+	if (!request.insideAppBundle)
+		add( request.executableDirectory );
+	for (const auto &place : PosixKnownInstallPlaces( request.home ))
+		add( place );
+
+	// Look for manual copies and Wine installations only on opt-in launches.
+	// Bound the scan to known layouts, including EA's nested collection.
+	const auto scan = [&]( const std::string &pattern ) {
+		glob_t found = {};
+		if (glob( pattern.c_str(), 0, nullptr, &found ) == 0)
+			for (size_t i = 0; i < found.gl_pathc; ++i)
+				add( found.gl_pathv[i] );
+		globfree( &found );
+	};
+	scan( join( request.home, "Games/*/" ) );
+	scan( join( request.home, "Games/*/*Zero Hour/" ) );
+	const auto wine = [&]( const std::string &drive ) {
+		for (const char *publisher : {"EA Games", "Origin Games", "Electronic Arts", ""})
+		{
+			const auto parent = join( join( drive, "Program Files*" ), publisher );
+			scan( join( parent, "*Zero Hour/" ) );
+			scan( join( parent, "Command & Conquer The First Decade/*Zero Hour/" ) );
+			scan( join( parent, "*Zero Hour/*Zero Hour/" ) );
+		}
+	};
+	for (const char *prefix : {".wine", "Games/*", ".local/share/bottles/bottles/*",
+		".var/app/com.usebottles.bottles/data/bottles/bottles/*"})
+		wine( join( request.home, std::string( prefix ) + "/drive_c" ) );
+	for (const auto &library : libraries)
+		wine( join( library, "steamapps/compatdata/*/pfx/drive_c" ) );
+	return installs;
+}
+
 }  // namespace
 
 PosixInstallCheck PosixCheckInstallFolder( const std::string &folder, const std::vector<std::string> &forbidden )
@@ -280,17 +397,43 @@ bool PosixChooseInstallRoot( const PosixInstallRequest &request, PosixInstallCho
 		return true;
 	}
 
+	const bool list = wantsInstallList( request );
+	if (!list && !request.portableRoot.empty())
+	{
+		choice.root = request.portableRoot;
+		choice.source = ROOT_FROM_ARGUMENT;
+		return true;
+	}
+
 	// 2. Registry.ini's InstallPath, while it still holds the game
 	std::string registered;
-	if (readRegistryValue( request.registryFile, "InstallPath", registered )
-		&& PosixCheckInstallFolderWith( registered, request.forbidden, request.registryFile ) == INSTALL_OK)
+	readRegistryValue( request.registryFile, "InstallPath", registered );
+	if (list)
+	{
+		const auto installs = installationList( request, registered );
+		if (!installs.empty())
+		{
+			choice.source = ROOT_FROM_INSTALL_LIST;
+			const int index = installs.size() == 1 ? 0 : request.chooseFromList( installs, request.chooserContext );
+			if (index < 0 || static_cast<size_t>( index ) >= installs.size())
+			{
+				choice.problem = "Installation selection cancelled.";
+				return false;
+			}
+			choice.root = installs[index].root;
+			choice.generals = installs[index].generals;
+			return true;
+		}
+		// No usable pair. Fall through to the normal manual folder chooser.
+	}
+	else if (!registered.empty() && PosixCheckInstallFolderWith( registered, request.forbidden, request.registryFile ) == INSTALL_OK)
 	{
 		choice.root = realOf( registered );
 		choice.source = ROOT_FROM_REGISTRY;
 		return true;
 	}
 
-	if (!request.insideAppBundle)
+	if (!list && !request.insideAppBundle)
 	{
 		// 5. an unpacked build: the executable's directory, as always
 		choice.root = request.executableDirectory;
@@ -299,14 +442,17 @@ bool PosixChooseInstallRoot( const PosixInstallRequest &request, PosixInstallCho
 	}
 
 	// 3. the known places, silently: nothing is written for a folder the player did not choose
-	const std::vector<std::string> places = PosixKnownInstallPlaces( request.home );
-	for (size_t i = 0; i < places.size(); ++i)
-		if (PosixCheckInstallFolderWith( places[i], request.forbidden, request.registryFile ) == INSTALL_OK)
-		{
-			choice.root = realOf( places[i] );
-			choice.source = ROOT_FROM_KNOWN_PLACE;
-			return true;
-		}
+	if (!list)
+	{
+		const std::vector<std::string> places = PosixKnownInstallPlaces( request.home );
+		for (size_t i = 0; i < places.size(); ++i)
+			if (PosixCheckInstallFolderWith( places[i], request.forbidden, request.registryFile ) == INSTALL_OK)
+			{
+				choice.root = realOf( places[i] );
+				choice.source = ROOT_FROM_KNOWN_PLACE;
+				return true;
+			}
+	}
 
 	// 4. the player's choice, asked again with the reason until it validates or they cancel
 	if (request.chooser == NULL)

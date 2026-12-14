@@ -74,23 +74,18 @@ static const char *BIGFileIdentifier = "BIGF";
 // and an uninstalled copy takes it away while leaving its registry key behind.
 static const char *const BASE_GAME_ARCHIVE = "Textures.big";
 
-// Where to look when the registry does not say.  Steam writes no key and installs the two games as
-// sibling folders under steamapps\common (apps 2229870 and 2732960), so the base game is one folder
-// over, in "Command and Conquer Generals" (its appmanifest's installdir, spelled with "and"); a copied-over install puts the same bigs in ZH_Generals next to the exe.  The First Decade
-// does the same with its own folder name, and registers the collection's root folder as the base
-// game's InstallPath, so a player on v2.0.1 got "no base game archives" with Generals one folder
-// over.  The EA app and Origin spell it with "and", under one folder holding both games, and register
-// no InstallPath for it: three v3.2.0 reports from such installs stopped at "no base game archives".
+#if !defined(_WIN32)
+// Keep the POSIX search in sync with PosixInstallRoot.cpp.
 static const char *const BASE_GAME_DIRECTORIES[] = {
 	"ZH_Generals\\",
 	"..\\Command & Conquer Generals\\",
 	"..\\Command and Conquer Generals\\",
 	"..\\Command & Conquer(tm) Generals\\",
-	"..\\Command and Conquer Generals\\",
 };
 
 // The folder inside the First Decade's registered root that holds the base game.
 static const char FIRST_DECADE_GENERALS_FOLDER[] = "Command & Conquer(tm) Generals\\";
+#endif
 
 static Bool holdsBaseGameArchives(const char *directory)
 {
@@ -121,7 +116,7 @@ static void reportMissingBaseGame(void)
 	::MessageBox(NULL,
 		"Zero Hour shares most of its artwork, sound effects and music with Command & Conquer Generals, "
 		"and none of the base game's .big files could be found.\n\n"
-		"Install Command & Conquer Generals in Steam, or copy its .big files into ZH_Generals next to generals.exe.",
+		"Start Generals Modernized with -chooseData and select the folders for both games.",
 		"Generals Modernized",
 		MB_OK | MB_ICONWARNING | MB_TASKMODAL);
 #else
@@ -183,7 +178,7 @@ void Win32BIGFileSystem::init() {
 	//
 #if defined(_WIN32)
 	if (!WinSteam::zeroHourRoot().empty())
-		DEBUG_LOG(("Win32BIGFileSystem::init - reading Zero Hour data from Steam: %s\n", WinSteam::zeroHourRoot().c_str()));
+		DEBUG_LOG(("Win32BIGFileSystem::init - reading Zero Hour data from '%s'\n", WinSteam::zeroHourRoot().c_str()));
 #endif
 	loadBigFilesFromDirectory("", "*.big", FALSE, FALSE);
 
@@ -203,15 +198,19 @@ void Win32BIGFileSystem::init() {
 	}
 	theBaseGameTwins.clear();
 
-    // Zero Hour is not standalone: the base game's bigs carry most of the art, the sound effects
-    // and the music.  A retail install registers the key below and Steam registers nothing, so a
-    // folder that holds Textures.big is what this looks for rather than a key that exists.  The
-    // pass above already loaded whatever sits next to the exe, so there is only something to fetch
-    // when the base archives are not already there.
+    // A merged installation already supplied both games in the first pass.
     if (!holdsBaseGameArchives(""))
     {
       AsciiString installPath;
-      GetStringFromGeneralsRegistry("", "InstallPath", installPath );
+#if defined(_WIN32)
+      // WinMain selected a pair. An independent registry lookup here used to
+      // load a retail base game underneath a Steam Zero Hour installation.
+      installPath = WinSteam::generalsRoot().c_str();
+#else
+      // A one-launch choice must not inherit a different installation's saved base.
+      installPath = PosixPath_Generals_Root().c_str();
+      if (installPath.isEmpty())
+        GetStringFromGeneralsRegistry("", "InstallPath", installPath );
       if (!installPath.isEmpty() && !installPath.endsWith("\\"))
       {
         installPath.concat("\\");
@@ -239,8 +238,6 @@ void Win32BIGFileSystem::init() {
           }
         }
       }
-#if defined(_WIN32)
-      if (installPath.isEmpty()) installPath = WinSteam::generalsRoot().c_str();
 #endif
       if (installPath.isEmpty())
       {

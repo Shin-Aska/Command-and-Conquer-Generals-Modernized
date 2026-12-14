@@ -22,6 +22,10 @@
 //
 #define IDI_ApplicationIcon             102
 #define IDB_LOAD_SCREEN                 103
+#define IDD_CHOOSE_INSTALL              104
+#define IDC_INSTALL_LIST                1000
+#define IDC_INSTALL_ZH                  1001
+#define IDC_INSTALL_BASE                1002
 
 // Next default values for new objects
 // 
@@ -29,7 +33,7 @@
 #ifndef APSTUDIO_READONLY_SYMBOLS
 #define _APS_NEXT_RESOURCE_VALUE        106
 #define _APS_NEXT_COMMAND_VALUE         40001
-#define _APS_NEXT_CONTROL_VALUE         1000
+#define _APS_NEXT_CONTROL_VALUE         1003
 #define _APS_NEXT_SYMED_VALUE           101
 #endif
 #endif

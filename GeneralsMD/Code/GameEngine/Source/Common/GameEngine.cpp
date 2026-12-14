@@ -31,6 +31,7 @@
 #include "PreRTS.h"	// This must go first in EVERY cpp file in the GameEngine
 #include "zhio.h"
 #if defined(_WIN32)
+#include <algorithm>
 #include "winsteam.h"
 #endif
 #include "Common/MessageBoxFlags.h"	// MessageBoxWrapper and its flags
@@ -1274,17 +1275,25 @@ void GameEngine::init( int argc, char *argv[] )
 	#endif/////////////////////////////////////////////////////////////////////////////////////////////
 
 
-		// Every INI below needs a mounted Zero Hour installation.  Started anywhere else, the unzipped
-		// package folder being the usual place, the first of them failed to open and the player got
-		// EA's "viruses, overheated hardware" box, which names nothing they can act on.
-		if (!TheFileSystem->doesFileExist("Data\\INI\\Default\\GameData.ini"))
+		bool expansionLoaded = TheFileSystem->doesFileExist("Data\\INI\\Default\\GameData.ini");
+#if defined(_WIN32)
+		// The base game also has GameData.ini. If the expansion archive was
+		// skipped, parsing the base copy would fail much later on UserDataLeafName.
+		const auto &archives = TheArchiveFileSystem->getArchiveFileMap();
+		expansionLoaded = expansionLoaded && std::any_of(archives.begin(), archives.end(),
+			[](const auto &archive) { return !archive.first.compareNoCase("INIZH.big"); });
+#endif
+		if (!expansionLoaded)
 		{
 			const AsciiString currentDirectory = TheLocalFileSystem->getCurrentDirectory();
 			const Char *gameDirectory = currentDirectory.str();
-			DEBUG_LOG(("GameEngine::init - Data\\INI\\Default\\GameData.ini is in no archive under %s\n", gameDirectory));
+#if defined(_WIN32)
+			if (!WinSteam::zeroHourRoot().empty()) gameDirectory = WinSteam::zeroHourRoot().c_str();
+#endif
+			DEBUG_LOG(("GameEngine::init - missing or unreadable Zero Hour data under %s\n", gameDirectory));
 
 			AsciiString message;
-			message.format("Zero Hour's game files are not in\n\n%s\n\nInstall Zero Hour through Steam, or place the game package in the Zero Hour folder containing INIZH.big.", gameDirectory);
+			message.format("Could not load Zero Hour from\n\n%s\n\nCheck that INIZH.big is present and repair the installation if needed.", gameDirectory);
 			MessageBoxWrapper( message.str(), "Command & Conquer Generals Zero Hour", MSGBOX_OK | MSGBOX_TASKMODAL | MSGBOX_ICONERROR );
 			_exit(1);
 		}
@@ -1295,7 +1304,7 @@ void GameEngine::init( int argc, char *argv[] )
 		{
 			DEBUG_LOG(("GameEngine::init - Art\\Textures\\TWWater01.dds is in no archive, the base game's are missing\n"));
 
-			MessageBoxWrapper( "The original Generals game files are missing.\n\nInstall Command & Conquer Generals and verify its game files in Steam, or place its archives in ZH_Generals beside generals.exe.", "Command & Conquer Generals Zero Hour", MSGBOX_OK | MSGBOX_TASKMODAL | MSGBOX_ICONERROR );
+			MessageBoxWrapper( "The original Generals game files are missing or damaged.\n\nCheck that the Generals folder contains Textures.big and repair the installation if needed.", "Command & Conquer Generals Zero Hour", MSGBOX_OK | MSGBOX_TASKMODAL | MSGBOX_ICONERROR );
 			_exit(1);
 		}
 
@@ -1315,7 +1324,7 @@ void GameEngine::init( int argc, char *argv[] )
 			{
 				DEBUG_LOG(("GameEngine::init - no Data\\<language>\\Language.ini in any archive\n"));
 
-				MessageBoxWrapper( "Zero Hour's language files are missing: no Language.ini was found for any language.\n\nVerify the game's files in Steam, or reinstall Command & Conquer Generals Zero Hour.", "Command & Conquer Generals Zero Hour", MSGBOX_OK | MSGBOX_TASKMODAL | MSGBOX_ICONERROR );
+				MessageBoxWrapper( "Zero Hour's language files are missing. No Language.ini was found for any language.\n\nRepair or reinstall Command & Conquer Generals Zero Hour.", "Command & Conquer Generals Zero Hour", MSGBOX_OK | MSGBOX_TASKMODAL | MSGBOX_ICONERROR );
 				_exit(1);
 			}
 			if (language.compareNoCase( registryLanguage ) != 0)

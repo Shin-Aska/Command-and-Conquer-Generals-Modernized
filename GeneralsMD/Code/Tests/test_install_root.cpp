@@ -153,8 +153,19 @@ struct Stub
 	std::vector<std::string> answers;
 	std::vector<std::string> reasons;
 	std::vector<PosixInstallQuestion> questions;
-	size_t next;
+	size_t next = 0;
+	std::vector<PosixInstallation> listed;
+	int selection = -1;
+	int listCalls = 0;
 };
+
+int stubList( const std::vector<PosixInstallation> &installs, void *context )
+{
+	auto &stub = *static_cast<Stub *>( context );
+	++stub.listCalls;
+	stub.listed = installs;
+	return stub.selection;
+}
 
 bool stubChooser( PosixInstallQuestion question, const std::string &why, std::string &chosen, void *context )
 {
@@ -276,6 +287,147 @@ TEST(install_known_places)
 	// a home without bottles lists the fixed places only
 	const std::vector<std::string> plain = PosixKnownInstallPlaces( at( "emptyhome" ) );
 	CHECK( plain.size() < places.size() );
+}
+
+TEST(install_list_is_opt_in_deduplicated_and_temporary)
+{
+	const std::string saved = registry( "list.ini", "InstallPath = " + at( "nobase" )
+		+ "\nGenerals\\InstallPath = " + at( "firstdecade" ) + "\n" );
+	const auto manual = at( "listhome/Games/Zero Hour" );
+	file( manual + "/inizh.big" );
+	file( manual + "/zh_generals/TEXTURES.BIG" );
+	file( at( "listhome/Games/Incomplete/INIZH.big" ) );
+	symlink( manual.c_str(), at( "listhome/Games/Another name" ).c_str() );
+	symlink( at( "Fake.app/Contents/Resources/Overlay/zh" ).c_str(), at( "listhome/Games/Overlay" ).c_str() );
+	Stub stub;
+	stub.selection = 1;
+	auto r = request( {}, true, "listhome", saved );
+	r.chooseFromList = stubList;
+	r.chooser = stubChooser;
+	r.chooserContext = &stub;
+	PosixInstallChoice choice;
+	CHECK( PosixChooseInstallRoot( r, choice ) );
+	CHECK_EQ( choice.source, ROOT_FROM_REGISTRY );
+	CHECK_EQ( stub.listCalls, 0 );
+	r.arguments = {"-ChOoSeInStAlL"};
+	CHECK( PosixChooseInstallRoot( r, choice ) );
+	CHECK_EQ( choice.source, ROOT_FROM_INSTALL_LIST );
+	CHECK_EQ( stub.listCalls, 1 );
+	CHECK_EQ( stub.listed.size(), (size_t)2 );
+	if (stub.listed.size() == 2)
+	{
+		CHECK( stub.listed[0].root == at( "nobase" ) );
+		CHECK( stub.listed[0].generals == at( "firstdecade/Command & Conquer(tm) Generals" ) );
+	}
+	CHECK( choice.root == manual );
+	CHECK( choice.generals == manual + "/zh_generals" );
+	CHECK( !choice.writeInstallPath && !choice.writeGeneralsInstallPath );
+
+	for (int invalid : {-1, 99})
+	{
+		stub.selection = invalid;
+		CHECK( !PosixChooseInstallRoot( r, choice ) );
+		CHECK( choice.root.empty() && !choice.writeInstallPath && !choice.writeGeneralsInstallPath );
+		CHECK( stub.questions.empty() );
+	}
+	// Explicit paths win. Without an interactive callback keep ordinary discovery.
+	r.arguments = {"-chooseInstall", "-root", at( "other path" )};
+	CHECK( PosixChooseInstallRoot( r, choice ) && choice.root == at( "other path" ) );
+	r.arguments = {"-chooseInstall", "-headless"};
+	r.chooseFromList = nullptr;
+	CHECK( PosixChooseInstallRoot( r, choice ) && choice.source == ROOT_FROM_REGISTRY );
+	CHECK_EQ( stub.listCalls, 3 );
+}
+
+TEST(install_list_handles_no_match_one_match_and_portable_data)
+{
+	auto r = request( {"-chooseInstall"}, false, "emptyhome", registry( "stale.ini", "InstallPath = /gone\n" ) );
+	Stub stub;
+	r.chooser = stubChooser;
+	r.chooseFromList = stubList;
+	r.chooserContext = &stub;
+	stub.answers.push_back( at( "whole" ) );
+	PosixInstallChoice choice;
+	CHECK( PosixChooseInstallRoot( r, choice ) );
+	CHECK_EQ( choice.source, ROOT_FROM_CHOOSER );
+	CHECK( choice.writeInstallPath );
+	CHECK_EQ( stub.listCalls, 0 );
+	r.insideAppBundle = true;
+	r.portableRoot = at( "package/GameData" );
+	r.forbidden.push_back( at( "package" ) );
+	file( r.portableRoot + "/INIZH.big" );
+	file( r.portableRoot + "/Textures.big" );
+	CHECK( PosixChooseInstallRoot( r, choice ) );
+	CHECK( choice.root == r.portableRoot && choice.generals == r.portableRoot );
+	CHECK( !choice.writeInstallPath && !choice.writeGeneralsInstallPath );
+	CHECK_EQ( stub.listCalls, 0 );
+	r.home = at( "steamhome" );
+	stub.selection = 1;
+	CHECK( PosixChooseInstallRoot( r, choice ) );
+	CHECK_EQ( stub.listCalls, 1 );
+	CHECK_EQ( stub.listed.size(), (size_t)2 );
+	CHECK( choice.root == at( "sdcard/steamapps/common/Command & Conquer Generals - Zero Hour" ) );
+	CHECK( choice.generals == at( "sdcard/steamapps/common/Command & Conquer Generals" ) );
+	r.arguments.clear();
+	CHECK( PosixChooseInstallRoot( r, choice ) && choice.root == r.portableRoot );
+	r.arguments = {"-root", at( "whole" ), "-chooseInstall"};
+	CHECK( PosixChooseInstallRoot( r, choice ) && choice.root == at( "whole" ) );
+	CHECK_EQ( stub.listCalls, 1 );
+}
+
+TEST(install_list_pairs_split_steam_libraries_and_nested_ea_games)
+{
+	const auto steam = at( "split/.local/share/Steam/steamapps" );
+	const auto zh = steam + "/common/Command & Conquer Generals - Zero Hour";
+	const auto base = at( "library/steamapps/common/Command and Conquer Generals" );
+	file( zh + "/INIZH.big" );
+	file( base + "/Textures.big" );
+	file( steam + "/libraryfolders.vdf", ("\"path\" \"" + at( "library" ) + "\"\n").c_str() );
+	const auto ea = at( "split/.wine/drive_c/Program Files (x86)/EA Games/Command and Conquer Generals Zero Hour" );
+	file( ea + "/Command and Conquer Generals Zero Hour/INIZH.big" );
+	file( ea + "/Command and Conquer Generals Zero Hour/ZH_Generals/Textures.big" );
+	file( ea + "/Command and Conquer Generals/Textures.big" );
+	auto r = request( {"-chooseInstall"}, true, "split", "" );
+	Stub stub;
+	stub.selection = 1;
+	r.chooseFromList = stubList;
+	r.chooserContext = &stub;
+	PosixInstallChoice choice;
+	CHECK( PosixChooseInstallRoot( r, choice ) );
+	CHECK_EQ( stub.listed.size(), (size_t)2 );
+	if (stub.listed.size() == 2)
+	{
+		CHECK( stub.listed[0].root == zh );
+		CHECK( stub.listed[0].generals == base );
+	}
+	CHECK( choice.root == ea + "/Command and Conquer Generals Zero Hour" );
+	CHECK( choice.generals == ea + "/Command and Conquer Generals" );
+}
+
+TEST(install_list_finds_wine_disc_layouts)
+{
+	const auto drive = at( "discs/.wine/drive_c" );
+	const auto disc = drive + "/Program Files (x86)/Zero Hour";
+	const auto decade = drive + "/Program Files/Command & Conquer The First Decade";
+	file( disc + "/INIZH.big" );
+	file( drive + "/Program Files (x86)/Generals/Textures.big" );
+	file( decade + "/Command & Conquer(tm) Generals Zero Hour/INIZH.big" );
+	file( decade + "/Command & Conquer(tm) Generals/Textures.big" );
+	auto r = request( {"-chooseInstall"}, true, "discs", "" );
+	Stub stub;
+	stub.selection = 0;
+	r.chooseFromList = stubList;
+	r.chooserContext = &stub;
+	PosixInstallChoice choice;
+	CHECK( PosixChooseInstallRoot( r, choice ) );
+	CHECK_EQ( stub.listed.size(), (size_t)2 );
+	CHECK( choice.root == disc );
+	CHECK( choice.generals == drive + "/Program Files (x86)/Generals" );
+	if (stub.listed.size() == 2)
+	{
+		CHECK( stub.listed[1].root == decade + "/Command & Conquer(tm) Generals Zero Hour" );
+		CHECK( stub.listed[1].generals == decade + "/Command & Conquer(tm) Generals" );
+	}
 }
 
 TEST(install_known_places_include_the_steam_libraries)

@@ -289,8 +289,9 @@ int main(int argc, char **argv)
 #ifdef _WIN32
         if (argc == 2 && std::string(argv[1]) == "--steam-roots") {
             // Use the same discovery and working directory as the staged game.
-            std::cout << fs::path(WinSteam::zeroHourRoot()).u8string() << '\n'
-                      << fs::path(WinSteam::generalsRoot()).u8string() << '\n';
+            const auto games = WinSteam::resolve();
+            std::cout << fs::path(games.zeroHour).u8string() << '\n'
+                      << fs::path(games.generals).u8string() << '\n';
             return 0;
         }
 #endif

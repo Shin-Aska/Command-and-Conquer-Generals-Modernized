@@ -73,7 +73,7 @@ std::string PosixInstallCheckMessage( PosixInstallCheck check, const std::string
 std::vector<std::string> PosixKnownInstallPlaces( const std::string &home );
 
 enum PosixInstallSource { ROOT_FROM_ARGUMENT, ROOT_FROM_REGISTRY, ROOT_FROM_KNOWN_PLACE, ROOT_FROM_CHOOSER,
-	ROOT_FROM_EXECUTABLE };
+	ROOT_FROM_EXECUTABLE, ROOT_FROM_INSTALL_LIST };
 
 /// What the chooser asks for: the Zero Hour folder, or, for a Zero Hour without its base game, the folder the
 /// original Generals is installed in.
@@ -85,6 +85,15 @@ enum PosixInstallQuestion { CHOOSE_ZERO_HOUR, CHOOSE_GENERALS };
 typedef bool (*PosixInstallChooser)( PosixInstallQuestion question, const std::string &why, std::string &chosen,
 	void *context );
 
+struct PosixInstallation
+{
+	std::string root;
+	std::string generals;
+};
+
+/// -chooseInstall asks once for an index into the complete pairs. A negative answer cancels startup.
+typedef int (*PosixInstallListChooser)( const std::vector<PosixInstallation> &installs, void *context );
+
 struct PosixInstallRequest
 {
 	std::vector<std::string> arguments;		///< argv[1..]
@@ -95,6 +104,8 @@ struct PosixInstallRequest
 	std::string registryFile;				///< Registry.ini's path, or "" for none
 	PosixInstallChooser chooser;			///< NULL: no chooser (headless, tests of the other paths)
 	void *chooserContext;
+	PosixInstallListChooser chooseFromList = nullptr; ///< only interactive Linux launches
+	std::string portableRoot;			///< the launcher's GameData, distinct from an explicit -root
 };
 
 struct PosixInstallChoice
@@ -102,7 +113,7 @@ struct PosixInstallChoice
 	std::string root;
 	PosixInstallSource source;
 	bool writeInstallPath;		///< the player chose it: PosixMain writes Registry.ini's InstallPath
-	std::string generals;		///< the original Generals folder the player chose, when it was asked for
+	std::string generals;		///< the base folder paired with root, when chosen explicitly or from the list
 	bool writeGeneralsInstallPath;	///< PosixMain writes `generals` as Registry.ini's Generals InstallPath
 	std::string problem;		///< why there is no root, when the answer is FALSE
 };
