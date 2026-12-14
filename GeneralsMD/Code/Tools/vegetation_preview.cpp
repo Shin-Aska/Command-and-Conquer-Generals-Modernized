@@ -21,6 +21,7 @@
 // --density compares adaptive grass to the denser prototype. Tab or --reference
 // puts the original high-density gallery on the left. Try --gallery --grass mixed
 // --meadow-view. W selects wide, X zooms out to the stop (--distance 285).
+// Grass comparisons share the current leafy ground cover on both sides.
 // --shrubs keeps dense adaptive grass on both sides. 1 / 2 / 3 selects old cover,
 // new cover or both. 6 jumps to a close-up, 9 to the old draw limit. X or
 // --tactical zooms out in place. M opens the meadow, U or --units adds traffic.
@@ -96,7 +97,7 @@ namespace Shrubs {
 using fp::ShrubArt::leafTile;
 void bakeLeaf(std::vector<Pixel>& pixels);
 }
-std::vector<Pixel> foliagePixels(bool shrubs) {
+std::vector<Pixel> foliagePixels() {
     static constexpr unsigned char tga[] = {
 #embed "../Data/Art/Textures/ReforgedFoliage.tga"
     };
@@ -109,7 +110,7 @@ std::vector<Pixel> foliagePixels(bool shrubs) {
         const int row = tga[17]&32 ? y : AtlasH-1-y;
         std::memcpy(pixels.data()+row*AtlasW,tga+header+y*AtlasW*4,AtlasW*4);
     }
-    if (shrubs) Shrubs::bakeLeaf(pixels);
+    Shrubs::bakeLeaf(pixels);
     return pixels;
 }
 
@@ -1136,16 +1137,19 @@ void groundMesh(Mesh& out, float x,float y,const fp::Tuft& t,int tile,float radi
 #include "vegetation_shrubs.inl"
 
 void GroundCover::build(CoverPass pass) {
-    if (pass!=CoverPass::After) {
-        const int limit=pass==CoverPass::Before ? std::min(extent,50) : extent;
+    if (pass==CoverPass::Before) {
+        const int limit=std::min(extent,50);
         buildArea(pass,-limit,-limit,limit,limit);
         return;
     }
     // Partition the map once. Cull by the actual view and shadow planes, never
     // by distance from the focus. Include tip sway in the baked bounds.
     constexpr int step=24;
-    const int x0=activeMap ? -activeMap->focusX : -extent, y0=activeMap ? -activeMap->focusY : -extent;
-    const int x1=activeMap ? x0+activeMap->nx : extent, y1=activeMap ? y0+activeMap->ny : extent;
+    // The grass gallery allocates a local grid, even on a large real map.
+    const int x0=activeMap ? std::max(-extent,-activeMap->focusX) : -extent;
+    const int y0=activeMap ? std::max(-extent,-activeMap->focusY) : -extent;
+    const int x1=activeMap ? std::min(extent,activeMap->nx-activeMap->focusX) : extent;
+    const int y1=activeMap ? std::min(extent,activeMap->ny-activeMap->focusY) : extent;
     for (int y=y0;y<y1;y+=step) for (int x=x0;x<x1;x+=step) {
         const unsigned start=unsigned(standing.indices.size());
         const unsigned flatStart=unsigned(flat.indices.size());
@@ -1177,7 +1181,8 @@ void GroundCover::build(CoverPass pass) {
 
 void GroundCover::buildArea(CoverPass pass,int x0,int y0,int x1,int y1) {
     for (int j=y0;j<y1;++j) for (int i=x0;i<x1;++i) {
-        auto* cell=at(i,j).bytes;
+        auto& plot=at(i,j);
+        auto* cell=plot.bytes;
         const float cx=i*10+5,cy=j*10+5;
         if (pass==CoverPass::Before && cx*cx+cy*cy>500.f*500.f) continue;
         const int tx=i+(activeMap ? activeMap->focusX : 0),ty=j+(activeMap ? activeMap->focusY : 0);
@@ -1202,10 +1207,11 @@ void GroundCover::buildArea(CoverPass pass,int x0,int y0,int x1,int y1) {
             if (d<15) cell[fp::BYTE_FLAGS]|=fp::CF_EDGE;
         }
         if (at(i,j).conifers*2>cell[fp::BYTE_CANOPY]) cell[fp::BYTE_FLAGS]|=fp::CF_CONIFER;
-        if (pass==CoverPass::After) Shrubs::plant(standing,leafStarts,cell,i,j,tx,ty);
+        if (pass!=CoverPass::Before)
+            Shrubs::plant(standing,leafStarts,plot,i,j,tx,ty,pass==CoverPass::Standard);
         for (int k=fp::PIECE_SHRUB;k<=fp::PIECE_STUMP;++k) {
             const auto kind=fp::Piece(k);
-            if (pass==CoverPass::After && kind==fp::PIECE_SHRUB) continue;
+            if (pass!=CoverPass::Before && kind==fp::PIECE_SHRUB) continue;
             if (kind==fp::PIECE_SHRUB ? !Shrubs::originalShrub(tx,ty,cell) : !fp::piecePresent(tx,ty,kind,cell)) continue;
             const auto t=fp::placeTuft(tx,ty,fp::pieceSlot(kind));
             const float x=(i+t.fx)*10, y=(j+t.fy)*10, yaw=t.yaw*4;
@@ -1220,15 +1226,7 @@ void GroundCover::buildArea(CoverPass pass,int x0,int y0,int x1,int y1) {
             case fp::PIECE_SHRUB:
                 if (fp::shrubCell(tx,ty,cell)==fp::ATLAS_SHRUB_SCRUB)
                     addCards(standing,t,x,y,fp::ATLAS_SHRUB_SCRUB,12*size,.6f,3,.9f,tint);
-                else {
-                    const float radius=4.5f*size;
-                    // Neither comparison pane can leave holes in the other's 3D grass.
-                    if (pass==CoverPass::Standard) {
-                        auto& b=at(i,j);
-                        b.bushX=x; b.bushY=y; b.radius=radius;
-                    }
-                    groundMesh(standing,x,y,t,fp::ATLAS_BUSH_GREEN,radius,tint);
-                }
+                else groundMesh(standing,x,y,t,fp::ATLAS_BUSH_GREEN,4.5f*size,tint);
                 break;
             case fp::PIECE_FERN: addCards(standing,t,x,y,fp::ATLAS_FERN,8*t.scale,.6f,2,.6f,tint); break;
             case fp::PIECE_SAPLING: addCards(standing,t,x,y,fp::ATLAS_SAPLING,13*t.scale,.4f,2,.6f,tint); break;
@@ -2549,7 +2547,7 @@ struct Preview {
         d.BindFlags=D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_RENDER_TARGET;
         check(device->CreateTexture2D(&d,nullptr,&image));
         check(device->CreateShaderResourceView(image.Get(),nullptr,&atlas));
-        dc->UpdateSubresource(image.Get(),0,nullptr,foliagePixels(shrubTest).data(),AtlasW*4,0);
+        dc->UpdateSubresource(image.Get(),0,nullptr,foliagePixels().data(),AtlasW*4,0);
         dc->GenerateMips(atlas.Get());
         if (densityTest) {
             D3D11_TEXTURE2D_DESC desc=d;
@@ -2718,8 +2716,9 @@ struct Preview {
     }
 
     void view(int mode, const Camera& cam, int left, int width, bool reuseShadows=false) {
-        const Batch& upright=shrubTest && !mode ? oldStanding : standing;
-        const Batch& groundPieces=shrubTest && !mode ? oldFlat : flat;
+        const bool oldCover=shrubTest && !mode;
+        const Batch& upright=oldCover ? oldStanding : standing;
+        const Batch& groundPieces=oldCover ? oldFlat : flat;
         const int style=(!leafTest && mode==0 && pinned>=0) ? pinned : selected;
         const int enhanced=leafTest || mode || pinned>=0 || compareLighting();
         const bool useBlades=enhanced && blades;
@@ -2757,7 +2756,7 @@ struct Preview {
         const Vec right{uniforms[0],uniforms[1],uniforms[2]},up{uniforms[4],uniforms[5],uniforms[6]};
         const Vec forward{uniforms[8],uniforms[9],uniforms[10]};
         auto drawCover=[&](bool shadow) {
-            if (!shrubTest || !mode) {
+            if (oldCover) {
                 if (!shadow) groundPieces.draw(dc.Get());
                 upright.draw(dc.Get());
                 return (upright.count+(shadow ? 0 : groundPieces.count))/3;

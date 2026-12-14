@@ -8,7 +8,7 @@ void bakeLeaf(std::vector<Pixel>& pixels) {
     fp::ShrubArt::bakeLeaf(pixels.data()+start,AtlasW);
 }
 
-// Keep the original density in the Before pane and the other vegetation tests.
+// Keep the original density only in the foliage comparison's Before pane.
 bool originalShrub(int x,int y,const unsigned char* cell) {
     if (fp::whiteGround(cell)) return false;
     const auto flags=cell[fp::BYTE_FLAGS];
@@ -32,7 +32,9 @@ void foldReference(Mesh& mesh) {
     }
 }
 
-void plant(Mesh& mesh,std::vector<unsigned>& leafStarts,const unsigned char* cell,int i,int j,int tx,int ty) {
+void plant(Mesh& mesh,std::vector<unsigned>& leafStarts,GroundCover::Cell& plot,
+           int i,int j,int tx,int ty,bool clearGrass) {
+    const auto* cell=plot.bytes;
     if (!cell[fp::BYTE_GRASS] || fp::whiteGround(cell)) return;
     const auto tuft=fp::placeTuft(tx,ty,fp::pieceSlot(fp::PIECE_SHRUB));
     const float x=(i+tuft.fx)*10,y=(j+tuft.fy)*10;
@@ -55,6 +57,13 @@ void plant(Mesh& mesh,std::vector<unsigned>& leafStarts,const unsigned char* cel
     }
     const fp::ShrubSite site(tx,ty,cell,edge,rock);
     if (site.pick(0)>=site.chance()) return;
+    // Both grass panes taper around the same crowns. In the dedicated
+    // shrub comparison, neither pane may leave holes in the other's grass.
+    if (clearGrass) {
+        plot.bushX=x;
+        plot.bushY=y;
+        plot.radius=site.radius();
+    }
     const bool arid=activeMap ? paint.style==Dry : dryness(x,y)>.73f;
     fp::ShrubArt::grow(mesh,mesh,leafStarts,site,Vec{x,y,0},arid,ground);
 }
