@@ -1,52 +1,45 @@
-"""Build the private Windows photo executable from a published Generals Modernized folder.
+#!/usr/bin/env python3
+"""Package the Headland scene as a single Python application.
 
-Run python Tools/ModDBHeader/build.py [path/to/published/game] after windows-game.ps1 Publish.
-Only the project runtime and the new map go into the bundle. Retail archives stay installed.
+Run python Tools/ModDBHeader/build.py [published-game-folder] to include a
+native runtime, or use --scene-only for one file usable on Windows and Linux.
+Run python generals-modernized-header.pyz [game-folder] --capture to take a shot.
+Retail game data stays in its original installation in both modes.
 """
 
 import argparse
-import os
 from pathlib import Path
-import subprocess
+import shutil
 import tempfile
-from zipfile import ZipFile, ZIP_DEFLATED
+import zipapp
 
-from coast import HERE, ROOT, make_map
+from header import DEFAULT_GAME, HERE, OUTPUT, stage_game, stage_scene
 
 
-def build(game):
-    output = ROOT / "build64/ModDBHeader"
+def build(game, output):
     output.mkdir(parents=True, exist_ok=True)
-    compiler = Path(os.environ["WINDIR"]) / "Microsoft.NET/Framework64/v4.0.30319/csc.exe"
-    target = output / "GeneralsModernized-Header.exe"
+    target = output / "generals-modernized-header.pyz"
     with tempfile.TemporaryDirectory(dir=output) as work:
-        bundle = Path(work) / "Headland.zip"
-        with ZipFile(bundle, "w", ZIP_DEFLATED, compresslevel=4) as archive:
-            for filename in ("generals.exe", "libgcc_s_seh-1.dll", "libmcfgthread-2.dll",
-                             "avcodec-62.dll", "avformat-62.dll", "avutil-60.dll",
-                             "swresample-6.dll", "swscale-9.dll", "Install_Final.bmp",
-                             "Portraits/modernizedimageportraits.big"):
-                archive.write(game / filename, filename)
-            for directory in ("Art", "Data", "Window"):
-                for path in sorted((game / directory).rglob("*")):
-                    if path.is_file() and path.suffix.lower() != ".big":
-                        archive.write(path, path.relative_to(game))
-            archive.writestr("Maps/Headland/Headland.map", make_map())
-            archive.write(HERE / "map.ini", "Maps/Headland/map.ini")
-            archive.write(HERE / "scene.txt", "Scenarios/Headland.txt")
-            archive.write(HERE / "camera.txt", "Cinema/Headland.txt")
-            archive.write(HERE / "Options.ini", "Profile/Options.ini")
-        subprocess.run([compiler, "/nologo", "/optimize+", "/target:winexe", "/platform:x64",
-                        f"/out:{target}", f"/resource:{bundle},Headland.zip",
-                        f"/win32icon:{ROOT / 'GeneralsMD/Code/Main/Generals.ico'}",
-                        "/reference:System.IO.Compression.dll",
-                        "/reference:System.IO.Compression.FileSystem.dll",
-                        "/reference:System.Drawing.dll", "/reference:System.Windows.Forms.dll",
-                        HERE / "Header.cs"], check=True)
+        studio = Path(work) / "Headland"
+        stage_scene(studio)
+        if game:
+            stage_game(game, studio)
+        shutil.copyfile(HERE / "header.py", studio / "__main__.py")
+        shutil.copyfile(HERE / "screenshots.py", studio / "screenshots.py")
+        package = Path(work) / target.name
+        zipapp.create_archive(studio, package, interpreter="/usr/bin/env python3", compressed=True)
+        package.replace(target)
     print(target)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("game", nargs="?", type=Path, default=Path.home() / "Games/GeneralsModernized")
-    build(parser.parse_args().game.resolve())
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument("game", nargs="?", type=Path, help=f"published game (default {DEFAULT_GAME})")
+    source.add_argument("--scene-only", action="store_true", help="leave the native runtime separate")
+    parser.add_argument("--output", type=Path, default=OUTPUT, help="directory for the Python application")
+    args = parser.parse_args()
+    try:
+        build(None if args.scene_only else args.game or DEFAULT_GAME, args.output.resolve())
+    except (OSError, ValueError) as error:
+        parser.exit(1, f"{error}\n")
