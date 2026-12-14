@@ -21,7 +21,7 @@
 // The GroundFoliage option: grass tufts and shrubs swaying in the breeze, twigs and pebbles lying on
 // the ground, stones on bare ground and boulders on cliffs.  The client's alone.  The map's cells are
 // classified once at load into a grid this object owns (FoliagePlacement.h); chunks of 16 by 16 cells
-// near the tactical view's focus are baked into a small pool of buffers on demand and drawn after the
+// in the camera's view are baked into reusable buffers on demand and drawn after the
 // trees with Trees.vso's own layout, the shader registered for Direct3D 11 as "shaders\\grass.vso".
 // Nothing in GameEngine includes this and nothing here writes logic: logic never knows it is there.
 
@@ -104,9 +104,9 @@ private:
 		BLADE_CELLS = FoliagePlacement::BladeShade::CELLS,
 		BLADE_SLOTS = FoliagePlacement::GrassDetail::DETAIL_SLOTS,
 		FIELD_SLOTS = FoliagePlacement::GrassDetail::FIELD_SLOTS,
-		MAX_SLOTS = 128,						///< the far ring's tree chunks need room beside the near ones (96 left the farthest out); buffers are made as used
-		MAX_CHUNK_VERTICES = 16384,	///< a chunk stops taking pieces here; a full grass chunk is 6144
-		MAX_CHUNK_INDICES = 32768,
+		// Both offsets in Slot::ends are 16-bit. Leave room for buffer rounding.
+		MAX_CHUNK_VERTICES = 32768,
+		MAX_CHUNK_INDICES = 63488,
 		BUFFER_STEP = 2048,					///< a slot's buffers grow in these
 		BUILDS_PER_FRAME = 2,				///< bakes a frame, dirty slots included; missing chunks take more while BUILD_BUDGET_MS lasts
 		BUILD_BUDGET_MS = 3,				///< missing chunks only: after a minimap jump the far firs fill in a few frames, not 1 to 2 s
@@ -125,7 +125,7 @@ private:
 		Int key = -1;							///< chunk index, -1 while free
 		Int groups[FoliagePlacement::PIECE_GROUPS] = {};	///< pieces in each group
 		Int drawnThin = 0;				///< upright cards the screen's last draw of it took, which the sun's map takes too
-		Bool drawnFarOnly = FALSE;		///< and whether that draw was the far ring's, big trees alone
+		Int leafCount = 0, drawnLeaves = 0;  ///< shuffled leaf quads after the ordinary pieces
 		std::vector<UnsignedInt> ends;
 		UnsignedInt lastUsed = 0;	///< m_drawFrame it was last drawn on
 		Bool dirty = FALSE;
@@ -157,14 +157,18 @@ private:
 	};
 	std::vector<GrassPatch> m_bladeChunks;
 	std::vector<GrassPatch> m_fieldChunks;
-	std::vector<UnsignedByte> m_chunkFar;		///< a chunk a byte: it holds a big tree, so the far ring wants it
+	std::vector<UnsignedByte> m_propChunks; ///< has non-tuft props, including shrubs
 	Int m_width;
 	Int m_height;
 	Int m_border;
 	Int m_chunksX;
 	Int m_chunksY;
 
-	Slot m_slots[MAX_SLOTS];
+	struct VisibleChunk { Int key; Real dist; };
+	std::vector<VisibleChunk> m_visible;
+	std::vector<Int> m_visibleIndex; ///< chunk key to position in this layer's draw list
+	std::vector<Slot *> m_drawSlots;
+	std::vector<Slot> m_slots; ///< grow to the largest visible set, reuse on camera moves
 	Slot m_bladeSlots[BLADE_SLOTS];
 	Slot m_fieldSlots[FIELD_SLOTS];
 	Bool m_replacedTufts;
@@ -175,7 +179,8 @@ private:
 	std::vector<VertexFormatXYZNDUV1> m_vertices;	///< a chunk baked here, then copied into its slot
 	std::vector<UnsignedShort> m_indices;
 	Real m_rockCorners[8][12][3];						///< FoliagePlacement::rockCorners, ROCK_VARIANTS of them
-	Real m_bushCorners[6][37][3];						///< FoliagePlacement::bushCorners, BUSH_VARIANTS of them
+	std::vector<VertexFormatXYZNDUV1> m_leafVertices; ///< scratch space for optional leaf detail
+	std::vector<unsigned> m_leafStarts;
 	FoliagePlacement::TreeMesh m_deadTrees[FoliagePlacement::DEAD_TREE_VARIANTS];
 	FoliagePlacement::TreeMesh m_firs[FoliagePlacement::FIR_VARIANTS];
 	IDirect3DVertexShader9 *m_vertexShader;
@@ -184,6 +189,7 @@ private:
 	TextureClass *m_texture;
 	TextureClass *m_white;
 	TextureClass *m_tufts = NULL;
+	TextureClass *m_shrubLeaf = NULL;
 	Bool m_textureMissing;
 
 	UnsignedInt m_drawFrame;
@@ -198,17 +204,18 @@ private:
 	Bool makeDeviceObjects(Bool foliage, Bool blades);
 	enum Layer { PROPS, FIELD_GRASS, DETAIL_GRASS };
 	void drawChunks(CameraClass *camera, const Matrix3D &world, const Coord3D &focus, Layer layer, long long deadline,
-		FoliagePlacement::GrassDetail::DenseLevel &lod);
+		FoliagePlacement::GrassDetail::DenseLevel &lod, Real leafDetail = 0.f);
 	void buildBlades(Slot &slot, Int key, Bool field);
 	Bool uploadContacts(Slot &slot, const FoliagePlacement::BladeShade &shade);
 	Coord3D drawFocus(CameraClass *camera) const;
 	AABoxClass chunkBox(Int key) const;
 	/// The tree pass's states, the shader and its constants, for the screen or the sun's map.
-	void beginDraw(const Matrix3D &world, const Coord3D &focus, Bool sunPass, Layer layer = PROPS,
+	void beginDraw(const Matrix3D &world, Bool sunPass, Layer layer = PROPS,
 		Real coverage = 1.f, Real spread = 0.f);
 	void endDraw(void);
 	/// pieces first .. first + count - 1 of a slot, one draw
 	void drawPieces(const Slot &slot, Int first, Int count);
+	void drawShrubLeaves(const std::vector<Slot *> &slots);
 	void drawRange(const Slot &slot, Int startIndex, Int indices, Int firstVertex, Int vertices);
 	void dirtyCells(Int loX, Int loY, Int hiX, Int hiY);
 	void dirtyAll(void);
@@ -223,8 +230,8 @@ private:
 	Bool addCards(Real x, Real y, Real yaw, Int planes, Real height, Real halfWidth, Real sink,
 		Int atlasCell, Bool mirror, Real sway, UnsignedInt top, UnsignedInt root);
 	Bool addFlat(Real x, Real y, Real yaw, Real half, Int atlasCell, UnsignedInt colour);
-	Bool addBush(Real x, Real y, Real yaw, Real radius, Real height, Int variant, Int atlasCell, Real sway,
-		const Vector3 &tint);
+	Bool addBush(const FoliagePlacement::ShrubSite &site, Bool arid, UnsignedInt light);
+	void appendShrubLeaves(Slot &slot);
 	Bool addTreeMesh(const FoliagePlacement::TreeMesh &mesh, Real x, Real y, Real yaw, Real height,
 		const Vector3 &tint, const Vector3 &woodTint, Real dark);
 	void releaseSlot(Slot &slot);	///< its buffers gone, the slot free

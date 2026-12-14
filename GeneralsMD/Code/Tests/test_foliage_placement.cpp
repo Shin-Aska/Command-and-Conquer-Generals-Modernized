@@ -8,6 +8,7 @@
 #include "W3DDevice/GameClient/FoliagePlacement.h"
 #include "W3DDevice/GameClient/GrassDetail.h"
 #include "W3DDevice/GameClient/GrassArt.h"
+#include "W3DDevice/GameClient/ShrubArt.h"
 
 #include <math.h>
 #include <algorithm>
@@ -512,7 +513,12 @@ TEST(foliage_shrubs_gather_where_grass_meets_bare_ground)
 	const unsigned char field[CELL_BYTES] = { 255, 0, 90, 0 };
 	const unsigned char edge[CELL_BYTES] = { 255, 0, 90, CF_EDGE };
 	const int inField = countPiece(PIECE_SHRUB, field), atEdge = countPiece(PIECE_SHRUB, edge);
-	CHECK(inField > 550 && inField < 1100);	// 8%
+	CHECK(inField > 15 && inField < 140); // below 1.4%, with breaks between patches
+	CHECK(atEdge > 900 && atEdge < 3200);
+	const unsigned char ridge[CELL_BYTES] = { 255, 0, 90, 0, 0, KIND_HUG };
+	CHECK(countPiece(PIECE_SHRUB, ridge) > atEdge);
+	const unsigned char steep[CELL_BYTES] = { 255, 0, 90, CF_STEEP, 4 };
+	CHECK_EQ(countPiece(PIECE_SHRUB, steep), 0);
 	CHECK(atEdge > inField * 3);
 	CHECK(countPiece(PIECE_TWIGS, edge) > countPiece(PIECE_TWIGS, field));
 	CHECK(countPiece(PIECE_TWIGS, edge) < 250);	// 1.8%: a few, not a carpet
@@ -526,10 +532,10 @@ TEST(foliage_shrubs_gather_where_grass_meets_bare_ground)
 	for (int y = 0; y < 40; ++y)
 		for (int x = 0; x < 40; ++x)
 		{
-			scrubGreen += shrubCell(x, y, edge) == ATLAS_SHRUB_SCRUB ? 1 : 0;
-			scrubDry += shrubCell(x, y, dirtyGrass) == ATLAS_SHRUB_SCRUB ? 1 : 0;
+			scrubGreen += ShrubSite(x,y,edge).dry(false) ? 1 : 0;
+			scrubDry += ShrubSite(x,y,dirtyGrass).dry(true) ? 1 : 0;
 		}
-	CHECK(scrubGreen < 1600 / 10);
+	CHECK(scrubGreen < 1600 / 4);
 	CHECK(scrubDry > 1600 / 2);
 	CHECK(countPiece(PIECE_SHRUB, desertEdge) > countPiece(PIECE_SHRUB, desert));
 	CHECK(countPiece(PIECE_SHRUB, desert) > 0);
@@ -537,8 +543,11 @@ TEST(foliage_shrubs_gather_where_grass_meets_bare_ground)
 	for (int y = 0; y < 30; ++y)
 		for (int x = 0; x < 30; ++x)
 		{
-			const int c = shrubCell(x, y, edge);
-			CHECK(c == ATLAS_BUSH_GREEN || c == ATLAS_SHRUB_SCRUB);
+			const ShrubSite site(x,y,edge);
+			CHECK(piecePresent(x,y,PIECE_SHRUB,edge) == (site.pick(0) < site.chance()));
+			CHECK(site.wx > x*10.f && site.wx < (x+1)*10.f);
+			CHECK(site.wy > y*10.f && site.wy < (y+1)*10.f);
+			CHECK(site.radius() > 2.5f && site.radius() < 8.f);
 		}
 	CHECK(pieceThins(PIECE_TUFT) && pieceThins(PIECE_TWIGS) && pieceThins(PIECE_PEBBLES));
 	CHECK(!pieceThins(PIECE_SHRUB) && !pieceThins(PIECE_STONE) && !pieceThins(PIECE_BOULDER));
@@ -650,8 +659,8 @@ TEST(foliage_a_grove_has_a_thicket_and_a_lone_tree_a_fern)
 	int dry = 0;
 	for (int y = 0; y < 30; ++y)
 		for (int x = 0; x < 30; ++x)
-			dry += shrubCell(x, y, dryGrove) == ATLAS_SHRUB_SCRUB ? 1 : 0;
-	CHECK(dry < 900 / 10);
+			dry += ShrubSite(x,y,dryGrove).dry(true) ? 1 : 0;
+	CHECK(dry < 900 / 3);
 	CHECK(coniferName("PTPine01") && coniferName("SnowFirTree") && !coniferName("PTOak01"));
 	// open white snow keeps its floor bare: nothing of a grove's floor, and no bush, even at a cliff's
 	// foot (Winter Wolf); patchy snow among grass under trees, as on Alpine, keeps its undergrowth
@@ -667,7 +676,51 @@ TEST(foliage_a_grove_has_a_thicket_and_a_lone_tree_a_fern)
 	CHECK(whiteGround(whiteSnow) && !whiteGround(patchySnow));
 }
 
-TEST(foliage_bush_dome_is_open_only_underneath)
+TEST(foliage_shrub_detail_preserves_the_body_and_sits_on_sloped_ground)
+{
+	using GrassArt::Vec;
+	struct Mesh {
+		std::vector<Vec> vertices;
+		std::vector<unsigned> indices;
+		void point(Vec p, int, float u, float v, Vec, float bend, float)
+		{
+			CHECK(u >= 0 && u <= 1 && v >= 0 && v <= 1);
+			CHECK(bend >= 0);
+			vertices.push_back(p);
+		}
+		void quad(unsigned a,unsigned b,unsigned c,unsigned d)
+		{
+			indices.insert(indices.end(),{a,b,c,a,c,d});
+		}
+	};
+	const unsigned char grove[CELL_BYTES] = { 255, 0, 90, CF_EDGE, 3 };
+	for (int i=0; i<32; ++i) {
+		const ShrubSite site(i-10,7,grove);
+		auto ground=[](float x,float y) { return x*.16f+y*.1f; };
+		Mesh body,leaves;
+		std::vector<unsigned> starts;
+		ShrubArt::grow(body,leaves,starts,site,Vec{site.wx,site.wy,0},i%2,ground);
+		const int shoots = int(body.vertices.size())/ShrubArt::bodyVertices;
+		CHECK(shoots >= 5 && shoots <= ShrubArt::maxShoots);
+		CHECK_EQ(int(body.indices.size()),shoots*ShrubArt::bodyIndices);
+		for (unsigned n : body.indices) CHECK(n < body.vertices.size());
+		for (int n=0; n<shoots; ++n) {
+			const Vec &root = body.vertices[n*ShrubArt::bodyVertices+1];
+			CHECK(fabsf(root.z-ground(root.x,root.y)+.22f)<.001f);
+		}
+		CHECK_EQ(int(starts.size()),shoots*8);
+		CHECK_EQ(leaves.vertices.size(),starts.size()*ShrubArt::leafVertices);
+		std::sort(starts.begin(),starts.end());
+		for (unsigned n=0; n<starts.size(); ++n) CHECK_EQ(starts[n],n*ShrubArt::leafVertices);
+	}
+	std::vector<unsigned> leaf(256*256);
+	ShrubArt::bakeLeaf(leaf.data(),256);
+	CHECK_EQ(leaf.front() >> 24,0u);
+	CHECK_EQ(leaf[128*256+128] >> 24,255u);
+	CHECK_EQ(leaf[128*256+255] >> 24,0u);
+}
+
+TEST(foliage_legacy_preview_bush_dome_is_open_only_underneath)
 {
 	const int (*faces)[3] = bushFaces();
 	int edges[BUSH_CORNERS][BUSH_CORNERS] = { { 0 } };
@@ -826,7 +879,9 @@ TEST(foliage_screen_draws_every_piece_written_and_the_sun_every_upright_one)
 		// the screen at full share: every piece once
 		std::vector<int> drawn(total, 0);
 		PieceRange screen[2];
-		screenRanges(groups, false, groups[GROUP_THIN], groups[GROUP_THIN_FLAT], screen);
+		screenRanges(groups, groups[GROUP_THIN], groups[GROUP_THIN_FLAT], screen);
+		CHECK_EQ(screen[0].count, total);
+		CHECK_EQ(screen[1].count, 0);
 		for (int r = 0; r < 2; ++r)
 			for (int i = screen[r].first; i < screen[r].first + screen[r].count; ++i)
 			{
@@ -837,11 +892,13 @@ TEST(foliage_screen_draws_every_piece_written_and_the_sun_every_upright_one)
 		for (int i = 0; i < total; ++i)
 			CHECK_EQ(drawn[i], 1);
 		// the bushes and rocks (GROUP_FIXED) are drawn whatever the thinning
-		screenRanges(groups, false, 0, 0, screen);
+		screenRanges(groups, 0, 0, screen);
 		CHECK(screen[0].count >= groupStart(groups, GROUP_THIN));
 		// the sun: every upright piece the screen drew, no flat one
 		PieceRange sun[2];
-		casterRanges(groups, false, groups[GROUP_THIN], sun);
+		casterRanges(groups, groups[GROUP_THIN], sun);
+		if (!groups[GROUP_FIXED_FLAT])
+			CHECK_EQ(sun[1].count, 0);
 		std::vector<int> cast(total, 0);
 		for (int r = 0; r < 2; ++r)
 			for (int i = sun[r].first; i < sun[r].first + sun[r].count; ++i)
@@ -853,12 +910,25 @@ TEST(foliage_screen_draws_every_piece_written_and_the_sun_every_upright_one)
 			for (int i = groupStart(groups, g); i < groupStart(groups, g + 1); ++i)
 				CHECK_EQ(cast[i], flat ? 0 : 1);
 		}
-		// the far ring: the big trees alone, in both
-		screenRanges(groups, true, 0, 0, screen);
-		CHECK_EQ(screen[0].first, 0);
-		CHECK_EQ(screen[0].count, groups[GROUP_FAR]);
-		CHECK_EQ(screen[1].count, 0);
+		// Even with every optional card dropped, both passes retain all shrubs.
+		casterRanges(groups, 0, sun);
+		CHECK_EQ(sun[0].count,groups[GROUP_FAR]+groups[GROUP_FIXED]);
+		CHECK_EQ(sun[1].count,0);
 	}
+}
+
+TEST(foliage_batching_skips_thinned_and_noncasting_pieces)
+{
+	const int groups[PIECE_GROUPS] = { 1, 6, 2, 8, 4 };
+	PieceRange ranges[2];
+	screenRanges(groups, 3, 2, ranges);
+	CHECK_EQ(ranges[0].count, 12);
+	CHECK_EQ(ranges[1].first, 17);
+	CHECK_EQ(ranges[1].count, 2);
+	casterRanges(groups, 3, ranges);
+	CHECK_EQ(ranges[0].count, 7);
+	CHECK_EQ(ranges[1].first, 9);
+	CHECK_EQ(ranges[1].count, 3);
 }
 
 TEST(foliage_clear_zeroes_every_byte_of_a_cell)

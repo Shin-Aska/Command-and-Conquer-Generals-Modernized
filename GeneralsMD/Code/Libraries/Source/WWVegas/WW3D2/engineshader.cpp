@@ -193,7 +193,7 @@ static void write_unused_coordinates(std::string & hlsl, unsigned first)
 ** oFog is never written, so the fog factor is one and the trees are drawn unfogged, which is what
 ** the Direct3D 9 device does with this shader bound.
 **
-** Grass also uses the distance fold and optional blade lighting. The fir
+** Grass also uses field tuft projection and optional blade lighting. The fir
 ** needles in the ground-cover batch use the same leaf weights as map trees.
 */
 static void write_trees(std::string & hlsl, bool grass = false)
@@ -228,10 +228,6 @@ static void write_trees(std::string & hlsl, bool grass = false)
 			"        swayed.xy += side*c[20].x + c[19].xy*step(0.001, height);\n"
 			// Field vertex colours store half the terrain tint to allow gains above one.
 			"        input.Sway.y = 2.0;\n"
-			"    }\n"
-			"    if (c[20].w == 0.0) {\n"
-			"        float grown = saturate((c[19].w - distance(input.Position.xy, c[19].xy)) * c[20].x);\n"
-			"        swayed.xyz = lerp(float3(input.Position.xy, input.Sway.z), swayed.xyz, grown);\n"
 			"    }\n";
 	}
 	hlsl +=

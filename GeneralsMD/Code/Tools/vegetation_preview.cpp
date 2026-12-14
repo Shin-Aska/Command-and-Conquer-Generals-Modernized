@@ -1,6 +1,6 @@
 // Generals Modernized - isolated vegetation experiment. No game executable, map or profile needed.
 // From the repository root, with Windows MinGW GCC 16 (#embed packs the atlas into the executable):
-// g++ -std=gnu++17 -O2 -static -mwindows GeneralsMD/Code/Tools/vegetation_preview.cpp -o vegetation_preview.exe -ld3d11 -ld3dcompiler -lgdi32
+// g++ -std=gnu++17 -O2 -static -mwindows GeneralsMD/Code/Tools/vegetation_preview.cpp -o vegetation_preview.exe -ld3d11 -ld3dcompiler -ldxgi -lgdi32
 // Run interactively, or use --capture view.bmp and/or --bench for an offscreen test.
 //
 // Reads installed W3D, Textures and Terrain BIGs. Pass --data <steamapps/common or game folder>
@@ -16,8 +16,16 @@
 // --baseline | --enhanced selects a full view. --effects dash selects all four, or
 // use a subset of these letters or "none". Shift+B or --bench-orbit orbits the camera.
 // --leaves compares the same lit canopy with and without the three leaf effects.
-// --coverage --wide compares the original grass radius with the adaptive field.
 // T/F/V switch transmission, flutter and colour variation. E returns to the previous test.
+// --coverage --wide compares the original grass radius with the adaptive field.
+// --density compares adaptive grass to the denser prototype. Tab or --reference
+// puts the original high-density gallery on the left. Try --gallery --grass mixed
+// --meadow-view. W selects wide, X zooms out to the stop (--distance 285).
+// --shrubs keeps dense adaptive grass on both sides. 1 / 2 / 3 selects old cover,
+// new cover or both. 6 jumps to a close-up, 9 to the old draw limit. X or
+// --tactical zooms out in place. M opens the meadow, U or --units adds traffic.
+// Add -DGROUND_FOLIAGE_PREVIEW to the build above to start in this comparison.
+// Use --adapter N for a specific DXGI adapter (zero-based).
 // Example: --gallery --leaves --trees oak --no-units --leaf-effects tfv --time 2 --capture leaves.bmp
 #define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
@@ -42,6 +50,7 @@
 #include <string_view>
 #include <vector>
 #include "../GameEngineDevice/Include/W3DDevice/GameClient/FoliagePlacement.h"
+#include "../GameEngineDevice/Include/W3DDevice/GameClient/ShrubArt.h"
 #include "../GameEngineDevice/Include/W3DDevice/GameClient/GrassDetail.h"
 #include "../GameEngineDevice/Include/W3DDevice/GameClient/CloudShadowBake.h"
 
@@ -61,6 +70,7 @@ struct Vec {
 };
 Vec cross(Vec a, Vec b) { return {a.y*b.z-a.z*b.y,a.z*b.x-a.x*b.z,a.x*b.y-a.y*b.x}; }
 float length(Vec a) { return sqrtf(a.x*a.x+a.y*a.y+a.z*a.z); }
+float dot(Vec a,Vec b) { return a.x*b.x+a.y*b.y+a.z*b.z; }
 Vec normalized(Vec a) { return a*(1/std::max(.00001f,length(a))); }
 float sunlight(Vec n) { return std::clamp(.78f*n.z-.55f*n.x-.31f*n.y,0.f,1.f); }
 float lerp(float a, float b, float t) { return a + (b-a)*t; }
@@ -82,7 +92,11 @@ float clump(float x, float y) { return noise(x/14,y/14,92); }
 
 // Standard tufts and the fallback firs use the project's unmodified BGRA texture.
 using Pixel = unsigned;
-std::vector<Pixel> foliagePixels() {
+namespace Shrubs {
+using fp::ShrubArt::leafTile;
+void bakeLeaf(std::vector<Pixel>& pixels);
+}
+std::vector<Pixel> foliagePixels(bool shrubs) {
     static constexpr unsigned char tga[] = {
 #embed "../Data/Art/Textures/ReforgedFoliage.tga"
     };
@@ -95,6 +109,7 @@ std::vector<Pixel> foliagePixels() {
         const int row = tga[17]&32 ? y : AtlasH-1-y;
         std::memcpy(pixels.data()+row*AtlasW,tga+header+y*AtlasW*4,AtlasW*4);
     }
+    if (shrubs) Shrubs::bakeLeaf(pixels);
     return pixels;
 }
 
@@ -527,10 +542,10 @@ struct MapTerrain {
         return p;
     }
 
-    Mesh land() const {
+    Mesh land(bool wholeMap=false) const {
         Mesh mesh;
-        // Keep geometry local to the inspected area. The overview retains the full map.
-        const int limit=64;
+        // The tactical shrub view can see past the regular inspection area.
+        const int limit=wholeMap ? std::max(width,height) : 64;
         for (int y=std::max(-limit,-border-focusY);y<std::min(limit,height-border-focusY-1);++y)
             for (int x=std::max(-limit,-border-focusX);x<std::min(limit,width-border-focusX-1);++x) {
                 const auto& c=cell(focusX+x,focusY+y);
@@ -552,9 +567,13 @@ struct MapTerrain {
 // All scene builders and unit poses query the same surface in local coordinates.
 const MapTerrain* activeMap=nullptr;
 struct Site { int x,y; const char* label; };
-constexpr Site sites[]={{81,232,"West grove"},{166,101,"Grass blends"},{54,15,"Pine forest"},
-                        {264,249,"Cliff edge"},{186,307,"Dry clearing"},{182,152,"Center"}};
-constexpr int SiteCount=int(std::size(sites));
+constexpr Site grassSites[]={{81,232,"West grove"},{166,101,"Grass blends"},{54,15,"Pine forest"},
+                             {264,249,"Cliff edge"},{186,307,"Dry clearing"},{182,152,"Center"}};
+constexpr Site shrubSites[]={{89,233,"West grove"},{115,196,"Crossroads"},{49,12,"Pine edge"},
+                             {262,248,"Cliff edge"},{186,307,"Dry clearing"},{166,101,"Camera ring"}};
+static_assert(std::size(grassSites)==std::size(shrubSites));
+constexpr int SiteCount=int(std::size(grassSites));
+constexpr int shrubViewStart=1050,shrubViewWidth=178;
 constexpr int MapLeft=58,MapTop=48,MapScale=2;
 float ground(float x,float y) {
     return activeMap ? activeMap->elevation(x,y) : galleryHeight(x,y);
@@ -798,15 +817,37 @@ TreeModel readModel(const Files& files, const std::string& file, TreeAtlas& atla
 
 // Same ten-unit cells and grove test as W3DGrassBuffer. Synthetic soil and the path
 // supply the inputs that would normally come from painted terrain tile weights.
+enum class CoverPass { Standard, Before, After };
+struct CoverTile {
+    Vec center, half;
+    unsigned first, count, leaves, flatFirst, flatCount;
+    float reach(Vec axis) const {
+        return fabsf(axis.x)*half.x+fabsf(axis.y)*half.y+fabsf(axis.z)*half.z;
+    }
+    bool onScreen(Vec right,Vec up,Vec forward,float distance) const {
+        for (Vec plane:{forward+right,forward-right,forward+up,forward-up})
+            if (distance+dot(center-Vec{0,0,9},plane)+reach(plane)<0) return false;
+        return true;
+    }
+    bool inSun(float extent) const {
+        for (Vec plane:{Vec{1,0,.69f},Vec{0,1,.39f}})
+            if (fabsf(dot(center,plane))>extent+reach(plane)) return false;
+        return true;
+    }
+};
 struct GroundCover {
-    static constexpr int extent=43;
+    static constexpr int localExtent=43;
     struct Cell {
         unsigned char bytes[fp::CELL_BYTES]={}, conifers=0;
         float bushX=0, bushY=0, radius=0;
     };
-    Cell cells[extent*2][extent*2]={};
+    int extent;
+    std::vector<Cell> cells;
     Mesh standing, flat;
-    Cell& at(int i,int j) { return cells[j+extent][i+extent]; }
+    std::vector<CoverTile> tiles;
+    std::vector<unsigned> leafStarts;
+    explicit GroundCover(int reach=localExtent) : extent(reach),cells(4*reach*reach) {}
+    Cell& at(int i,int j) { return cells[(j+extent)*2*extent+i+extent]; }
     void addTree(float x, float y, bool conifer) {
         const int tx=int(floorf(x/10)),ty=int(floorf(y/10)),reach=int(ceilf(fp::GROVE_RADIUS/10));
         for (int j=ty-reach;j<=ty+reach;++j) for (int i=tx-reach;i<=tx+reach;++i) {
@@ -821,7 +862,7 @@ struct GroundCover {
     float thinning(int i,int j) const {
         unsigned char value[fp::CELL_BYTES]={};
         value[fp::BYTE_GRASS]=255;
-        value[fp::BYTE_CANOPY]=cells[j+extent][i+extent].bytes[fp::BYTE_CANOPY];
+        value[fp::BYTE_CANOPY]=cells[(j+extent)*2*extent+i+extent].bytes[fp::BYTE_CANOPY];
         return fp::groveGrass(value)/255.f;
     }
     // Keep seed heads and blossoms out of the shrub crowns, tapering into their shade.
@@ -829,14 +870,16 @@ struct GroundCover {
         const int cx=int(floorf(x/10))+extent,cy=int(floorf(y/10))+extent;
         float gap=1;
         for (int j=cy-1;j<=cy+1;++j) for (int i=cx-1;i<=cx+1;++i) {
-            const auto& b=cells[j][i];
+            if (i<0 || j<0 || i>=2*extent || j>=2*extent) continue;
+            const auto& b=cells[j*2*extent+i];
             if (!b.radius) continue;
             const float dx=x-b.bushX,dy=y-b.bushY;
             gap=std::min(gap,smooth((sqrtf(dx*dx+dy*dy)-b.radius*.80f)/2.1f));
         }
         return gap;
     }
-    void build();
+    void build(CoverPass pass=CoverPass::Standard);
+    void buildArea(CoverPass pass,int x0,int y0,int x1,int y1);
 };
 
 // Separate immutable vertex stream. Other batches (especially the grass and
@@ -941,7 +984,7 @@ struct Grove {
         throw std::runtime_error("Tree family or model unavailable: "+preset);
     }
 
-    Mesh plant(bool enhanced, GroundCover* cover=nullptr, std::vector<LeafData>* leaves=nullptr) const {
+    Mesh plant(bool enhanced, GroundCover* cover=nullptr, std::vector<LeafData>* leaves=nullptr, bool wholeMap=false) const {
         Mesh forest;
         const auto& ids=groups[group].ids;
         // The map mesh is relative to the selected cell. Keep a tree's colour
@@ -982,7 +1025,7 @@ struct Grove {
             for (const auto& p:activeMap->plants) {
                 const auto model=byName.find(p.model);
                 const float x=p.x-10*activeMap->focusX,y=p.y-10*activeMap->focusY;
-                if (model!=byName.end() && fabsf(x)<480 && fabsf(y)<480)
+                if (model!=byName.end() && (wholeMap || (fabsf(x)<480 && fabsf(y)<480)))
                     place(model->second,x,y,1,p.yaw);
             }
             return forest;
@@ -1090,10 +1133,53 @@ void groundMesh(Mesh& out, float x,float y,const fp::Tuft& t,int tile,float radi
         for (int k:faces[i]) out.indices.push_back(first+k);
 }
 
-void GroundCover::build() {
-    for (int j=-extent;j<extent;++j) for (int i=-extent;i<extent;++i) {
+#include "vegetation_shrubs.inl"
+
+void GroundCover::build(CoverPass pass) {
+    if (pass!=CoverPass::After) {
+        const int limit=pass==CoverPass::Before ? std::min(extent,50) : extent;
+        buildArea(pass,-limit,-limit,limit,limit);
+        return;
+    }
+    // Partition the map once. Cull by the actual view and shadow planes, never
+    // by distance from the focus. Include tip sway in the baked bounds.
+    constexpr int step=24;
+    const int x0=activeMap ? -activeMap->focusX : -extent, y0=activeMap ? -activeMap->focusY : -extent;
+    const int x1=activeMap ? x0+activeMap->nx : extent, y1=activeMap ? y0+activeMap->ny : extent;
+    for (int y=y0;y<y1;y+=step) for (int x=x0;x<x1;x+=step) {
+        const unsigned start=unsigned(standing.indices.size());
+        const unsigned flatStart=unsigned(flat.indices.size());
+        const size_t first=standing.vertices.size(),flatFirst=flat.vertices.size();
+        buildArea(pass,x,y,std::min(x+step,x1),std::min(y+step,y1));
+        if (standing.vertices.size()==first && flat.vertices.size()==flatFirst) continue;
+        Vec lo{1e6f,1e6f,1e6f},hi=lo*(-1.f);
+        auto include=[&](const Mesh& mesh,size_t begin) {
+            for (size_t v=begin;v<mesh.vertices.size();++v) {
+                const auto& p=mesh.vertices[v].p;
+                lo={std::min(lo.x,p.x),std::min(lo.y,p.y),std::min(lo.z,p.z)};
+                hi={std::max(hi.x,p.x),std::max(hi.y,p.y),std::max(hi.z,p.z)};
+            }
+        };
+        include(standing,first);
+        include(flat,flatFirst);
+        tiles.push_back({(lo+hi)*.5f,(hi-lo)*.5f+Vec{4,2,1},start,
+                         unsigned(standing.indices.size())-start,unsigned(leafStarts.size()),
+                         flatStart,unsigned(flat.indices.size())-flatStart});
+        // A prefix of the shuffled leaves gives a lower-detail version
+        // of every shrub in this tile without moving or removing a plant.
+        for (unsigned n:leafStarts) {
+            standing.quad(n,n+1,n+4,n+3);
+            standing.quad(n+1,n+2,n+5,n+4);
+        }
+        leafStarts.clear();
+    }
+}
+
+void GroundCover::buildArea(CoverPass pass,int x0,int y0,int x1,int y1) {
+    for (int j=y0;j<y1;++j) for (int i=x0;i<x1;++i) {
         auto* cell=at(i,j).bytes;
         const float cx=i*10+5,cy=j*10+5;
+        if (pass==CoverPass::Before && cx*cx+cy*cy>500.f*500.f) continue;
         const int tx=i+(activeMap ? activeMap->focusX : 0),ty=j+(activeMap ? activeMap->focusY : 0);
         if (activeMap) {
             if (tx<0 || ty<0 || tx>=activeMap->nx || ty>=activeMap->ny || activeMap->cell(tx,ty).blocked) continue;
@@ -1116,9 +1202,11 @@ void GroundCover::build() {
             if (d<15) cell[fp::BYTE_FLAGS]|=fp::CF_EDGE;
         }
         if (at(i,j).conifers*2>cell[fp::BYTE_CANOPY]) cell[fp::BYTE_FLAGS]|=fp::CF_CONIFER;
+        if (pass==CoverPass::After) Shrubs::plant(standing,leafStarts,cell,i,j,tx,ty);
         for (int k=fp::PIECE_SHRUB;k<=fp::PIECE_STUMP;++k) {
             const auto kind=fp::Piece(k);
-            if (!fp::piecePresent(tx,ty,kind,cell)) continue;
+            if (pass==CoverPass::After && kind==fp::PIECE_SHRUB) continue;
+            if (kind==fp::PIECE_SHRUB ? !Shrubs::originalShrub(tx,ty,cell) : !fp::piecePresent(tx,ty,kind,cell)) continue;
             const auto t=fp::placeTuft(tx,ty,fp::pieceSlot(kind));
             const float x=(i+t.fx)*10, y=(j+t.fy)*10, yaw=t.yaw*4;
             if (activeMap) {
@@ -1133,9 +1221,13 @@ void GroundCover::build() {
                 if (fp::shrubCell(tx,ty,cell)==fp::ATLAS_SHRUB_SCRUB)
                     addCards(standing,t,x,y,fp::ATLAS_SHRUB_SCRUB,12*size,.6f,3,.9f,tint);
                 else {
-                    auto& b=at(i,j);
-                    b.bushX=x; b.bushY=y; b.radius=4.5f*size;
-                    groundMesh(standing,x,y,t,fp::ATLAS_BUSH_GREEN,b.radius,tint);
+                    const float radius=4.5f*size;
+                    // Neither comparison pane can leave holes in the other's 3D grass.
+                    if (pass==CoverPass::Standard) {
+                        auto& b=at(i,j);
+                        b.bushX=x; b.bushY=y; b.radius=radius;
+                    }
+                    groundMesh(standing,x,y,t,fp::ATLAS_BUSH_GREEN,radius,tint);
                 }
                 break;
             case fp::PIECE_FERN: addCards(standing,t,x,y,fp::ATLAS_FERN,8*t.scale,.6f,2,.6f,tint); break;
@@ -1220,10 +1312,14 @@ struct GrassShade {
     std::vector<unsigned char> pixels;
     GrassShade() : pixels(size*size) {}
     void add(float x,float y,float height) {
+        // Beyond the original meadow, fade contacts before a clamped sample
+        // could stretch the last shadow across distant terrain.
+        const float border=span*.5f-std::max(fabsf(x),fabsf(y));
+        if (border<=4) return;
         const float h=std::min(height,5.f);
         const float cx=(x+.11f*h)*scale+size*.5f-.5f, cy=(y+.062f*h)*scale+size*.5f-.5f;
         const float radius=(.69f+.13f*h)*scale, inv=1/(radius*radius);
-        const float strength=std::min(128.f,64.f*h);
+        const float strength=std::min(128.f,64.f*h)*smooth((border-4)/12);
         const int extent=int(ceilf(radius*1.5f));
         for (int j=int(cy)-extent;j<=int(cy)+extent;++j)
             for (int i=int(cx)-extent;i<=int(cx)+extent;++i) {
@@ -1242,14 +1338,143 @@ struct GrassShade {
     }
 };
 
-// A single mesh, ordered from persistent pairs to the extra fine blades.
-Mesh fieldGrass(const GroundCover& cover, const GrassTiles& tiles, int preset, unsigned& baseCount, GrassShade& shade) {
+struct GrassColors { Vec root,tip; };
+GrassColors grassColors(int kind,Vec local,float dry) {
+    const auto& style=styles[kind];
+    Vec rootColor=style.root,tipColor=style.tip;
+    if (activeMap) {
+        rootColor=rootColor*.35f+local*.34f;
+        tipColor=(tipColor*.48f+local*.75f)*(.96f+.08f*dry);
+    } else if (kind==Meadow) {
+        rootColor=rootColor+Vec{.09f,.045f,0}*dry;
+        tipColor=tipColor+Vec{.24f,.032f,.087f}*dry;
+    } else {
+        rootColor=rootColor*.66f+local*.23f;
+        tipColor=(tipColor*.74f+local*.33f)*(.94f+.11f*dry);
+    }
+    return {rootColor,tipColor};
+}
+
+float flowerPatch(float x,float y) { return smooth((noise(x/8,y/8,105)-.42f)*3.8f); }
+
+// Reuse the real blade geometry for both the close mesh and the distant tuft textures.
+void growClump(Mesh& grass,int kind,int i,int j,Vec anchor,float height,float phase,
+               Vec rootColor,Vec tipColor,float detail,bool heads,float flowers) {
+    const auto& style=styles[kind];
+    const auto [x,y,rootZ]=anchor;
+    const int count=3+int(detail*2+randomAt(i,j,35))+(kind==Dry ? 2 : 0);
+    for (int k=0;k<count;++k) {
+        const float a=Tau*(randomAt(i,j,36)+k*.382f+.10f*randomAt(i,j,41+k));
+        const float c=cosf(a),s=sinf(a);
+        const float h=height*(.50f+.68f*randomAt(i,j,51+k));
+        const float r=.33f*randomAt(i,j,61+k),w=(.10f+.09f*randomAt(i,j,71+k))*style.width;
+        const float lean=h*(.14f+.42f*randomAt(i,j,81+k))*style.lean;
+        const Vec base{x+r*c,y+r*s,rootZ};
+        const Vec side{-s*w,c*w,0};
+        const float brightness=.80f+.34f*randomAt(i,j,91+k);
+        const Vec root=rootColor*brightness,tip=tipColor*brightness;
+        const float bend=1.35f*h*style.wind;
+        // Blades use no atlas. Their two free texture coordinates carry the
+        // tilted blade's sun response and either tip weight or root occlusion.
+        const Vec normal=normalized({-c*h,-s*h,lean});
+        const float facing=-.55f*normal.x-.31f*normal.y+.78f*normal.z-.26f;
+        unsigned n=unsigned(grass.vertices.size());
+        grass.vertices.push_back({base+side,facing,0,root,0,0});
+        grass.vertices.push_back({base-side,facing,0,root,0,0});
+        if ((kind==Woodland || kind==Tall) && randomAt(i,j,112+k)<detail*(kind==Woodland ? 1.f : .4f)) {
+            const Vec mid=base+Vec{lean*c*.23f,lean*s*.23f,h*.66f};
+            const Vec color=root*.31f+tip*.69f;
+            grass.vertices.push_back({mid+side*.69f,facing,.48f,color,bend*.4f,phase});
+            grass.vertices.push_back({mid-side*.69f,facing,.48f,color,bend*.4f,phase});
+            grass.quad(n,n+1,n+3,n+2);
+            n+=2;
+        }
+        grass.vertices.push_back({base+Vec{lean*c,lean*s,h},facing,1,tip,bend,phase});
+        grass.indices.insert(grass.indices.end(),{n,n+1,n+2});
+    }
+    const bool flower=kind==Flowers;
+    if (!heads || (!flower && kind!=Tall && kind!=Dry)) return;
+    const float chance=flower ? (.035f+.45f*flowers) : (kind==Tall ? .48f : .13f);
+    if (randomAt(i,j,106)<detail*chance) {
+        const float angle=Tau*randomAt(i,j,107),c=cosf(angle),s=sinf(angle);
+        const float h=height*(1.13f+.33f*randomAt(i,j,108));
+        const Vec base{x,y,rootZ};
+        stalk(grass,base,Vec{-s,c,0}*.047f,base+Vec{c*h*.2f,s*h*.2f,h},phase,
+              h*style.wind,flower,fp::hash(i,j,109));
+    }
+}
+
+// Bake a few views of each grass type once. The empty pixels stay black,
+// so ordinary mip generation averages premultiplied colour and coverage.
+namespace Tufts {
+constexpr int size=96,variants=8,layers=Mixed*variants;
+constexpr float width=3.75f;
+constexpr float first=148.f,full=208.f,pairsEnd=196.f;
+float scale(int kind) { return kind==Tall ? 1.87f : kind==Flowers || kind==Dry ? 1.72f : 1.48f; }
+
+std::vector<Pixel> bake(int layer) {
+    const int kind=layer/variants;
+    const auto& style=styles[kind];
+    const float h=(kind==Turf ? 2.5f : 2.f)*style.height;
     Mesh mesh;
-    constexpr int extent=GroundCover::extent-1;
-    for (int pass=0;pass<fp::GrassDetail::SITES;++pass) {
+    for (int n=0;n<11;++n) {
+        const int seed=layer*13+n;
+        const auto value=[&](int salt){return randomAt(seed,layer,salt);};
+        const float x=.25f*(n-5)+.46f*(value(11)-.5f);
+        // Stagger the roots and taper the outside stems. Even short turf
+        // should form irregular patches rather than lines of equal height.
+        const float base=h*(.50f*value(12)-.15f);
+        const float stem=h*(.81f+.45f*value(13)-.15f*x*x);
+        growClump(mesh,kind,seed,layer,{x,0,base},stem,
+                  0,style.root*.82f+style.tip*.15f,style.tip,1,true,layer%variants>=variants/2 ? 1.f : 0.f);
+    }
+
+    // A small orthographic projection keeps the wind-blown tips and open
+    // gaps between stems. It only runs when creating the preview device.
+    for (auto& v:mesh.vertices) {
+        v.p.x=(.5f+v.p.x/width)*size;
+        v.p.y=(v.p.z+.26f*v.p.y)*size/(h*scale(kind));
+        v.light=v.light*(1+.27f*v.u+.07f*v.v);
+    }
+    std::vector<Pixel> pixels(size*size);
+    auto edge=[](Vec a,Vec b,float x,float y){return (x-a.x)*(b.y-a.y)-(y-a.y)*(b.x-a.x);};
+    for (size_t i=0;i<mesh.indices.size();i+=3) {
+        const auto& a=mesh.vertices[mesh.indices[i]];
+        const auto& b=mesh.vertices[mesh.indices[i+1]];
+        const auto& c=mesh.vertices[mesh.indices[i+2]];
+        const float area=edge(a.p,b.p,c.p.x,c.p.y);
+        if (fabsf(area)<.001f) continue;
+        const int x0=std::max(0,int(std::min({a.p.x,b.p.x,c.p.x})));
+        const int x1=std::min(size-1,int(std::max({a.p.x,b.p.x,c.p.x})));
+        const int y0=std::max(0,int(std::min({a.p.y,b.p.y,c.p.y})));
+        const int y1=std::min(size-1,int(std::max({a.p.y,b.p.y,c.p.y})));
+        for (int y=y0;y<=y1;++y) for (int x=x0;x<=x1;++x) {
+            const float u=edge(b.p,c.p,x+.5f,y+.5f)/area,v=edge(c.p,a.p,x+.5f,y+.5f)/area;
+            if (u<0 || v<0 || u+v>1) continue;
+            const Vec color=a.light*u+b.light*v+c.light*(1-u-v);
+            const float coverage=smooth(std::min({x,size-1-x,size-1-y,y})/16.f);
+            auto channel=[&](float f){return unsigned(std::clamp(f,0.f,1.f)*coverage*255+.5f);};
+            pixels[y*size+x]=channel(1)<<24|channel(color.x)<<16|channel(color.y)<<8|channel(color.z);
+        }
+    }
+    return pixels;
+}
+}
+
+// Both adaptive views reuse the same persistent pairs. Keep the original
+// field's additional blades separate from the denser prototype.
+constexpr int patchCells=4;
+Mesh fieldGrass(const GroundCover& cover, const GrassTiles& tiles, int preset, unsigned& baseCount,
+                GrassShade& shade, int left, int bottom, Mesh* tufts, int side=patchCells) {
+    Mesh mesh;
+    const bool distantOnly=side>patchCells;
+    const int passes=distantOnly ? fp::GrassDetail::ROUNDS : fp::GrassDetail::SITES;
+    for (int pass=0;pass<passes;++pass) {
         const bool pair=pass<fp::GrassDetail::ROUNDS;
-        for (int j=-extent;j<extent;++j) for (int i=-extent;i<extent;++i) {
+        for (int j=bottom;j<bottom+side;++j) for (int i=left;i<left+side;++i) {
             const int cx=i+(activeMap ? activeMap->focusX : 0),cy=j+(activeMap ? activeMap->focusY : 0);
+            // The last distant patch can straddle the playable map boundary.
+            if (distantOnly && (cx<0 || cy<0 || cx>=activeMap->nx || cy>=activeMap->ny)) continue;
             const fp::GrassDetail::Site tuft(cx,cy,pass);
             const float x=10*(i+tuft.u),y=10*(j+tuft.v);
             const auto sample=[&](int n){return randomAt(tuft.x,tuft.y,n);};
@@ -1272,13 +1497,39 @@ Mesh fieldGrass(const GroundCover& cover, const GrassTiles& tiles, int preset, u
             float density=style.density*cover.thinning(i,j);
             if (kind==Dry || kind==Woodland) density*=.24f+1.1f*smooth((patch-.2f)*1.8f);
             if (sample(33)>=density) continue;
-            edge*=cover.clearance(x,y);
+            if (!distantOnly) edge*=cover.clearance(x,y);
             if (edge<.08f) continue;
             const float h=(kind==Turf ? 2.3f+1.4f*patch : 1.1f+1.8f*patch)
                 *style.height*edge*(.76f+.48f*sample(34));
             const Vec base=style.root*.35f+local*.34f, tip=style.tip*.48f+local*.75f;
             const float phase=Tau*(x*.94f+y*.342f)/57, z=ground(x,y)-.12f;
             if (!pair) shade.add(x,y,h);
+            if (pair && tufts) {
+                // The same 16 rooted sites stay planted through maximum zoom.
+                const float wx=10*(cx+tuft.u),wy=10*(cy+tuft.v);
+                const auto tint=grassColors(kind,local,dryness(wx,wy)).tip;
+                const Vec gain{tint.x/style.tip.x,tint.y/style.tip.y,tint.z/style.tip.z};
+                int variant=int(fp::hash(tuft.x,tuft.y,162)%Tufts::variants);
+                if (kind==Flowers) {
+                    variant%=Tufts::variants/2;
+                    if (sample(163)<flowerPatch(wx,wy)) variant+=Tufts::variants/2;
+                }
+                const float layer=float(kind*Tufts::variants+variant);
+                const float gust=Tau*(wx*.94f+wy*.342f)/57+.64f*noise(wx/7,wy/7,56);
+                const float half=Tufts::width*(.36f+.26f*sample(164))*sqrtf(edge)*(kind==Turf ? .8f : 1.f);
+                const float angle=Tau*sample(165);
+                const Vec side{half*cosf(angle),half*sinf(angle),0};
+                const float top=h*Tufts::scale(kind)*(kind==Turf ? 1.14f : 1.04f);
+                unsigned first=unsigned(tufts->vertices.size());
+                for (float sign:{-1.f,1.f}) {
+                    Vec p=Vec{x,y,z}+side*sign;
+                    p.z=ground(p.x,p.y)-.12f;
+                    tufts->vertices.push_back({p,sign,0,gain,layer,gust});
+                    tufts->vertices.push_back({p,sign,top,gain,layer,gust});
+                }
+                tufts->quad(first,first+1,first+3,first+2);
+            }
+            if (distantOnly) continue;
             for (int n=0;n<(pair ? 2 : 4);++n) {
                 const float a=Tau*(sample(36)+n*.382f+.1f*sample(41+n));
                 const float c=cosf(a),s=sinf(a),r=.28f*sample(61+n);
@@ -1300,93 +1551,54 @@ Mesh fieldGrass(const GroundCover& cover, const GrassTiles& tiles, int preset, u
     return mesh;
 }
 
+// Use the same species, planting grid, bent blades, blossom clusters and
+// wheat heads for the reference and the new view. Only the reference thins
+// around the origin. Adaptive thinning follows the projected scale below.
+void plantClump(Mesh& grass, const GroundCover& cover, const GrassTiles& tiles, int preset,
+                GrassShade& shade, int col, int row, bool dense, Vec& anchor) {
+    const int i=col+(activeMap ? activeMap->focusX*10 : 0),j=row+(activeMap ? activeMap->focusY*10 : 0);
+    const float x=col+randomAt(i,j,31), y=row+randomAt(i,j,32);
+    const float radius=sqrtf(x*x+y*y);
+    if (!dense && radius>=195) return;
+    const float detail=dense ? 1.f : 1-smooth((radius-38)/104);
+    int kind=preset;
+    MapTerrain::Paint paint;
+    if (activeMap) {
+        paint=activeMap->sample(x,y,randomAt(i,j,115));
+        if (paint.grass<=.025f || paint.style<0 || randomAt(i,j,100)>=paint.grass) return;
+        kind=paint.style;
+    } else if (kind==Mixed) {
+        const float f=grassBlend(x,y);
+        kind=Woodland+int(f)+(randomAt(i,j,100)<f-floorf(f));
+    }
+    const auto& style=styles[kind];
+    const float patch=clump(i+x-col,j+y-row), dry=dryness(i+x-col,j+y-row);
+    float density=style.density;
+    if (!dense) density*=(.08f+.92f*detail*detail)*(1-smooth((radius-145)/50));
+    if (kind==Dry || kind==Woodland) density*=.24f+1.1f*smooth((patch-.2f)*1.8f);
+    if (randomAt(i,j,33)>=density*cover.thinning(int(floorf(x/10)),int(floorf(y/10)))) return;
+    const float edge=activeMap ? smooth(paint.grass*1.65f) : smooth((pathDistance(x,y)-5)/4.5f);
+    if (edge<.05f) return;
+    const float turf=activeMap ? 2.3f+1.4f*patch : 2.1f+.38f*patch;
+    const float h0=(kind==Turf ? turf : 1.1f+1.8f*patch)*style.height;
+    const float gap=kind==Meadow ? 1 : cover.clearance(x,y);
+    const float height=h0*(.76f+.48f*randomAt(i,j,34))*edge*(.23f+.77f*gap);
+    shade.add(x,y,height);
+    const float rootZ=ground(x,y)-.12f;
+    anchor={x,y,rootZ};
+    const float wx=i+x-col,wy=j+y-row;
+    const float phase=Tau*(wx*.94f+wy*.342f)/57+.64f*noise(wx/7,wy/7,56);
+    const Vec local=activeMap ? paint.color : kind==Meadow ? Vec{} : tiles.sample(kind,x,y);
+    const auto colors=grassColors(kind,local,dry);
+    growClump(grass,kind,i,j,anchor,height,phase,colors.root,colors.tip,detail,
+              edge>.55f && gap>.85f,kind==Flowers ? flowerPatch(wx,wy) : 0);
+}
+
 Mesh grassBlades(const GroundCover& cover, const GrassTiles& tiles, int preset, GrassShade& shade) {
     Mesh grass;
-    for (int row=-196;row<196;++row) for (int col=-196;col<196;++col) {
-        const int i=col+(activeMap ? activeMap->focusX*10 : 0),j=row+(activeMap ? activeMap->focusY*10 : 0);
-        const float x=col+randomAt(i,j,31), y=row+randomAt(i,j,32);
-        const float radius=sqrtf(x*x+y*y);
-        if (radius>=195) continue;
-        const float detail=1-smooth((radius-38)/104);
-        int kind=preset;
-        MapTerrain::Paint paint;
-        if (activeMap) {
-            paint=activeMap->sample(x,y,randomAt(i,j,115));
-            if (paint.grass<=.025f || paint.style<0 || randomAt(i,j,100)>=paint.grass) continue;
-            kind=paint.style;
-        } else if (kind==Mixed) {
-            const float f=grassBlend(x,y);
-            kind=Woodland+int(f)+(randomAt(i,j,100)<f-floorf(f));
-        }
-        const auto& style=styles[kind];
-        const float patch=clump(i+x-col,j+y-row), dry=dryness(i+x-col,j+y-row);
-        float density=(.08f+.92f*detail*detail)*(1-smooth((radius-145)/50))*style.density;
-        if (kind==Dry || kind==Woodland) density*=.24f+1.1f*smooth((patch-.2f)*1.8f);
-        if (randomAt(i,j,33)>=density*cover.thinning(int(floorf(x/10)),int(floorf(y/10)))) continue;
-        const float edge=activeMap ? smooth(paint.grass*1.65f) : smooth((pathDistance(x,y)-5)/4.5f);
-        if (edge<.05f) continue;
-        const float turf=activeMap ? 2.3f+1.4f*patch : 2.1f+.38f*patch;
-        const float h0=(kind==Turf ? turf : 1.1f+1.8f*patch)*style.height;
-        const float gap=kind==Meadow ? 1 : cover.clearance(x,y);
-        const float height=h0*(.76f+.48f*randomAt(i,j,34))*edge*(.23f+.77f*gap);
-        shade.add(x,y,height);
-        const float rootZ=ground(x,y)-.12f;
-        const float wx=i+x-col,wy=j+y-row;
-        const float phase=Tau*(wx*.94f+wy*.342f)/57+.64f*noise(wx/7,wy/7,56);
-        Vec rootColor=style.root,tipColor=style.tip;
-        if (activeMap) {
-            rootColor=rootColor*.35f+paint.color*.34f;
-            tipColor=(tipColor*.48f+paint.color*.75f)*(.96f+.08f*dry);
-        } else if (kind==Meadow) {
-            rootColor=rootColor+Vec{.09f,.045f,0}*dry;
-            tipColor=tipColor+Vec{.24f,.032f,.087f}*dry;
-        } else {
-            const Vec local=tiles.sample(kind,x,y);
-            rootColor=rootColor*.66f+local*.23f;
-            tipColor=(tipColor*.74f+local*.33f)*(.94f+.11f*dry);
-        }
-        const int count=3+int(detail*2+randomAt(i,j,35))+(kind==Dry ? 2 : 0);
-        for (int k=0;k<count;++k) {
-            const float a=Tau*(randomAt(i,j,36)+k*.382f+.10f*randomAt(i,j,41+k));
-            const float c=cosf(a),s=sinf(a);
-            const float h=height*(.50f+.68f*randomAt(i,j,51+k));
-            const float r=.33f*randomAt(i,j,61+k),w=(.10f+.09f*randomAt(i,j,71+k))*style.width;
-            const float lean=h*(.14f+.42f*randomAt(i,j,81+k))*style.lean;
-            const Vec base{x+r*c,y+r*s,rootZ};
-            const Vec side{-s*w,c*w,0};
-            const float brightness=.80f+.34f*randomAt(i,j,91+k);
-            const Vec root=rootColor*brightness,tip=tipColor*brightness;
-            const float bend=1.35f*h*style.wind;
-            // Blades use no atlas. Their two free texture coordinates carry the
-            // tilted blade's sun response and either tip weight or root occlusion.
-            const Vec normal=normalized({-c*h,-s*h,lean});
-            const float facing=-.55f*normal.x-.31f*normal.y+.78f*normal.z-.26f;
-            unsigned n=unsigned(grass.vertices.size());
-            grass.vertices.push_back({base+side,facing,0,root,0,0});
-            grass.vertices.push_back({base-side,facing,0,root,0,0});
-            if ((kind==Woodland || kind==Tall) && randomAt(i,j,112+k)<detail*(kind==Woodland ? 1.f : .4f)) {
-                const Vec mid=base+Vec{lean*c*.23f,lean*s*.23f,h*.66f};
-                const Vec color=root*.31f+tip*.69f;
-                grass.vertices.push_back({mid+side*.69f,facing,.48f,color,bend*.4f,phase});
-                grass.vertices.push_back({mid-side*.69f,facing,.48f,color,bend*.4f,phase});
-                grass.quad(n,n+1,n+3,n+2);
-                n+=2;
-            }
-            grass.vertices.push_back({base+Vec{lean*c,lean*s,h},facing,1,tip,bend,phase});
-            grass.indices.insert(grass.indices.end(),{n,n+1,n+2});
-        }
-        const bool flower=kind==Flowers;
-        if (!flower && kind!=Tall && kind!=Dry) continue;
-        const float cluster=smooth((noise(wx/8,wy/8,105)-.42f)*3.8f);
-        const float chance=flower ? (.035f+.45f*cluster) : (kind==Tall ? .48f : .13f);
-        if (randomAt(i,j,106)<detail*chance && edge>.55f && gap>.85f) {
-            const float angle=Tau*randomAt(i,j,107),c=cosf(angle),s=sinf(angle);
-            const float h=height*(1.13f+.33f*randomAt(i,j,108));
-            const Vec base{x,y,rootZ};
-            stalk(grass,base,Vec{-s,c,0}*.047f,base+Vec{c*h*.2f,s*h*.2f,h},phase,
-                  h*style.wind,flower,fp::hash(i,j,109));
-        }
-    }
+    Vec anchor{};
+    for (int row=-196;row<196;++row) for (int col=-196;col<196;++col)
+        plantClump(grass,cover,tiles,preset,shade,col,row,false,anchor);
     // Look up the finished mask so the result is independent of clump order.
     for (auto& v:grass.vertices) if (!v.bend) v.v=-shade.density(v.p);
     return grass;
@@ -1663,11 +1875,12 @@ struct Traffic {
 
 struct Camera {
     float angle=0, tilt=.66f, distance=148, time=0;
-    // The preview has a closer zoom stop than the game. W reaches the
-    // transition to paired blades, and the wheel goes a little farther.
+    // W reaches the distant tufts. X and the wheel go a little farther.
     fp::GrassDetail::Level grassDetail() const { return fp::GrassDetail::Level(distance*2.05f); }
     void close() { *this={-.16f,.51f,68,time}; }
     void wide() { *this={.25f,.91f,252,time}; }
+    void tactical() { *this={0,.82f,Shrubs::tacticalDistance,time}; }
+    void meadow() { *this={.18f,.47f,132,time}; }
     void crown() { *this={.88f,.49f,86,time}; }
 };
 
@@ -1678,12 +1891,21 @@ cbuffer View : register(b0) {
     float4 lighting; // sun response, root shade, sheen, inverse mask span
     float4 leaves; // transmitted sunlight, flutter, colour variation, multisample coverage
     float4 focus; // camera target offset in the gallery
+    float4 density; // near and far depths, rank fade band, inverse fade band
+    float tuftOpacity;
+#ifdef TACTICAL_VIEW
+    float viewScale, shadowExtent, depthScale;
+#endif
 };
+#ifndef TACTICAL_VIEW
+static const float viewScale=1, shadowExtent=396, depthScale=1.001;
+#endif
 Texture2D atlas : register(t0);
 Texture2D<float> depths : register(t1);
 Texture2DArray soils : register(t2);
 Texture2DArray mapTiles : register(t3);
 Texture2D<float> shade : register(t4);
+Texture2DArray tufts : register(t5);
 SamplerState trilinear : register(s0);
 SamplerComparisonState shadowFilter : register(s1);
 SamplerState tiling : register(s2);
@@ -1701,16 +1923,16 @@ float breeze(float phase) {
 Sample project(float3 p,float2 uv,float3 tint,float2 wind,float sway) {
     p.xy += float2(.94,.342)*wind.x*sway;
     p.z -= wind.x*sway*sway*.5;
-    float3 sun = float3((p.xy+p.z*float2(.69,.39))/396, .5-p.z*(forward.w>0 ? .0028 : .005));
+    float3 sun = float3((p.xy+p.z*float2(.69,.39))/shadowExtent, .5-p.z*(forward.w>0 ? .0028 : .005));
     float3 q = p - float3(focus.xy,frame.w);
     float w = dot(q,forward.xyz)+frame.x;
     Sample o;
     o.clipPos = frame.z > 0 ? float4(sun,1) :
-        float4(dot(q,right.xyz),dot(q,up.xyz),(w-1)*1.001,w);
+        float4(dot(q,right.xyz),dot(q,up.xyz),(w-1)*depthScale,w);
     o.light = float3(.5+sun.xy*float2(.5,-.5),sun.z);
     o.uv = uv;
     o.tint = tint;
-    o.range = w-frame.x;
+    o.range = (w-frame.x)/viewScale;
     // On the static ground, wind.y carries the blend between the grass tiles.
     o.soil = right.w > 5.5 ? wind.y : right.w-1;
     return o;
@@ -1731,7 +1953,7 @@ Sample leafVertex(float3 p:POSITION, float2 uv:TEXCOORD0, float3 tint:COLOR0,
     float3 d=float3(.19*ripple+.045*twist,.068*ripple-.074*twist,.13*twist+.045*ripple)
              * (flex*(.63+2.7*abs(sway)));
     float dw=dot(d,forward.xyz);
-    o.clipPos+=float4(dot(d,right.xyz),dot(d,up.xyz),dw*1.001,dw);
+    o.clipPos+=float4(dot(d,right.xyz),dot(d,up.xyz),dw*depthScale,dw);
     // Multiplicative variation keeps the original blossom, autumn and snow hues.
     float warmth=leaves.z*(cluster.w*2-1)*saturate(cluster.x*3);
     o.tint*=1+warmth*float3(.21,.108,-.065);
@@ -1750,6 +1972,17 @@ Sample litBlade(float3 p:POSITION, float2 profile:TEXCOORD0, float3 tint:COLOR0,
     o.soil=detail*(lighting.x*profile.x+lighting.z*max(0,profile.y)*gleam*gleam);
     return o;
 }
+Sample denseVertex(float3 root:POSITION,float2 uv:TEXCOORD0,float3 tint:COLOR0,float2 wind:TEXCOORD1,
+                   float4 offsetRank:TEXCOORD2) {
+    // All vertices in a clump share the same root and rank, even on a
+    // flower's petals. Fold into that root before the draw drops the clump.
+    float depth=frame.x+max(0,dot(root-float3(focus.xy,frame.w),forward.xyz));
+    float amount=(1+density.z)*(1-smoothstep(density.x,density.y,depth));
+    float growth=saturate((amount-offsetRank.w)*density.w);
+    growth=growth*growth*(3-2*growth);
+    float3 p=root+offsetRank.xyz*(16*growth);
+    return litBlade(p,uv,2*tint,wind*float2(16*growth,6.2831853));
+}
 Sample fieldVertex(float3 p:POSITION,float2 uv:TEXCOORD0,float3 tint:COLOR0,float2 wind:TEXCOORD1) {
     if (wind.x==0) {
         p.xy+=uv*focus.w*wind.y;
@@ -1757,6 +1990,25 @@ Sample fieldVertex(float3 p:POSITION,float2 uv:TEXCOORD0,float3 tint:COLOR0,floa
         uv=0;
     }
     return litBlade(p,uv,tint,wind);
+}
+Sample tuftVertex(float3 root:POSITION,float2 corner:TEXCOORD0,float3 tint:COLOR0,float2 layerPhase:TEXCOORD1) {
+    float top=step(.001,corner.y);
+    float wave=breeze(layerPhase.y);
+    // Keep the width fixed in world space, even while the camera orbits.
+    // Give the tips some depth when viewed from above.
+    float3 p=root;
+    p.xy+=normalize(forward.xy)*top*(.42+1.04*smoothstep(.60,1,-forward.z));
+    p.z+=corner.y;
+    float2 uv=float2(step(0,corner.x),top);
+    Sample o=project(p,uv,tint,float2(corner.y,0),wave);
+    o.tint*=.94+top*wave*.4;
+    // Share sunlight and fog across each distant cluster instead of
+    // filtering the shadow map at every overlapping sample.
+    float sun=depths.SampleCmpLevelZero(shadowFilter,o.light.xy,o.light.z-.00085);
+    o.tint*=lerp(float3(.55,.64,.73),float3(1.15,1.11,1.03),sun);
+    o.range=smoothstep(36,290,o.range);
+    o.soil=layerPhase.x;
+    return o;
 }
 float4 lit(Sample s, float3 albedo, float3 direct=1) {
     float sun = depths.SampleCmpLevelZero(shadowFilter,s.light.xy,s.light.z-.00085);
@@ -1773,6 +2025,12 @@ float contact(float2 p) {
 void castShadow(Sample s) { clip(atlas.Sample(trilinear,s.uv).a-.36); }
 float4 blade(Sample s):SV_TARGET { return lit(s,float3(1,1,1)); }
 float4 shadedBlade(Sample s):SV_TARGET { return lit(s,float3(1,1,1),1+s.soil); }
+float4 tuftPixel(Sample s):SV_TARGET {
+    float4 t=tufts.SampleBias(trilinear,float3(s.uv,s.soil),-.8);
+    float alpha=saturate(t.a*1.18)*tuftOpacity;
+    if (leaves.w==0) clip(alpha-.38);
+    return float4(lerp(s.tint*t.rgb/max(t.a,.06),float3(.74,.81,.82),s.range),alpha);
+}
 float4 actor(Sample s):SV_TARGET { return lit(s,atlas.Sample(trilinear,s.uv).rgb); }
 Sample mapVertex(float3 pos:POSITION, float2 uv:TEXCOORD0, float3 tiles:COLOR0, float2 masks:TEXCOORD1,
                  out float2 weights:TEXCOORD4, out float3 world:TEXCOORD5) {
@@ -1858,9 +2116,11 @@ void check(HRESULT result) {
 
 struct Batch {
     ComPtr<ID3D11Buffer> vertices, indices;
-    UINT count = 0;
-    void upload(ID3D11Device* device, const Mesh& mesh, bool animate=false) {
+    UINT count = 0, stride = 0;
+    template<class Geometry>
+    void upload(ID3D11Device* device, const Geometry& mesh, bool animate=false) {
         if (mesh.indices.empty()) { *this=Batch{}; return; }
+        stride=sizeof(mesh.vertices[0]);
         auto buffer = [&](const auto& data, UINT flags, ID3D11Buffer** out) {
             D3D11_BUFFER_DESC d = {};
             d.ByteWidth = UINT(data.size()*sizeof(data[0]));
@@ -1877,12 +2137,141 @@ struct Batch {
         buffer(mesh.indices,D3D11_BIND_INDEX_BUFFER,&indices);
         count = UINT(mesh.indices.size());
     }
-    void draw(ID3D11DeviceContext* dc, UINT limit=~0u) const {
-        if (!count || !limit) return;
-        UINT stride = sizeof(Vertex), offset = 0;
+    void draw(ID3D11DeviceContext* dc, UINT limit=~0u, UINT first=0) const {
+        if (first>=count || !limit) return;
+        UINT offset = 0;
         dc->IASetVertexBuffers(0,1,vertices.GetAddressOf(),&stride,&offset);
         dc->IASetIndexBuffer(indices.Get(),DXGI_FORMAT_R32_UINT,0);
-        dc->DrawIndexed(std::min(count,limit),0,0);
+        dc->DrawIndexed(std::min(count-first,limit),first,0);
+    }
+};
+
+// A clump's rank decides how long it survives as blades become smaller.
+// The first 16 paired sites per terrain cell stay in both views. A further
+// 94 five-blade clumps give the close-up the reference's ~500 blades per cell.
+constexpr int detailSites=94;
+constexpr float nearDepth=86.f, farDepth=239.f, fadeBand=.09f, focal=2.35f;
+float detailAmount(float depth) {
+    return (1+fadeBand)*(1-smooth((depth-nearDepth)/(farDepth-nearDepth)));
+}
+
+struct DenseVertex {
+    // Keep the exact root and pack the small offsets and blade attributes.
+    // Sixteen world units covers the tallest seed head and the largest bend.
+    Vec root;
+    short offsetRank[4],profile[2];
+    unsigned tint;
+    short wind[2];
+    static short snorm(float v) {
+        return short(std::clamp(v,-1.f,1.f)*32767.f+(v<0 ? -.5f : .5f));
+    }
+    DenseVertex(const Vertex& v,Vec anchor,float rank) : root(anchor) {
+        const auto d=(v.p-root)*(1.f/16);
+        offsetRank[0]=snorm(d.x); offsetRank[1]=snorm(d.y); offsetRank[2]=snorm(d.z);
+        offsetRank[3]=snorm(rank);
+        profile[0]=snorm(v.u); profile[1]=snorm(v.v);
+        auto color=[](float c){return unsigned(std::clamp(c,0.f,2.f)*511.5f+.5f);};
+        tint=color(v.light.x)|(color(v.light.y)<<10)|(color(v.light.z)<<20);
+        wind[0]=snorm(v.bend/16);
+        const float cycles=v.phase/Tau;
+        wind[1]=snorm(cycles-floorf(cycles));
+    }
+};
+static_assert(sizeof(DenseVertex)==32);
+struct DenseMesh {
+    std::vector<DenseVertex> vertices;
+    std::vector<unsigned> indices;
+
+    void shadeRoots(const GrassShade& shade) {
+        for (auto& v:vertices) if (!v.wind[0]) {
+            const Vec p=v.root+Vec{float(v.offsetRank[0]),float(v.offsetRank[1]),0}*(16.f/32767);
+            v.profile[1]=DenseVertex::snorm(-shade.density(p));
+        }
+    }
+};
+
+struct GrassPatch {
+    Batch field,dense,tufts;
+    unsigned baseCount=0;
+    std::array<unsigned,detailSites> ends{};
+    Vec center{},extent{};
+
+    DenseMesh build(ID3D11Device* device,const GroundCover& cover,const GrassTiles& tiles,int style,
+                    int left,int bottom,GrassShade& fieldShade,GrassShade* denseShade,int side=patchCells) {
+        DenseMesh detail;
+        Mesh distant;
+        Mesh basic=fieldGrass(cover,tiles,style,baseCount,fieldShade,left,bottom,denseShade ? &distant : nullptr,side);
+        field.upload(device,basic);
+        tufts.upload(device,distant);
+        const float half=5*side, x=left*10+half,y=bottom*10+half;
+        // Include the tips at maximum gust and the adaptive pairs' root spread.
+        float low=1e6f,high=-1e6f;
+        extent={half+1,half+1,0};
+        auto bounds=[&](const Vertex& v) {
+            extent.x=std::max(extent.x,fabsf(v.p.x-x)+.15f*v.bend);
+            extent.y=std::max(extent.y,fabsf(v.p.y-y)+.06f*v.bend);
+            low=std::min(low,v.p.z-.013f*v.bend);
+            high=std::max(high,v.p.z);
+        };
+        for (const auto& v:basic.vertices) bounds(v);
+        for (const auto& v:distant.vertices) if (v.v) {
+            const float reach=1.5f+.16f*v.v;
+            extent.x=std::max(extent.x,fabsf(v.p.x-x)+reach);
+            extent.y=std::max(extent.y,fabsf(v.p.y-y)+reach);
+            low=std::min(low,v.p.z);
+            high=std::max(high,v.p.z+v.v);
+        }
+        if (denseShade && side==patchCells) {
+            // Bound what can ever appear here, even at the widest aspect
+            // and at any orbit angle. In camera coordinates each visible
+            // point lies inside (width/focal, height/focal, 1) times depth.
+            const float radius=hypotf(std::max(0.f,fabsf(x)-half),std::max(0.f,fabsf(y)-half));
+            const float aspect=float(Width)/ViewHeight;
+            const float cone=sqrtf(1+(aspect*aspect+1)/(focal*focal));
+            const float maxRank=detailAmount((radius-16.f)/cone);
+            Mesh temp;
+            for (int pass=0;pass<detailSites;++pass) {
+                if (pass*.01f<maxRank) {
+                    for (int j=bottom;j<bottom+patchCells;++j) for (int i=left;i<left+patchCells;++i) {
+                        const int cx=i+(activeMap ? activeMap->focusX : 0);
+                        const int cy=j+(activeMap ? activeMap->focusY : 0);
+                        // Coprime stride visits different squares of the 10x10
+                        // grid in each pass. Seeds survive a map camera move.
+                        const int k=(37*pass+fp::hash(cx,cy,fp::SALT_RANK)%100)%100;
+                        const float rank=.01f*(pass+randomAt(10*cx+k%10,10*cy+k/10,204));
+                        const auto start=temp.vertices.size();
+                        Vec anchor{};
+                        plantClump(temp,cover,tiles,style,*denseShade,10*i+k%10,10*j+k/10,true,anchor);
+                        for (size_t v=start;v<temp.vertices.size();++v) {
+                            const auto& blade=temp.vertices[v];
+                            detail.vertices.emplace_back(blade,anchor,rank);
+                            bounds(blade);
+                        }
+                    }
+                }
+                ends[pass]=unsigned(temp.indices.size());
+            }
+            detail.indices=std::move(temp.indices);
+        }
+        if (low<=high) {
+            center={x,y,(low+high)*.5f};
+            extent.z=(high-low)*.5f+.001f; // packed offset rounding
+        }
+        return detail;
+    }
+
+    float bound(Vec plane) const {
+        return fabsf(plane.x)*extent.x+fabsf(plane.y)*extent.y+fabsf(plane.z)*extent.z;
+    }
+
+    // Use the same four clip planes for both adaptive views. The nearest
+    // projected root is a conservative limit on the number of batches drawn.
+    bool visible(Vec right,Vec up,Vec forward,float distance,float& nearest) const {
+        const Vec q=center-Vec{0,0,9};
+        for (Vec plane:{forward+right,forward-right,forward+up,forward-up})
+            if (distance+dot(q,plane)+bound(plane)<0) return false;
+        nearest=distance+std::max(0.f,dot(q,forward)-bound(forward));
+        return true;
     }
 };
 
@@ -1906,15 +2295,22 @@ struct Preview {
     ComPtr<ID3D11SamplerState> linear, compare, tileSampler;
     ComPtr<ID3D11RasterizerState> raster;
     Batch terrain[2], forest[2], grass[GrassCount+1], standing, flat, actors;
-    ComPtr<ID3D11VertexShader> fieldVS;
-    Batch field[GrassCount];
-    unsigned fieldBase[GrassCount]={};
-    unsigned fieldCount(int style, const fp::GrassDetail::Level& level) const {
-        const unsigned base=fieldBase[style];
-        return 6*unsigned(base*(level.rounds/fp::GrassDetail::ROUNDS)/6+.5f)
-             + 12*unsigned((field[style].count-base)*level.blades/12+.5f);
+    Batch oldStanding, oldFlat;
+    ComPtr<ID3D11VertexShader> fieldVS,denseVS;
+    ComPtr<ID3D11VertexShader> tuftVS;
+    ComPtr<ID3D11PixelShader> tuftPS;
+    ComPtr<ID3D11ShaderResourceView> tuftAtlas;
+    ComPtr<ID3D11InputLayout> denseLayout;
+    std::vector<GrassPatch> fields[GrassCount];
+    ComPtr<ID3D11ShaderResourceView> fieldMasks[GrassCount],denseMasks[GrassCount];
+    bool fieldTest,densityTest,shrubTest,reference=false;
+    unsigned grassTriangles[2]={},coverTriangles[2]={};
+    const char* grassName(bool right) const {
+        if (shrubTest) return right ? "After" : "Before";
+        if (densityTest) return right ? "Dense adaptive" : reference ? "Dense reference" : "Adaptive grass";
+        if (fieldTest) return right ? "Adaptive grass" : "Dense reference";
+        return right ? "Grass lighting" : "Unlit grass";
     }
-    bool fieldTest;
     GrassTiles tiles;
     MapTerrain map;
     GroundCover cover;
@@ -1928,13 +2324,21 @@ struct Preview {
     std::string timings;
 
     explicit Preview(HWND window, const fs::path& data={}, const std::string& preset={},
-                     int style=Mixed, int pin=-1, bool inspect=false, int x=sites[0].x, int y=sites[0].y, bool testField=false)
-                     : fieldTest(testField),selected(style),pinned(pin) {
+                     int style=Mixed, int pin=-1, bool inspect=false, int x=grassSites[0].x, int y=grassSites[0].y,
+                     bool testField=false, bool testDensity=false, int adapterIndex=-1, bool testShrubs=false)
+                     : fieldTest(testField),densityTest(testDensity),shrubTest(testShrubs),selected(style),pinned(pin) {
         DXGI_SWAP_CHAIN_DESC s = {};
         s.BufferDesc = {Width,Height,{0,1},DXGI_FORMAT_B8G8R8A8_UNORM,DXGI_MODE_SCANLINE_ORDER_UNSPECIFIED,DXGI_MODE_SCALING_UNSPECIFIED};
         s.BufferCount=2; s.SampleDesc.Count=1; s.Windowed=TRUE;
         s.BufferUsage=DXGI_USAGE_RENDER_TARGET_OUTPUT; s.OutputWindow=window;
-        check(D3D11CreateDeviceAndSwapChain(nullptr,D3D_DRIVER_TYPE_HARDWARE,nullptr,0,nullptr,0,
+        ComPtr<IDXGIAdapter1> adapter;
+        if (adapterIndex>=0) {
+            ComPtr<IDXGIFactory1> factory;
+            check(CreateDXGIFactory1(IID_PPV_ARGS(&factory)));
+            check(factory->EnumAdapters1(UINT(adapterIndex),&adapter));
+        }
+        const auto driver=adapter ? D3D_DRIVER_TYPE_UNKNOWN : D3D_DRIVER_TYPE_HARDWARE;
+        check(D3D11CreateDeviceAndSwapChain(adapter.Get(),driver,nullptr,0,nullptr,0,
             D3D11_SDK_VERSION,window ? &s : nullptr,window ? swap.GetAddressOf() : nullptr,&device,nullptr,&dc));
         if (swap) check(swap->GetBuffer(0,IID_PPV_ARGS(&target)));
         else {
@@ -1977,7 +2381,7 @@ struct Preview {
             map.focus(x,y);
             style=Mixed;
             pin=-1;
-            terrain[0].upload(device.Get(),map.land());
+            terrain[0].upload(device.Get(),map.land(shrubTest));
             terrain[1]=Batch{};
             // The convoy is a visual scale reference. Do not send it across cliff faces.
             for (int i=-100;i<=130 && clearRoute;i+=4) for (int lane=-1;lane<=1;++lane) {
@@ -1991,8 +2395,8 @@ struct Preview {
         }
         plantTrees();
         for (auto& batch:grass) batch=Batch{};
-        for (auto& batch:field) batch=Batch{};
-        grass[0].upload(device.Get(),standardGrass(cover));
+        for (auto& patches:fields) patches.clear();
+        if (!shrubTest) grass[0].upload(device.Get(),standardGrass(cover));
         selectGrass(style,pin);
         if (traffic.ready) {
             traffic.road=Route(0); traffic.left=Route(-1); traffic.right=Route(1);
@@ -2000,8 +2404,66 @@ struct Preview {
         }
     }
 
-    // Keep only the two styles being compared resident. Changing the grass never
-    // repositions a tree, shrub, unit or camera, even while paused.
+    void uploadShade(const GrassShade& shade,ComPtr<ID3D11ShaderResourceView>& dest) {
+        D3D11_TEXTURE2D_DESC d={};
+        d.Width=d.Height=GrassShade::size;
+        d.ArraySize=d.SampleDesc.Count=1;
+        d.Format=DXGI_FORMAT_R8_UNORM;
+        d.BindFlags=D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_RENDER_TARGET;
+        d.MiscFlags=D3D11_RESOURCE_MISC_GENERATE_MIPS;
+        ComPtr<ID3D11Texture2D> mask;
+        check(device->CreateTexture2D(&d,nullptr,&mask));
+        check(device->CreateShaderResourceView(mask.Get(),nullptr,dest.ReleaseAndGetAddressOf()));
+        dc->UpdateSubresource(mask.Get(),0,nullptr,shade.pixels.data(),GrassShade::size,0);
+        dc->GenerateMips(dest.Get());
+    }
+
+    void buildField(int style) {
+        constexpr int limit=GroundCover::localExtent-1;
+        static_assert(2*limit%patchCells==0);
+        auto& patches=fields[style];
+        GrassShade fieldShade,denseShade;
+        // Wait for the next row's shadows before shading the roots on a
+        // patch boundary. Keep at most two rows of detail on the CPU.
+        std::vector<DenseMesh> pending;
+        size_t ready=0;
+        auto finishRow=[&]() {
+            for (auto& mesh:pending) {
+                mesh.shadeRoots(denseShade);
+                patches[ready++].dense.upload(device.Get(),mesh);
+            }
+        };
+        for (int j=-limit;j<limit;j+=patchCells) {
+            std::vector<DenseMesh> row;
+            for (int k=-limit;k<limit;k+=patchCells) {
+                auto& patch=patches.emplace_back();
+                auto detail=patch.build(device.Get(),cover,tiles,style,k,j,fieldShade,densityTest ? &denseShade : nullptr);
+                if (densityTest) row.push_back(std::move(detail));
+            }
+            finishRow();
+            pending=std::move(row);
+        }
+        finishRow();
+        if (shrubTest && activeMap) {
+            // Outside the close mesh, retain the same sixteen wind-blown tuft
+            // sites per cell. Larger batches only change culling granularity.
+            constexpr int step=12;
+            static_assert(2*limit%step==0);
+            const int x0=-limit-std::max(0,(map.focusX-limit+step-1)/step)*step;
+            const int y0=-limit-std::max(0,(map.focusY-limit+step-1)/step)*step;
+            for (int y=y0;y<map.ny-map.focusY;y+=step) for (int x=x0;x<map.nx-map.focusX;x+=step) {
+                if (x>=-limit && x<limit && y>=-limit && y<limit) continue;
+                patches.emplace_back().build(device.Get(),cover,tiles,style,x,y,fieldShade,&denseShade,step);
+            }
+        }
+        patches.erase(std::remove_if(patches.begin(),patches.end(),
+            [](const GrassPatch& p){return !p.field.count && !p.dense.count && !p.tufts.count;}),patches.end());
+        uploadShade(fieldShade,fieldMasks[style]);
+        if (densityTest) uploadShade(denseShade,denseMasks[style]);
+    }
+
+    // Reference, adaptive and dense grass have different root locations.
+    // Keep their ground shadows separate even when both panes share a camera.
     void selectGrass(int style,int pin) {
         selected=style;
         pinned=pin;
@@ -2009,35 +2471,30 @@ struct Preview {
             auto& batch=grass[i+1];
             if (i!=selected && i!=pinned) {
                 batch=Batch{};
-                field[i]=Batch{};
+                fields[i].clear();
                 contactMasks[i].Reset();
-            } else if (!batch.count) {
+                fieldMasks[i].Reset();
+                denseMasks[i].Reset();
+            }
+        }
+        for (int i=0;i<GrassCount;++i) {
+            if (i!=selected && i!=pinned) continue;
+            auto& batch=grass[i+1];
+            if (!shrubTest && !batch.count) {
                 GrassShade shade;
                 batch.upload(device.Get(),grassBlades(cover,tiles,i,shade));
-                if (fieldTest) {
-                    shade=GrassShade{};
-                    field[i].upload(device.Get(),fieldGrass(cover,tiles,i,fieldBase[i],shade));
-                }
-                D3D11_TEXTURE2D_DESC d={};
-                d.Width=d.Height=GrassShade::size;
-                d.ArraySize=d.SampleDesc.Count=1;
-                d.Format=DXGI_FORMAT_R8_UNORM;
-                d.BindFlags=D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_RENDER_TARGET;
-                d.MiscFlags=D3D11_RESOURCE_MISC_GENERATE_MIPS;
-                ComPtr<ID3D11Texture2D> mask;
-                check(device->CreateTexture2D(&d,nullptr,&mask));
-                check(device->CreateShaderResourceView(mask.Get(),nullptr,contactMasks[i].ReleaseAndGetAddressOf()));
-                dc->UpdateSubresource(mask.Get(),0,nullptr,shade.pixels.data(),GrassShade::size,0);
-                dc->GenerateMips(contactMasks[i].Get());
+                uploadShade(shade,contactMasks[i]);
             }
+            if (fieldTest && i==selected && fields[i].empty()) buildField(i);
         }
         timings.clear();
     }
 
     void plantTrees() {
-        cover=GroundCover{};
+        const bool whole=shrubTest && activeMap;
+        cover=GroundCover(whole ? std::max(map.nx,map.ny)+1 : GroundCover::localExtent);
         std::vector<LeafData> leaves;
-        const Mesh standard=grove.plant(false,&cover), enhanced=grove.plant(true,nullptr,&leaves);
+        const Mesh standard=grove.plant(false,&cover,nullptr,whole), enhanced=grove.plant(true,nullptr,&leaves,whole);
         if (standard.indices!=enhanced.indices || standard.vertices.size()!=enhanced.vertices.size() ||
             leaves.size()!=enhanced.vertices.size() || (!activeMap && standard.indices.empty()))
             throw std::runtime_error("Tree geometry differs between views");
@@ -2052,7 +2509,16 @@ struct Preview {
             D3D11_SUBRESOURCE_DATA data={leaves.data(),0,0};
             check(device->CreateBuffer(&desc,&data,&leafStream));
         }
-        cover.build();
+        if (shrubTest) {
+            cover.build(CoverPass::Before);
+            Shrubs::foldReference(cover.standing);
+            Shrubs::foldReference(cover.flat);
+            oldStanding.upload(device.Get(),cover.standing);
+            oldFlat.upload(device.Get(),cover.flat);
+            cover.standing=Mesh{};
+            cover.flat=Mesh{};
+        }
+        cover.build(shrubTest ? CoverPass::After : CoverPass::Standard);
         standing.upload(device.Get(),cover.standing);
         flat.upload(device.Get(),cover.flat);
         // The tree positions stay fixed when switching species, so only the litter changes.
@@ -2083,8 +2549,22 @@ struct Preview {
         d.BindFlags=D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_RENDER_TARGET;
         check(device->CreateTexture2D(&d,nullptr,&image));
         check(device->CreateShaderResourceView(image.Get(),nullptr,&atlas));
-        dc->UpdateSubresource(image.Get(),0,nullptr,foliagePixels().data(),AtlasW*4,0);
+        dc->UpdateSubresource(image.Get(),0,nullptr,foliagePixels(shrubTest).data(),AtlasW*4,0);
         dc->GenerateMips(atlas.Get());
+        if (densityTest) {
+            D3D11_TEXTURE2D_DESC desc=d;
+            desc.Width=desc.Height=Tufts::size;
+            desc.ArraySize=Tufts::layers;
+            ComPtr<ID3D11Texture2D> sheet;
+            check(device->CreateTexture2D(&desc,nullptr,&sheet));
+            check(device->CreateShaderResourceView(sheet.Get(),nullptr,&tuftAtlas));
+            sheet->GetDesc(&desc);
+            for (int i=0;i<Tufts::layers;++i)
+                dc->UpdateSubresource(sheet.Get(),D3D11CalcSubresource(0,i,desc.MipLevels),nullptr,
+                    Tufts::bake(i).data(),desc.Width*4,0);
+            dc->GenerateMips(tuftAtlas.Get());
+            dc->PSSetShaderResources(5,1,tuftAtlas.GetAddressOf());
+        }
         if (map.available) {
             D3D11_TEXTURE2D_DESC desc=d;
             desc.Width=desc.Height=MapTerrain::pitch;
@@ -2146,15 +2626,19 @@ struct Preview {
         check(device->CreateSamplerState(&sm,&compare));
         dc->PSSetSamplers(0,1,linear.GetAddressOf());
         dc->PSSetSamplers(1,1,compare.GetAddressOf());
+        if (densityTest) dc->VSSetSamplers(1,1,compare.GetAddressOf());
         dc->PSSetSamplers(2,1,tileSampler.GetAddressOf());
         dc->PSSetShaderResources(0,1,atlas.GetAddressOf());
     }
 
     void makeShaders() {
-        auto compile = [](const char* entry, const char* profile, bool contacts=false) {
+        auto compile = [this](const char* entry, const char* profile, bool contacts=false) {
             ComPtr<ID3DBlob> code, error;
-            const D3D_SHADER_MACRO defs[]={{"GRASS_CONTACTS","1"},{nullptr,nullptr}};
-            HRESULT hr=D3DCompile(Shader,strlen(Shader),nullptr,contacts ? defs : nullptr,nullptr,entry,profile,0,0,&code,&error);
+            D3D_SHADER_MACRO defs[3]={};
+            int count=0;
+            if (contacts) defs[count++]={"GRASS_CONTACTS","1"};
+            if (shrubTest) defs[count++]={"TACTICAL_VIEW","1"};
+            HRESULT hr=D3DCompile(Shader,strlen(Shader),nullptr,defs,nullptr,entry,profile,0,0,&code,&error);
             if (FAILED(hr) && error) throw std::runtime_error(static_cast<char*>(error->GetBufferPointer()));
             check(hr);
             return code;
@@ -2186,7 +2670,7 @@ struct Preview {
         blend.AlphaToCoverageEnable=TRUE;
         blend.RenderTarget[0].RenderTargetWriteMask=D3D11_COLOR_WRITE_ENABLE_ALL;
         check(device->CreateBlendState(&blend,&coverage));
-        const D3D11_INPUT_ELEMENT_DESC elements[] = {
+        D3D11_INPUT_ELEMENT_DESC elements[] = {
             {"POSITION",0,DXGI_FORMAT_R32G32B32_FLOAT,0,0,D3D11_INPUT_PER_VERTEX_DATA,0},
             {"TEXCOORD",0,DXGI_FORMAT_R32G32_FLOAT,0,12,D3D11_INPUT_PER_VERTEX_DATA,0},
             {"COLOR",0,DXGI_FORMAT_R32G32B32_FLOAT,0,20,D3D11_INPUT_PER_VERTEX_DATA,0},
@@ -2195,10 +2679,22 @@ struct Preview {
         };
         check(device->CreateInputLayout(elements,4,v->GetBufferPointer(),v->GetBufferSize(),&layout));
         check(device->CreateInputLayout(elements,5,lv->GetBufferPointer(),lv->GetBufferSize(),&leafLayout));
+        if (densityTest) {
+            auto tv=compile("tuftVertex","vs_5_0");
+            check(device->CreateVertexShader(tv->GetBufferPointer(),tv->GetBufferSize(),nullptr,&tuftVS));
+            pixel("tuftPixel",&tuftPS);
+            auto dv=compile("denseVertex","vs_5_0");
+            check(device->CreateVertexShader(dv->GetBufferPointer(),dv->GetBufferSize(),nullptr,&denseVS));
+            elements[1]={"TEXCOORD",0,DXGI_FORMAT_R16G16_SNORM,0,20,D3D11_INPUT_PER_VERTEX_DATA,0};
+            elements[2]={"COLOR",0,DXGI_FORMAT_R10G10B10A2_UNORM,0,24,D3D11_INPUT_PER_VERTEX_DATA,0};
+            elements[3]={"TEXCOORD",1,DXGI_FORMAT_R16G16_SNORM,0,28,D3D11_INPUT_PER_VERTEX_DATA,0};
+            elements[4]={"TEXCOORD",2,DXGI_FORMAT_R16G16B16A16_SNORM,0,12,D3D11_INPUT_PER_VERTEX_DATA,0};
+            check(device->CreateInputLayout(elements,5,dv->GetBufferPointer(),dv->GetBufferSize(),&denseLayout));
+        }
         dc->IASetInputLayout(layout.Get());
         dc->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
         D3D11_BUFFER_DESC b = {};
-        b.ByteWidth=7*16; b.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
+        b.ByteWidth=9*16; b.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
         check(device->CreateBuffer(&b,nullptr,&constants));
         dc->VSSetConstantBuffers(0,1,constants.GetAddressOf());
         dc->PSSetConstantBuffers(0,1,constants.GetAddressOf());
@@ -2222,27 +2718,66 @@ struct Preview {
     }
 
     void view(int mode, const Camera& cam, int left, int width, bool reuseShadows=false) {
+        const Batch& upright=shrubTest && !mode ? oldStanding : standing;
+        const Batch& groundPieces=shrubTest && !mode ? oldFlat : flat;
         const int style=(!leafTest && mode==0 && pinned>=0) ? pinned : selected;
         const int enhanced=leafTest || mode || pinned>=0 || compareLighting();
         const bool useBlades=enhanced && blades;
-        const bool adaptive=fieldTest && compareLighting() && mode;
+        const bool adaptive=fieldTest && compareLighting() && (mode || (densityTest && !reference));
+        const bool dense=adaptive && densityTest && (mode || shrubTest);
         const auto level=cam.grassDetail();
         const int active=useBlades && lightingTest && (fieldTest || leafTest || mode || pinned>=0) ? effects : 0;
         const int leafMask=leafTest && mode && leafStream ? leafEffects : 0;
         const bool lightBlades=(active & (Sunlight|DenseRoots|Highlights))!=0;
         ID3D11ShaderResourceView* trees=!activeMap && grove.generated() ? atlas.Get() : treeAtlas.Get();
         const float ca=cosf(cam.angle), sa=sinf(cam.angle), ct=cosf(cam.tilt), st=sinf(cam.tilt);
-        const float f=2.35f, fx=f*ViewHeight/width;
+        const float f=focal, fx=f*ViewHeight/width;
         // Use the projected sun direction from the shadow pass. Transmission
         // peaks when looking through the crown towards the sun.
         const float backlight=smooth(.5f+.5f*ct*(.87f*sa-.49f*ca));
         const bool crown=leafTest && !activeMap;
-        float uniforms[28] = {fx*ca,fx*sa,0,float(style), -f*sa*st,f*ca*st,f*ct,0, -sa*ct,ca*ct,-st,activeMap ? 1.f : 0.f,
+        const float shadeAmount=dense ? std::min(1.f,detailAmount(cam.distance)) :
+            adaptive ? smooth((level.blades-.1f)/.9f) : 1.f;
+        // Negative spread folds the two sides of a blade onto its centre.
+        // Once the tuft has taken over, skip the pair draw entirely.
+        const float zoom=std::max(0.f,cam.distance-Tufts::first);
+        const float tuftOpacity=dense ? smooth(zoom/(Tufts::full-Tufts::first)) : 0.f;
+        const float spread=dense ? lerp(level.rootSpread,-1.f,smooth(zoom/(Tufts::pairsEnd-Tufts::first))) :
+                                   level.rootSpread;
+        const float viewScale=shrubTest ? std::max(1.f,cam.distance/252.f) : 1.f;
+        const float shadowExtent=shrubTest ? std::max(396.f,cam.distance*2.1f) : 396.f;
+        float uniforms[36] = {fx*ca,fx*sa,0,float(style), -f*sa*st,f*ca*st,f*ct,0, -sa*ct,ca*ct,-st,activeMap ? 1.f : 0.f,
                               cam.distance,cam.time,1,crown ? grove.crownHeight() : 9.f, active&Sunlight ? .44f : 0.f, active&DenseRoots ? .40f : 0.f,
                               active&Highlights ? .18f : 0.f, 1.f/GrassShade::span,
                               leafMask&Translucency ? .10f+.35f*backlight : 0.f,
                               leafMask&Flutter ? 1.f : 0.f,leafMask&Variation ? 1.f : 0.f,multisampled ? 1.f : 0.f,
-                              crown ? -24.f : 0.f,crown ? 5.f : 0.f,adaptive ? smooth((level.blades-.1f)/.9f) : 1.f,level.rootSpread};
+                              crown ? -24.f : 0.f,crown ? 5.f : 0.f,shadeAmount,spread,
+                              nearDepth,farDepth,fadeBand,1/fadeBand,tuftOpacity,viewScale,shadowExtent,
+                              shrubTest ? 1.0003f : 1.001f};
+        const Vec right{uniforms[0],uniforms[1],uniforms[2]},up{uniforms[4],uniforms[5],uniforms[6]};
+        const Vec forward{uniforms[8],uniforms[9],uniforms[10]};
+        auto drawCover=[&](bool shadow) {
+            if (!shrubTest || !mode) {
+                if (!shadow) groundPieces.draw(dc.Get());
+                upright.draw(dc.Get());
+                return (upright.count+(shadow ? 0 : groundPieces.count))/3;
+            }
+            UINT submitted=0;
+            // Zoom controls only individual leaf detail. Shadows use the
+            // same subset, and the leafy body remains at every distance.
+            const float detail=1-smooth((cam.distance-175.f)/330.f);
+            for (const auto& tile:cover.tiles) {
+                if (!(shadow ? tile.inSun(shadowExtent) : tile.onScreen(right,up,forward,cam.distance))) continue;
+                if (!shadow) {
+                    groundPieces.draw(dc.Get(),tile.flatCount,tile.flatFirst);
+                    submitted+=tile.flatCount;
+                }
+                const UINT count=tile.count+12*UINT(tile.leaves*detail);
+                upright.draw(dc.Get(),count,tile.first);
+                submitted+=count;
+            }
+            return submitted/3;
+        };
         ID3D11ShaderResourceView* none=nullptr;
         dc->PSSetShaderResources(1,1,&none);
         dc->OMSetRenderTargets(0,nullptr,sunDepth.Get());
@@ -2255,7 +2790,7 @@ struct Preview {
             dc->PSSetShaderResources(0,1,&trees);
             forest[enhanced].draw(dc.Get());
             dc->PSSetShaderResources(0,1,atlas.GetAddressOf());
-            if (foliage) standing.draw(dc.Get());
+            if (foliage) drawCover(true);
             if (units && traffic.ready && clearRoute) {
                 dc->PSSetShader(nullptr,nullptr,0);
                 actors.draw(dc.Get());
@@ -2274,9 +2809,10 @@ struct Preview {
         D3D11_VIEWPORT vp={float(left),Header,float(width),ViewHeight,0,1};
         dc->RSSetViewports(1,&vp);
         dc->VSSetShader(activeMap ? mapVS.Get() : vs.Get(),nullptr,0);
-        const bool contacts=(active&Contacts) && (!adaptive || level.blades>0);
+        const bool contacts=(active&Contacts) && shadeAmount>0;
         if (contacts) {
-            dc->PSSetShaderResources(4,1,contactMasks[style].GetAddressOf());
+            auto& mask=dense ? denseMasks[style] : adaptive ? fieldMasks[style] : contactMasks[style];
+            dc->PSSetShaderResources(4,1,mask.GetAddressOf());
             dc->PSSetShader(activeMap ? shadedMapPS.Get() : shadedGroundPS.Get(),nullptr,0);
         } else dc->PSSetShader(activeMap ? mapPS.Get() : groundPS.Get(),nullptr,0);
         terrain[!activeMap && style==Meadow && useBlades].draw(dc.Get());
@@ -2308,20 +2844,63 @@ struct Preview {
         if (foliage) {
             if (multisampled && !smoothLeaves) dc->OMSetBlendState(coverage.Get(),nullptr,~0u);
             dc->PSSetShader(multisampled ? canopyPS.Get() : grassPS.Get(),nullptr,0);
-            flat.draw(dc.Get());
-            standing.draw(dc.Get());
+            coverTriangles[mode]=drawCover(false);
         }
         if (multisampled && (foliage || smoothLeaves)) dc->OMSetBlendState(nullptr,nullptr,~0u);
         if (adaptive) {
+            unsigned submitted=0;
             dc->VSSetShader(fieldVS.Get(),nullptr,0);
             dc->PSSetShader(shadedBladePS.Get(),nullptr,0);
-            field[style].draw(dc.Get(),fieldCount(style,level));
+            if (!dense || cam.distance<Tufts::pairsEnd) for (const auto& patch:fields[style]) {
+                float nearest;
+                if (!patch.visible(right,up,forward,cam.distance,nearest)) continue;
+                const UINT pairs=6*UINT(patch.baseCount*(level.rounds/fp::GrassDetail::ROUNDS)/6+.5f);
+                const UINT extra=dense ? 0 : 12*UINT((patch.field.count-patch.baseCount)*level.blades/12+.5f);
+                if (pairs==patch.baseCount) patch.field.draw(dc.Get(),pairs+extra);
+                else {
+                    patch.field.draw(dc.Get(),pairs);
+                    patch.field.draw(dc.Get(),extra,patch.baseCount);
+                }
+                submitted+=pairs+extra;
+            }
+            if (dense && cam.distance<farDepth) {
+                dc->IASetInputLayout(denseLayout.Get());
+                dc->VSSetShader(denseVS.Get(),nullptr,0);
+                for (const auto& patch:fields[style]) {
+                    float nearest;
+                    if (!patch.dense.count || !patch.visible(right,up,forward,cam.distance,nearest)) continue;
+                    const int passes=std::min(detailSites,int(ceilf(detailAmount(nearest)*100)));
+                    if (!passes) continue;
+                    const UINT indices=patch.ends[passes-1];
+                    patch.dense.draw(dc.Get(),indices);
+                    submitted+=indices;
+                }
+                dc->IASetInputLayout(layout.Get());
+            }
+            if (tuftOpacity>0) {
+                dc->VSSetShader(tuftVS.Get(),nullptr,0);
+                dc->VSSetShaderResources(1,1,sun.GetAddressOf());
+                dc->PSSetShader(tuftPS.Get(),nullptr,0);
+                if (multisampled) dc->OMSetBlendState(coverage.Get(),nullptr,~0u);
+                for (const auto& patch:fields[style]) {
+                    float nearest;
+                    if (!patch.tufts.count || !patch.visible(right,up,forward,cam.distance,nearest)) continue;
+                    if (nearest>cam.distance+290*viewScale) continue;
+                    patch.tufts.draw(dc.Get());
+                    submitted+=patch.tufts.count;
+                }
+                if (multisampled) dc->OMSetBlendState(nullptr,nullptr,~0u);
+                dc->VSSetShaderResources(1,1,&none);
+            }
+            grassTriangles[mode]=submitted/3;
             dc->VSSetShader(vs.Get(),nullptr,0);
             return;
         }
         if (lightBlades) dc->VSSetShader(litBladeVS.Get(),nullptr,0);
         dc->PSSetShader(lightBlades ? shadedBladePS.Get() : useBlades ? bladePS.Get() : grassPS.Get(),nullptr,0);
-        grass[useBlades ? style+1 : 0].draw(dc.Get());
+        const auto& batch=grass[useBlades ? style+1 : 0];
+        grassTriangles[mode]=batch.count/3;
+        batch.draw(dc.Get());
         if (lightBlades) dc->VSSetShader(vs.Get(),nullptr,0);
     }
 
@@ -2396,24 +2975,24 @@ struct Preview {
         printf("%ls   %d x %d   %dx samples   %d pairs   %s   %u tree triangles\n",
                info.Description,Width,ViewHeight,multisampled ? 4 : 1,pairs,
                activeMap ? "Defcon 6" : grove.label().c_str(),forest[0].count/3);
-        unsigned enhanced=grass[blades ? selected+1 : 0].count;
-        if (fieldTest && compareLighting()) enhanced=fieldCount(selected,cam.grassDetail());
-        printf("Grass triangles %u / %u\n",grass[compareLighting() || (leafTest && blades) ? selected+1 : pinned>=0 && blades ? pinned+1 : 0].count/3,
-               enhanced/3);
+        printf("Grass triangles %u / %u (last pair)\n",grassTriangles[0],grassTriangles[1]);
         if (compareLighting()) printf("Lighting mask %d, %s camera\n",effects,orbit ? "orbiting" : "fixed");
         if (leafTest) printf("Leaf mask %d, %s camera\n",leafEffects,orbit ? "orbiting" : "fixed");
         constexpr size_t p95=(pairs*95+99)/100-1;
         printf("%s / %s   %s   p95 %.3f / %.3f ms\n",
-               leafTest ? "Canopy" : compareLighting() ? "Current" : pinned<0 ? "Standard" : styles[pinned].name,
-               leafTest ? "Leaves" : compareLighting() ? (fieldTest ? "Adaptive" : "Lighting") : activeMap ? "Auto" : styles[selected].name,
+               leafTest ? "Canopy" : compareLighting() ? grassName(false) : pinned<0 ? "Standard" : styles[pinned].name,
+               leafTest ? "Leaves" : compareLighting() ? grassName(true) : activeMap ? "Auto" : styles[selected].name,
                report,ms[0][p95],ms[1][p95]);
-        printf("%u ground cover triangles, %u actor triangles\n",foliage ? (standing.count+flat.count)/3 : 0,
+        if (shrubTest) printf("Submitted cover triangles %u / %u (last pair)\n",
+            foliage ? coverTriangles[0] : 0,foliage ? coverTriangles[1] : 0);
+        printf("%u ground cover triangles, %u actor triangles\n",foliage ? coverTriangles[1] : 0,
                units && clearRoute ? actors.count/3 : 0);
     }
 
     // Only rebuild the labels on input. The top and bottom strips sit outside the 3D view.
     std::vector<Pixel> strips;
     void labels(int mode, bool paused) {
+        const auto& sites=shrubTest ? shrubSites : grassSites;
         BITMAPINFO info = {};
         auto& h=info.bmiHeader;
         h.biSize=sizeof(h); h.biWidth=Width; h.biHeight=-(overview ? Height : Header+Footer); h.biPlanes=1; h.biBitCount=32;
@@ -2469,18 +3048,33 @@ struct Preview {
         if (compareLighting()) {
             const bool current=mode!=1;
             fill(20,15,4,24,current ? white : mint);
-            text(36,12,22,current ? white : mint,current ? "Current grass" : fieldTest ? "Adaptive grass" : "Grass lighting",600);
+            text(36,12,22,current ? white : mint,grassName(!current),600);
             if (activeMap) {
                 const std::string location="Defcon 6    /    "+std::to_string(map.focusX)+", "+std::to_string(map.focusY);
-                text(205,16,17,white,location.c_str());
+                text(228,16,17,white,location.c_str());
             } else {
-                text(205,5,16,white,styles[selected].name,600);
-                text(205,26,15,grey,grove.label().c_str());
+                text(228,5,16,white,styles[selected].name,600);
+                text(228,26,15,grey,grove.label().c_str());
             }
             text(555,16,16,foliage ? mint : grey,foliage ? "F  Foliage on" : "F  Foliage off");
             text(682,16,16,units && traffic.ready && clearRoute ? mint : grey,
                  !traffic.ready ? "No units" : !clearRoute ? "Steep site" : units ? "U  Units on" : "U  Units off");
-            if (fieldTest) text(820,12,22,mint,mode==2 ? "Adaptive grass" : "1 Current     2 Adaptive     3 Compare",600);
+            if (shrubTest) {
+                text(820,12,22,mint,mode==2 ? "After" : "Ground foliage",600);
+                const char* views[]={"1    Before","2    After","3    Side by side"};
+                for (int i=0;i<3;++i) {
+                    const int x=shrubViewStart+i*shrubViewWidth;
+                    fill(x,9,shrubViewWidth-6,36,mode==i ? RGB(46,70,57) : RGB(36,48,50));
+                    if (mode==i) fill(x,43,shrubViewWidth-6,2,mint);
+                    text(x+18,15,17,mode==i ? mint : white,views[i],600);
+                }
+            } else if (fieldTest) {
+                if (mode==2) text(820,12,22,mint,grassName(true),600);
+                else text(820,15,18,grey,densityTest ? "1   Baseline     2   Dense     3   Compare" :
+                          "1   Reference     2   Adaptive     3   Compare",600);
+                if (densityTest) text(1220,15,17,grey,reference ? "Tab   Compare with adaptive grass" :
+                                      "Tab   Compare with dense reference",600);
+            }
             else if (mode==0) text(988,15,18,grey,"2   Grass lighting           3   Side by side");
             else {
                 if (mode==2) text(820,12,22,mint,"Lighting",600);
@@ -2578,19 +3172,23 @@ struct Preview {
             text(x+TabWidth-30,Header+17,15,grey,digit);
         }
         fill(PinStart,Header+7,Width-PinStart-16,Menu-14,RGB(43,52,52));
-        text(PinStart+16,Header+14,18,pinned<0 ? white : gold,leafTest ?
-            (activeMap ? "M   Tree gallery" : map.available ? "M   Defcon 6" : "Gallery only") :
+        text(PinStart+16,Header+14,18,pinned<0 ? white : gold,leafTest || shrubTest ?
+            (activeMap ? (shrubTest ? "M   Woodland trail" : "M   Tree gallery") : map.available ? "M   Defcon 6" : "Gallery only") :
             activeMap ? "M   Grass gallery" : pinned<0 ? "P   Pin grass on left" : "P   Restore standard",600);
         constexpr int y=Header+Menu+12;
-        text(22,y,17,white,leafTest ? (activeMap ?
+        text(22,y,17,white,shrubTest ? (activeMap ?
+            "Arrows  Move       C  Close       W  Wide       X  Tactical       R  Reset       F  Foliage       U  Units" :
+            "C  Close      W  Wide      V  Meadow      R  Reset      F  Foliage      U  Units      Arrows  Trees") : leafTest ? (activeMap ?
             "1 / 2 / 3  View     Arrows  Move     Shift+F  Foliage     U  Units     G  Grass     C / W  Near / Wide" :
             "1 / 2 / 3  View     Left / Right  Family     Up / Down  Model     Shift+F  Foliage     U  Units     G  Grass") : activeMap ?
             "1 / 2 / 3  View      Arrows  Move 5 cells      G  Grass      C / W  Near / Wide      R  Reset camera" :
             "1 / 2 / 3  View    Left / Right  Family    Up / Down  Model    G  Grass    C / W  Near / Wide    R  Reset");
         text(819,y,17,mint,paused ? "Space  Resume" : "Space  Pause");
         text(961,y,17,white,"B  GPU test");
-        text(1086,y,17,grey,timings.empty() ? (leafTest ?
-            "Drag to orbit     Scroll to zoom     R  Reset     E  Exit leaf test" : lightingTest ?
+        text(1086,y,17,grey,timings.empty() ? (shrubTest ?
+            "Drag to orbit      Scroll to zoom      3D grass on both sides" : leafTest ?
+            "Drag to orbit     Scroll to zoom     R  Reset     E  Exit leaf test" : densityTest && compareLighting() ?
+            "X  Max zoom    V  Meadow    M  Map / Gallery    Scroll to zoom" : lightingTest ?
             "Drag to orbit    Scroll to zoom    E  Leaves    L  Vegetation" :
             "Drag to orbit    Scroll to zoom    E  Leaves    L  Lighting") : timings.c_str());
         GdiFlush();
@@ -2628,9 +3226,10 @@ struct Preview {
             fill(mx-17,my-16,34,3,gold); fill(mx-17,my+13,34,3,gold);
             fill(mx-17,my-16,3,32,gold); fill(mx+14,my-16,3,32,gold);
             const int rx=865;
-            text(rx,oy+4,29,white,"Grass by terrain texture",600);
+            text(rx,oy+4,29,white,shrubTest ? "Ground foliage" : "Grass by terrain texture",600);
             text(rx,oy+59,18,grey,"The map supplies the paint, elevation and tree positions.");
-            text(rx,oy+87,18,grey,"Grass follows the blend between neighboring tiles.");
+            text(rx,oy+87,18,grey,shrubTest ? "Both views use the same 3D grass. Press 9 to check the old cutoff." :
+                 "Grass follows the blend between neighboring tiles.");
             text(rx,oy+155,15,grey,"INSTALLED TEXTURE",600);
             text(rx+375,oy+155,15,grey,"PREVIEW GRASS",600);
             int line=oy+190;
@@ -2663,10 +3262,10 @@ struct Preview {
             animate(cam.time);
             clear();
             if (mode==2) {
-                // Both sides share the main sway and shadow map. Fine leaf motion
-                // only affects the colour draw. The old standard view adds tuft shadows.
+                // The grass and tree tests can share shadows across the split.
+                // Different shrub silhouettes require separate shadow maps.
                 view(1,cam,Width/2+1,Width/2-1);
-                view(0,cam,0,Width/2-1,true);
+                view(0,cam,0,Width/2-1,!shrubTest);
             } else view(mode,cam,0,Width);
             resolve();
         }
@@ -2700,25 +3299,47 @@ struct Preview {
 };
 
 struct Controls {
-    Camera camera;
+    Camera camera, mapCamera;
     bool inspect=true,hasMap=false,overview=false,relocate=false;
-    int cellX=sites[1].x,cellY=sites[1].y;
+    int cellX=grassSites[1].x,cellY=grassSites[1].y;
     void jump(int x,int y) {
         cellX=x; cellY=y;
         overview=false;
         relocate=changed=moved=true;
     }
+    void preset(int index) {
+        const Site site=shrubTest ? shrubSites[index] : grassSites[index];
+        if (shrubTest) {
+            resetCamera();
+            if (index==2) camera.close();
+            if (index==3) camera.distance=91;
+            if (index==5) camera.tactical();
+        }
+        jump(site.x,site.y);
+    }
     void mapToggle() {
         if (!hasMap) return;
         inspect=!inspect;
         if (leafTest) resetCamera();
+        if (shrubTest) {
+            const float time=camera.time;
+            if (inspect) camera=mapCamera;
+            else { mapCamera=camera; camera.meadow(); }
+            camera.time=time;
+        }
         jump(cellX,cellY);
     }
     int mode=2, x=0, y=0, family=0, model=0;
     int selected=Mixed, pinned=-1;
     bool mixed=false, blades=true, foliage=true, units=true;
     bool paused=false, benchmark=false, changed=true, moved=false;
-    bool lightingTest=true,orbit=false,leafTest=false,fieldTest=false;
+    bool lightingTest=true,orbit=false,leafTest=false,fieldTest=false,densityTest=false,reference=false;
+#ifdef GROUND_FOLIAGE_PREVIEW
+    bool shrubTest=true;
+#else
+    bool shrubTest=false;
+#endif
+    float zoomLimit() const { return shrubTest && inspect ? Shrubs::tacticalDistance : 285.f; }
     int effects=AllLighting,leafEffects=AllLeaves,leafFamily=-1;
     void resetCamera() {
         camera={0,.66f,148,camera.time};
@@ -2763,11 +3384,10 @@ LRESULT CALLBACK events(HWND window, UINT event, WPARAM key, LPARAM pos) {
         if (c.inspect) {
             if (key=='O') { c.overview=!c.overview; c.changed=true; return 0; }
             if (key>='4' && key<'4'+SiteCount) {
-                auto site=sites[key-'4'];
-                c.jump(site.x,site.y);
+                c.preset(int(key-'4'));
                 return 0;
             }
-            if (key==VK_HOME) { c.jump(sites[0].x,sites[0].y); return 0; }
+            if (key==VK_HOME) { c.preset(0); return 0; }
             if (key==VK_LEFT || key==VK_RIGHT || key==VK_UP || key==VK_DOWN) {
                 const int step=5;
                 c.jump(c.cellX+step*((key==VK_RIGHT)-(key==VK_LEFT)),c.cellY+step*((key==VK_UP)-(key==VK_DOWN)));
@@ -2776,6 +3396,14 @@ LRESULT CALLBACK events(HWND window, UINT event, WPARAM key, LPARAM pos) {
             if (c.overview) return 0;
         }
         if (key>='1' && key<='3') c.mode=int(key-'1');
+        if (c.shrubTest && (key==VK_TAB || key=='E' || key=='L' || key=='G' || key=='P')) return 0;
+        if (key==VK_TAB && c.densityTest && !c.leafTest) {
+            c.reference=!c.reference;
+            c.pinned=-1;
+            c.lightingTest=c.blades=c.changed=c.moved=true;
+            c.mode=2;
+            return 0;
+        }
         if (key=='E') {
             c.leafTest=!c.leafTest;
             if (c.leafTest) c.pinned=-1;
@@ -2817,18 +3445,30 @@ LRESULT CALLBACK events(HWND window, UINT event, WPARAM key, LPARAM pos) {
         if (key=='R') c.resetCamera();
         if (key=='C') c.camera.close();
         if (key=='W') c.camera.wide();
+        if (key=='X' && c.shrubTest && c.inspect) { c.camera.tactical(); c.moved=true; }
+        else if (key=='X' && c.densityTest && !c.leafTest) { c.camera.distance=285; c.moved=true; }
+        if (key=='V' && c.densityTest && !c.leafTest) { c.camera.meadow(); c.moved=true; }
         if (key=='C' || key=='W' || key=='R') c.moved=true;
         if (key==VK_SPACE) c.paused=!c.paused;
         c.changed=true;
         return 0;
     case WM_MOUSEWHEEL:
-        c.camera.distance=std::clamp(c.camera.distance*powf(.91f,GET_WHEEL_DELTA_WPARAM(key)/120.f),48.f,285.f);
+        c.camera.distance=std::clamp(c.camera.distance*powf(.91f,GET_WHEEL_DELTA_WPARAM(key)/120.f),48.f,c.zoomLimit());
         c.moved=true;
         return 0;
     case WM_LBUTTONDOWN: {
         RECT rect{};
         if (GetClientRect(window,&rect) && rect.right && rect.bottom) {
             const int px=GET_X_LPARAM(pos)*Width/rect.right,py=GET_Y_LPARAM(pos)*Height/rect.bottom;
+            if (!c.overview && c.shrubTest && py>=9 && py<45) {
+                if (px>=shrubViewStart && px<shrubViewStart+3*shrubViewWidth)
+                    c.mode=(px-shrubViewStart)/shrubViewWidth;
+                else if (px>=550 && px<670) c.foliage=!c.foliage;
+                else if (px>=675 && px<795) c.units=!c.units;
+                else return 0;
+                c.changed=c.moved=true;
+                return 0;
+            }
             if (!c.overview && c.leafTest && c.mode!=0 && py>=9 && py<45 &&
                 px>=leafStart && px<leafStart+3*leafWidth) {
                 c.toggleLeaf((px-leafStart)/leafWidth);
@@ -2844,12 +3484,13 @@ LRESULT CALLBACK events(HWND window, UINT event, WPARAM key, LPARAM pos) {
                     const int item=(px-TabStart)/TabWidth;
                     if (px>=PinStart) c.mapToggle();
                     else if (item>=SiteCount) { c.overview=!c.overview; c.changed=true; }
-                    else if (px>=TabStart) c.jump(sites[item].x,sites[item].y);
+                    else if (px>=TabStart) c.preset(item);
                     return 0;
                 }
                 if (px>=TabStart && px<Width-16) {
                     const int item=px>=PinStart ? GrassCount : (px-TabStart)/TabWidth;
-                    if (!c.leafTest) c.choose(item);
+                    if (c.shrubTest && item==GrassCount) c.mapToggle();
+                    else if (!c.leafTest) c.choose(item);
                     else if (item==GrassCount) c.mapToggle();
                     else c.familyTab(item);
                 }
@@ -2857,9 +3498,10 @@ LRESULT CALLBACK events(HWND window, UINT event, WPARAM key, LPARAM pos) {
             }
             if (c.overview && activeMap) {
                 const int u=px-MapLeft,v=py-Header-MapTop;
-                for (const auto& site:sites) {
+                for (int i=0;i<SiteCount;++i) {
+                    const Site site=c.shrubTest ? shrubSites[i] : grassSites[i];
                     if (abs(u-site.x*MapScale)<=11 && abs(v-(activeMap->ny-site.y)*MapScale)<=11) {
-                        c.jump(site.x,site.y);
+                        c.preset(i);
                         return 0;
                     }
                 }
@@ -2908,13 +3550,18 @@ HWND openWindow() {
 
 int main(int argc, char** argv) {
     const char* capture=nullptr;
+    int adapterIndex=-1;
     fs::path data;
     std::string preset;
-    bool requireMap=false,customZoom=false,customSite=false,standard=false;
+    bool requireMap=false,customZoom=false,customSite=false,standard=false,customUnits=false;
     try {
         for (int i=1; i<argc; ++i) {
             const std::string arg=argv[i];
             if (arg=="--capture" && i+1<argc) capture=argv[++i];
+            else if (arg=="--adapter" && i+1<argc) {
+                adapterIndex=std::stoi(argv[++i]);
+                if (adapterIndex<0) throw std::runtime_error("Adapter index must be non-negative");
+            }
             else if (arg=="--data" && i+1<argc) data=argv[++i];
             else if (arg=="--trees" && i+1<argc) { preset=argv[++i]; controls.inspect=false; }
             else if (arg=="--grass" && i+1<argc) { controls.selected=findGrass(lower(argv[++i])); controls.inspect=false; }
@@ -2930,7 +3577,16 @@ int main(int argc, char** argv) {
                 controls.cellX=std::stoi(argv[++i]); controls.cellY=std::stoi(argv[++i]);
             }
             else if (arg=="--original-grass") controls.blades=false;
+            else if (arg=="--shrubs") controls.shrubTest=true;
+            else if (arg=="--tactical") {
+                controls.shrubTest=requireMap=customZoom=true;
+                controls.camera.tactical();
+            }
             else if (arg=="--coverage") controls.fieldTest=true;
+            else if (arg=="--density" || arg=="--reference") {
+                controls.fieldTest=controls.densityTest=true;
+                if (arg=="--reference") controls.reference=true;
+            }
             else if (arg=="--vegetation") controls.lightingTest=false;
             else if (arg=="--leaves") controls.leafTest=true;
             else if (arg=="--leaf-effects" && i+1<argc) {
@@ -2953,7 +3609,10 @@ int main(int argc, char** argv) {
                 }
             }
             else if (arg=="--no-foliage") controls.foliage=false;
-            else if (arg=="--no-units") controls.units=false;
+            else if (arg=="--no-units" || arg=="--units") {
+                controls.units=arg=="--units";
+                customUnits=true;
+            }
             else if (arg=="--time" && i+1<argc) {
                 controls.camera.time=std::stof(argv[++i]);
                 if (!(controls.camera.time>=0 && controls.camera.time<=86400))
@@ -2963,20 +3622,43 @@ int main(int argc, char** argv) {
             else if (arg=="--bench-orbit") controls.benchmark=controls.orbit=true;
             else if (arg=="--wide") { controls.camera.wide(); customZoom=true; }
             else if (arg=="--close") { controls.camera.close(); customZoom=true; }
+            else if (arg=="--meadow-view") { controls.camera.meadow(); customZoom=true; }
+            else if (arg=="--distance" && i+1<argc) {
+                const float d=std::stof(argv[++i]);
+                if (!(d>=48 && d<=Shrubs::tacticalDistance)) throw std::runtime_error("Distance outside preview range");
+                controls.camera.distance=d;
+                customZoom=true;
+            }
             else if (arg=="--standard") { controls.mode=0; standard=true; }
             else if (arg=="--baseline") controls.mode=0;
             else if (arg=="--enhanced") controls.mode=1;
-            else throw std::runtime_error("Use [--map defcon6 --at x y --overview | --gallery --grass style --pin style] [--capture view.bmp] [--bench|--bench-orbit] [--wide|--close] [--standard|--baseline|--enhanced] [--vegetation] [--effects dash|none] [--leaves] [--leaf-effects tfv|none] [--original-grass] [--no-foliage] [--no-units] [--time seconds] [--data folder] [--trees family-or-model]");
+            else throw std::runtime_error("Use [--map defcon6 --at x y --overview | --gallery --grass style --pin style] [--capture view.bmp] [--bench|--bench-orbit] [--adapter N] [--wide|--close|--meadow-view|--distance N|--tactical] [--shrubs|--coverage|--density|--reference] [--standard|--baseline|--enhanced] [--vegetation] [--effects dash|none] [--leaves] [--leaf-effects tfv|none] [--original-grass] [--no-foliage] [--units|--no-units] [--time seconds] [--data folder] [--trees family-or-model]");
         }
+        if (controls.shrubTest) {
+            if (controls.leafTest || !controls.blades || !controls.lightingTest || controls.pinned>=0 || controls.reference)
+                throw std::runtime_error("Use --shrubs with the same 3D grass and trees on both sides");
+            controls.fieldTest=controls.densityTest=true;
+            if (!customUnits) controls.units=false;
+            if (!customSite && !customZoom && controls.inspect) {
+                controls.cellX=shrubSites[2].x;
+                controls.cellY=shrubSites[2].y;
+                controls.camera.close();
+            }
+            if (!customZoom && !controls.inspect) controls.camera.meadow();
+        }
+        if (controls.camera.distance>controls.zoomLimit())
+            throw std::runtime_error("Distances above 285 require --shrubs on Defcon 6");
+        if (controls.camera.distance>285) requireMap=true;
         if (controls.leafTest) {
             if (!requireMap) controls.inspect=false;
-            if (!customSite) { controls.cellX=sites[2].x; controls.cellY=sites[2].y; }
+            if (!customSite) { controls.cellX=grassSites[2].x; controls.cellY=grassSites[2].y; }
             if (!customZoom && !controls.inspect) controls.camera.crown();
             controls.pinned=-1;
-        } else if (standard) controls.lightingTest=false;
+        } else if (standard && !controls.shrubTest) controls.lightingTest=false;
         HWND w=(capture || controls.benchmark) ? nullptr : openWindow();
         if (requireMap && !controls.inspect) throw std::runtime_error("Choose map mode or the manual grass gallery");
-        Preview preview(w,data,preset,controls.selected,controls.pinned,controls.inspect,controls.cellX,controls.cellY,controls.fieldTest);
+        Preview preview(w,data,preset,controls.selected,controls.pinned,controls.inspect,controls.cellX,controls.cellY,
+                        controls.fieldTest,controls.densityTest,adapterIndex,controls.shrubTest);
         controls.hasMap=preview.map.available;
         if (requireMap && !controls.hasMap) throw std::runtime_error("Defcon 6 needs the installed map, INI and terrain archives");
         controls.inspect=activeMap!=nullptr;
@@ -2990,6 +3672,7 @@ int main(int argc, char** argv) {
                 DispatchMessage(&msg);
             }
             preview.blades=controls.blades;
+            preview.reference=controls.reference;
             preview.lightingTest=controls.lightingTest;
             preview.effects=controls.effects;
             preview.leafTest=controls.leafTest;
@@ -3039,8 +3722,10 @@ int main(int argc, char** argv) {
             }
             if (!w && !capture) return 0;
             if (controls.changed) {
-                if (w) SetWindowTextA(w,controls.leafTest ? "Generals Modernized - Leaf comparison" :
+                if (w) SetWindowTextA(w,controls.shrubTest ? "Generals Modernized - Ground Foliage comparison" :
+                    controls.leafTest ? "Generals Modernized - Leaf comparison" :
                     !controls.blades ? "Generals Modernized - Tree canopy comparison" :
+                    controls.densityTest ? "Generals Modernized - Grass density preview" :
                     controls.fieldTest ? "Generals Modernized - Grass coverage preview" :
                     controls.lightingTest ? "Generals Modernized - Grass lighting preview" :
                         "Generals Modernized - Grass and trees preview");

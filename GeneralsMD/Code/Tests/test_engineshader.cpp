@@ -77,10 +77,8 @@ TEST(engineshader_names_a_shader_by_its_file_whatever_case_the_path_is_in)
 	CHECK(EngineShader_From_File("SHADERS/GRASS.VSO") == ENGINE_SHADER_GRASS);
 }
 
-// The grass is Trees.vso registered under a second name: the same shear by height above the root,
-// the same shroud and output, and on top of it a fold down to the root past c19.w from the focus in
-// c19.xy, across a band one over c20.x wide.  The tree text must not gain the fold.
-TEST(engineshader_grass_keeps_the_tree_sway_and_folds_down_past_the_radius)
+// The same world-space sway and shroud apply to props throughout the view.
+TEST(engineshader_grass_keeps_tree_sway_without_a_camera_radius)
 {
 	std::string grass;
 	std::string trees;
@@ -90,13 +88,9 @@ TEST(engineshader_grass_keeps_the_tree_sway_and_folds_down_past_the_radius)
 	CHECK(contains(grass, "height * sway + input.Position"));
 	CHECK(contains(grass, "dot(swayed, c[4])"));
 	CHECK(contains(grass, "((float4(input.Position, 1.0) + c[32]) * c[33]).xy"));
-	CHECK(contains(grass,
-		"float grown = saturate((c[19].w - distance(input.Position.xy, c[19].xy)) * c[20].x);"));
-	CHECK(contains(grass,
-		"swayed.xyz = lerp(float3(input.Position.xy, input.Sway.z), swayed.xyz, grown);"));
-	// The fold lands between the sway and the transform, or it would fold the unswayed tuft.
-	CHECK(grass.find("float4 swayed") < grass.find("float grown"));
-	CHECK(grass.find("swayed.xyz = lerp") < grass.find("dot(swayed, c[4])"));
+	CHECK(!contains(grass, "distance(input.Position.xy"));
+	CHECK(!contains(grass, "float grown"));
+	CHECK(!contains(grass, "c[19].w"));
 	CHECK(!contains(trees, "c[19]"));
 	CHECK(!contains(trees, "c[20]"));
 	CHECK(contains(grass, "if (c[20].y > 0.0)"));
@@ -108,8 +102,6 @@ TEST(engineshader_grass_keeps_the_tree_sway_and_folds_down_past_the_radius)
 	CHECK(contains(grass, "swayed.xy += side*c[20].x + c[19].xy*step(0.001, height)"));
 	CHECK(grass.find("input.Sway.y = 2.0;") < grass.find("float4(input.Sway.yyy, 1.0)"));
 	CHECK(!contains(trees, "float2 side = float2(floor(input.Sway.y)"));
-	CHECK(contains(grass, "if (c[20].w == 0.0) {\n        float grown"));
-	CHECK(grass.find("distance(input.Position.xy") == grass.rfind("distance(input.Position.xy"));
 	CHECK(!contains(trees, "gleam"));
 
 	// ffvertex's output structure, as the tree program writes it.
