@@ -6,6 +6,7 @@
 #include "test_harness.h"
 
 #include "W3DDevice/GameClient/FoliagePlacement.h"
+#include "W3DDevice/GameClient/GrassDetail.h"
 
 #include <math.h>
 #include <algorithm>
@@ -26,6 +27,180 @@ TEST(foliage_class_density_follows_the_name_only_for_region_sets)
 	CHECK(!nameHasGrass("SwissRock"));
 	CHECK(!nameHasGrass("gras"));
 	CHECK(!nameHasGrass(0));
+}
+
+TEST(terrain_grass_shape_tracks_the_painting_not_the_map_or_tile_number)
+{
+	// GrassMediumType5 and 21 are in the residential set. They still grow grass.
+	CHECK_EQ(bladeStyle("GrassMediumType5", .584f, .553f, .412f), DRY_GRASS);
+	CHECK_EQ(bladeStyle("GrassMediumType21", .494f, .486f, .271f), TALL_FIELD);
+	CHECK_EQ(bladeStyle("GrassMediumType22", .494f, .522f, .310f), TURF);
+	CHECK_EQ(bladeStyle("GrassMediumType26", .482f, .549f, .322f), FLOWERS);
+	CHECK_EQ(bladeStyle("ForestFloor", .31f, .42f, .24f), NO_BLADES);
+	CHECK_EQ(bladeStyle("CustomGRASS", .31f, .42f, .24f), WOODLAND);
+	CHECK_EQ(bladeStyle("SnowGrass", .55f, .63f, .45f), NO_BLADES);
+	CHECK_EQ(bladeStyle("CobblestoneGrass", .55f, .63f, .45f), NO_BLADES);
+	CHECK_EQ(bladeStyle("Concrete", .494f, .522f, .31f), NO_BLADES);
+}
+
+TEST(grass_uses_one_zoom_level_for_the_whole_view_and_retains_paired_blades)
+{
+	using namespace GrassDetail;
+	CHECK_EQ(Level(170).blades,1.f);
+	CHECK_EQ(Level(170).rounds,(float)ROUNDS);
+	CHECK_EQ(Level(1200).blades,0.f);
+	CHECK_EQ(Level(1200).rounds,4.f);
+	Level last(0);
+	for (int span=1; span<=1600; ++span) {
+		Level lod((float)span);
+		CHECK(lod.blades>=0 && lod.blades<=last.blades);
+		CHECK(lod.rounds<=last.rounds && lod.rounds>=4);
+		CHECK(lod.rootSpread>=last.rootSpread && lod.rootSpread<=1.41f);
+		CHECK(last.blades-lod.blades<.011f && last.rounds-lod.rounds<.03f);
+		last=lod;
+	}
+}
+
+TEST(grass_budgets_preserve_coverage_before_extra_detail)
+{
+	using namespace GrassDetail;
+	for (int cells=1; cells<=FIELD_SLOTS*PATCH_CELLS*PATCH_CELLS; cells+=137) {
+		Level lod(140.f);
+		lod.limitField(cells);
+		CHECK(lod.rounds>=1 && lod.rounds*cells<=FIELD_TARGET+1);
+	}
+	Level last(140.f);
+	for (int n=1; n<=DETAIL_SLOTS+1; ++n) {
+		const int cells=n*BladeShade::CELLS*BladeShade::CELLS;
+		Level lod(140.f);
+		lod.limitDetail(cells,n);
+		CHECK(lod.blades<=last.blades && lod.blades*DETAIL_ROUNDS*cells<=DETAIL_TARGET+1);
+		if (n>=DETAIL_SLOTS) CHECK_EQ(lod.blades,0.f);
+		CHECK_EQ(lod.rounds,(float)ROUNDS);
+		last=lod;
+	}
+}
+
+TEST(grass_layer_prefixes_share_one_stable_grid_without_duplicate_roots)
+{
+	using namespace GrassDetail;
+	for (int x=-3; x<19; ++x) {
+		bool seen[SITES]={};
+		for (int pass=0; pass<SITES; ++pass) {
+			const Site site(x,38,pass);
+			CHECK(site.u>=0 && site.u<=1 && site.v>=0 && site.v<=1);
+			CHECK_EQ(site.u,Site(x,38,pass).u);
+			const int i=(site.y-38*SIDE)*SIDE + site.x-x*SIDE;
+			CHECK(i>=0 && i<SITES);
+			CHECK(!seen[i]);
+			seen[i]=true;
+		}
+	}
+}
+
+TEST(leaf_cards_require_cutouts_and_exclude_trunks)
+{
+	const Leaves::Corner a{0,0,.4f}, b{1,0,.9f}, c{0,1,.9f};
+	const auto gaps = [](float u, float v) { return u+v < .6f; };
+	CHECK(Leaves::cutout(a,b,c,gaps));
+	CHECK(!Leaves::cutout({0,0,0},b,c,gaps));
+	CHECK(!Leaves::cutout(a,b,c,[](float,float){return false;}));
+	CHECK(!Leaves::cutout(a,b,c,[](float,float){return true;}));
+}
+
+TEST(leaf_weights_preserve_colour_and_backlighting_follows_the_sun)
+{
+	const unsigned colour = 0xff428227u;
+	CHECK_EQ(Leaves::weights(colour,0,10,0,false), colour);
+	const unsigned crown = Leaves::weights(colour,1,10,0,false);
+	CHECK_EQ(crown & 0xffffffu, colour & 0xffffffu);
+	const unsigned packed = 255-(crown>>24);
+	CHECK_EQ(packed>>4, 15u);
+	CHECK((packed & 15u) > ((255-(Leaves::weights(colour,1,10,1,false)>>24)) & 15u));
+	CHECK((packed>>4) > ((255-(Leaves::weights(colour,1,10,0,true)>>24))>>4));
+	CHECK(Leaves::sunlight(1,0,-1,0,1) > Leaves::sunlight(1,0,1,0,1));
+	CHECK_EQ(Leaves::sunlight(1,0,-1,0,0), 0.f);
+}
+
+TEST(tree_canopy_uses_height_and_sun_without_changing_alpha_or_geometry)
+{
+	const unsigned grey = 0x7f969696u;
+	const TreeShade off(101, 203, false, false), canopy(101, 203, false, true);
+	CHECK_EQ(off.colour(grey, 0, 0), grey);
+	const auto green = [=](float height, float sun) { return (canopy.colour(grey, height, sun) >> 8) & 255u; };
+	CHECK(green(0, 1) < green(.5f, 1));
+	CHECK(green(.5f, 1) < green(1, 1));
+	CHECK(green(1, 1) > 150);
+	CHECK(green(1, 0) < green(1, 1));
+	CHECK_EQ(canopy.colour(grey, -1, -1), canopy.colour(grey, 0, 0));
+	CHECK_EQ(canopy.colour(grey, 2, 2), canopy.colour(grey, 1, 1));
+	CHECK_EQ(canopy.colour(0x7fffffffu, 1, 1) >> 24, 0x7fu);
+}
+
+TEST(tree_canopy_tint_is_stable_and_reuses_ground_foliage_variation)
+{
+	const TreeShade tree(11, 20, false, true), neighbour(12, 20, false, true);
+	CHECK(tree.warm != neighbour.warm);
+	CHECK_EQ(tree.warm, TreeShade(11.2f, 20.4f, false, true).warm);
+	const TreeShade props(11, 20, true, false), both(11, 20, true, true);
+	CHECK_EQ(props.warm, both.warm);
+	CHECK_EQ(props.bright, both.bright);
+	CHECK_EQ(props.colour(0xffabcdefu, 0, 0), props.colour(0xffabcdefu, 1, 1));
+	CHECK_EQ(both.colour(0x7f000000u, .55f, .8f), 0x7f000000u);
+}
+
+TEST(terrain_grass_contact_follows_the_light_and_shades_dense_roots)
+{
+	BladeShade field(10, 1, 0);
+	// Centre an isolated tuft on a texel, then overlap neighbours.
+	const float x = 64.5f/field.scale, y = 32.5f/field.scale;
+	CHECK_EQ(field.rootLight(x,y), 1.f);
+	field.add(x, y, 3);
+	const float lone = field.rootLight(x,y);
+	CHECK(lone < 1 && lone > .6f);
+	CHECK(field.pixels[32*BladeShade::SIZE+65] > field.pixels[32*BladeShade::SIZE+63]);
+	CHECK_EQ(field.rootLight(x+5,y), 1.f);
+	for (int i = 0; i < 10; ++i) field.add(x, y, 3);
+	CHECK_EQ((int)field.pixels[32*BladeShade::SIZE+64], 255);
+	CHECK(field.rootLight(x,y) < lone);
+	CHECK(field.rootLight(x,y) >= .6f);
+}
+
+TEST(terrain_grass_contact_stays_inside_its_chunk_and_is_order_independent)
+{
+	BladeShade a(10, 0, 0), b(10, 0, 0);
+	a.add(.01f, 40, 4);
+	a.add(.45f, 40, 2);
+	b.add(.45f, 40, 2);
+	b.add(.01f, 40, 4);
+	CHECK(std::equal(a.pixels, a.pixels+BladeShade::SIZE*BladeShade::SIZE, b.pixels));
+	CHECK(a.rootLight(0,40) < 1);
+	CHECK_EQ(a.rootLight(-.1f,40), 1.f);
+	CHECK_EQ(a.rootLight(10.f*BladeShade::CELLS,40), 1.f);
+	for (int row = 0; row < BladeShade::SIZE; ++row)
+		CHECK_EQ((int)a.pixels[(row+1)*BladeShade::SIZE-1], 0);
+}
+
+TEST(terrain_grass_obeys_both_blend_passes_and_the_drawn_diagonal)
+{
+	const unsigned char east[] = { 0, 255, 255, 0 }, corner[] = { 0, 0, 255, 0 };
+	CHECK_EQ(bladeAlpha(east, false, .25f, .5f), .25f);
+	CHECK(fabsf(bladeAlpha(east, true, .75f, .5f) - .75f) < 1e-6f);
+	CHECK_EQ(bladeAlpha(corner, false, .5f, .5f), .5f);
+	CHECK_EQ(bladeAlpha(corner, true, .5f, .5f), 0.f);
+	CHECK_EQ(bladeAlpha(corner, true, .75f, .75f), .5f);
+	const BladeBlend blend(.5f, .25f);
+	CHECK_EQ(blend.cover(TURF, NO_BLADES, DRY_GRASS), .625f);
+	CHECK_EQ(blend.cover(NO_BLADES, NO_BLADES, NO_BLADES), 0.f);
+	CHECK_EQ(blend.cover(TURF, FLOWERS, DRY_GRASS), 1.f);
+	int picks[3] = {};
+	for (int i = 0; i < 80; ++i) ++picks[blend.pick(i / 80.f)];
+	CHECK_EQ(picks[0], 30);
+	CHECK_EQ(picks[1], 30);
+	CHECK_EQ(picks[2], 20);
+	CHECK_EQ(BladeBlend(0, 0).pick(0), 0);
+	CHECK_EQ(BladeBlend(1, 0).pick(.999f), 1);
+	CHECK_EQ(BladeBlend(1, 1).pick(.999f), 2);
 }
 
 TEST(foliage_blend_is_the_mean_of_every_layer)

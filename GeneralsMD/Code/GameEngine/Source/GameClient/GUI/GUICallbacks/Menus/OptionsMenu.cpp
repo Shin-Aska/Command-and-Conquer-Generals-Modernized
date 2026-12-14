@@ -1275,6 +1275,9 @@ static Bool nativeRendererOptionAvailable(const OptionDef &def, Bool &supported)
         {"StructureCollapse", RendererFeature::BuildingCollapse},
         {"HeatHaze", RendererFeature::HeatBlastDistortion},
         {"GroundFoliage", RendererFeature::GroundFoliage},
+        {"EnhancedGrass", RendererFeature::GroundFoliage},
+        {"EnhancedTrees", RendererFeature::GroundFoliage},
+        {"LeafLightingMotion", RendererFeature::GroundFoliage},
         {"TerrainRelief", RendererFeature::TerrainRelief},
         {"SunShafts", RendererFeature::SunShafts}
     };
@@ -2945,7 +2948,7 @@ static void refreshOptionsDependencies( void )
 	static const char *const modernRows[] = {
 		"ShadowQuality", "VolumetricSmokeShadows", "LightingStyle",
 		"FullDetailAtDistance", "SunShafts", "AmbientOcclusion", "HemiAmbient",
-		"InternalHdr", "Atmosphere", "Weather", "GroundFoliage", "TerrainRelief",
+		"InternalHdr", "Atmosphere", "Weather", "GroundFoliage", "EnhancedGrass", "EnhancedTrees", "LeafLightingMotion", "TerrainRelief",
 		"Firelight", "GroundMarks", "StructureCollapse", "Ragdoll",
 		"MapLight", "TeamGlow", "HeatHaze", "CloudStyle"
 	};
@@ -3013,7 +3016,7 @@ static void forgetOptionsControls( void )
 
 #if !defined(ZH_RENDERER_SDL_GPU)
 static const char *const TheDirect3D11OnlyRows[] = { "MapLight", "TeamGlow", "WaterFoam", "GroundMarks", "Firelight", "HemiAmbient",
-	"AmbientOcclusion", "InternalHdr", "Weather", "WaterSplashes", "Atmosphere", "StructureCollapse", "GroundFoliage", "SunShafts", "TerrainRelief" };
+	"AmbientOcclusion", "InternalHdr", "Weather", "WaterSplashes", "Atmosphere", "StructureCollapse", "GroundFoliage", "EnhancedGrass", "EnhancedTrees", "LeafLightingMotion", "SunShafts", "TerrainRelief" };
 #endif
 
 //-------------------------------------------------------------------------------------------------

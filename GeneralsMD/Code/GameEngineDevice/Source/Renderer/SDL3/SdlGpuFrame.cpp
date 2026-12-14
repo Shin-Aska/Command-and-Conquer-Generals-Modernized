@@ -541,7 +541,7 @@ bool SdlGpuFrame::Prepare_Multisample_Target(unsigned slot)
 }
 
 void SdlGpuFrame::Prepare_Multisample_Draw(const SdlTarget &target, SdlPipelineCache &cache,
-	const SdlPipelineKey &key, SdlRecordedDraw &draw)
+	const SdlPipelineKey &key, SdlRecordedDraw &draw, SDL_GPUShader *coveragePixel)
 {
 	// Stencil volumes need the original stencil plane. SDL cannot sample or resolve it.
 	if (!SceneSamples || !key.DepthTest || key.StencilEnable || !target.Colour || target.Depth != DepthStencil
@@ -551,7 +551,18 @@ void SdlGpuFrame::Prepare_Multisample_Draw(const SdlTarget &target, SdlPipelineC
 	if (!Prepare_Multisample_Target(format != BACK_BUFFER_FORMAT)) return;
 	SdlPipelineKey variant = key;
 	variant.SampleCount = sample_count(SceneSamples);
+	// Keep the ordinary clip for single-sample depth replay, including when
+	// an optional coverage shader or the MSAA colour pipeline is unavailable.
+	if (coveragePixel) {
+		variant.PixelShader = coveragePixel;
+		variant.AlphaToCoverage = 1;
+	}
 	auto *geometry = cache.Pipeline(variant);
+	if (!geometry && coveragePixel) {
+		variant.PixelShader = key.PixelShader;
+		variant.AlphaToCoverage = 0;
+		geometry = cache.Pipeline(variant);
+	}
 	if (!geometry) return;
 	if (key.DepthWrite) {
 		// SDL only resolves colour. Preserve alpha testing and depth bias when reproducing

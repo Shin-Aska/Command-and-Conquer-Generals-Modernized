@@ -155,6 +155,10 @@ struct VertexPipelineDescription
 	// which nothing else reads, so every other program keeps its text and the block keeps its layout.
 	// Refused on an unlit or a pretransformed draw.
 	bool HemiAmbient = false;
+	// Static tree models such as palms. Their object-space positions leave
+	// ViewportInverse free for the base, vertical scale and colour variation.
+	bool TreeCanopy = false;
+	bool LeafLighting = false; ///< separate cutout leaf treatment for model trees
 };
 
 // Which profile the generated text is for.  The two differ in the output semantic and in how the

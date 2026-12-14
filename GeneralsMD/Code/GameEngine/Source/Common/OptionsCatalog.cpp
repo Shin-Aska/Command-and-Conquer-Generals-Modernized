@@ -213,6 +213,9 @@ OPTION_BOOL_ACCESSORS( m_teamGlow )
 OPTION_BOOL_ACCESSORS( m_waterFoam )
 OPTION_BOOL_ACCESSORS( m_underwaterClarity )
 OPTION_BOOL_ACCESSORS( m_groundFoliage )
+OPTION_BOOL_ACCESSORS( m_enhancedGrass )
+OPTION_BOOL_ACCESSORS( m_enhancedTrees )
+OPTION_BOOL_ACCESSORS( m_leafLightingMotion )
 OPTION_BOOL_ACCESSORS( m_terrainRelief )
 OPTION_BOOL_ACCESSORS( m_ragdoll )
 OPTION_BOOL_ACCESSORS( m_groundMarks )
@@ -916,6 +919,18 @@ const OptionDef TheOptionCatalog[] =
 		OPTION_BOOL, APPLY_LIVE, 0, 1,
 		get_m_groundFoliage, set_m_groundFoliage },
 
+	{ "EnhancedGrass",						OPT_WND( "CheckEnhancedGrass" ), "GUI:EnhancedGrass",
+		OPTION_BOOL, APPLY_LIVE, 0, 1,
+		get_m_enhancedGrass, set_m_enhancedGrass },
+
+	{ "EnhancedTrees",						OPT_WND( "CheckEnhancedTrees" ), "GUI:EnhancedTrees",
+		OPTION_BOOL, APPLY_LIVE, 0, 1,
+		get_m_enhancedTrees, set_m_enhancedTrees },
+
+	{ "LeafLightingMotion",					OPT_WND( "CheckLeafLightingMotion" ), "GUI:LeafLightingMotion",
+		OPTION_BOOL, APPLY_LIVE, 0, 1,
+		get_m_leafLightingMotion, set_m_leafLightingMotion },
+
 	// The ground's tiles lit by the map's sun as relief made from their own pixels as the map loads,
 	// and the higher texel winning where two textures blend (TERRAIN_RELIEF_SAMPLING).  Read by the
 	// terrain draw every frame. Requires per-pixel sunlight and Modern graphics.
@@ -1111,8 +1126,11 @@ const GraphicsQualityRow TheGraphicsQualityTable[] =
 	{ "CheckInternalHdr",				0.0f,  {    0,    0,    0,    0,    0,    0,    0,    0,    1,    1,    1 } },
 	{ "CheckHemiAmbient",				0.0f,  {    0,    0,    0,    0,    0,    0,    0,    0,    1,    1,    1 } },
 	{ "CheckStructureCollapse",	0.0f,  {    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    1 } },
-	// Ground foliage has no cost measurement. Only Ultra enables it by default.
+	// Each vegetation layer can be switched independently. Ultra enables all four.
 	{ "CheckGroundFoliage",			0.0f,  {    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    1 } },
+	{ "CheckEnhancedGrass",			0.0f,  {    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    1 } },
+	{ "CheckEnhancedTrees",			0.0f,  {    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    1 } },
+	{ "CheckLeafLightingMotion",		0.0f,  {    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    1 } },
 	// a prototype of 2026-11-27, so above High until the owner has played it.  Scene GPU means, two
 	// pairs at 1920x1080 windowed -noFPSLimit, RTX 2060: Golden Oasis 1.445 off, 1.372 on; Alpine
 	// Assault 0.696 off, 0.722 on, inside the baselines' wander

@@ -86,7 +86,8 @@ TEST(engineshader_grass_keeps_the_tree_sway_and_folds_down_past_the_radius)
 	std::string trees;
 	CHECK(EngineShader_Vertex_Program(ENGINE_SHADER_GRASS, grass));
 	CHECK(EngineShader_Vertex_Program(ENGINE_SHADER_TREES, trees));
-	CHECK(contains(grass, "height * c[8 + sway_type].xyz + input.Position"));
+	CHECK(contains(grass, "lerp(c[8 + sway_type].xyz, c[8].xyz, suppression)"));
+	CHECK(contains(grass, "height * sway + input.Position"));
 	CHECK(contains(grass, "dot(swayed, c[4])"));
 	CHECK(contains(grass, "((float4(input.Position, 1.0) + c[32]) * c[33]).xy"));
 	CHECK(contains(grass,
@@ -98,6 +99,16 @@ TEST(engineshader_grass_keeps_the_tree_sway_and_folds_down_past_the_radius)
 	CHECK(grass.find("swayed.xyz = lerp") < grass.find("dot(swayed, c[4])"));
 	CHECK(!contains(trees, "c[19]"));
 	CHECK(!contains(trees, "c[20]"));
+	CHECK(contains(grass, "if (c[20].y > 0.0)"));
+	CHECK(contains(grass, "c[8 + sway_type].w * (1.0 - suppression)"));
+	CHECK(contains(grass, "tip*gleam*gleam"));
+	CHECK(contains(grass, "else if (c[20].y < 0.0)"));
+	CHECK(contains(grass, "output.Diffuse.rgb *= c[20].z"));
+	CHECK(contains(grass, "bool fieldRoot = c[20].w > 0.0 && height == 0.0"));
+	CHECK(contains(grass, "if (fieldRoot) swayed.xy += c[20].x * input.TexCoord0.xy"));
+	CHECK(contains(grass, "if (c[20].w == 0.0) {\n        float grown"));
+	CHECK(grass.find("distance(input.Position.xy") == grass.rfind("distance(input.Position.xy"));
+	CHECK(!contains(trees, "gleam"));
 
 	// ffvertex's output structure, as the tree program writes it.
 	const size_t output = grass.find("struct Output");
@@ -311,6 +322,19 @@ TEST(engineshader_puts_the_tree_through_four_dot_products_against_c4)
 	CHECK(contains(hlsl, "dot(swayed, c[5])"));
 	CHECK(contains(hlsl, "dot(swayed, c[6])"));
 	CHECK(contains(hlsl, "dot(swayed, c[7])"));
+}
+
+TEST(engineshader_leaf_detail_restores_opacity_and_respects_water_suppression)
+{
+	for (auto shader : {ENGINE_SHADER_TREES, ENGINE_SHADER_GRASS}) {
+		std::string hlsl;
+		CHECK(EngineShader_Vertex_Program(shader, hlsl));
+		CHECK(contains(hlsl, "output.Diffuse.a = 1.0;"));
+		CHECK(contains(hlsl, "c[8].w >= 2.0 && input.Diffuse.a < 1.0"));
+		CHECK(contains(hlsl, "(1.0-suppression)*c[21].z"));
+		CHECK(contains(hlsl, "output.Specular.a = exposure*c[21].y"));
+		CHECK(contains(hlsl, "swayed.xyz += cluster.xyz;"));
+	}
 }
 
 // mov a0.x, v1 then mov r0, c8[a0.x]: the sway type rides in the normal slot's x, and c8 is the

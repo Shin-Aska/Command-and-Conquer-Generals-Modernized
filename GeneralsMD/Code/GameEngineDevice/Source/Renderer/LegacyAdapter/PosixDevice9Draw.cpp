@@ -449,6 +449,9 @@ bool PosixDevice9::Build_Vertex_Description(VertexPipelineDescription &descripti
 	// The enabled lights, packed down in order: the program declares them contiguously, and
 	// Build_Constants packs their fields the same way.  Unlit, the program has none.
 	description.HemiAmbient = HemiAmbient && !SunActive && description.LightingEnabled;
+	const bool tree = Is_Tree_Draw(ModelEffect) && !SunActive && !(FVF & D3DFVF_XYZRHW);
+	description.TreeCanopy = tree && ModelEffect != DRAW_EFFECT_TREE_LEAVES;
+	description.LeafLighting = tree && ModelEffect != DRAW_EFFECT_TREE_CANOPY && RenderStates[D3DRS_ALPHATESTENABLE];
 	const bool *enabled = staticLights && Static_Lighting_Matches() ? StaticLightsEnabled : LightsEnabled;
 	const D3DLIGHT9 *lights = staticLights && Static_Lighting_Matches() ? StaticLights : Lights;
 	description.LightCount = 0;
@@ -1277,6 +1280,12 @@ RenderResult PosixDevice9::Gpu_Draw(const DrawCall &call, bool allowTerrainRelie
 		Refuse_Draw(refusal);
 		return D3D_OK;
 	}
+	// A grass batch with leaf weights contains generated firs. Ordinary grass,
+	// the blade pass and all shadow casters leave this varying unused.
+	const bool leafBatch = (vertex_engine == ENGINE_SHADER_TREES || vertex_engine == ENGINE_SHADER_GRASS)
+		&& VertexShaderConstants[8][3] >= 2.f;
+	combiner.LeafLighting = !SunActive && pixel_engine == ENGINE_SHADER_NONE &&
+		(leafBatch || (vertex_engine == ENGINE_SHADER_NONE && vertex.LeafLighting));
     if (vertex_engine == ENGINE_SHADER_NONE) {
         vertex.SmokeGlow = combiner.SmokeGlow;
         vertex.SoftParticle = combiner.SoftParticle != SOFT_PARTICLE_NONE;
@@ -2140,6 +2149,13 @@ RenderResult PosixDevice9::Gpu_Draw(const DrawCall &call, bool allowTerrainRelie
 	SdlPixelConstants pixel_constants;
 	if (vertex_program->UniformBuffers != 0 && vertex_engine == ENGINE_SHADER_NONE) {
 		Build_Constants(vertex_constants, pixel_constants, static_lighting);
+		if (vertex.TreeCanopy || vertex.LeafLighting) {
+			const float inverseHeight = ModelEffectParameters[1];
+			vertex_constants.ViewportInverse[0] = (Transforms[D3DTS_WORLD]._43 - ModelEffectParameters[0]) * inverseHeight;
+			vertex_constants.ViewportInverse[1] = Transforms[D3DTS_WORLD]._33 * inverseHeight;
+			vertex_constants.ViewportInverse[2] = ModelEffectParameters[2];
+			vertex_constants.ViewportInverse[3] = ModelEffectParameters[3];
+		}
 	} else {
 		// Engine programs read their register bank; empty vertex layouts need no block.
 		Build_Pixel_Constants(pixel_constants);
@@ -2406,8 +2422,22 @@ RenderResult PosixDevice9::Gpu_Draw(const DrawCall &call, bool allowTerrainRelie
 	draw.ModernWaterMaterial = water_draw;
 	if (Gpu->Scene_Samples() && !SunActive && !directTerrain && !water_draw) {
 		SdlTarget scene = {};
-		if (RenderTargets[0] == BackBuffer || Post_Target(RenderTargets[0], scene))
-			Gpu->Prepare_Multisample_Draw(target, *Pipelines, key, draw);
+		if (RenderTargets[0] == BackBuffer || Post_Target(RenderTargets[0], scene)) {
+			// Batched trees flag the colour draw in the still wind vector. Object
+			// trees carry the same intent on their fixed-function vertex program.
+			const float treeFlags = VertexShaderConstants[8][3];
+			const bool canopy = vertex_engine == ENGINE_SHADER_TREES ? (treeFlags == 1.f || treeFlags == 3.f)
+				: vertex_engine == ENGINE_SHADER_NONE && vertex.TreeCanopy;
+			SDL_GPUShader *coverage = nullptr;
+			const auto &pixel = combiner.PixelPipeline;
+			if (canopy && !key.BlendEnable && key.DepthWrite && pixel_engine == ENGINE_SHADER_NONE &&
+					pixel.AlphaTestEnabled && (pixel.AlphaFunction == D3DCMP_GREATER || pixel.AlphaFunction == D3DCMP_GREATEREQUAL)) {
+				CombinerDescription leaves = combiner;
+				leaves.PixelPipeline.AlphaToCoverage = true;
+				coverage = Programs->Pixel_Program(leaves).Shader;
+			}
+			Gpu->Prepare_Multisample_Draw(target, *Pipelines, key, draw, coverage);
+		}
 	}
 	draw.StencilReference = RenderStates[D3DRS_STENCILREF] & 0xFF;
 	draw.BlendFactor = RenderStates[D3DRS_BLENDFACTOR];

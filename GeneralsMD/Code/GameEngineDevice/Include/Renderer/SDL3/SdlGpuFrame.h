@@ -186,7 +186,8 @@ public:
 	// Only scene geometry is multisampled. Public targets remain readable by the post and capture passes.
 	void Set_Scene_Samples(unsigned requested);
 	unsigned Scene_Samples() const { return SceneSamples; }
-	void Prepare_Multisample_Draw(const SdlTarget &, class SdlPipelineCache &, const struct SdlPipelineKey &, SdlRecordedDraw &);
+	void Prepare_Multisample_Draw(const SdlTarget &, class SdlPipelineCache &, const struct SdlPipelineKey &, SdlRecordedDraw &,
+		SDL_GPUShader *coveragePixel = nullptr);
 	/// Scene capture owners use these independent identities, never the water snapshot serial.
 	uint64_t Scene_Frame() const { return SceneFrame; }
 	uint64_t Scene_Generation() const { return SceneGeneration; }

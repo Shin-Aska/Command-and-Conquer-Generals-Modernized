@@ -19301,6 +19301,42 @@ TOOLTIP:FullDetailAtDistance
 "Les unités et bâtiments refaits passent à des versions plus légères quand ils deviennent petits à l'écran. Cochez pour les dessiner tous en plein détail, quelle que soit la distance de la caméra, au prix d'images par seconde dans les grandes batailles. S'applique quand vous cliquez sur Accepter."
 END
 
+GUI:LeafLightingMotion
+"Lumière et mouvement"
+END
+
+TOOLTIP:LeafLightingMotion
+"La lumière traverse les feuilles, qui frémissent au vent et varient en teinte. Nécessite les graphismes modernes."
+END
+
+OPTIONTIP:LeafLightingMotion
+"Les feuilles laissent passer la lumière et bougent par petits groupes de teintes différentes."
+END
+
+GUI:EnhancedTrees
+"Éclairage du feuillage"
+END
+
+TOOLTIP:EnhancedTrees
+"Assombrit les branches basses et éclaire les cimes exposées au soleil. Le MSAA lisse les bords des feuilles. Nécessite les graphismes modernes."
+END
+
+OPTIONTIP:EnhancedTrees
+"Varie les teintes des arbres et assombrit les branches basses. Fonctionne indépendamment de l’herbe 3D et de la végétation au sol."
+END
+
+GUI:EnhancedGrass
+"Herbe 3D"
+END
+
+TOOLTIP:EnhancedGrass
+"Ajoute des brins d’herbe qui ondulent au vent et s’adaptent au terrain. Remplace les touffes de l’option Végétation. Nécessite le rendu moderne et le niveau de détail maximal du terrain."
+END
+
+OPTIONTIP:EnhancedGrass
+"La couleur, la hauteur et la forme de l’herbe varient selon la texture du sol. Les unités peuvent la traverser."
+END
+
 GUI:GroundFoliage
 "Végétation"
 END

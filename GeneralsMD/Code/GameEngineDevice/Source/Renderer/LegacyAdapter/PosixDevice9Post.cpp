@@ -876,7 +876,8 @@ bool PosixDevice9::Takes_Model_Effect(unsigned effect)
 void PosixDevice9::Set_Model_Effect(unsigned effect, const float parameters[4])
 {
     if (SunActive) return; // caster coverage has its separate, already validated metadata
-    if (effect >= DRAW_EFFECT_CLOAK_SHADOW || (effect && !parameters)) effect = DRAW_EFFECT_NONE;
+    if ((effect >= DRAW_EFFECT_CLOAK_SHADOW && !Is_Tree_Draw(effect)) || (effect && !parameters))
+        effect = DRAW_EFFECT_NONE;
     for (unsigned i = 0; effect && i < 4; ++i) if (!std::isfinite(parameters[i])) effect = DRAW_EFFECT_NONE;
     ModelEffect = effect;
     if (effect) std::memcpy(ModelEffectParameters, parameters, sizeof(ModelEffectParameters));
@@ -906,6 +907,7 @@ SDL_GPUTexture *PosixDevice9::Model_Colour()
 }
 unsigned PosixDevice9::Draw_Model_Effect()
 {
+    if (Is_Tree_Draw(ModelEffect)) return DRAW_EFFECT_NONE; // tree lighting has its own shader flags
     SdlMainViewSnapshot main;
     if (!ModelEffectsAllowed || !ModelEffect || SunActive || (FVF & D3DFVF_XYZRHW) || !Effect_Main_View(main)) return DRAW_EFFECT_NONE;
     if (RenderStates[D3DRS_ALPHABLENDENABLE]) {

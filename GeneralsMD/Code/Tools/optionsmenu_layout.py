@@ -257,6 +257,9 @@ NEW_CONTROLS = [
     (CHECK,  "CheckSmoothMotion",      "GUI:SmoothMotion"),
     (CHECK,  "CheckHeatHaze",          "GUI:HeatHaze"),
     (CHECK,  "CheckGroundFoliage",     "GUI:GroundFoliage"),
+    (CHECK,  "CheckEnhancedGrass",     "GUI:EnhancedGrass"),
+    (CHECK,  "CheckEnhancedTrees",     "GUI:EnhancedTrees"),
+    (CHECK,  "CheckLeafLightingMotion","GUI:LeafLightingMotion"),
     (LABEL,  "LabelGraphicsQuality",   "GUI:GraphicsQuality"),
     (SLIDER, "SliderGraphicsQuality",  None),
 ]
@@ -428,6 +431,9 @@ GROUP_LAYOUT = [
         ("GUI:OptionsGroupBattlefield", [
             ("check", "CheckShowProps"),
             ("check", "CheckGroundFoliage"),
+            ("check", "CheckEnhancedGrass"),
+            ("check", "CheckEnhancedTrees"),
+            ("check", "CheckLeafLightingMotion"),
             ("check", "CheckTerrainRelief"),
             ("check", "CheckTreeSway"),
             ("check", "CheckWeather"),
@@ -939,6 +945,13 @@ def build(layout):
                 heading.place(left - TEXT_NUDGE, heading_top, COLUMN_WIDTH, ROW_HEIGHT)
                 pages[page_name].children.append(heading)
                 top = heading_top + HEADING_PITCH
+                # Keep the check boxes and hit areas inside the page even in
+                # the thirteen-row Battlefield column. The glyph itself is 18px.
+                pitch = CHECK_PITCH
+                if len(stack) == 1 and items and all(item[0] == "check" for item in items):
+                    bottom = PAGE[1] + PAGE[3]
+                    top = max(heading_top + ROW_HEIGHT, min(top, bottom - len(items) * ROW_HEIGHT))
+                    pitch = max(22, min(CHECK_PITCH, (bottom - top) // len(items)))
                 for item in items:
                     kind = item[0]
                     if kind == "setting":
@@ -950,12 +963,12 @@ def build(layout):
                         put(page_name, control, left, top + ROW_HEIGHT,
                             READOUT_LEFT - 8 if readout else COLUMN_WIDTH, ROW_HEIGHT)
                     elif kind == "check":
-                        put(page_name, item[1], left, top, COLUMN_WIDTH, ROW_HEIGHT, CHECK)
+                        put(page_name, item[1], left, top, COLUMN_WIDTH, min(pitch, ROW_HEIGHT), CHECK)
                     elif kind == "note":
                         put(page_name, item[1], left - TEXT_NUDGE, top, COLUMN_WIDTH, note_height(item[1]))
                     elif kind == "button":
                         put(page_name, item[1], left, top, 160, ROW_HEIGHT, "ButtonDefaults")
-                    top += item_height(item)
+                    top += pitch if kind == "check" else item_height(item)
                 if top > PAGE[1] + PAGE[3]:
                     raise ValueError("%s column %d exceeds the page: %d" % (page_name, column, top))
                 heading_top = top + GROUP_GAP
@@ -1073,7 +1086,7 @@ def graphics_text_problems():
     entries = re.compile(r'^([\w:]+)[ \t]*\n[ \t]*"(.*)"', re.MULTILINE)
     obsolete = re.compile(r'Direct\s*3D|DirectX|\b(?:D3D|DX)\s*(?:9|11)\b|SDL GPU', re.I)
     required = ("TOOLTIP:Bloom", "TOOLTIP:ShadowQuality", "TOOLTIP:SunShafts",
-                "TOOLTIP:GroundFoliage", "TOOLTIP:UseHardwareRayTracing",
+                "TOOLTIP:GroundFoliage", "TOOLTIP:EnhancedGrass", "TOOLTIP:EnhancedTrees", "TOOLTIP:LeafLightingMotion", "TOOLTIP:UseHardwareRayTracing",
                 "ERROR:VulkanFailurePrompt", "ERROR:VulkanFailureMessage")
     for path in [Path(STRINGS), *sorted(data.glob("*/Generals.str"))]:
         name = path.relative_to(data)
@@ -1257,7 +1270,7 @@ def selfcheck():
         problems.append("Effects must fit on its first page")
     for page_name, column, names in (
         ("PageGraphics", 2, ("CheckHemiAmbient", "CheckAmbientOcclusion", "CheckInternalHdr", "CheckFirelight")),
-        ("PageEffects", 1, ("CheckTerrainRelief", "CheckGroundFoliage", "CheckStructureCollapse", "CheckRagdoll")),
+        ("PageEffects", 1, ("CheckTerrainRelief", "CheckGroundFoliage", "CheckEnhancedGrass", "CheckEnhancedTrees", "CheckLeafLightingMotion", "CheckStructureCollapse", "CheckRagdoll")),
         ("PageEffects", 2, ("ComboBoxSmoke", "LabelCloudStyle", "ComboBoxCloudStyle", "CheckAircraftSurfaceEffects")),
         ("PageWater", 0, ("LabelWaterStyle", "ComboBoxWaterStyle", "CheckSmoothWater", "CheckWaterFoam", "CheckWaterSplashes")),
         ("PageWater", 1, ("CheckWaterShoreWaveTurning", "CheckWaterWaveFiltering", "LabelWaterFftResolution", "ComboBoxWaterFftResolution")),

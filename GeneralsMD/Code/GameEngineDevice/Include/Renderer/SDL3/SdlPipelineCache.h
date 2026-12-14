@@ -79,6 +79,7 @@ struct SdlPipelineKey
 	uint8_t FrontFail, FrontDepthFail, FrontPass, FrontCompare;
 	uint8_t BackFail, BackDepthFail, BackPass, BackCompare;
 	uint8_t SampleCount;				///< SDL_GPUSampleCount, zero for ordinary single-sample passes
+	uint8_t AlphaToCoverage;			///< only on multisampled colour draws with coverage alpha
 };
 
 struct SdlPipelineKeyHash
