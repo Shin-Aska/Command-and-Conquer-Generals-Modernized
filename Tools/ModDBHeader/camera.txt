@@ -1,0 +1,2 @@
+0 hud off
+0 drone 3600 1000 300 189 1000 302 189 tilt -11.5 clear 0 bank 0 sway 0

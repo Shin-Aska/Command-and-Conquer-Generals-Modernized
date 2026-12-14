@@ -1,0 +1,7 @@
+5 tally 1 ChinaVehicleInfernoCannon 3
+5 tally 0 AmericaVehicleBattleShipReal 2
+5 tally 0 AmericaAircraftCarrier 1
+5 tally 1 Tank_ChinaTankEmperor 3
+5 tally 1 ChinaInfantryRedguard 24
+12 forceground 1 ChinaVehicleInfernoCannon 882 993
+25 forceground 0 AmericaVehicleBattleShipReal 972 885
