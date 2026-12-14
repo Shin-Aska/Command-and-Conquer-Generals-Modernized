@@ -147,31 +147,68 @@ TEST(original_main_menu_preference_defaults_and_round_trips_independently)
 	TheWritableGlobalData = saved;
 }
 
-TEST(accepted_water_graphics_can_change_before_startup_resources_reload)
+#if defined(_WIN32)
+TEST(first_run_resolution_uses_the_windows_desktop_when_available)
+{
+	const MonitorEntry primary = findMonitor("");
+	const Int width = primary.rect.right - primary.rect.left;
+	const Int height = primary.rect.bottom - primary.rect.top;
+	Int x = 800, y = 600;
+	firstRunResolution("", &x, &y);
+	const Bool usable = width >= MIN_DISPLAY_MODE_WIDTH && height >= MIN_DISPLAY_MODE_HEIGHT;
+	CHECK_EQ(x, usable ? width : 800);
+	CHECK_EQ(y, usable ? height : 600);
+}
+#endif
+
+TEST(accepted_graphics_mode_switches_water_lighting_and_post_processing_together)
 {
 	GlobalData *saved = TheWritableGlobalData;
 	GlobalData *scratch = NEW GlobalData;
 	TheWritableGlobalData = scratch;
-	UserPreferences preferences;
-	preferences["ClassicGraphics"] = "yes";
-	preferences["WaterStyle"] = "1";
-	loadOptionsFromPreferences(preferences);
-	CHECK(ModernWater::UsesOriginalGraphics());
+	const OptionDef *classic = findOptionDef("ClassicGraphics");
+	CHECK_EQ(classic->apply, APPLY_RENDERER);
+	CHECK_EQ(findOptionDef("TextureFilter")->apply, APPLY_RENDERER);
+	CHECK_EQ(findOptionDef("Anisotropy")->apply, APPLY_RENDERER);
+#if defined(ZH_RENDERER_SDL_GPU)
+	CHECK_EQ(findOptionDef("MSAA")->apply, APPLY_RENDERER);
+#endif
 
-	ModernWater::ApplyOriginalGraphics(false);
-	findOptionDef("UseOriginalMainMenu")->set(0);
+	scratch->applyGraphicsMode();
+	CHECK(ModernWater::UsesOriginalGraphics());
+	CHECK(!scratch->m_shadowMap);
+	CHECK_STR(scratch->m_direct3D11PostChain.str(), "off");
+
+	// Accept reads the mode and the rest of the Ultra controls before applying them.
+	classic->set(0);
+	findOptionDef("WaterStyle")->set(1);
+	findOptionDef("LightingStyle")->set(LIGHTING_STYLE_REFORGED);
+	findOptionDef("VolumetricSmokeShadows")->set(1);
+	findOptionDef("GroundFoliage")->set(1);
+	scratch->applyGraphicsMode();
 	CHECK(!ModernWater::UsesOriginalGraphics());
-	CHECK(scratch->m_classicGraphics);
-	CHECK_EQ(scratch->m_waterStyle, 1);
-	ModernWater::ApplyOriginalGraphics(true);
+	CHECK(!scratch->m_classicGraphics);
+	CHECK(scratch->m_shadowMap && scratch->m_volumetricSmokeShadows && scratch->m_groundFoliage);
+	CHECK_EQ(scratch->m_lightingStyle, LIGHTING_STYLE_REFORGED);
+	CHECK_STR(scratch->m_direct3D11PostChain.str(), "bloom,ao,fxaa,sharpen");
+
+	classic->set(1);
+	scratch->applyGraphicsMode();
 	CHECK(ModernWater::UsesOriginalGraphics());
 	CHECK_EQ(scratch->m_waterStyle, 1);
+	CHECK(!scratch->m_shadowMap && !scratch->m_volumetricSmokeShadows && !scratch->m_groundFoliage);
+	CHECK_EQ(scratch->m_lightingStyle, LIGHTING_STYLE_CLASSIC);
+	CHECK_STR(scratch->m_direct3D11PostChain.str(), "off");
 
-	preferences["ClassicGraphics"] = "no";
-	loadOptionsFromPreferences(preferences);
-	CHECK(!ModernWater::UsesOriginalGraphics());
-	TheWritableGlobalData = saved;
+	char exe[] = "generals.exe", post[] = "-dx11post", off[] = "off";
+	char *args[] = {exe, post, off};
+	parseCommandLine(3, args);
+	classic->set(0);
+	scratch->applyGraphicsMode();
+	CHECK(scratch->m_shadowMap);
+	CHECK_STR(scratch->m_direct3D11PostChain.str(), "off");
 	delete scratch;
+	TheWritableGlobalData = saved;
 }
 
 TEST( native_options_keep_filter_and_reflection_preferences_independent )

@@ -307,21 +307,26 @@ inline void fitToPanel( int monitorWidth, int monitorHeight, int panelWidth, int
 	*width = (int)(monitorWidth * scale + 0.5);
 	*height = (int)(monitorHeight * scale + 0.5);
 }
+#endif
 
-/** The resolution a first run starts at, when Options.ini names none: the monitor's own size, in pixels,
-	* or its panel's where that is smaller (fitToPanel).
-	* Windows starts at GameData's 800x600, and its fullscreen sets the monitor to that size.  Fullscreen
-	* here is the desktop at its own size, so 800x600 would be stretched over it, and a window would be
-	* a small box in the middle.  With no platform table (headless, the tests) this is the floor-sized
-	* monitor's 800x600, as before. */
+/** Start at the selected monitor's desktop size when Options.ini has no resolution. */
 inline void firstRunResolution( const char *device, int *width, int *height )
 {
 	const MonitorEntry monitor = findMonitor( device );
+	const int w = (int)(monitor.rect.right - monitor.rect.left);
+	const int h = (int)(monitor.rect.bottom - monitor.rect.top);
+#if defined(_WIN32)
+	// A session without a usable desktop keeps the game's fallback size.
+	if (w >= MIN_DISPLAY_MODE_WIDTH && h >= MIN_DISPLAY_MODE_HEIGHT)
+	{
+		*width = w;
+		*height = h;
+	}
+#else
 	int panelWidth = 0, panelHeight = 0;
 	if (ThePlatformDisplays != NULL && ThePlatformDisplays->panelSize != NULL
 			&& !ThePlatformDisplays->panelSize( monitor.device, &panelWidth, &panelHeight ))
 		panelWidth = panelHeight = 0;
-	fitToPanel( (int)(monitor.rect.right - monitor.rect.left), (int)(monitor.rect.bottom - monitor.rect.top),
-		panelWidth, panelHeight, width, height );
-}
+	fitToPanel( w, h, panelWidth, panelHeight, width, height );
 #endif
+}

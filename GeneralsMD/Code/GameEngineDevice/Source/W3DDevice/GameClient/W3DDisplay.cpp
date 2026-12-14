@@ -906,6 +906,29 @@ static void applyRenderOptions( void )
 	}
 }
 
+static unsigned activeSampleCount()
+{
+#if !defined(ZH_RENDERER_SDL_GPU)
+	if (Direct3D11_Present_Is_Enabled()) return Direct3D11_Sample_Count();
+#endif
+	return DX8Wrapper::Get_MultiSample_Level();
+}
+
+void W3DDisplay::applyGraphicsOptions()
+{
+	if (!DX8Wrapper::_Get_D3D_Device()) return;
+	applyRenderOptions();
+	TextureFilterClass::_Set_Requested_Anisotropy( (unsigned int)TheGlobalData->m_anisotropyLevel );
+	WW3D::Set_Texture_Filter( TheGlobalData->m_textureFilterMode );
+#if defined(ZH_RENDERER_SDL_GPU)
+	DX8Wrapper::Set_Requested_MultiSample_Level( msaaSamplesForLevel(TheGlobalData->m_msaaLevel) );
+#endif
+	DEBUG_LOG(("Graphics applied at %ux%u: Classic %d, lighting %d, shadow map %d, post '%s', filter %d, anisotropy %d, MSAA %ux\n",
+		getWidth(), getHeight(), (Int)TheGlobalData->m_classicGraphics, TheGlobalData->m_lightingStyle,
+		(Int)TheGlobalData->m_shadowMap, TheGlobalData->m_direct3D11PostChain.str(),
+		TheGlobalData->m_textureFilterMode, TheGlobalData->m_anisotropyLevel, activeSampleCount()));
+}
+
 /** Set resolution of display */
 //=============================================================================
 Bool W3DDisplay::setDisplayMode( UnsignedInt xres, UnsignedInt yres, UnsignedInt bitdepth, Bool windowed )
@@ -922,7 +945,6 @@ Bool W3DDisplay::setDisplayMode( UnsignedInt xres, UnsignedInt yres, UnsignedInt
 		Direct3D11_Set_VSync( TheGlobalData->m_vsync != FALSE );
 #endif
 		DX8Wrapper::Set_Requested_Fullscreen_Keep_Aspect( TheGlobalData->m_fullscreenScaling == FULLSCREEN_SCALING_KEEP_ASPECT );
-		applyRenderOptions();
 	}
 	DX8Wrapper::Set_Requested_Monitor( chosenMonitor().device );
 
@@ -1211,9 +1233,10 @@ void W3DDisplay::init( void )
     DX8Wrapper::Set_Requested_Fullscreen_Keep_Aspect(TheGlobalData->m_fullscreenScaling == FULLSCREEN_SCALING_KEEP_ASPECT);
     FixedFunctionProbe_Enable(true);
     CombinerShaders_Enable(true);
-    applyRenderOptions();
-	// Classic graphics is read here once and not again: a tile size cannot change under a loaded
-	// map.  The menu says the setting waits for the next launch.
+#if !defined(ZH_RENDERER_SDL_GPU)
+	applyRenderOptions();
+#endif
+	// The tile size stays fixed for the lifetime of the atlas, even when the rendering mode changes.
 	// Before any map is read: every tile and the atlas are sized by it.  A headless run draws no
 	// ground, so it keeps EA's tile and the memory, and classic graphics keeps EA's tile to look it.
 	// Nor is there a bigger tile to draw without the HD ground (HD Textures off, or the add-on not
@@ -1225,9 +1248,7 @@ void W3DDisplay::init( void )
 		? SOURCE_TILE_PIXEL_EXTENT : MAX_TILE_PIXEL_EXTENT;
 	DEBUG_LOG(( "W3DDisplay::init - ground tiles %d pixels, %d HD tiles to draw them from\n", TheTilePixelExtent, (Int)hdTiles.size() ));
 
-	// Same problem, same answer: the filter table is built the moment the device exists and WW3D2
-	// cannot see GlobalData, so the player's texture filtering goes in here. Nothing in the game
-	// ever called Set_Texture_Filter, so before this the mode was whatever the WW3D2 default was.
+	// Supply the initial filter choices before device creation builds the filter table.
 	WW3D::Set_Requested_Texture_Filter( TheGlobalData->m_textureFilterMode );
 	TextureFilterClass::_Set_Requested_Anisotropy( (unsigned int)TheGlobalData->m_anisotropyLevel );
 
@@ -1349,15 +1370,16 @@ void W3DDisplay::init( void )
 	}
 
 #if defined(ZH_RENDERER_SDL_GPU)
+	// SDL's particle and model effects are properties of the created device.
+	applyRenderOptions();
     DEBUG_LOG(("W3DDisplay::init - renderer runtime: SDL GPU (%s)\n", Renderer_GPU_Driver()));
-    DEBUG_LOG(("W3DDisplay::init - multisampling: %ux (%ux requested)\n", DX8Wrapper::Get_MultiSample_Level(),
+    DEBUG_LOG(("W3DDisplay::init - multisampling: %ux (%ux requested)\n", activeSampleCount(),
         msaaSamplesForLevel(TheGlobalData->m_msaaLevel)));
     DEBUG_LOG(("W3DDisplay::init - vsync requested: %s\n", DX8Wrapper::Get_Requested_VSync() ? "on" : "off"));
 #else
     DEBUG_LOG(("W3DDisplay::init - renderer runtime: %s\n", Direct3D11_Present_Is_Enabled() ? "Direct3D 11" : "Direct3D 9"));
     DEBUG_LOG(("W3DDisplay::init - D3DX: %s\n", D3DX9_Runtime_Name()));
-    DEBUG_LOG(("W3DDisplay::init - multisampling: %ux\n", Direct3D11_Present_Is_Enabled()
-        ? Direct3D11_Sample_Count() : DX8Wrapper::Get_MultiSample_Level()));
+    DEBUG_LOG(("W3DDisplay::init - multisampling: %ux\n", activeSampleCount()));
     DEBUG_LOG(("W3DDisplay::init - vsync: %s\n", DX8Wrapper::Get_Requested_VSync() ? "on" : "off"));
     DEBUG_LOG(("W3DDisplay::init - present: %s\n", DX8Wrapper::Is_Flip_Present() ? "flip" : "discard"));
     if (Direct3D11_Present_Is_Enabled())

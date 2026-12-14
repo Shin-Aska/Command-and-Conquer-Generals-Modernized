@@ -675,9 +675,7 @@ GlobalData::GlobalData()
 	m_noFrameRateCap = FALSE;
 	m_direct3D11 = TRUE;
 	m_direct3D11DumpPath.clear();
-	// The Direct3D 11 frame gets every effect the backend has unless -dx11post names a chain of its
-	// own; "-dx11post off" is the faithful 2003 picture that dx11-check.ps1 compares against.
-	m_direct3D11PostChain = "bloom,ao,fxaa,sharpen";
+	m_direct3D11PostChain = "off";
 	m_xResolution = 800;
 	m_yResolution = 600;
 	m_maxShellScreens = 0;
@@ -732,7 +730,7 @@ GlobalData::GlobalData()
 	m_classicGraphics = TRUE;
 	m_hdPortraits = TRUE;
 	m_lightingStyle = LIGHTING_STYLE_CLASSIC;
-	m_shadowMap = TRUE;						//the sun's own shadows, once ClassicGraphics is off; parseGameDataDefinition takes them back while it is on
+	m_shadowMap = FALSE;					// applyGraphicsMode enables the sun's shadow map in Modern
 	m_shadowMapOnly = TRUE;				//and they replace the stencil volumes rather than joining them
 	m_shadowMapReport = FALSE;
 	m_vertexTerrainSun = FALSE;
@@ -1804,13 +1802,9 @@ void GlobalData::parseGameDataDefinition( INI* ini )
 	TheWritableGlobalData->m_xResolution = xres;
 	TheWritableGlobalData->m_yResolution = yres;
 	TheWritableGlobalData->m_monitor = optionPref["Monitor"];
-#if !defined(_WIN32)
-	// A first run: Options.ini names no resolution, so start at the monitor's own size (Monitors.h).
-	// The platform layer's displays are up by now: SdlGameEngine starts its video before this INI loads.
-	if (optionPref.find( "Resolution" ) == optionPref.end())
+	if (ini->getLoadType() != INI_LOAD_CREATE_OVERRIDES && optionPref.find( "Resolution" ) == optionPref.end())
 		firstRunResolution( TheWritableGlobalData->m_monitor.str(),
 			&TheWritableGlobalData->m_xResolution, &TheWritableGlobalData->m_yResolution );
-#endif
 
 	// Everything in TheOptionCatalog, in one pass, and last: a row is allowed to overwrite what the
 	// hand-written block above just read.  This is also why the catalog is read here and not in
@@ -1818,24 +1812,28 @@ void GlobalData::parseGameDataDefinition( INI* ini )
 	// TheWritableGlobalData is being constructed, which is before parseCommandLine, so the command
 	// line still wins over the preferences file.  setOptionPreferences runs after it and would not.
 	loadOptionsFromPreferences( optionPref );
-
-	// Classic graphics takes the stencil shadows and the unfiltered picture back here, before the
-	// command line, so -dx11post still names a chain for the one run it is given.  The rest of the
-	// setting is read where the device starts and where the archives mount.
-	if (TheWritableGlobalData->m_classicGraphics)
-	{
-		TheWritableGlobalData->m_shadowMap = FALSE;
-		TheWritableGlobalData->m_volumetricSmokeShadows = FALSE;
-		TheWritableGlobalData->m_groundFoliage = FALSE;
-		TheWritableGlobalData->m_enhancedGrass = FALSE;
-		TheWritableGlobalData->m_enhancedTrees = FALSE;
-		TheWritableGlobalData->m_leafLightingMotion = FALSE;
-		TheWritableGlobalData->m_terrainRelief = FALSE;
-		TheWritableGlobalData->m_lightingStyle = LIGHTING_STYLE_CLASSIC;
-		TheWritableGlobalData->m_direct3D11PostChain = "off";
-	}
-
+	TheWritableGlobalData->applyGraphicsMode();
 	applyWindowMode();
+}
+
+void GlobalData::applyGraphicsMode()
+{
+	// These two settings have no widgets of their own. Restore the Modern defaults
+	// when leaving Classic, preserving explicit post-processing and shadow diagnostics.
+	m_shadowMap = !m_classicGraphics || m_shadowMapReport || !m_shadowMapOnly;
+	if (!m_postChainOverridden)
+		m_direct3D11PostChain = m_classicGraphics ? "off" : "bloom,ao,fxaa,sharpen";
+
+	if (m_classicGraphics)
+	{
+		m_volumetricSmokeShadows = FALSE;
+		m_groundFoliage = FALSE;
+		m_enhancedGrass = FALSE;
+		m_enhancedTrees = FALSE;
+		m_leafLightingMotion = FALSE;
+		m_terrainRelief = FALSE;
+		m_lightingStyle = LIGHTING_STYLE_CLASSIC;
+	}
 }
 
 //-------------------------------------------------------------------------------------------------

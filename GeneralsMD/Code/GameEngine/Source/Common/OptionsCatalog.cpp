@@ -25,7 +25,6 @@
 
 #include "Common/OptionsCatalog.h"
 #include "Platform/ModernWaterBuild.h"
-#include <optional>
 #if defined(__linux__) || defined(ZH_RENDERER_SDL_VULKAN)
 #include "Platform/HardwareRaySun.h"
 #endif
@@ -161,19 +160,11 @@ OPTION_INT_ACCESSORS( m_waterReflectionDetail )
 OPTION_INT_ACCESSORS( m_cloudStyle )
 OPTION_BOOL_ACCESSORS( m_classicGraphics )
 
-// Only water can change this part of the presentation between frames. Other consumers
-// of m_classicGraphics still need the startup value for their loaded resources.
-static std::optional<bool> acceptedOriginalWaterGraphics;
-
 bool ModernWater::UsesOriginalGraphics()
 {
-	return acceptedOriginalWaterGraphics.value_or(!TheGlobalData || TheGlobalData->m_classicGraphics);
+	return !TheGlobalData || TheGlobalData->m_classicGraphics;
 }
 
-void ModernWater::ApplyOriginalGraphics(bool original)
-{
-	acceptedOriginalWaterGraphics = original;
-}
 OPTION_BOOL_ACCESSORS( m_hdPortraits )
 OPTION_INT_ACCESSORS( m_lightingStyle )
 OPTION_INT_ACCESSORS( m_healthBarMode )
@@ -563,19 +554,16 @@ const OptionDef TheOptionCatalog[] =
 
 	// 0 bilinear, 1 trilinear, 2 anisotropic. Retail shipped bilinear with point mip selection,
 	// which is a 2003 fill-rate budget and is why distant ground shimmers; 0 is the default, and 2 is
-	// what the presets from Medium up fill in. The filter table is built when the device is made, and W3DDisplay::init is the only place
-	// that hands this value to WW3D2 - a reset from the display page does not push it again - so it
-	// waits for the next launch.  A combo box on the Graphics page; stored as the same decimal the
-	// hand-edited key always was.
+	// what the presets from Medium up fill in. Accept rebuilds the filter table with both choices.
 	{ "TextureFilter",						OPT_WND( "ComboBoxTextureFilter" ), "GUI:TextureFilter",
-		OPTION_ENUM, APPLY_RESTART, 0, TEXTURE_FILTER_MODE_COUNT - 1,
+		OPTION_ENUM, APPLY_RENDERER, 0, TEXTURE_FILTER_MODE_COUNT - 1,
 		get_m_textureFilterMode, set_m_textureFilterMode },
 
 	// Samples anisotropic filtering may take. 0 means whatever the card offers, capped at 16, and
 	// asking for more than the card has still gets you the card's answer. Only read when the filter
-	// above is anisotropic.  The slider beside the filter box; pushed in by W3DDisplay::init with it.
+	// above is anisotropic.
 	{ "Anisotropy",								OPT_WND( "SliderAnisotropy" ), "GUI:Anisotropy",
-		OPTION_INT, APPLY_RESTART, 0, 16,
+		OPTION_INT, APPLY_RENDERER, 0, 16,
 		get_m_anisotropyLevel, set_m_anisotropyLevel },
 
 	// Five rows used to sit here: the placement range ring, workers returning to supply, detailed
@@ -612,7 +600,11 @@ const OptionDef TheOptionCatalog[] =
 	// The menu and saved preferences share the same limit. Older 16x selections
 	// load as 8x on SDL GPU through the normal option clamp.
 	{ "MSAA",											OPT_WND( "ComboBoxMSAA" ), "GUI:MSAA",
+#if defined(ZH_RENDERER_SDL_GPU)
+		OPTION_ENUM, APPLY_RENDERER, 0, OPTION_MSAA_LEVEL_COUNT - 1,
+#else
 		OPTION_ENUM, APPLY_RESTART, 0, OPTION_MSAA_LEVEL_COUNT - 1,
+#endif
 		get_m_msaaLevel, set_m_msaaLevel },
 
 	// Synchronize presentation with the monitor. Accept resets the display.
@@ -686,11 +678,9 @@ const OptionDef TheOptionCatalog[] =
 		OPTION_ENUM, APPLY_LIVE, 0, CLOUD_STYLE_COUNT - 1,
 		get_m_cloudStyle, set_m_cloudStyle },
 
-	// Classic Graphics selects the original rendering/effects setup. Optional archive
-	// selection is independent of the bundled HD portraits.
-	// Changing the graphics mode takes effect after restart.
+	// The renderer can switch modes without remounting the artwork archives.
 	{ "ClassicGraphics",					OPT_WND( "CheckClassicGraphics" ), "GUI:ClassicGraphics",
-		OPTION_BOOL, APPLY_RESTART, 0, 1,
+		OPTION_BOOL, APPLY_RENDERER, 0, 1,
 		get_m_classicGraphics, set_m_classicGraphics },
 
 	// Bundled portraits can also be selected independently of graphics quality.
@@ -1371,7 +1361,6 @@ Int optionDefaultValue( const OptionDef& def )
 
 void loadOptionsFromPreferences( UserPreferences& pref )
 {
-	acceptedOriginalWaterGraphics.reset();
 	if( TheOptionDefaultsOwner != TheGlobalData )
 	{
 		TheOptionDefaultsOwner = TheGlobalData;

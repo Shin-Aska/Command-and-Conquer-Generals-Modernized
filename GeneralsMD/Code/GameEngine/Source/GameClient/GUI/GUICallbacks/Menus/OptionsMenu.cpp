@@ -1385,19 +1385,6 @@ static void fillCatalogWidgets( void )
 				break;
 		}
 	}
-
-	// the choice for the next start, which is the file's: GlobalData holds what this run started with
-	const Bool classicNextStart = getEarlyOptionBool( "ClassicGraphics", true );
-	GadgetCheckBoxSetChecked( findOptionWidget( *findOptionDef( "ClassicGraphics" ) ), classicNextStart );
-
-	// A Classic run holds these two forced in memory, and a Reforged next start reads them from the
-	// file.  Shown as forced they read Custom beside the High the player just saved, and Accept saves that.
-	if( TheGlobalData->m_classicGraphics && !classicNextStart )
-	{
-		GadgetComboBoxSetSelectedPos( findOptionWidget( *findOptionDef( "LightingStyle" ) ),
-			getEarlyOptionInt( "LightingStyle", LIGHTING_STYLE_CLASSIC, LIGHTING_STYLE_CLASSIC, LIGHTING_STYLE_REFORGED ) );
-		GadgetCheckBoxSetChecked( findOptionWidget( *findOptionDef( "VolumetricSmokeShadows" ) ), getEarlyOptionBool( "VolumetricSmokeShadows", false ) );
-	}
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -1407,10 +1394,13 @@ static void fillCatalogWidgets( void )
 	* Options.ini does not say: the launcher's -language, a -lighting switch, or ClassicGraphics
 	* forcing the light to Classic.  So only a row whose control now says something else is written;
 	* every other key stays as the launcher or the last Accept left it on disk. Water controls
-	* also replace their legacy saved representation when accepted unchanged. */
+	* also replace their legacy saved representation when accepted unchanged.
+	* Returns whether the display needs to refresh its graphics settings. */
 //-------------------------------------------------------------------------------------------------
-static void readCatalogWidgets( OptionPreferences &out )
+static Bool readCatalogWidgets( OptionPreferences &out )
 {
+	const Bool wasClassic = TheGlobalData->m_classicGraphics;
+	Bool rendererChanged = FALSE;
 	// Map-aware movement is standard; retire the old selector on the next Accept.
 	out.erase( AsciiString( "WaterMovementBehavior" ) );
 	for( Int i = 0; i < TheOptionCatalogCount; ++i )
@@ -1431,6 +1421,7 @@ static void readCatalogWidgets( OptionPreferences &out )
 			if( defaultsPressed && def.get() != optionDefaultValue( def ) )
 			{
 				def.set( optionDefaultValue( def ) );
+				if( def.apply == APPLY_RENDERER ) rendererChanged = TRUE;
 				out[ AsciiString( def.iniKey ) ] = formatOptionValue( def, optionDefaultValue( def ) );
 			}
 			continue;
@@ -1480,22 +1471,11 @@ static void readCatalogWidgets( OptionPreferences &out )
             !validateHardwareRayTracingChoice(widget,FALSE)) value=0;
 #endif
 
-		// Archives, terrain tiles and the shadow pass keep their startup configuration.
-		// SDL Vulkan water can switch on the next draw, including after a shell rebuild.
-        if (isHDPortraitChoice(def)) {
-            if ((value != 0) != getEarlyHDPortraitsEnabled())
-                out[AsciiString(def.iniKey)] = formatOptionValue(def, value);
-            continue;
-        }
-		if( strcmp( def.iniKey, "ClassicGraphics" ) == 0 )
+		// Portrait archives stay mounted until the next launch.
+		if( isHDPortraitChoice( def ) )
 		{
-			if( ( value != 0 ) != getEarlyOptionBool( def.iniKey, true ) )
-			{
-#if defined(ZH_RENDERER_SDL_VULKAN)
-				ModernWater::ApplyOriginalGraphics(value != 0);
-#endif
+			if( (value != 0) != getEarlyHDPortraitsEnabled() )
 				out[ AsciiString( def.iniKey ) ] = formatOptionValue( def, value );
-			}
 			continue;
 		}
 
@@ -1505,6 +1485,8 @@ static void readCatalogWidgets( OptionPreferences &out )
 
 		if( value == def.get() )
 			continue;
+
+		if( def.apply == APPLY_RENDERER ) rendererChanged = TRUE;
 
 		// a layout read as the menus were built shows only once they are built again
 		if( def.apply == APPLY_SHELL_REBUILD )
@@ -1522,12 +1504,11 @@ static void readCatalogWidgets( OptionPreferences &out )
 		out[ AsciiString( def.iniKey ) ] = formatOptionValue( def, value );
 	}
 
-	// saved for the next start, and still forced in this Classic run (GlobalData::parseGameDataDefinition)
-	if( TheGlobalData->m_classicGraphics )
-	{
-		TheWritableGlobalData->m_lightingStyle = LIGHTING_STYLE_CLASSIC;
-		TheWritableGlobalData->m_volumetricSmokeShadows = FALSE;
-	}
+	// Lighting and smoke appear after ClassicGraphics in the catalog. Apply the mode
+	// only after all their values have been read, before a possible display reset.
+	if( wasClassic != TheGlobalData->m_classicGraphics )
+		TheWritableGlobalData->applyGraphicsMode();
+	return rendererChanged;
 }
 
 static const Color MENU_ENTRY_COLOR = GameMakeColor( 255, 255, 255, 255 );
@@ -1809,7 +1790,7 @@ static void saveOptions( void )
 	//-------------------------------------------------------------------------------------------------
 	// The catalog's controls, read back into GlobalData and onto Options.ini where the player changed
 	// them.  The monitor goes in with them, because a borderless window takes its size from it.
-	readCatalogWidgets( *pref );
+	const Bool rendererChanged = readCatalogWidgets( *pref );
 	const MonitorEntry monitor = selectedMonitor();
 	TheWritableGlobalData->m_monitor = monitor.device;
 
@@ -2049,6 +2030,10 @@ static void saveOptions( void )
 			}
 		}
 	}
+
+	// Update the final device once, even if the player kept the current resolution.
+	if( rendererChanged )
+		TheDisplay->applyGraphicsOptions();
 
 	//-------------------------------------------------------------------------------------------------
 	// IP address

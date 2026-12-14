@@ -171,6 +171,7 @@ public:
 	void update() { }
 
 	Bool setTimeOfDay( TimeOfDay tod );		///< Use this function to set the Time of day;
+	void applyGraphicsMode();					///< Apply Classic or Modern after loading all graphics choices.
 
 	/// Whether the dynamic LOD follows the frame rate this run: the player's (or the preset's) setting,
 	/// unless -noDynamicLOD turned it off.  Read this, not m_enableDynamicLOD, wherever the running game
@@ -218,6 +219,7 @@ public:
 	Bool m_direct3D11;			///< draw and present through the Direct3D 11 backend; -d3d9 and -headless turn it off
 	AsciiString m_direct3D11DumpPath;	///< -dx11dump: where to write each generated program
 	AsciiString m_direct3D11PostChain;	///< -dx11post: the effects run over the finished D3D11 frame
+	Bool m_postChainOverridden = FALSE;	///< Keep an explicit -dx11post across graphics mode changes.
 	Int m_xResolution;
 	Int m_yResolution;
 	Int m_maxShellScreens;  ///< this many shells layouts can be loaded at once
@@ -270,7 +272,7 @@ public:
 	Int m_shadowQuality;				// "ShadowQuality": the sun's depth map at 1024, 2048 or 4096 texels a side, or 4096 and ray traced (Direct3D 11)
 	Int m_graphicsQuality;			// "GraphicsQuality": where the options menu's Performance / Quality slider stands; Custom takes the particle ring from the preset at or below it
 	Bool m_useOriginalMainMenu; // "UseOriginalMainMenu": original Generals menus and warm palette; client presentation only
-	Bool m_classicGraphics;				// "ClassicGraphics": the game's own art, tile, shadows and picture; read at startup
+	Bool m_classicGraphics;				// "ClassicGraphics": the active rendering mode
 	Bool m_hdPortraits; // Bundled HD portraits; changes apply on the next start
 	Int m_lightingStyle;					// "LightingStyle": LightingStyleType; the map's lights are rebalanced as each map loads
 	Bool m_shadowMap;							// "-shadowmap": draw the casters into the sun's depth buffer as well

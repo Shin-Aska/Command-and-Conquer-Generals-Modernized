@@ -71,6 +71,7 @@ enum OptionKind
 enum OptionApply
 {
 	APPLY_LIVE,					///< whoever reads the GlobalData field reads it every frame; nothing else to do
+	APPLY_RENDERER,			///< Accept updates the running renderer once after reading the controls
 	APPLY_DEVICE_RESET,	///< the display must be reset before the change takes effect
 	APPLY_RESTART,			///< only read once, before the engine exists - see EarlyOptions.h
 	APPLY_SHELL_REBUILD,	///< read as the menus are laid out: Accept builds the shell again, as a resolution change does

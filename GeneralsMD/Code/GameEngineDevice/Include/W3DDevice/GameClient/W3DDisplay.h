@@ -69,6 +69,7 @@ public:
 	virtual void setWidth( UnsignedInt width );
 	virtual void setHeight( UnsignedInt height );
 	virtual Bool setDisplayMode( UnsignedInt xres, UnsignedInt yres, UnsignedInt bitdepth, Bool windowed );
+	void applyGraphicsOptions() override;
  	virtual void setGamma(Real gamma, Real bright, Real contrast, Bool calibrate);
 	virtual void doSmartAssetPurgeAndPreload(const char* usageFileName);
 #if defined(_DEBUG) || defined(_INTERNAL)

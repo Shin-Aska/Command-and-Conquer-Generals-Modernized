@@ -430,6 +430,11 @@ void DX8Wrapper::Set_Requested_MultiSample_Level(unsigned samples)
 	if (samples < 2) samples = 0;	// 0 and 1 both mean "no multisampling"
 	if (samples > 16) samples = 16;
 	_RequestedMultiSampleLevel = samples;
+#if defined(ZH_RENDERER_SDL_GPU)
+	// SDL renders the scene into separate targets, so a new sample count does
+	// not require recreating the presentation device or changing resolution.
+	if (D3DDevice) PosixRenderer_Set_Scene_Samples(D3DDevice, samples);
+#endif
 }
 
 // Off is the default, matching the uncapped picture: present as soon as the frame is ready.

@@ -14342,7 +14342,7 @@ GUI:TextureFilter2
 END
 
 TOOLTIP:TextureFilter
-"Wie Texturen abgetastet werden, wenn sie sich von der Kamera entfernen. Bilinear war im Original, lässt fernen Boden flimmern; anisotrop hält ihn scharf. Gilt ab dem nächsten Spielstart."
+"Wie Texturen abgetastet werden, wenn sie sich von der Kamera entfernen. Bilinear war im Original, lässt fernen Boden flimmern; anisotrop hält ihn scharf."
 END
 
 GUI:Anisotropy
@@ -14350,7 +14350,7 @@ GUI:Anisotropy
 END
 
 TOOLTIP:Anisotropy
-"Wie viele Samples die anisotrope Filterung nehmen darf. Auto überlässt es der Grafikkarte, bis zu 16. Nur bei anisotroper Texturfilterung genutzt. Gilt ab dem nächsten Spielstart."
+"Wie viele Samples die anisotrope Filterung nehmen darf. Auto überlässt es der Grafikkarte, bis zu 16. Nur bei anisotroper Texturfilterung genutzt."
 END
 
 GUI:TextureResolution
@@ -14454,7 +14454,7 @@ GUI:MSAA0
 END
 
 TOOLTIP:MSAA
-"Glättet die Kanten von Modellen. Wenn deine Grafikkarte die gewählte Stufe nicht unterstützt, verwendet das Spiel die nächstniedrigere verfügbare Stufe. Änderungen werden beim nächsten Spielstart wirksam."
+"Glättet die Kanten von Modellen. Wenn deine Grafikkarte die gewählte Stufe nicht unterstützt, verwendet das Spiel die nächstniedrigere verfügbare Stufe."
 END
 
 GUI:Bloom
@@ -14526,7 +14526,7 @@ GUI:ClassicGraphics
 END
 
 TOOLTIP:ClassicGraphics
-"Originale Schatten und Beleuchtung ohne Bump-Details, Leuchten oder Schärfung. Für die moderne Stufe Hoch deaktivieren. HD-Grafiken bleiben unabhängig. Gilt nach einem Neustart."
+"Originale Schatten und Beleuchtung ohne Bump-Details, Leuchten oder Schärfung. Für die moderne Stufe Hoch deaktivieren. HD-Grafiken bleiben unabhängig. Einige Partikeleffekte erfordern einen Neustart."
 END
 
 GUI:InfantryShadows

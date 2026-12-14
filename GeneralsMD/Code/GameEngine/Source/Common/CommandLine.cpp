@@ -2077,6 +2077,7 @@ Int parseDirect3D11Post(char *args[], int num)
 {
 	if (TheWritableGlobalData)
 	{
+		TheWritableGlobalData->m_postChainOverridden = TRUE;
 		if (num > 1 && args[1][0] != '-')
 		{
 			TheWritableGlobalData->m_direct3D11PostChain = args[1];

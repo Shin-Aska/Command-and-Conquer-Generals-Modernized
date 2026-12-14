@@ -15990,7 +15990,7 @@ GUI:TextureFilter2
 END
 
 TOOLTIP:TextureFilter
-"La façon dont les textures sont échantillonnées à mesure qu'elles s'éloignent de la caméra. Bilinéaire est le réglage d'origine et fait scintiller le sol au loin ; anisotrope le garde net. S'applique au prochain lancement du jeu."
+"La façon dont les textures sont échantillonnées à mesure qu'elles s'éloignent de la caméra. Bilinéaire est le réglage d'origine et fait scintiller le sol au loin ; anisotrope le garde net."
 END
 
 GUI:Anisotropy
@@ -15998,7 +15998,7 @@ GUI:Anisotropy
 END
 
 TOOLTIP:Anisotropy
-"Le nombre d'échantillons que le filtrage anisotrope peut prendre. Auto laisse la carte graphique décider, jusqu'à 16. Utilisé seulement quand le filtrage des textures est anisotrope. S'applique au prochain lancement du jeu."
+"Le nombre d'échantillons que le filtrage anisotrope peut prendre. Auto laisse la carte graphique décider, jusqu'à 16. Utilisé seulement quand le filtrage des textures est anisotrope."
 END
 
 GUI:AnisotropyCardMaximum
@@ -16158,7 +16158,7 @@ GUI:MSAA4
 END
 
 TOOLTIP:MSAA
-"Lisse les contours des modèles. Si votre carte graphique ne prend pas en charge le niveau choisi, le jeu utilise le niveau inférieur le plus proche disponible. Redémarrez le jeu pour appliquer les changements."
+"Lisse les contours des modèles. Si votre carte graphique ne prend pas en charge le niveau choisi, le jeu utilise le niveau inférieur le plus proche disponible."
 END
 
 GUI:Bloom
@@ -16230,7 +16230,7 @@ GUI:ClassicGraphics
 END
 
 TOOLTIP:ClassicGraphics
-"Ombres et éclairage d’origine, sans relief détaillé, halo ni netteté accrue. Désactivez pour le préréglage moderne Élevé. Les choix HD restent indépendants. Effet après redémarrage."
+"Ombres et éclairage d’origine, sans relief détaillé, halo ni netteté accrue. Désactivez pour le préréglage moderne Élevé. Les choix HD restent indépendants. Certains effets de particules nécessitent un redémarrage."
 END
 
 GUI:InfantryShadows

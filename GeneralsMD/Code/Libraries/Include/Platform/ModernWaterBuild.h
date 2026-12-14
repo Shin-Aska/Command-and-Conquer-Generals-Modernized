@@ -22,6 +22,5 @@ bool Supported();
 
 // The water surface and its effects follow Original Graphics as soon as Options is accepted.
 bool UsesOriginalGraphics();
-void ApplyOriginalGraphics(bool original);
 
 } // namespace ModernWater
