@@ -245,6 +245,18 @@ TOOLTIP:GraphicsQuality
 "Drag right for higher quality. Ultra selects Modern graphics and enables supported effects across Graphics, More, Effects and Water. Press Accept to apply. Some changes need a restart."
 END
 
+GUI:OptionsRestartTitle
+"Restart Required"
+END
+
+GUI:OptionsRestartMessage
+"Settings saved. Restart Generals Modernized to apply these changes.\n\n%ls\n\nOther graphics changes have been applied."
+END
+
+GUI:OptionsRestartSmoke
+"Smoke Thickness"
+END
+
 GUI:DetailNote0
 "Enables Modern graphics and all supported effects, including Hardware RT where available. Press Accept to apply. Some changes need a restart."
 END

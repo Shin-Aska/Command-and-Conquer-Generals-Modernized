@@ -66,6 +66,7 @@
 #include "GameClient/HeaderTemplate.h"
 #include "GameClient/Shell.h"
 #include "GameClient/OriginalMainMenu.h"
+#include "GameClient/OptionsRestartNotice.h"
 #include "GameClient/KeyDefs.h"
 #include "GameClient/GameWindowManager.h"
 #include "GameClient/Mouse.h"
@@ -249,6 +250,7 @@ extern void DoResolutionDialog();
 //
 static Bool pendingShellRebuild = FALSE;
 static Bool defaultsPressed = FALSE;
+static OptionsRestartNotice restartNotice;
 //
 
 static Bool ignoreSelected = FALSE;
@@ -1387,6 +1389,25 @@ static void fillCatalogWidgets( void )
 	}
 }
 
+// Called after Options closes, or after the player answers the resolution dialog.
+void ShowOptionsRestartNotice()
+{
+	const auto changes = restartNotice.take();
+	if( changes.empty() || TheGameEngine->getQuitting() )
+		return;
+
+	UnicodeString list, message;
+	for( const OptionDef *option : changes )
+	{
+		if( !list.isEmpty() ) list.concat( u"\n" );
+		list.concat( u"\u2022 " );
+		list.concat( TheGameText->fetch( strcmp( option->iniKey, "Smoke" ) == 0
+			? "GUI:OptionsRestartSmoke" : option->labelKey ) );
+	}
+	message.format( TheGameText->fetch( "GUI:OptionsRestartMessage" ), list.str() );
+	MessageBoxOk( TheGameText->fetch( "GUI:OptionsRestartTitle" ), message, NULL );
+}
+
 //-------------------------------------------------------------------------------------------------
 /** The controls -> GlobalData and Options.ini, for every catalog row whose control the player moved.
 	*
@@ -1401,6 +1422,19 @@ static Bool readCatalogWidgets( OptionPreferences &out )
 {
 	const Bool wasClassic = TheGlobalData->m_classicGraphics;
 	Bool rendererChanged = FALSE;
+	const auto saveValue = [&]( const OptionDef &def, Int value )
+	{
+		// The portrait widget follows the last save. The mounted archive stays
+		// unchanged even when the player opens Options again before restarting.
+		const Bool portraits = isHDPortraitChoice( def );
+		const Int previous = portraits ? getEarlyHDPortraitsEnabled() : def.get();
+		restartNotice.record( def, previous, value );
+		if( value == previous ) return;
+		if( def.apply == APPLY_RENDERER ) rendererChanged = TRUE;
+		if( !portraits ) def.set( value );
+		out[ AsciiString( def.iniKey ) ] = formatOptionValue( def, value );
+	};
+
 	// Map-aware movement is standard; retire the old selector on the next Accept.
 	out.erase( AsciiString( "WaterMovementBehavior" ) );
 	for( Int i = 0; i < TheOptionCatalogCount; ++i )
@@ -1413,17 +1447,8 @@ static Bool readCatalogWidgets( OptionPreferences &out )
 		GameWindow *widget = findOptionWidget( def );
 		if( widget == NULL )
 		{
-            if (isHDPortraitChoice(def)) {
-                if (defaultsPressed) out[AsciiString(def.iniKey)] = formatOptionValue(def, optionDefaultValue(def));
-                continue; // a restart-only portrait choice never changes the archives of this run
-            }
 			// no control for Defaults to have moved, and the file is all that remembers the row
-			if( defaultsPressed && def.get() != optionDefaultValue( def ) )
-			{
-				def.set( optionDefaultValue( def ) );
-				if( def.apply == APPLY_RENDERER ) rendererChanged = TRUE;
-				out[ AsciiString( def.iniKey ) ] = formatOptionValue( def, optionDefaultValue( def ) );
-			}
+			if( defaultsPressed ) saveValue( def, optionDefaultValue( def ) );
 			continue;
 		}
 
@@ -1471,25 +1496,12 @@ static Bool readCatalogWidgets( OptionPreferences &out )
             !validateHardwareRayTracingChoice(widget,FALSE)) value=0;
 #endif
 
-		// Portrait archives stay mounted until the next launch.
-		if( isHDPortraitChoice( def ) )
-		{
-			if( (value != 0) != getEarlyHDPortraitsEnabled() )
-				out[ AsciiString( def.iniKey ) ] = formatOptionValue( def, value );
-			continue;
-		}
-
 		// These valid, supported controls may still have legacy keys on disk even when
 		// their selected values have not changed. Preserve every other row's dirty-only save.
 		saveAcceptedWaterPreference( out, def, value );
 
-		if( value == def.get() )
-			continue;
-
-		if( def.apply == APPLY_RENDERER ) rendererChanged = TRUE;
-
 		// a layout read as the menus were built shows only once they are built again
-		if( def.apply == APPLY_SHELL_REBUILD )
+		if( def.apply == APPLY_SHELL_REBUILD && value != def.get() )
 		{
 			// Menu appearance waits for the next main-menu show during a match; rebuilding
 			// its HUD or online shell would be unnecessary for a presentation preference.
@@ -1500,8 +1512,7 @@ static Bool readCatalogWidgets( OptionPreferences &out )
 			else
 				pendingShellRebuild = TRUE;
 		}
-		def.set( value );
-		out[ AsciiString( def.iniKey ) ] = formatOptionValue( def, value );
+		saveValue( def, value );
 	}
 
 	// Lighting and smoke appear after ClassicGraphics in the catalog. Apply the mode
@@ -3839,7 +3850,8 @@ WindowMsgHandledType OptionsMenuSystem( GameWindow *window, UnsignedInt msg,
 
 				if (pref)
 				{
-					pref->write();
+					if( !pref->write() )
+						restartNotice.take(); // don't report an unsuccessful save
 					delete pref;
 					pref = NULL;
 				}
@@ -3855,6 +3867,7 @@ WindowMsgHandledType OptionsMenuSystem( GameWindow *window, UnsignedInt msg,
 				{
 					GameSpyCloseOverlay(GSOVERLAY_OPTIONS);
 					applyPendingShellRebuild();
+					ShowOptionsRestartNotice();
 				}
 				else
 				{
@@ -3864,6 +3877,8 @@ WindowMsgHandledType OptionsMenuSystem( GameWindow *window, UnsignedInt msg,
 					{
 						DoResolutionDialog();
 					}
+					else
+						ShowOptionsRestartNotice();
 				}
 
 			}

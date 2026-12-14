@@ -69,6 +69,7 @@
 #include "GameClient/HotKey.h"
 #include "GameClient/GameClient.h"
 #include "GameClient/GUICallbacks.h"
+#include "GameClient/OptionsRestartNotice.h"
 #include "GameLogic/GameLogic.h"
 #include "GameLogic/ScriptEngine.h"
 #include "GameNetwork/GameSpyOverlay.h"
@@ -1169,6 +1170,7 @@ void AcceptResolution()
 	//set to off
 	oldDispSettings = newDispSettings;
 	dispChanged = FALSE;
+	ShowOptionsRestartNotice();
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -1200,6 +1202,8 @@ void DeclineResolution()
 
 		RebuildOptionsLayouts( TRUE );
 	}
+	// Only the display mode was reverted. The other preferences are still saved.
+	ShowOptionsRestartNotice();
 }
 
 //-------------------------------------------------------------------------------------------------

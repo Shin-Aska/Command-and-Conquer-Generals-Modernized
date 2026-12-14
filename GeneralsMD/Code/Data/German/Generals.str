@@ -14313,6 +14313,18 @@ TOOLTIP:GraphicsQuality
 "Links das schnellste Bild, rechts das schönste. Beim Ziehen werden die Felder auf dieser Seite und unter Effekte gesetzt, die günstigen zuerst, und die vier Vorgaben sind Punkte darauf. Änderst du danach ein Feld, steht die Vorgabe auf Benutzerdefiniert. Gilt, sobald du Annehmen drückst; manche Einstellungen warten auf die nächste Karte oder den nächsten Start."
 END
 
+GUI:OptionsRestartTitle
+"Neustart erforderlich"
+END
+
+GUI:OptionsRestartMessage
+"Einstellungen gespeichert. Starte Generals Modernized neu, um diese Änderungen zu übernehmen.\n\n%ls\n\nDie übrigen Grafikeinstellungen wurden übernommen."
+END
+
+GUI:OptionsRestartSmoke
+"Rauchdichte"
+END
+
 GUI:DetailNote0
 "Alle Optionen an, die meisten Partikel und dichter Rauch, und die Details sinken auch im großen Gefecht nie. Die Auswahl füllt nur die Felder aus; Annehmen wendet sie an."
 END

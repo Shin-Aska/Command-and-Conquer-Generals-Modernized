@@ -15114,6 +15114,18 @@ GUI:Ultra
 "Ultra"
 END
 
+GUI:OptionsRestartTitle
+"Yeniden başlatma gerekli"
+END
+
+GUI:OptionsRestartMessage
+"Ayarlar kaydedildi. Bu değişiklikleri uygulamak için Generals Modernized oyununu yeniden başlatın.\n\n%ls\n\nDiğer grafik değişiklikleri uygulandı."
+END
+
+GUI:OptionsRestartSmoke
+"Duman yoğunluğu"
+END
+
 GUI:DetailNote0
 "Bütün kutular açık, en çok parçacık, kalın duman; büyük çatışmada bile ayrıntı düşmez. Seçince sadece kutular dolar, Kabul Et'e basınca uygulanır."
 END

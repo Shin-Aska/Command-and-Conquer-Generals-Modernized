@@ -1,4 +1,5 @@
 #include "GameClient/OriginalMainMenu.h"
+#include "GameClient/OptionsRestartNotice.h"
 #include "GameClient/Image.h"
 #include "GameClient/GUICallbacks.h"
 
@@ -207,6 +208,44 @@ TEST(accepted_graphics_mode_switches_water_lighting_and_post_processing_together
 	scratch->applyGraphicsMode();
 	CHECK(scratch->m_shadowMap);
 	CHECK_STR(scratch->m_direct3D11PostChain.str(), "off");
+	delete scratch;
+	TheWritableGlobalData = saved;
+}
+
+TEST(options_restart_notice_lists_only_new_changes_once_and_skips_reverts)
+{
+	GlobalData *saved = TheWritableGlobalData;
+	GlobalData *scratch = NEW GlobalData;
+	TheWritableGlobalData = scratch;
+	OptionsRestartNotice notice;
+	const OptionDef &portraits = *findOptionDef("HDPortraits");
+	const OptionDef &smoke = *findOptionDef("Smoke");
+	const OptionDef &bounce = *findOptionDef("ParticleBounce");
+
+	// Ultra on a fresh profile already has HD portraits enabled.
+	notice.record(portraits, 1, 1);
+	notice.record(*findOptionDef("ClassicGraphics"), 1, 0);
+	notice.record(*findOptionDef("WindowMode"), 0, 1);
+	notice.record(smoke, 0, 2);
+	smoke.set(2);
+	notice.record(bounce, 0, 1);
+	bounce.set(1);
+	const auto first = notice.take();
+	CHECK(first.size() == 2 && first[0] == &smoke && first[1] == &bounce);
+	CHECK(notice.take().empty());
+
+	// Accepting the same values again, or returning to the running settings,
+	// must not repeat the notice. Changing to a different smoke level should.
+	notice.record(bounce, 1, 1);
+	notice.record(smoke, 2, 1);
+	smoke.set(1);
+	notice.record(portraits, 1, 0);
+	const auto second = notice.take();
+	CHECK(second.size() == 2 && second[0] == &smoke && second[1] == &portraits);
+	notice.record(portraits, 0, 1);
+	notice.record(smoke, 1, 0);
+	notice.record(bounce, 1, 0);
+	CHECK(notice.take().empty());
 	delete scratch;
 	TheWritableGlobalData = saved;
 }
