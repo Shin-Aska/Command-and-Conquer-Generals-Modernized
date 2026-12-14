@@ -183,6 +183,7 @@ private:
 	Bool m_deviceFailed;		///< the shader would not load; tried again after a device reset
 	TextureClass *m_texture;
 	TextureClass *m_white;
+	TextureClass *m_tufts = NULL;
 	Bool m_textureMissing;
 
 	UnsignedInt m_drawFrame;
@@ -196,14 +197,15 @@ private:
 
 	Bool makeDeviceObjects(Bool foliage, Bool blades);
 	enum Layer { PROPS, FIELD_GRASS, DETAIL_GRASS };
-	void drawChunks(CameraClass *camera, const Matrix3D &world, const Coord3D &focus, Layer layer, long long deadline);
+	void drawChunks(CameraClass *camera, const Matrix3D &world, const Coord3D &focus, Layer layer, long long deadline,
+		FoliagePlacement::GrassDetail::DenseLevel &lod);
 	void buildBlades(Slot &slot, Int key, Bool field);
 	Bool uploadContacts(Slot &slot, const FoliagePlacement::BladeShade &shade);
 	Coord3D drawFocus(CameraClass *camera) const;
 	AABoxClass chunkBox(Int key) const;
 	/// The tree pass's states, the shader and its constants, for the screen or the sun's map.
 	void beginDraw(const Matrix3D &world, const Coord3D &focus, Bool sunPass, Layer layer = PROPS,
-		Real rootSpread = 0.f);
+		Real coverage = 1.f, Real spread = 0.f);
 	void endDraw(void);
 	/// pieces first .. first + count - 1 of a slot, one draw
 	void drawPieces(const Slot &slot, Int first, Int count);

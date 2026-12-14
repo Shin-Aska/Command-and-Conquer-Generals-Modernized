@@ -2427,6 +2427,7 @@ RenderResult PosixDevice9::Gpu_Draw(const DrawCall &call, bool allowTerrainRelie
 			// trees carry the same intent on their fixed-function vertex program.
 			const float treeFlags = VertexShaderConstants[8][3];
 			const bool canopy = vertex_engine == ENGINE_SHADER_TREES ? (treeFlags == 1.f || treeFlags == 3.f)
+				: vertex_engine == ENGINE_SHADER_GRASS ? treeFlags == 1.f
 				: vertex_engine == ENGINE_SHADER_NONE && vertex.TreeCanopy;
 			SDL_GPUShader *coverage = nullptr;
 			const auto &pixel = combiner.PixelPipeline;

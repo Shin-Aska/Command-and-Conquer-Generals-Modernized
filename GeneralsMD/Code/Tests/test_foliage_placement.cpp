@@ -7,6 +7,7 @@
 
 #include "W3DDevice/GameClient/FoliagePlacement.h"
 #include "W3DDevice/GameClient/GrassDetail.h"
+#include "W3DDevice/GameClient/GrassArt.h"
 
 #include <math.h>
 #include <algorithm>
@@ -95,6 +96,94 @@ TEST(grass_layer_prefixes_share_one_stable_grid_without_duplicate_roots)
 			CHECK(!seen[i]);
 			seen[i]=true;
 		}
+	}
+}
+
+TEST(dense_grass_simplifies_across_the_whole_view_before_reducing_coverage)
+{
+	using namespace GrassDetail;
+	DenseLevel last(0);
+	CHECK_EQ(last.blades,1.f);
+	CHECK_EQ(last.tufts(),0.f);
+	for (int span=1; span<=1200; ++span) {
+		DenseLevel lod((float)span);
+		CHECK(lod.blades<=last.blades && lod.blades>=0);
+		CHECK(lod.tufts()>=last.tufts() && lod.tufts()<=1.f);
+		CHECK(lod.tufts()+lod.blades>.5f);
+		CHECK_EQ(lod.rounds,(float)ROUNDS);
+		last=lod;
+	}
+	CHECK_EQ(last.blades,0.f);
+	CHECK_EQ(last.tufts(),1.f);
+	float width = 0;
+	for (int cells=1; cells<=FIELD_SLOTS*PATCH_CELLS*PATCH_CELLS; cells+=137) {
+		DenseLevel lod(850.f);
+		lod.limitField(cells);
+		CHECK(lod.rounds>=1 && lod.rounds*cells<=FIELD_TARGET+1);
+		if (cells*ROUNDS<=FIELD_TARGET) CHECK_EQ(lod.rounds,(float)ROUNDS);
+		CHECK(lod.spread()>=width && lod.spread()<=.85f);
+		width = lod.spread();
+	}
+	CHECK(width>0);
+	for (int n=1; n<=DETAIL_SLOTS+1; ++n) {
+		const int cells=n*BladeShade::CELLS*BladeShade::CELLS;
+		DenseLevel lod(90.f);
+		lod.limitDetail(cells,n);
+		CHECK(lod.blades*DENSE_ROUNDS*cells<=DENSE_TARGET+1);
+		if (n>=DETAIL_SLOTS) CHECK_EQ(lod.tufts(),1.f);
+	}
+}
+
+TEST(dense_grass_roots_and_clump_indices_are_stable_and_bounded)
+{
+	using namespace GrassDetail;
+	using namespace GrassArt;
+	bool flower = false;
+	for (int kind=WOODLAND; kind<=DRY_GRASS; ++kind) {
+		bool seen[100]={};
+		const Shape &shape = styles[kind];
+		Mesh mesh;
+		for (int pass=0; pass<DENSE_ROUNDS; ++pass) {
+			const Site site(-3,kind,pass,true);
+			CHECK(site.u>=0 && site.u<=1 && site.v>=0 && site.v<=1);
+			CHECK_EQ(site.u,Site(-3,kind,pass,true).u);
+			const int plot=(site.y-kind*10)*10+site.x+30;
+			CHECK(plot>=0 && plot<100 && !seen[plot]);
+			seen[plot]=true;
+			mesh.vertices.clear();
+			mesh.indices.clear();
+			growClump(mesh,kind,site.x,site.y,{site.u,site.v,3},shape.height,shape.root,shape.tip,true,1);
+			CHECK(mesh.indices.size()>=15 && mesh.indices.size()<=66 && mesh.indices.size()%3==0);
+			CHECK(*std::max_element(mesh.indices.begin(),mesh.indices.end())<mesh.vertices.size());
+			CHECK_EQ(mesh.vertices[0].p.z,3.f);
+			if (kind==FLOWERS && mesh.indices.size()==66) flower = true;
+		}
+	}
+	CHECK(flower);
+}
+
+TEST(distant_grass_has_blade_gaps_and_premultiplied_colours_for_mips)
+{
+	using namespace GrassArt::Tufts;
+	for (int layer=WOODLAND*variants; layer<layers; ++layer) {
+		const auto pixels=bake(layer);
+		int covered=0, bad=0;
+		for (int i=0; i<size*size; ++i) {
+			const unsigned p=pixels[i], a=p>>24;
+			if (a) ++covered;
+			if ((p&255)>a || ((p>>8)&255)>a || ((p>>16)&255)>a) ++bad;
+			if (a && (i<size || i>=size*(size-1) || i%size==0 || i%size==size-1)) ++bad;
+		}
+		CHECK(covered>size && covered<size*size*3/4);
+		CHECK_EQ(bad,0);
+	}
+	CHECK(bake(TURF*variants)==bake(TURF*variants));
+	CHECK(bake(TURF*variants)!=bake(TURF*variants+1));
+	// The shader recovers the width vector from the unused colour factor.
+	for (float x : {-2.4f,0.f,1.8f}) for (float y : {-2.4f,0.f,1.8f}) {
+		const float value=packOffset(x,y);
+		CHECK(fabsf(floorf(value)/64.f-x)<.008f);
+		CHECK(fabsf((value-floorf(value)-.5f)*8.f-y)<.001f);
 	}
 }
 

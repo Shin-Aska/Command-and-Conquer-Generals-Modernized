@@ -104,8 +104,10 @@ TEST(engineshader_grass_keeps_the_tree_sway_and_folds_down_past_the_radius)
 	CHECK(contains(grass, "tip*gleam*gleam"));
 	CHECK(contains(grass, "else if (c[20].y < 0.0)"));
 	CHECK(contains(grass, "output.Diffuse.rgb *= c[20].z"));
-	CHECK(contains(grass, "bool fieldRoot = c[20].w > 0.0 && height == 0.0"));
-	CHECK(contains(grass, "if (fieldRoot) swayed.xy += c[20].x * input.TexCoord0.xy"));
+	CHECK(contains(grass, "if (c[20].w > 0.0)"));
+	CHECK(contains(grass, "swayed.xy += side*c[20].x + c[19].xy*step(0.001, height)"));
+	CHECK(grass.find("input.Sway.y = 2.0;") < grass.find("float4(input.Sway.yyy, 1.0)"));
+	CHECK(!contains(trees, "float2 side = float2(floor(input.Sway.y)"));
 	CHECK(contains(grass, "if (c[20].w == 0.0) {\n        float grown"));
 	CHECK(grass.find("distance(input.Position.xy") == grass.rfind("distance(input.Position.xy"));
 	CHECK(!contains(trees, "gleam"));

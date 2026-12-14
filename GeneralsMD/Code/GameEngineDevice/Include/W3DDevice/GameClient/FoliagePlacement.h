@@ -243,12 +243,12 @@ namespace FoliagePlacement
 		}
 	};
 
-	// One coverage field for an eight-cell blade chunk. Stamp accepted clumps only, in
+	// One coverage field per blade chunk. Stamp accepted clumps only, in
 	// local world units. The sun ray stretches the footprint slightly down-light.
 	// Accumulate bytes with saturation so the bake is independent of placement order.
 	struct BladeShade
 	{
-		static constexpr int CELLS = 10, SIZE = 128;
+		static constexpr int CELLS = 5, SIZE = 128;
 		unsigned char pixels[SIZE * SIZE] = {};
 		float scale, alongX, alongY;
 
@@ -267,8 +267,7 @@ namespace FoliagePlacement
 			const float h = height < 5 ? height : 5;
 			const float cx = (x + .13f*h*alongX)*scale - .5f;
 			const float cy = (y + .13f*h*alongY)*scale - .5f;
-			// The game plants 7x7 candidates in a cell, sparser than the preview.
-			const float radius = (.84f + .16f*h)*scale;
+			const float radius = (.69f + .13f*h)*scale;
 			const float inv = 1 / (radius*radius);
 			const float strength = h < 2 ? 64*h : 128;
 			const float extent = radius*1.37f; // maximum stretch is 1/sqrt(1-.46)

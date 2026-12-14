@@ -220,11 +220,15 @@ static void write_trees(std::string & hlsl, bool grass = false)
 		"    float3 sway = lerp(c[8 + sway_type].xyz, c[8].xyz, suppression);\n"
 		"    float4 swayed = float4(height * sway + input.Position, 1.0);\n";
 	if (grass) {
-		// Only ground props have a radial fade. Grass keeps its full height;
-		// paired blades can spread their roots as their projected width drops.
+		// Field tufts use the colour factor for their offset from the root.
+		// Grow their footprint when the field hits its triangle budget.
 		hlsl +=
-			"    bool fieldRoot = c[20].w > 0.0 && height == 0.0;\n"
-			"    if (fieldRoot) swayed.xy += c[20].x * input.TexCoord0.xy;\n"
+			"    if (c[20].w > 0.0) {\n"
+			"        float2 side = float2(floor(input.Sway.y)/64.0, (frac(input.Sway.y)-0.5)*8.0);\n"
+			"        swayed.xy += side*c[20].x + c[19].xy*step(0.001, height);\n"
+			// Field vertex colours store half the terrain tint to allow gains above one.
+			"        input.Sway.y = 2.0;\n"
+			"    }\n"
 			"    if (c[20].w == 0.0) {\n"
 			"        float grown = saturate((c[19].w - distance(input.Position.xy, c[19].xy)) * c[20].x);\n"
 			"        swayed.xyz = lerp(float3(input.Position.xy, input.Sway.z), swayed.xyz, grown);\n"
@@ -256,13 +260,11 @@ static void write_trees(std::string & hlsl, bool grass = false)
 		// reuses its white texture's UVs and the wind constant's spare component.
 		hlsl +=
 			"    if (c[20].y > 0.0) {\n"
-			// Widening subpixel roots would otherwise turn them into dark dots.
-			"        if (fieldRoot) output.Diffuse.rgb *= 1.0 + 0.42*c[20].x;\n"
-			"        float facing = fieldRoot ? 0.0 : input.TexCoord0.x;\n"
+			"        float facing = input.TexCoord0.x;\n"
 			"        float wind = c[8 + sway_type].w * (1.0 - suppression);\n"
 			"        float gleam = saturate(0.39 + 0.82*facing + 1.85*wind);\n"
 			"        float detail = 1.0 - 0.5*saturate((output.Position.w - 78.0) / 175.0);\n"
-			"        float tip = fieldRoot ? 0.0 : input.TexCoord0.y;\n"
+			"        float tip = input.TexCoord0.y;\n"
 			"        output.Diffuse.rgb *= 1.0 + c[20].y * detail * (0.44*facing + 0.18*tip*gleam*gleam);\n"
 			"        output.TexCoord0 = float2(0.5, 0.5);\n"
 			"    } else if (c[20].y < 0.0) {\n"

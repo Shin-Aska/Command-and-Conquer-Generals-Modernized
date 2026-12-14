@@ -6,8 +6,7 @@
 namespace FoliagePlacement {
 namespace GrassDetail {
 
-// Both batches sample the same jittered 7 x 7 grid. The first sites carry
-// simple pairs of blades and remain in place as the rest of the meadow thins.
+// The field and the preview's paired blades share the same jittered grid.
 constexpr int SIDE = 7;
 constexpr int SITES = SIDE*SIDE;
 constexpr int ROUNDS = 16;
@@ -16,13 +15,14 @@ constexpr int PATCH_CELLS = 20;
 constexpr int FIELD_SLOTS = 144;
 constexpr int DETAIL_SLOTS = 80;
 constexpr int FIELD_TARGET = 94000; // two triangles per site
-constexpr int DETAIL_TARGET = 54000; // four blades plus occasional flowers
+constexpr int DETAIL_TARGET = 54000; // preview's four-blade clumps
 
 inline float fade(float t)
 {
 	return t < 0 ? 0 : t > 1 ? 1 : t*t*(3-2*t);
 }
 
+// Original paired-blade reference for side-by-side comparisons in the preview.
 struct Level
 {
 	float blades;       // fraction of the additional, more complex sites
@@ -62,13 +62,47 @@ struct Site
 {
 	int x, y;
 	float u, v;
-	Site(int cx, int cy, int pass)
+	Site(int cx, int cy, int pass, bool dense = false)
 	{
-		const int k = (pass * 17 + hash(cx,cy,SALT_RANK) % SITES) % SITES;
-		x = SIDE*cx + k%SIDE;
-		y = SIDE*cy + k/SIDE;
-		u = (k%SIDE + unit(hash(x,y,31))) / SIDE;
-		v = (k/SIDE + unit(hash(x,y,32))) / SIDE;
+		const int side = dense ? 10 : SIDE;
+		const int k = dense ? (pass*37 + hash(cx,cy,SALT_RANK)%100)%100
+			: (pass*17 + hash(cx,cy,SALT_RANK)%SITES)%SITES;
+		x = side*cx + k%side;
+		y = side*cy + k/side;
+		u = (k%side + unit(hash(x,y,31))) / side;
+		v = (k/side + unit(hash(x,y,32))) / side;
+	}
+};
+
+// The dense pass visits the same jittered ten-by-ten plots as the reference.
+// Its rank order is independent of the camera, including across cache evictions.
+constexpr int DENSE_ROUNDS = 94;
+constexpr int DENSE_TARGET = 36000; // curved blades cost more than the preview's pairs
+
+// A single handover for the visible terrain. As curved clumps become
+// subpixel, the field keeps its full population of two-triangle tufts.
+struct DenseLevel
+{
+	float blades, rounds = ROUNDS;
+	explicit DenseLevel(float span) : blades(1.f-fade((span-110.f)/245.f)) {}
+	void limitDetail(int cells, int chunks)
+	{
+		if (cells>0 && blades*DENSE_ROUNDS*cells>DENSE_TARGET)
+			blades = float(DENSE_TARGET)/(DENSE_ROUNDS*cells);
+		blades *= 1.f-fade((chunks-.70f*DETAIL_SLOTS)/(.30f*DETAIL_SLOTS));
+	}
+	void limitField(int cells)
+	{
+		if (cells>0 && rounds*cells>FIELD_TARGET)
+			rounds = cells>=FIELD_TARGET ? 1.f : float(FIELD_TARGET)/cells;
+	}
+	float tufts() const { return 1.f-fade((blades-.015f)/.60f); }
+	// Projected area per tuft grows as the field hits the submission limit.
+	// Bound the extra width to keep ends close to the sampled ground.
+	float spread() const
+	{
+		const float extra = sqrtf(ROUNDS/rounds)-1.f;
+		return extra < .85f ? extra : .85f;
 	}
 };
 
