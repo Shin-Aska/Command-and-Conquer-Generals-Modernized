@@ -297,11 +297,15 @@ LABEL_LIMIT = 15
 WIDE_MATCH_RULE_LABELS = {"GUI:NormalizedTunnelHealing", "GUI:EnhancedProjectileFlight", "GUI:EnhancedAircraftFlight"}
 WIDE_MATCH_RULE_LIMIT = 46
 
-# These original Options captions use full 224px columns on the native 800x600 grid.
-# Historical captions allow 19 characters; the independent portrait label allows 24. The allowance is deliberately limited
-# to these widget sites, their original 14/15-point font and rectangle, not every use of
-# the same translation key or every control on the Options screen.
+# Only the matching 224px Options column, font and catalog entry get these limits.
+# Battlefield uses 22px rows. The longest vegetation caption measures 162px in Arial 14.
+BATTLEFIELD_LABELS = {
+    "GUI:EnhancedGrass": ("CheckEnhancedGrass", "CHECKBOX", 14, 19),
+    "GUI:EnhancedTrees": ("CheckEnhancedTrees", "CHECKBOX", 14, 24),
+    "GUI:LeafLightingMotion": ("CheckLeafLightingMotion", "CHECKBOX", 14, 24),
+}
 NATIVE_OPTIONS_LABELS = {
+    **BATTLEFIELD_LABELS,
     "GUI:NeverLowerDetail": ("CheckNoDynamicLOD", "CHECKBOX", 14, 19),
     "GUI:ClassicGraphics": ("CheckClassicGraphics", "CHECKBOX", 14, 19),
     "GUI:UseOriginalMainMenu": ("CheckUseOriginalMainMenu", "CHECKBOX", 14, 19),
@@ -314,6 +318,14 @@ NATIVE_OPTIONS_LABELS = {
 }
 NATIVE_OPTIONS_LABEL_LIMIT = 19
 NATIVE_OPTIONS_SITE = "menus/optionsmenuclassic.wnd %s 224px@800x600 %s"
+
+# OptionsMenuMods.cpp populates these entries at runtime. The shared entry
+# must fit both controls in the loop over water and clouds.
+MOD_COMBO_LABELS = {
+    "GUI:ModsWaterKeep": ("control", ("ComboBoxModWater", "ComboBoxModClouds")),
+    "GUI:ModsWaterDisable": ("water", ("ComboBoxModWater",)),
+}
+MOD_COMBO_SITE = "menus/optionsmenuclassic.wnd 334px@800x600 mod rendering combobox"
 
 # The original asset footer and modal buttons have wider measured sites than ordinary
 # 15-character controls. Formatting uses live sizes, so the full-set button also reserves
@@ -347,15 +359,39 @@ def native_options_site(key, path, window):
         return None
     name = (window.name or "").split(":")[-1]
     kind = (_statement(window, "WINDOWTYPE") or "").upper()
-    size = re.search(r"SIZE:\s*(\d+)", _statement(window, "FONT") or "")
+    font = _statement(window, "FONT") or ""
+    if key in BATTLEFIELD_LABELS and font != 'NAME: "Arial", SIZE: 14, BOLD: 0':
+        return None
+    size = re.search(r"SIZE:\s*(\d+)", font)
     left, top, right, bottom, cw, ch = window.rect
+    height = 22 if key in BATTLEFIELD_LABELS else 24
     if (size and (name, kind, int(size.group(1))) == expected[:3]
-            and (right - left, bottom - top, cw, ch) == (224, 24, 800, 600)):
+            and (right - left, bottom - top, cw, ch) == (224, height, 800, 600)):
         return NATIVE_OPTIONS_SITE % (name, kind.lower())
     return None
 
 
+def mod_combo_site(key, path, setter, layouts):
+    if key not in MOD_COMBO_LABELS or path != "GameClient/GUI/GUICallbacks/Menus/OptionsMenuMods.cpp":
+        return None
+    target, names = MOD_COMBO_LABELS[key]
+    options = layouts.get("menus/optionsmenuclassic.wnd")
+    if not options or not re.match(r"GadgetComboBoxAddEntry\(\s*%s\s*," % target, setter):
+        return None
+    for name in names:
+        window = options[1].find(name)
+        if (not window or _statement(window, "WINDOWTYPE") != "COMBOBOX"
+                or _statement(window, "FONT") != 'NAME: "Arial", SIZE: 10, BOLD: 0'):
+            return None
+        left, top, right, bottom, cw, ch = window.rect
+        if (right - left, bottom - top, cw, ch) != (334, 24, 800, 600):
+            return None
+    return MOD_COMBO_SITE
+
+
 def label_limit(key, sites):
+    if key in MOD_COMBO_LABELS and sites == [MOD_COMBO_SITE]:
+        return 28
     if key in NATIVE_ASSET_LABELS and sites:
         limit, path, name, width, _height, _face, _point_size = NATIVE_ASSET_LABELS[key]
         expected = "%s %s %dpx@800x600 pushbutton" % (path, name, width)
@@ -532,7 +568,7 @@ def label_class(layouts):
             if setter:
                 for key in FETCH_LITERAL.findall(setter.group(0)) + (
                         KEY_LITERAL.findall(setter.group(0)) if "WOLMakeButtonLike" in setter.group(0) else []):
-                    add(key, "%s:%d" % (short, number))
+                    add(key, mod_combo_site(key, short, setter.group(0), layouts) or "%s:%d" % (short, number))
             for name, version in COMPOSED.findall(line):
                 composed.append((name, version, "%s:%d" % (short, number)))
     with open(CATALOG, "rb") as source:
@@ -913,6 +949,22 @@ def selfcheck(_arguments):
     texts = TextSet()
     if "GUI:Accept" not in texts.labels and texts.layouts:
         problems.append("the label class lost the buttons of the layouts")
+    for key in (*BATTLEFIELD_LABELS, *MOD_COMBO_LABELS):
+        sites = texts.labels.get(key, [])
+        if label_limit(key, sites) == LABEL_LIMIT:
+            problems.append("%s lost its full-width Options control" % key)
+        if label_limit(key, sites + ["another narrow control"]) != LABEL_LIMIT:
+            problems.append("%s allowance leaked to another control" % key)
+    # Both drop-downs use the same entry. A narrower one must disqualify it.
+    options = texts.layouts.get("menus/optionsmenuclassic.wnd")
+    clouds = options[1].find("ComboBoxModClouds") if options else None
+    if clouds:
+        rect = clouds.rect
+        clouds.place(0, 0, 120, 24)
+        if mod_combo_site("GUI:ModsWaterKeep", "GameClient/GUI/GUICallbacks/Menus/OptionsMenuMods.cpp",
+                          "GadgetComboBoxAddEntry(control,", texts.layouts):
+            problems.append("the shared mod label passed with a narrow cloud drop-down")
+        clouds.rect = rect
     over = label_problems(texts)
     print("gametext: %d labels over %d characters across English and the translations%s"
           % (len(over), LABEL_LIMIT, "" if LABEL_FAILS else " (reported; LABEL_FAILS makes them fail)"))
