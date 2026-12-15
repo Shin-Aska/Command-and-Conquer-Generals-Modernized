@@ -249,18 +249,23 @@ float3 vesselGeneratedWave(float2 p,float level,float time,int h,out float3 bowC
     float2 stern=position.xy+float2(axis.x*sternLocal.x-axis.y*sternLocal.y,axis.y*sternLocal.x+axis.x*sternLocal.y);
     float2 bow=position.xy+float2(axis.x*bowLocal.x-axis.y*bowLocal.y,axis.y*bowLocal.x+axis.x*bowLocal.y);
     float3 along=float3(dot(p-stern,aft),aft),across=float3(dot(p-stern,side),side);
-    float lengthWake=clamp(speed*3.2+axis.w*2.0,30.0,110.0);
+    // Only the near wake turns with the ship. Its divergent wave fronts
+    // spread out of the stern wash and break into short travelling packets.
+    // The deposited far wake keeps the old course in world space.
+    float lengthWake=clamp(28.0+speed*0.64+axis.w*1.25,28.0,68.0);
     float3 trail=vwMul(vwSmooth(0.0,10.0,along),vwConstant(1.0)-vwSmooth(lengthWake*0.5,lengthWake,along));
-    float3 width=vwConstant(max(axis.w*0.35,1.0))+along*0.353553;
+    float opening=lerp(0.31,0.17,smoothstep(4.0,60.0,speed));
+    float3 width=vwConstant(max(axis.w*0.4,1.25))+along*opening+vwSmooth(0.0,lengthWake,along)*2.0;
     float3 ridgeA=across-width,ridgeB=across+width;
     float ribbonWidth=clamp(axis.w*0.18+2.0,2.5,7.0);
-    // Paired divergent crests create a V behind the real stern. The transverse packet remains
-    // centred on the measured travel direction, including reverse movement.
     float3 arms=vwMul(vwGaussian(ridgeA,ribbonWidth),vwCos(ridgeA*0.40))
         +vwMul(vwGaussian(ridgeB,ribbonWidth),vwCos(ridgeB*0.40));
+    float3 packet=vwConstant(0.56)+vwCos(along*0.31+vwConstant(-time*1.28+motion.z*6.2831853))*0.44;
+    float3 lateral=vwSmooth(0.0,ribbonWidth*ribbonWidth,vwMul(across,across));
+    arms=vwMul(vwMul(arms,lateral),packet);
     float3 churn=vwMul(vwGaussian(across,max(axis.w*0.55,2.0)),
         vwSin(along*0.30+vwConstant(-time*1.15+motion.z*6.2831853)))*0.24;
-    float3 wake=vwMul(trail,arms*1.35+churn);
+    float3 wake=vwMul(trail,arms*0.57+churn);
     float3 bowForward=float3(dot(p-bow,forward),forward),bowAcross=float3(dot(p-bow,side),side);
     float3 bowCrest=vesselBowPressureField(bowForward,bowAcross,vesselBowPressure(axis.w,speed));
     float3 radial=float3(radius,delta/max(radius,0.001));

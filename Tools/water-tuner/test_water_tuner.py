@@ -57,6 +57,12 @@ class TunerTest(unittest.TestCase):
         old = self.path.open()
         old_content = old.read()
         initial_inode = self.path.stat().st_ino
+        if os.name == 'nt':
+            # Windows blocks replacement of an open destination. Keep a second
+            # name for the same file so an in-place write still fails this check.
+            old.close()
+            previous = self.path.with_suffix('.previous')
+            os.link(self.path, previous)
         snapshot = self.request(body={'values': {'wind_speed': 100, 'fetch': -1, 'swell': 1.2, 'split': 'spectrum'}})
         self.assertEqual(snapshot['values']['wind_speed'], 30)
         self.assertEqual(snapshot['values']['fetch'], 1000)
@@ -64,9 +70,11 @@ class TunerTest(unittest.TestCase):
         self.assertEqual(snapshot['values']['height_long'], 1.5)
         self.assertEqual(snapshot['values']['split'], 'spectrum')
         self.assertNotEqual(initial_inode, self.path.stat().st_ino)
-        old.seek(0)
-        self.assertEqual(old.read(), old_content)  # Open reader retains the previous complete file.
-        old.close()
+        if os.name == 'nt':
+            old = previous.open()
+        with old:
+            old.seek(0)
+            self.assertEqual(old.read(), old_content)
         self.assertTrue(self.path.read_text().endswith('\n'))
         self.assertEqual(len(self.path.read_text().splitlines()), len(water_tuner.SPECS))
         self.assertEqual(list(self.path.parent.glob('.*water-tuning.ini.*')), [])

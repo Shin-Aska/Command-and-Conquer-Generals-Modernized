@@ -27,6 +27,7 @@
 #include "SdlPresentMode.h"
 #include "sdl3shadercompile.h"
 #include "Platform/WaterFftSpectrum.h"
+#include "Platform/WaterVesselBuoyancy.h"
 #include "Platform/WaterPerformanceSettings.h"
 #include "Platform/WaterCoastalSurf.h"
 #include "Platform/WaterCoastalIncident.h"
@@ -1041,6 +1042,7 @@ bool SdlGpuFrame::Upload_Ocean_Spectrum(bool cycle)
 	SDL_ReleaseGPUTransferBuffer(GpuDevice,transfer);
 	if(!submitted) return false;
 	Ocean->TuningRevision=WaterTuning::SpectrumRevision();
+	WaterVesselBuoyancy::RenderSwell().Prepare(Resolution,initial);
 	return true;
 }
 

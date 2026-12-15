@@ -2623,7 +2623,8 @@ static void check_gpu_water_visual_query(SdlGpuFrame *frame)
 	// Closed-form geometry is the oracle, never WaterHullVisual::Query. Every
 	// hull uses all 96 index scalars, exercising 255/256,511/512 and703.w.
 	using namespace WaterHullVisualLayout;
-	const unsigned width=MaxHulls*3,rows=27;
+	const float sectionHeights[]={-1.5f,-1.f,-.5f,0.f,.5f,1.f,1.5f,2.25f};
+	const unsigned width=MaxHulls*3,rows=27+sizeof(sectionHeights)/sizeof(float);
 	const char *vs="float4 main(uint id:SV_VertexID):SV_Position{return float4(id==1?3.0:-1.0,id==2?3.0:-1.0,0,1);}";
 	std::string ps=WaterFftSampling::UniformSource("WaterQuery",0,true)+WaterHullVisual::Source(true)+R"HLSL(
 float4 main(float4 position:SV_Position):SV_Target0 {
@@ -2679,6 +2680,7 @@ float4 main(float4 position:SV_Position):SV_Target0 {
 		if(row==7){qx=qy=5;qz=0;} // coplanar plane must not emit its diagonal
 		if(row==17)qx=nan;
 		if(row==18)qz=inf;
+		if(row>=27){qz=sectionHeights[row-27];qx=4+qz+.75f;qy=.25f;}
 		water.Water.WaterParameters[0]=qx;water.Water.WaterParameters[1]=qy;
 		water.Water.WaterParameters[2]=qz;water.Water.WaterParameters[3]=float(row);
 		for(unsigned h=0;h<MaxHulls;++h) {
@@ -2716,6 +2718,25 @@ float4 main(float4 position:SV_Position):SV_Target0 {
 			if(row==23)p.metadata[0]=0; // incomplete nonempty pair
 			if(row==24)p.data[64][0]=262144;
 			if(row==25)p.metadata[1]=1.5f;
+			if(row>=27) {
+				// Five rectangular sections, length and beam linear in z. Each
+				// interior plane must retain the contacts in both adjacent bands.
+				p.metadata[0]=20;p.metadata[1]=32;p.data[4][3]=3;
+				for(unsigned i=0;i<5;++i) {
+					const float z=float(i)-2;
+					for(unsigned k=0;k<4;++k) {
+						auto& v=p.data[4*i+k];
+						v[0]=ox+s*(k==1||k==2?1:-1)*(4+z);
+						v[1]=oy+s*(k>=2?1:-1)*(1+.25f*z);
+						v[2]=z;
+						if(i==4) continue;
+						const unsigned a=4*i+k,b=4*i+(k+1)%4,t=8*i+2*k;
+						p.data[64+t/4][t%4]=WaterHullVisual::PackIndices(a,b,b+4);
+						p.data[64+t/4][t%4+1]=WaterHullVisual::PackIndices(a,b+4,a+4);
+					}
+					if(i>0 && i<4) {p.data[3+2*i][3]=z;p.data[4+2*i][3]=float(8*i);}
+				}
+			}
 			memcpy(water.VisualHullMeta[h],p.metadata,sizeof(p.metadata));memcpy(packet[h*RegistersPerHull],p.data,sizeof(p.data));
 			float e[12]={1e6f,0,0,0,0,0,0,0,0,0,0,0};
 			if((row<=6&&row!=3)||row==26) {
@@ -2730,6 +2751,12 @@ float4 main(float4 position:SV_Position):SV_Target0 {
 				e[8]=ox+s*nx;e[9]=oy+s*ny;e[10]=oy+s*minY;e[11]=oy+s*maxY;
 			}
 			if(row==7)e[2]=1;
+			if(row>=27 && qz<=2) {
+				const float length=4+qz,beam=1+.25f*qz;
+				e[0]=.75f*s;e[1]=1;e[3]=qz==std::floor(qz)?16:8;
+				e[4]=e[6]=ox+s*length;e[5]=oy+s*.25f;e[7]=e[9]=oy;
+				e[8]=ox-s*length;e[10]=oy-s*beam;e[11]=oy+s*beam;
+			}
 			memcpy(&expected[(row*width+h*3)*4],e,sizeof(e));
 		}
 		SdlRecordedDraw draw={};draw.Pipeline=resources.pipeline;draw.Count=3;memset(frame->Stage(16,draw.VertexOffset),0,16);
@@ -2746,7 +2773,7 @@ float4 main(float4 position:SV_Position):SV_Target0 {
 		if(!std::isfinite(actual[i])||difference>.0005){if(checked<8)printf("visual query mismatch row%u hull%u component%u: %.9g expected %.9g\n",i/(width*4),(i%(width*4))/12,i%12,actual[i],expected[i]);++checked;matched=false;}
 		if(i<width*4&&i%12==0)armed+=std::abs(actual[i])>.5;}
 	CHECK(matched&&armed==8);
-	printf("sdl_gpu_frame_selfcheck: exact visual query: 27 closed-form/guard cases x8 hulls x12 outputs; triangle/raked hull/actual-height/tangent/coplanar/empty/corrupt, all packet boundaries; max error %.9g, mismatches %u, armed %u\n",maxError,checked,armed);
+	printf("sdl_gpu_frame_selfcheck: exact visual query: %u closed-form/guard cases x8 hulls x12 outputs; triangle/raked hull/section bands/actual-height/tangent/coplanar/empty/corrupt, all packet boundaries; max error %.9g, mismatches %u, armed %u\n",rows,maxError,checked,armed);
 }
 
 #if defined(__linux__)
@@ -2811,14 +2838,10 @@ float2 oceanMeshHullEffects(float3 world,float level,float time,float offshore,
         float sideWidth=1.0+moving*min(2.0,sqrt(width)*0.35)+collision*1.3;
         float rim=1.0-smoothstep(sideWidth,sideWidth+aa,contact.distance);
         float streak=smoothstep(0.43,0.68,wash)*(0.2+0.8*smoothstep(0.25,0.65,flecks));
-        float sideFoam=max(rim*streak*moving*0.38,
-            waterHullContactCoverage(contact.distance,footprint,incomingHeight,waveImpact,width));
+        float sideFoam=max(rim*streak*moving*0.25,
+            waterHullWash(contact.distance,footprint,incomingHeight,waveImpact,width,collision,moving,streak));
         float outer=1.0-smoothstep(sideWidth,sideWidth+3.5,contact.distance);
-        float bowDistance=length((local-bow)/float2(max(width*0.8,3.0),max(width*0.9,3.0)));
-        float bowRegion=exp(-bowDistance*bowDistance*1.4);
-        float bowWidth=2.0+moving*min(7.0,3.0+sqrt(width)*0.55);
-        float bowFoam=(1.0-smoothstep(bowWidth,bowWidth+aa,contact.distance))*bowRegion
-            *moving*(0.45+0.55*smoothstep(0.25,0.7,flecks));
+        float bowFoam=waterHullBowWash(local-bow,velocity,speed,moving,width,contact.distance,aa,collision,wash,flecks);
         foam=max(foam,max(sideFoam,bowFoam*0.82));
         turbulence=max(turbulence,outer*(collision*0.18+moving*0.25)+bowFoam*0.4);
     }
@@ -3790,7 +3813,6 @@ static void check_gpu_foam_history_sampling(SdlGpuFrame *frame)
 }
 #endif // __linux__
 
-#if defined(__linux__)
 static void check_gpu_foam_microcoverage(SdlGpuFrame *frame)
 {
 	// Evaluate the real production helper over large, distinct world windows. The independent
@@ -3826,6 +3848,9 @@ static void check_gpu_foam_microcoverage(SdlGpuFrame *frame)
 		"if(Query.z>11.5) {float2 q=(pixel.xy-.5)*2.0;"
 		"float2 p=Basis.xy+float2(q.x*Basis.z-q.y*Basis.w,q.x*Basis.w+q.y*Basis.z);"
 		"float c=Query.x;if(Query.w>.5 && (abs(q.x-256)>96 || abs(q.y-256)>96))c=0;"
+		"if(Query.z>12.5) return float4(waterFoamFreshClumps(p,c,Query.y,Clock.x,.54),"
+		"waterFoamFreshClumps(p,c,Query.y,Clock.x,.62),waterFoamFreshClumps(p,0,Query.y,Clock.x,.62),"
+		"waterFoamFreshClumps(p,1,Query.y,Clock.x,.62));"
 		"return float4(waterFoamContactPatches(p,c,Query.y,Clock.x),c,"
 		"waterFoamContactPatches(p,0,Query.y,Clock.x),waterFoamContactPatches(p,1,Query.y,Clock.x));}"
 		// Fixture-only controls: mode 9 supplies angle/half-length/confidence directly;
@@ -3911,6 +3936,34 @@ static void check_gpu_foam_microcoverage(SdlGpuFrame *frame)
 		const double aged=t*t*(3-2*t);
 		return meanFresh(coverage)*(1-aged)+coverage*aged;
 	};
+	// The fine bow and wake patterns must stay fixed under camera motion,
+	// evolve continuously, and return the original coverage at distance.
+	{
+		const auto nearFoam=render(.5f,.25f,0,0,0,0,13,2,5);
+		const auto panned=render(.5f,.25f,0,2,0,0,13,2,5);
+		const auto next=render(.5f,.25f,0,0,0,0,13,2,5.001f);
+		const auto distant=render(.5f,3,0,0,0,0,13,2,5);
+		CHECK(nearFoam==render(.5f,.25f,0,0,0,0,13,2,5));
+		CHECK(nearFoam.size()==width*height*4 && panned.size()==nearFoam.size() &&
+			next.size()==nearFoam.size() && distant.size()==nearFoam.size());
+		if(nearFoam.size()!=width*height*4 || panned.size()!=nearFoam.size() ||
+			next.size()!=nearFoam.size() || distant.size()!=nearFoam.size()) return;
+		for(unsigned channel=0;channel<2;++channel) {
+			double sum=0,contrast=0;float jump=0;
+			bool anchored=true,filtered=true,endpoints=true;
+			for(unsigned i=0;i<width*height;++i) {
+				const unsigned j=4*i+channel;
+				if(i%width+1<width) anchored &= panned[j]==nearFoam[j+4];
+				filtered &= distant[j]==.5f;
+				endpoints &= nearFoam[4*i+2]==0 && nearFoam[4*i+3]==1;
+				jump=(std::max)(jump,std::abs(next[j]-nearFoam[j]));
+				sum+=nearFoam[j];contrast+=std::abs(nearFoam[j]-.5f);
+			}
+			CHECK(anchored && filtered && endpoints);
+			CHECK(jump>0 && jump<.01f);
+			CHECK(std::abs(sum/(width*height)-.5)<.01 && contrast/(width*height)>.08);
+		}
+	}
 	double maximumMeanError=0;unsigned gradedFresh=0;std::vector<float> reference;
 	for(float age:{0.f,2.f,5.f,8.f,16.f})for(float footprint:{.04f,.4f,4.f})for(float coverage:{.02f,.2f,.5f,.8f}) {
 		const auto values=render(coverage,footprint,age);CHECK(values.size()==width*height*4);if(values.size()!=width*height*4)return;
@@ -3962,11 +4015,11 @@ static void check_gpu_foam_microcoverage(SdlGpuFrame *frame)
 		if(!exactAgeEndpoints)printf("foam endpoint: c %.9g footprint %.9g age %.9g fresh %.9g old %.9g\n",coverage,footprint,age,freshDifference,oldDifference);
 		CHECK(exactAgeEndpoints); // fresh overload agrees at time zero; old ages exactly retain frozen M1j
 	}
-	const auto close=render(.5f,.0401f),almostFar=render(.5f,1.499f,8),far=render(.5f,1.5f,8);
+	const auto close=render(.5f,.0401f),almostFar=render(.5f,1.499f,8),distant=render(.5f,1.5f,8);
 	float nearChange=0,farChange=0;
 	for(unsigned i=0;i<width*height;++i) {
 		nearChange=fmaxf(nearChange,fabsf(close[i*4]-reference[i*4]));
-		farChange=fmaxf(farChange,fabsf(almostFar[i*4]-far[i*4]));
+		farChange=fmaxf(farChange,fabsf(almostFar[i*4]-distant[i*4]));
 	}
 	CHECK(nearChange<.002f && farChange<.000002f);
 	float maximumAgeChange=0,ageGateChange=0;
@@ -4357,8 +4410,8 @@ static void check_gpu_foam_microcoverage(SdlGpuFrame *frame)
 					// A dilute film remains between clusters; test contrast around the
 					// supplied mean rather than requiring opaque/empty binary islands.
 					variance+=d*d/(width*height);gaps+=v<.30;clusters+=v>.65;
-					if(x+8<width) {const double near=values[at+4]-v,far=values[at+32]-v;
-						nearEnergy+=near*near;farEnergy+=far*far;}
+					if(x+8<width) {const double nearDelta=values[at+4]-v,farDelta=values[at+32]-v;
+						nearEnergy+=nearDelta*nearDelta;farEnergy+=farDelta*farDelta;}
 				}
 				CHECK(variance>.015 && gaps>width*height/100 && clusters>width*height/20);
 				CHECK(nearEnergy>0 && farEnergy>1.5*nearEnergy);
@@ -4422,8 +4475,6 @@ static void check_gpu_foam_microcoverage(SdlGpuFrame *frame)
 
 	printf("sdl_gpu_frame_selfcheck: GPU foam microcoverage: %u world atlases, maximum expected-coverage error %.7f; uniform-rank density/value/mean errors %.7f/%.7f/%.7f; graded fresh %u, close mean %.7f, time-step max %.7f and 1-second RMS %.7f; old/frozen patch variogram %.7f/%.7f; soft/hard edge energy %.7f/%.7f, band %.7f/%.7f; rank quadrature %.7f; exact pause/world pan/old ages, smooth age %.7f (gates %.9f), footprint %.7f/%.7f/%.7f checked\n",renders,maximumMeanError,densityError,coverageQuadratureError,meanFormulaError,gradedInterior,freshMean,tinyTimeChange,temporalRms,shapeVariogram[0],shapeVariogram[1],softEnergy[0],softEnergy[1],softEnergy[2],softEnergy[3],rankAreaError,maximumAgeChange,ageGateChange,nearChange,farChange,freshFilterChange);
 }
-#endif // __linux__
-
 #if defined(__linux__)
 static void check_gpu_foam_irradiance(SdlGpuFrame *frame)
 {
@@ -5185,6 +5236,18 @@ static double vessel_test_pressure(double along,double across,double beam,double
 	const double q=across/p[1],s=along/p[0]+.6*(std::sqrt(1+q*q)-1);
 	return p[2]*std::exp(-s*s-q*q);
 }
+static double vessel_test_stern(double along,double across,double beam,double speed,double time,double seed)
+{
+	auto smooth=[](double a,double b,double v){const double t=std::clamp((v-a)/(b-a),0.0,1.0);return t*t*(3-2*t);};
+	auto gaussian=[](double v,double width){return std::exp(-v*v/(width*width));};
+	const double length=std::clamp(28+speed*.64+beam*1.25,28.0,68.0);
+	const double width=(std::max)(beam*.4,1.25)+along*(.31-.14*smooth(4,60,speed))+2*smooth(0,length,along);
+	const double strip=std::clamp(beam*.18+2,2.5,7.0);
+	const double arms=gaussian(across-width,strip)*std::cos((across-width)*.40)+gaussian(across+width,strip)*std::cos((across+width)*.40);
+	const double packets=(.56+.44*std::cos(along*.31-time*1.28+seed*6.2831853))*smooth(0,strip*strip,across*across);
+	const double churn=gaussian(across,(std::max)(beam*.55,2.0))*std::sin(along*.30-time*1.15+seed*6.2831853)*.24;
+	return (arms*packets*.57+churn)*smooth(0,10,along)*(1-smooth(length*.5,length,along))*smooth(.3,14,speed);
+}
 static double vessel_test_packet(const WaterHullModel::Hull &h,double x,double y,double level,double time,
 	double *sternOut=NULL,double *bowOut=NULL)
 {
@@ -5192,20 +5255,15 @@ static double vessel_test_packet(const WaterHullModel::Hull &h,double x,double y
 	const double speed=std::hypot(h.data[2][0],h.data[2][1]);
 	if(h.data[0][3]<3||std::abs(level-h.data[0][2])>.1||speed<=double(.3f))return 0;
 	auto smooth=[](double a,double b,double v){const double t=(std::max)(0.0,(std::min)(1.0,(v-a)/(b-a)));return t*t*(3-2*t);};
-	auto gaussian=[](double v,double width){return std::exp(-v*v/(width*width));};
 	const double fx=h.data[2][0]/speed,fy=h.data[2][1]/speed,ax=h.data[1][0],ay=h.data[1][1],beam=h.data[1][3];
 	const double blend=smooth(-.25,.25,fx*ax+fy*ay);
 	const double sx=h.data[3][2]+(h.data[3][0]-h.data[3][2])*blend,sy=h.data[3][3]+(h.data[3][1]-h.data[3][3])*blend;
 	const double bx=h.data[3][0]+(h.data[3][2]-h.data[3][0])*blend,by=h.data[3][1]+(h.data[3][3]-h.data[3][1])*blend;
 	const double dx=x-h.data[0][0]-(ax*sx-ay*sy),dy=y-h.data[0][1]-(ay*sx+ax*sy);
 	const double along=-dx*fx-dy*fy,across=-dx*fy+dy*fx;
-	const double length=(std::max)(30.0,(std::min)(110.0,speed*3.2+beam*2));
-	const double width=(std::max)(beam*.35,1.0)+along*.353553,strip=(std::max)(2.5,(std::min)(7.0,beam*.18+2));
-	const double arms=gaussian(across-width,strip)*std::cos((across-width)*.40)+gaussian(across+width,strip)*std::cos((across+width)*.40);
-	const double churn=gaussian(across,(std::max)(beam*.55,2.0))*std::sin(along*.30-time*1.15+h.data[2][2]*6.2831853)*.24;
 	const double radial=std::hypot(x-h.data[0][0],y-h.data[0][1]);
 	const double support=1-smooth(h.data[2][3]+80,h.data[2][3]+110,radial);
-	const double stern=(arms*1.35+churn)*smooth(0,10,along)*(1-smooth(length*.5,length,along))*smooth(.3,14,speed)*support;
+	const double stern=vessel_test_stern(along,across,beam,speed,time,h.data[2][2])*support;
 	const double dbx=x-h.data[0][0]-(ax*bx-ay*by),dby=y-h.data[0][1]-(ay*bx+ax*by);
 	const double bow=vessel_test_pressure(dbx*fx+dby*fy,-dbx*fy+dby*fx,beam,speed)*support;
 	if(sternOut)*sternOut=stern;if(bowOut)*bowOut=bow;return stern+bow;
@@ -5481,7 +5539,7 @@ float4 main(float4 pixel:SV_Position):SV_Target0 {
 		CHECK(std::abs(value(rotated,5,1)-(value(wake,5,1)*cosine-value(wake,5,2)*sine))<.00002);
 		CHECK(std::abs(value(rotated,5,2)-(value(wake,5,1)*sine+value(wake,5,2)*cosine))<.00002);
 		for(unsigned c=0;c<3;++c) CHECK(value(repeat,5,c)==value(wake,5,c) && value(last,5,c)==value(wake,5,c));
-		// The divergent crests are steady in the boat frame. Animate the centre churn instead:
+		// The travelling side packets vanish on the centreline. Check the churn in isolation:
 		// at along=20/across=0 both spatial envelopes are one, so its expected temporal delta
 		// is independently just the scalar sinusoid times the measured-speed gate.
 		const double speedT=(12.0-.3)/(14.0-.3),speedGate=speedT*speedT*(3-2*speedT);
@@ -6815,14 +6873,10 @@ if(col==44) {
         return WaterBowShoulderTest::oracle(selected,x,y);
     };
 	auto packet=[&](double x,double y,double halfLength) {
-		const double along=-x-halfLength,across=y,width=2.1+along*.353553,strip=3.08,length=50.4;
-		auto gaussian=[](double distance,double w) {return std::exp(-distance*distance/(w*w));};
-		const double arms=gaussian(across-width,strip)*std::cos((across-width)*.40)+gaussian(across+width,strip)*std::cos((across+width)*.40);
-		const double churn=gaussian(across,3.3)*std::sin(along*.30-4*1.15+.23*6.2831853)*.24;
-		const double trail=smooth(0,10,along)*(1-smooth(length*.5,length,along));
+		const double stern=vessel_test_stern(-x-halfLength,y,6,12,4,.23);
 		const double bow=bowShoulder?0.0:vessel_test_pressure(x-halfLength,y,6,12);
 		const double radius=std::sqrt(halfLength*halfLength+36);
-		return (trail*(arms*1.35+churn)*smooth(.3,14,12)+bow)*(1-smooth(radius+80,radius+110,std::hypot(x,y)))+
+		return (stern+bow)*(1-smooth(radius+80,radius+110,std::hypot(x,y)))+
             (bowShoulder?shoulderScalar(x,y,halfLength):0.0);
 	};
 	double maxValue=0,maxDerivative=0,maxNormal=0,maxVertex=0,maxIncident=0;
@@ -10190,7 +10244,9 @@ int main(int argc,char **argv)
 	check_gpu_foam_history_tiles(frame);
 #if defined(__linux__)
 	check_gpu_foam_history_sampling(frame);
+#endif
 	check_gpu_foam_microcoverage(frame);
+#if defined(__linux__)
 	check_gpu_foam_irradiance(frame);
 	check_gpu_foam_environment(frame);
 	check_gpu_water_shore_source(frame);

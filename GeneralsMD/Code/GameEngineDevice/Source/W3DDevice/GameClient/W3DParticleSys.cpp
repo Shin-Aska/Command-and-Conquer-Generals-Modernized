@@ -162,25 +162,32 @@ static Bool replaceLegacyVesselFoam(ParticleSystem *sys, ObjectID owner)
         !sys->isUsingStreak() && !sys->isUsingSmudge() && sys->getVolumeParticleDepth()==0;
     const AsciiString name=sys->getTemplate()->getName(),texture=sys->getParticleTypeName();
     const Bool known=WaterFoamParticlePolicy::KnownSurfaceFoam(name.str(),texture.str());
-    const Bool isolateRipple=WaterFoamParticlePolicy::KnownDiagnosticRipple(name.str(),texture.str()) &&
+    const Bool ripple=WaterFoamParticlePolicy::ShipRipple(name.str(),texture.str());
+    const Bool wake=WaterFoamParticlePolicy::CarrierSurfaceWake(name.str(),texture.str());
+    const Bool isolateRipple=ripple &&
         WaterFoamParticlePolicy::RippleDiagnosticEnabled(std::getenv("ZH_WATER_NATIVE_WAKE_DIAGNOSTIC"));
-    if(!isolateRipple && (!ordinaryGroundParticle || !known)) return FALSE;
+    if(!isolateRipple && (!ordinaryGroundParticle || (!known && !ripple && !wake))) return FALSE;
     if(!isolateRipple && owner==INVALID_ID) return FALSE;
     const Bool mirror=ShaderClass::Is_Backface_Culling_Inverted();
     const Bool attached=owner!=INVALID_ID;
     // Keep the original admission functions for each pass. In particular, reflected
     // hulls and spray remain intact; only same-interface surface ripples are isolated.
     const Bool admitted=ordinaryGroundParticle && attached &&
-        (mirror?TheWaterRenderObj->isModernWaterMirrorForOwner(owner):TheWaterRenderObj->hasModernVesselFoam(owner));
+        ((mirror?TheWaterRenderObj->isModernWaterMirrorForOwner(owner):TheWaterRenderObj->hasModernVesselFoam(owner)) ||
+        ((known || wake) && TheWaterRenderObj->hasModernVesselTrail(owner,mirror,sys->isDestroyed())));
     const Bool legacySkip=mirror?
         WaterFoamParticlePolicy::ExcludeSelfReflection(name.str(),texture.str(),ordinaryGroundParticle,attached,admitted):
         WaterFoamParticlePolicy::Replace(name.str(),texture.str(),ordinaryGroundParticle,attached,admitted,FALSE);
-    const Bool diagnosticSkip=WaterFoamParticlePolicy::IsolateDiagnosticRipple(name.str(),texture.str(),isolateRipple,
-        ordinaryGroundParticle,attached,admitted,mirror,admitted);
-    if(isolateRipple) traceNativeRippleDiagnostic(sys,owner,ordinaryGroundParticle,mirror,admitted,diagnosticSkip);
+    const Bool skipRipple=(ripple || wake) && WaterFoamParticlePolicy::SuppressShipRipple(name.str(),texture.str(),isolateRipple,
+        ordinaryGroundParticle,attached,admitted,mirror,admitted,TheWaterRenderObj->vesselEffect(owner));
+    // A campaign intro can consume the bounded trace before the first landing.
+    const char *trace=std::getenv("ZH_WATER_VESSEL_STATE_TRACE");
+    if(isolateRipple || WaterFoamParticlePolicy::SameResource(trace,"1") ||
+        ((known || wake) && WaterFoamParticlePolicy::SameResource(trace,"wakes")))
+        traceNativeRippleDiagnostic(sys,owner,ordinaryGroundParticle,mirror,admitted,legacySkip || skipRipple);
     // Simulation, emission, aging and IDs are untouched. Missing modern admission
-    // immediately restores the original particle draw, including in this experiment.
-    return legacySkip || diagnosticSkip;
+    // immediately restores the original particle draw.
+    return legacySkip || skipRipple;
 }
 #endif
 
@@ -3482,10 +3489,11 @@ void W3DParticleSystemManager::doParticles(RenderInfoClass &rinfo)
 		SmokeLight lights[ SMOKE_LIGHTS_PER_SYSTEM ];
 		const Int lightCount = pickSmokeLights( sys, fillJob.lights, fillJob.lightCount, lights );
 		const RGBColor tint = smokeTintFor( sys );
-
-
-
-
+#if ZH_MODERN_WATER
+		const bool submergedBubbles=sys->isUsingStreak() && TheWaterRenderObj &&
+			WaterFoamParticlePolicy::SameResource(sys->getTemplate()->getName().str(),"SubmarineBubbleTrail") &&
+			TheWaterRenderObj->vesselEffect(m_frameView[v].owner)==WaterFoamParticlePolicy::Vessel::Submerged;
+#endif
 		//set-up all the per-particle
 		for (Particle *p = sys->getFirstParticle(); p; p = p->m_systemNext)
 		{
@@ -3527,6 +3535,16 @@ void W3DParticleSystemManager::doParticles(RenderInfoClass &rinfo)
 			RGBAArray[count].X *= tint.red;
 			RGBAArray[count].Y *= tint.green;
 			RGBAArray[count].Z *= tint.blue;
+#if ZH_MODERN_WATER
+			if(submergedBubbles) {
+				// Keep the authored trail below the surface. Vary its width and
+				// brightness by particle, never by frame, so it cannot shimmer.
+				const float variation=float((personalities[count]*2654435761u)>>24)/255.f;
+				sizeArray[count]*=.5f+.24f*variation;
+				stealthFadeParticle(sys->getShaderType(),.16f+.24f*variation,
+					RGBAArray[count].X,RGBAArray[count].Y,RGBAArray[count].Z,RGBAArray[count].W);
+			}
+#endif
 
 			angleArray[count] = floatToByteAsMsvc( p->getAngle() * 255.0f / (2.0f * PI) );
 

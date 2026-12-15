@@ -16,6 +16,9 @@ inline bool Enabled() {
     return !value || std::strcmp(value,"mesh")==0;
 }
 constexpr unsigned MaxVertices=64, MaxTriangles=96, RegistersPerHull=88;
+// Sectioned hulls store up to three (height, triangle offset) splits in
+// vertex w components after the xy bounds. Exact meshes leave the count zero.
+constexpr unsigned SplitCount=4, MaxSplits=3;
 constexpr unsigned MaxSourceTriangles=8192;
 // Keep every intermediate float product finite. Native vessel local coordinates
 // are hundreds of units; this is a numerical bound, not a clipping distance.
@@ -260,7 +263,20 @@ WaterVisualResult WaterVisualQuery(int hull,float3 q) {
     if(!all(isfinite(meta)) || meta.w!=1 || meta.x<0 || meta.x>64 || meta.y<0 || meta.y>96 ||
         meta.x!=floor(meta.x) || meta.y!=floor(meta.y) || meta.z<0 || ((meta.x==0)!=(meta.y==0))) return r;
     int nv=(int)meta.x, nt=(int)meta.y, base=hull*88;
-    [loop] for(int i=0;i<nt;++i) {
+    int first=0,last=nt;
+)hlsl";
+    if(optimiseContact) source += R"hlsl(    // All faces in a loft band span the same two heights. Include
+    // both bands on their common edge to preserve exact-plane contacts.
+    float splits=WaterVisualRegister(base+4).w;
+    [loop] for(int j=0;j<3 && j<splits;++j) {
+        float plane=WaterVisualRegister(base+5+2*j).w;
+        float endFace=WaterVisualRegister(base+6+2*j).w;
+        if(!(endFace>first && endFace<nt)) break;
+        if(q.z<plane) {last=(int)endFace;break;}
+        if(q.z>plane) first=(int)endFace;
+    }
+)hlsl";
+    source += R"hlsl(    [loop] for(int i=first;i<last;++i) {
         float packed=WaterVisualRegister(base+64+i/4)[i%4];
         if(!isfinite(packed) || packed<0 || packed>262143 || packed!=floor(packed)) return WaterVisualEmpty();
         int indices=(int)packed;

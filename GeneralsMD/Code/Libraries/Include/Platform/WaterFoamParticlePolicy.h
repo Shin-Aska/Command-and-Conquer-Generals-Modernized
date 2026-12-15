@@ -19,26 +19,59 @@ inline bool KnownSurfaceFoam(const char *name,const char *texture)
 {
     return (SameResource(name,"AmphibWave") && SameResource(texture,"EXWave01.tga")) ||
         (SameResource(name,"AmphibWaveRest") && SameResource(texture,"EXShockWav.tga"));
-    // AirCarrierWaterRipples and BattleShipWaterRipples are the authored splash-ring
-    // layer. Keep them alongside modern hull foam, including on stationary ships.
 }
-// Explicit opt-in isolation for attribution captures only. Normal rendering retains
-// the splash rings. A nonempty value alone must never enable diagnostic suppression.
+enum class Vessel { Surface, Submerged, ReduxGunboat, Carrier, Battleship, LandingCraft };
+// The stock battleships and landing craft are ordinary VEHICLE objects.
+// Do not promote other transports, arbitrary structures or mod replacements.
+inline Vessel StockVessel(const char *objectTemplate)
+{
+    if(SameResource(objectTemplate,"AmphibiousTransport")) return Vessel::LandingCraft;
+    if(SameResource(objectTemplate,"AmericaAircraftCarrier")) return Vessel::Carrier;
+    if(SameResource(objectTemplate,"AmericaVehicleBattleShip") ||
+        SameResource(objectTemplate,"AmericaVehicleBattleShipDemo") ||
+        SameResource(objectTemplate,"AmericaVehicleBattleShipUSSBender")) return Vessel::Battleship;
+    return Vessel::Surface;
+}
+inline Vessel VesselFor(bool redux,bool boat,bool stealthed,const char *objectTemplate)
+{
+    if(!redux || !boat) return Vessel::Surface;
+    // Redux represents a dive with stealth while keeping the model at the surface.
+    // Ordinary boats can also gain temporary stealth from other units.
+    if(stealthed && (SameResource(objectTemplate,"SovietVehicleAttackSub") ||
+        SameResource(objectTemplate,"SovietVehicleMissileSub") ||
+        SameResource(objectTemplate,"NODVehicleMissileSub") ||
+        SameResource(objectTemplate,"BlkHndVehicleMissileSub"))) return Vessel::Submerged;
+    // Tiberian Redux also attaches a full battleship's ring emitter to its gunboats.
+    if(SameResource(objectTemplate,"GDIVehicleGunBoat") ||
+        SameResource(objectTemplate,"TalonVehicleGunBoat")) return Vessel::ReduxGunboat;
+    return Vessel::Surface;
+}
+// Optional attribution captures can also isolate the stock rings on other owners.
 inline bool RippleDiagnosticEnabled(const char *value)
 {
     return SameResource(value,"ripples");
 }
-inline bool KnownDiagnosticRipple(const char *name,const char *texture)
+inline bool ShipRipple(const char *name,const char *texture)
 {
     return SameResource(texture,"EXShockWav.tga") &&
         (SameResource(name,"AirCarrierWaterRipples") || SameResource(name,"BattleShipWaterRipples"));
 }
-inline bool IsolateDiagnosticRipple(const char *name,const char *texture,bool enabled,
-    bool ordinaryGroundParticle,bool attachedOwner,bool currentModernHull,
-    bool mirrorPass,bool sameModernMirrorSurface)
+inline bool CarrierSurfaceWake(const char *name,const char *texture)
 {
-    return enabled && ordinaryGroundParticle && attachedOwner && KnownDiagnosticRipple(name,texture) &&
-        (mirrorPass?sameModernMirrorSurface:currentModernHull);
+    return SameResource(texture,"EXWave01.tga") && (SameResource(name,"AirCarrierBowWake") ||
+        SameResource(name,"AirCarrierSideWake") || SameResource(name,"AirCarrierPropWake"));
+}
+inline bool SuppressShipRipple(const char *name,const char *texture,bool diagnostic,
+    bool ordinaryGroundParticle,bool attachedOwner,bool currentModernHull,
+    bool mirrorPass,bool sameModernMirrorSurface,Vessel vessel=Vessel::Surface)
+{
+    if(!ordinaryGroundParticle || !attachedOwner || !(mirrorPass?sameModernMirrorSurface:currentModernHull))
+        return false;
+    if(vessel==Vessel::Carrier && CarrierSurfaceWake(name,texture)) return true;
+    if(!ShipRipple(name,texture)) return false;
+    if(diagnostic) return true;
+    if(vessel==Vessel::Carrier) return SameResource(name,"AirCarrierWaterRipples");
+    return (vessel==Vessel::ReduxGunboat || vessel==Vessel::Battleship) && SameResource(name,"BattleShipWaterRipples");
 }
 inline bool Replace(const char *name,const char *texture,bool ordinaryGroundParticle,
     bool attachedOwner,bool currentModernHull,bool mirrorPass)

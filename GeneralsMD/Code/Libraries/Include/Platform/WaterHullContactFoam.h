@@ -89,6 +89,35 @@ float waterHullContactCoverage(float distance,float footprint,float height,float
     float scale=1.0+3.0*(sqrt(clamp(halfBeam*0.125,1.0,4.0))-1.0);
     return waterHullContactCoverage(distance/scale,footprint/scale,height,slope);
 }
+// Keep the thin filtered strip for an actual breaking crest. At rest most
+// lower-energy impacts should ruffle the reflection without painting a rim.
+float waterHullWash(float distance,float footprint,float height,float slope,float beam,
+    float collision,float moving,float streak) {
+    float crest=smoothstep(0.08,1.55,height);
+    float burst=lerp(0.14,0.64,streak)*smoothstep(0.05,0.66,collision);
+    float strength=lerp(lerp(burst,1.0,crest),0.57,moving);
+    return waterHullContactCoverage(distance,footprint,height,slope,beam)*strength;
+}
+// A breaking bow curls down both shoulders. Use the leading end of the actual
+// intersection and the local direction of travel, including reverse motion.
+float waterHullBowWash(float2 fromBow,float2 velocity,float speed,float moving,float beam,
+    float distance,float aa,float collision,float wash,float flecks) {
+    if(moving<=0.0) return 0.0;
+    float2 forward=velocity/max(speed,0.001);
+    float along=dot(fromBow,forward),across=abs(dot(fromBow,float2(-forward.y,forward.x)));
+    float run=smoothstep(4.0,58.0,speed);
+    float spread=clamp(beam,2.5,19.0);
+    float shoulder=spread*(1.3+run*1.45);
+    float curl=along+across*across/(1.4*spread);
+    float head=curl/(2.8+0.22*spread+2.0*run);
+    float front=exp(-head*head);
+    float wing=smoothstep(-shoulder,-0.18*spread,along)*(1.0-smoothstep(0.0,3.0+4.0*run,along));
+    float reach=1.0-smoothstep(spread*0.84,spread*(1.4+0.55*run),across);
+    float width=1.6+run*2.4+collision*1.25+1.1*wash;
+    float band=1.0-smoothstep(width,width+aa,distance);
+    float broken=0.33+0.67*smoothstep(0.21,0.76,flecks*0.6+wash*0.4);
+    return moving*reach*band*max(front,wing*0.72)*broken;
+}
 )HLSL";
 }
 }

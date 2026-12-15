@@ -165,6 +165,14 @@ float waterFoamCoverageBand(float2 q,float coverage,float footprint,float cellSi
     float width=clamp(ratio*0.5,minimumWidth,0.5);
     return lerp(waterFoamRankCoverage(rank,coverage,width),coverage,unresolved);
 }
+// Small clumps break up the smooth churn at a bow crest or in the first
+// seconds of a wake. They drift with the surface and filter out at distance.
+float waterFoamFreshClumps(float2 p,float coverage,float footprint,float time,float amount) {
+    if(coverage<=0.0 || coverage>=1.0 || amount<=0.0) return coverage;
+    float2 q=p-float2(0.15,-0.08)*time*0.7;
+    float2 pores=float2(dot(q,float2(0.8,0.6)),dot(q,float2(-0.6,0.8)));
+    return lerp(coverage,waterFoamCoverageBand(pores,coverage,footprint,1.3,0.18),amount);
+}
 float waterFoamOpticalDepth(float coverage) {
     // Avoid cancellation in log(1-c) at nearly empty, softly fading trail edges.
     // Below .01, omitted terms are bounded by c^4/(4*(1-c)); relative error is
@@ -326,10 +334,26 @@ float3 waterFoamHistory(float2 p,float level,float time,float footprint) {
     float threshold=lerp(0.20,0.67,age);
     float broken=smoothstep(threshold-0.10,threshold+0.14,structure);
     float coverage=sample.x*exp(-elapsed/9.0)*lerp(0.38+0.62*broken,broken,smoothstep(0.05,0.65,age));
+    // Form short strands along the *recorded* course, even in the fresh,
+    // dense wash. Symmetric taps keep bends and reversals continuous. As the
+    // wake disperses the older, coarser remnants take over.
+    float4 direction=0;
+    if((channels&4u)!=0u && coverage>0.0 && footprint*1.7<18.0) {
+        direction=waterFoamRecordedDirection(waterFoamHistoryTile(uv,1u));
+        float fresh=1.0-smoothstep(1.5,6.0,age*24.0);
+        if(direction.w*fresh>0.0) {
+            float2 offset=direction.xy*min(4.5,direction.z*0.65);
+            float2 q=p-drift*0.7;
+            float ends=0.5*(oceanNoise((q-offset)*0.26)+oceanNoise((q+offset)*0.26));
+            float strands=smoothstep(0.30,0.66,lerp(fine,ends,0.55));
+            float contrast=1.0-smoothstep(0.75,3.5,footprint);
+            coverage*=lerp(1.0,0.68+contrast*0.58*(strands-0.5),fresh*direction.w);
+            coverage=waterFoamFreshClumps(p,coverage,footprint,time,0.62*fresh*direction.w);
+        }
+    }
     float envelope=coverage;
     coverage=waterFoamHistoryRemnants(p,coverage,footprint,age*24.0,time);
-    if((channels&4u)!=0u && age*24.0>1.5 && envelope>0.0 && footprint*1.7<18.0) {
-        float4 direction=waterFoamRecordedDirection(waterFoamHistoryTile(uv,1u));
+    if(direction.w>0.0 && age*24.0>1.5) {
         coverage=waterFoamHistoryStreaks(p,envelope,footprint,age*24.0,time,direction,coverage);
     }
     // Fade the atlas perimeter; clipping a world window must not create a rectangular foam edge.
@@ -339,11 +363,11 @@ float3 waterFoamHistory(float2 p,float level,float time,float footprint) {
 }
 )HLSL";
     if(aircraft) {
-        const std::string old="float4 direction=waterFoamRecordedDirection(waterFoamHistoryTile(uv,1u));";
+        const std::string old="direction=waterFoamRecordedDirection(waterFoamHistoryTile(uv,1u));";
         source.replace(source.find(old),old.size(),
             "float4 recorded=waterFoamHistoryTile(uv,1u);\n"
             "        if((channels&8u)!=0u) recorded.a=sample.x;\n"
-            "        float4 direction=waterFoamRecordedDirection(recorded);");
+            "        direction=waterFoamRecordedDirection(recorded);");
     }
     return source;
 }

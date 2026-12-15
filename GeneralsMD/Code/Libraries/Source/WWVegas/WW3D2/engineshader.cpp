@@ -1123,16 +1123,10 @@ float3 oceanMeshContactFoam(WaterVisualResult contact,float2 local,float4 motion
     float sideWidth=1.0+moving*min(2.0,sqrt(width)*0.35)+collision*1.3;
     float rim=1.0-smoothstep(sideWidth,sideWidth+aa,contact.distance);
     float streak=smoothstep(0.43,0.68,wash)*(0.2+0.8*smoothstep(0.25,0.65,flecks));
-    // Wave contact supplies density once; the common foam material supplies fine
-    // breakup. Repeated independent birth masks previously erased most idle contact.
-    float sideFoam=max(rim*streak*moving*0.38,
-        waterHullContactCoverage(contact.distance,footprint,incomingHeight,waveImpact,width));
+    float sideFoam=max(rim*streak*moving*0.25,
+        waterHullWash(contact.distance,footprint,incomingHeight,waveImpact,width,collision,moving,streak));
     float outer=1.0-smoothstep(sideWidth,sideWidth+3.5,contact.distance);
-    float bowDistance=length((local-bow)/float2(max(width*0.8,3.0),max(width*0.9,3.0)));
-    float bowRegion=exp(-bowDistance*bowDistance*1.4);
-    float bowWidth=2.0+moving*min(7.0,3.0+sqrt(width)*0.55);
-    float bowFoam=(1.0-smoothstep(bowWidth,bowWidth+aa,contact.distance))*bowRegion
-        *moving*(0.45+0.55*smoothstep(0.25,0.7,flecks));
+    float bowFoam=waterHullBowWash(local-bow,velocity,speed,moving,width,contact.distance,aa,collision,wash,flecks);
     return float3(sideFoam,bowFoam*0.82,outer*(collision*0.18+moving*0.25)+bowFoam*0.4);
 }
 float2 oceanMeshHullEffects(float3 world,float level,float time,float offshore,
@@ -2064,6 +2058,7 @@ float4 main(Input input) : SV_Target
     // coverage is independent of illumination and joins the same lit surface as hull wash
     // and history; putting it through generic crest shading dimmed this response twice.
     float generatedFoam=vesselGeneratedFoam(spectral.vesselCrest,fftWeight,fftDamping);
+    generatedFoam=waterFoamFreshClumps(wavePosition,generatedFoam,foamFootprint,time,0.54);
     float freshFoam=max(hullEffects.x,generatedFoam);
 )HLSL";
     if(physicalRotor) hlsl+=R"HLSL(    // Ground-locked physical coverage joins fresh hull wash before the common
@@ -2098,6 +2093,7 @@ float4 main(Input input) : SV_Target
     // Its height already includes F-D; the unchanged opaque scene depth hides solid hulls.
     float liftedBowFoam=fftBowLiftFoam(bowLiftField.x,fftWeight);
     if(liftedBowFoam>0.0) {
+        liftedBowFoam=waterFoamFreshClumps(wavePosition,liftedBowFoam,foamFootprint,time,0.54);
         freshFoam=max(freshFoam,liftedBowFoam);
         vesselFoam=max(vesselFoam,liftedBowFoam);
         foamAge=historyFoam.y*24.0*(1.0-smoothstep(0.25,1.0,freshFoam/max(historyFoam.x,0.0001)));

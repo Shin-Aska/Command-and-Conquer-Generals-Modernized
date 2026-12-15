@@ -23,6 +23,7 @@
 #include "Platform/WaterFftSampling.h"
 #include "Platform/WaterVesselWaves.h"
 #include "Platform/WaterFftSpectrum.h"
+#include "Platform/WaterVesselBuoyancy.h"
 
 #include <float.h>
 #include <stdio.h>
@@ -360,6 +361,7 @@ bool DX11BackendClass::WaterResources::Make_Ocean(DX11BackendClass & backend, ID
 	if (OceanConstants == NULL || OceanPoint == NULL || OceanLinear == NULL || NoCull == NULL) {
 		return Fail_Ocean("the device refused the ocean's states");
 	}
+	WaterVesselBuoyancy::RenderSwell().Prepare(side,initial);
 	OceanStatus = "GPU field";
 	return true;
 }

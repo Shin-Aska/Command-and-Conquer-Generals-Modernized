@@ -56,6 +56,8 @@
 #include "Platform/WaterCoastalCrest.h"
 #include "Platform/WaterCaptureClock.h"
 #include "Platform/WaterCleanProfile.h"
+#include "Platform/WaterPerformanceSettings.h"
+#include "test_environment.h"
 #include <limits>
 #include "Platform/WaterCaptureFixture.h"
 
@@ -66,6 +68,12 @@
 #include <set>
 
 #include "water_grid_scenario.h"
+
+#ifdef _WIN32
+// The Win32 memory model macros collide with near/far test coordinates.
+#undef near
+#undef far
+#endif
 
 namespace {
 
@@ -240,6 +248,8 @@ TEST(water_grid_unstepped_is_not_the_golden)
 #include "Platform/WaterFoamHistory.h"
 #include "Platform/WaterFoamWindow.h"
 #include "Platform/WaterHullContact.h"
+#include "Platform/WaterHullSections.h"
+#include "Platform/WaterVesselBuoyancy.h"
 #include "Platform/WaterHullPoseCache.h"
 #include "Platform/WaterObstacleIndex.h"
 #include "Platform/WaterOpticalContext.h"
@@ -258,7 +268,7 @@ TEST(water_optical_context_keeps_enclosed_pools_clear_inside_an_ocean_polygon)
 	std::vector<uint8_t> heights(width*height,20);
 	for (int y=0;y<height;++y) for (int x=0;x<18;++x) heights[y*width+x]=0;
 	for (int y=10;y<31;++y) for (int x=28;x<47;++x) heights[y*width+x]=0;
-	std::vector<Polygon> polygons={opticalRectangle(-100,-100,600,500)};
+	std::vector<WaterOpticalContext::Polygon> polygons={opticalRectangle(-100,-100,600,500)};
 	Field field;
 	CHECK(Build(heights.data(),width,height,border,10,1,4,polygons,field));
 	CHECK_EQ(field.ocean[20*width+4],255);
@@ -275,7 +285,7 @@ TEST(water_optical_context_polygon_union_cannot_invent_a_water_connection)
 	const int side=60;
 	std::vector<uint8_t> heights(side*side,0);
 	Field field;
-	std::vector<Polygon> polygons={opticalRectangle(-100,-100,180,700),opticalRectangle(300,100,550,500)};
+	std::vector<WaterOpticalContext::Polygon> polygons={opticalRectangle(-100,-100,180,700),opticalRectangle(300,100,550,500)};
 	CHECK(Build(heights.data(),side,side,0,10,1,4,polygons,field));
 	CHECK_EQ(field.ocean[30*side+3],255);
 	CHECK_EQ(field.ocean[30*side+42],0); // Low terrain between polygons is not authored water.
@@ -294,7 +304,7 @@ TEST(water_optical_context_uses_the_playable_boundary_and_has_no_texture_edge_sh
 	const int side=40,border=5;
 	std::vector<uint8_t> heights(side*side,0);
 	Field field;
-	std::vector<Polygon> polygons={opticalRectangle(-100,-100,500,500)};
+	std::vector<WaterOpticalContext::Polygon> polygons={opticalRectangle(-100,-100,500,500)};
 	CHECK(Build(heights.data(),side,side,border,10,1,4,polygons,field));
 	CHECK_EQ(field.ocean[0],255);
 	CHECK_EQ(field.ocean[side*side-1],255);
@@ -315,7 +325,7 @@ TEST(water_optical_context_concave_polygon_preserves_its_dry_notch)
 	using namespace WaterOpticalContext;
 	const int side=60;
 	std::vector<uint8_t> heights(side*side,0);
-	std::vector<Polygon> polygons={{{{-10,-10,4},{600,-10,4},{600,600,4},{400,600,4},
+	std::vector<WaterOpticalContext::Polygon> polygons={{{{-10,-10,4},{600,-10,4},{600,600,4},{400,600,4},
 		{400,200,4},{200,200,4},{200,600,4},{-10,600,4}}}};
 	Field field;
 	CHECK(Build(heights.data(),side,side,0,10,1,4,polygons,field));
@@ -331,7 +341,7 @@ TEST(water_optical_context_refreshes_terrain_level_dimensions_and_polygon_geomet
 	const int side=40;
 	std::vector<uint8_t> heights(side*side,20);
 	for (int y=10;y<31;++y) for (int x=10;x<31;++x) heights[y*side+x]=0;
-	std::vector<Polygon> polygons={opticalRectangle(-100,-100,500,500)};
+	std::vector<WaterOpticalContext::Polygon> polygons={opticalRectangle(-100,-100,500,500)};
 	Field field;
 	CHECK(Build(heights.data(),side,side,0,10,1,4,polygons,field));
 	CHECK_EQ(field.ocean[20*side+20],0);
@@ -340,7 +350,7 @@ TEST(water_optical_context_refreshes_terrain_level_dimensions_and_polygon_geomet
 	CHECK_EQ(field.ocean[20*side+20],255);
 	CHECK(Build(heights.data(),side,side,0,10,1,8,polygons,field));
 	CHECK_EQ(field.ocean[20*side+20],0);
-	const std::vector<Polygon> before=polygons;
+	const std::vector<WaterOpticalContext::Polygon> before=polygons;
 	CHECK(SamePolygons(before,polygons));
 	polygons[0].points[0].z=8;
 	CHECK(!SamePolygons(before,polygons));
@@ -360,7 +370,7 @@ TEST(water_optical_context_bounds_and_shore_fade)
 	CHECK_EQ(Offshore(100),1);
 	CHECK_EQ(Offshore(1000),1);
 	std::vector<uint8_t> heights(16,0);
-	std::vector<Polygon> polygons={opticalRectangle(-10,-10,100,100)};
+	std::vector<WaterOpticalContext::Polygon> polygons={opticalRectangle(-10,-10,100,100)};
 	Field field;
 	CHECK(Build(heights.data(),4,4,0,10,1,4,polygons,field));
 	CHECK(!Build(heights.data(),MaxDimension+1,2,0,10,1,4,polygons,field));
@@ -1589,7 +1599,7 @@ TEST(water_hull_contact_clips_actual_mesh_and_excludes_unreachable_superstructur
 	// The greatest projected extent is strictly inside the slab. Endpoint-plane
 	// slices alone miss it; a collision rectangle would include unsupported corners.
 	CHECK(WaterHullContact::ProjectTriangle({7,0,1},{-2,-3,-1},{-2,3,4},3,points));
-	const Polygon polygon=BuildPolygon(points);CHECK(polygon.count>=3);
+	const WaterHullModel::Polygon polygon=BuildPolygon(points);CHECK(polygon.count>=3);
 	float maxX=-1e30f,minY=1e30f,maxY=-1e30f;
 	for(unsigned i=0;i<polygon.count;++i) {
 		maxX=(std::max)(maxX,polygon.points[i].x);minY=(std::min)(minY,polygon.points[i].y);maxY=(std::max)(maxY,polygon.points[i].y);
@@ -1617,9 +1627,217 @@ TEST(water_hull_contact_clips_actual_mesh_and_excludes_unreachable_superstructur
 	CHECK(WaterHullContact::ReachableCrest(4,.1f)<=WaterFftGeometry::MaxVerticalDisplacement*.100001f);
 }
 
+TEST(water_buoyancy_uses_the_uploaded_wavelength_phase_and_texel_centers)
+{
+	using namespace WaterFftSpectrum;
+	WaterVesselBuoyancy::Swell sea;
+	constexpr unsigned n=64;
+	std::vector<float> field(n*n*4);
+	// One unit-amplitude long wave traveling toward negative X. The renderer
+	// supplies both members of the pair, with the opposite one conjugated.
+	field[4*(n*n/2+n/2+1)]=field[4*(n*n/2+n/2-1)+2]=.5f/WorldScale;
+	sea.Prepare(n,field);
+	const float tile=Sizes[0]*WorldScale,halfTexel=tile/(2*n);
+	const float quarterPeriod=float(Pi/(2*std::sqrt(9.81*2*Pi/Sizes[0])));
+	const auto peak=sea.Sample(halfTexel,100,0,1,0,20,4);
+	const auto falling=sea.Sample(halfTexel,100,quarterPeriod,1,0,20,4);
+	const auto shifted=sea.Sample(halfTexel-tile*.25f,100,quarterPeriod,1,0,20,4);
+	CHECK(peak.height>.99f && peak.height<1.f && peak.dx==0 && peak.dy==0);
+	CHECK(std::abs(falling.height)<.00001f && std::abs(falling.dx+peak.height*2*Pi/tile)<.000001f);
+	CHECK(std::abs(shifted.height-peak.height)<.00001f);
+	CHECK(std::abs(sea.Sample(halfTexel,100,0,1,0,tile*.5f,4).height)<.00001f);
+}
+
+TEST(water_buoyancy_is_spatial_phase_locked_and_limited_by_hull_size)
+{
+	using namespace WaterVesselBuoyancy;
+	CHECK(DraftCorrection(-1)==0 && DraftCorrection(0)==0 && DraftCorrection(NAN)==0);
+	CHECK(DraftCorrection(3)==3 && DraftCorrection(4)==3);
+	CHECK(DraftCorrection(5.5f)==1.5f && DraftCorrection(7)==0);
+	Swell sea;
+	CHECK(sea.Sample(320,490,7,1,0,28,4).height==0);
+	for(unsigned resolution:{64u,128u,256u}) {
+		sea.Prepare(resolution,WaterFftSpectrum::InitialSpectrum(WaterFftSpectrum::ForResolution(resolution)));
+		const auto wave=sea.Sample(320,490,7,1,0,28,4);
+		const auto paused=sea.Sample(320,490,7,1,0,28,4);
+		const auto later=sea.Sample(320,490,8,1,0,28,4);
+		const auto nearby=sea.Sample(376,490,7,1,0,28,4);
+		CHECK(wave.height==paused.height && wave.dx==paused.dx && wave.dy==paused.dy);
+		CHECK(std::abs(wave.height-later.height)>.00001f && std::abs(wave.height-nearby.height)>.00001f);
+		const auto ahead=sea.Sample(320.5f,490,7,1,0,28,4);
+		const auto behind=sea.Sample(319.5f,490,7,1,0,28,4);
+		CHECK(std::abs(wave.dx-(ahead.height-behind.height))<.0001f);
+		const auto reversed=sea.Sample(320,490,7,-1,0,28,4);
+		CHECK(std::abs(reversed.height-wave.height)<.0001f);
+	}
+	sea.Prepare(128,{});
+	CHECK(sea.Sample(320,490,7,1,0,28,4).height==0);
+	const WaterSurfaceModel::Sample crest={2,.04f,-.06f};
+	const auto small=Response(crest,1,0,28,4,1),large=Response(crest,1,0,250,55,1);
+	CHECK(small.heave>0 && small.pitch<0 && small.roll<0);
+	CHECK(std::abs(large.pitch)<std::abs(small.pitch) && std::abs(large.roll)<std::abs(small.roll));
+	const auto reverse=Response(crest,-1,0,28,4,1);
+	CHECK(reverse.pitch==-small.pitch && reverse.roll==-small.roll && reverse.heave==small.heave);
+	const auto grounded=Response(crest,1,0,28,4,0);
+	CHECK(grounded.heave==0 && grounded.pitch==0 && grounded.roll==0);
+	CHECK(Response({NAN,0,0},1,0,28,4,1).heave==0);
+	CHECK(Response({1,0,0},1,0,INFINITY,4,1).heave==0);
+}
+
+TEST(water_redux_diving_submarine_retires_surface_wake_only_while_submerged)
+{
+	using namespace WaterFoamParticlePolicy;
+	for(const char *name:{"SovietVehicleAttackSub","SovietVehicleMissileSub","NODVehicleMissileSub","BlkHndVehicleMissileSub"}) {
+		CHECK(VesselFor(true,true,true,name)==Vessel::Submerged);
+		CHECK(VesselFor(true,true,false,name)==Vessel::Surface);
+		CHECK(VesselFor(false,true,true,name)==Vessel::Surface);
+		CHECK(VesselFor(true,false,true,name)==Vessel::Surface);
+	}
+	CHECK(VesselFor(true,true,true,"AlliedVehicleDestroyer")==Vessel::Surface);
+	CHECK(VesselFor(true,true,true,"SovietVehicleMissileSubWreck")==Vessel::Surface);
+	CHECK(VesselFor(true,true,true,nullptr)==Vessel::Surface);
+}
+
+TEST(water_stock_vessels_replace_only_matching_legacy_surface_effects)
+{
+	using namespace WaterFoamParticlePolicy;
+	const auto carrier=StockVessel("AmericaAircraftCarrier");
+	CHECK(carrier==Vessel::Carrier);
+	CHECK(StockVessel("AmphibiousTransport")==Vessel::LandingCraft);
+	for(const char *name:{"AmericaVehicleBattleShip","AmericaVehicleBattleShipDemo","AmericaVehicleBattleShipUSSBender"})
+		CHECK(StockVessel(name)==Vessel::Battleship);
+	for(const char *name:{"AmphibiousTransportWreck","AmericaAircraftCarrierDeck","AmericaVehicleBattleShipEx","SupplyTruck",""})
+		CHECK(StockVessel(name)==Vessel::Surface);
+	CHECK(StockVessel(nullptr)==Vessel::Surface);
+	for(const char *name:{"AirCarrierBowWake","AirCarrierSideWake","AirCarrierPropWake","AirCarrierWaterRipples","BattleShipWaterRipples"}) {
+		const bool ring=ShipRipple(name,"EXShockWav.tga");
+		const char *texture=ring?"EXShockWav.tga":"EXWave01.tga";
+		const bool battle=SameResource(name,"BattleShipWaterRipples");
+		const auto match=battle?Vessel::Battleship:carrier;
+		for(unsigned flags=0;flags<32;++flags) {
+			const bool ground=flags&1,owner=flags&2,drawn=flags&4,mirror=flags&8,samePlane=flags&16;
+			CHECK(SuppressShipRipple(name,texture,false,ground,owner,drawn,mirror,samePlane,match)==
+				(ground && owner && (mirror?samePlane:drawn)));
+		}
+		CHECK(!SuppressShipRipple(name,texture,false,true,true,true,false,true,battle?carrier:Vessel::Battleship));
+		CHECK(!SuppressShipRipple(name,texture,false,true,true,true,false,true,Vessel::Surface));
+		CHECK(!SuppressShipRipple(name,"custom.tga",false,true,true,true,false,true,match));
+	}
+	for(const char *name:{"AirCarrierWaterWake","AirCarrierWaterWakePort","AirCarrierJetDebris","AmphibMist","AmphibMistSide","AmphibDirt"}) {
+		CHECK(!CarrierSurfaceWake(name,"EXWave01.tga"));
+		CHECK(!SuppressShipRipple(name,"EXWater01.tga",false,true,true,true,false,true,carrier));
+	}
+}
+
+TEST(water_landing_craft_projects_its_skirt_only_near_the_surface)
+{
+	float plane=0;
+	CHECK(WaterHullContact::SkirtPlane(11,7,plane) && plane==11);
+	CHECK(WaterHullContact::SkirtPlane(6.75f,7,plane) && plane==7);
+	CHECK(WaterHullContact::SkirtPlane(0,-4,plane) && plane==0);
+	CHECK(!WaterHullContact::SkirtPlane(15,7,plane));
+	CHECK(!WaterHullContact::SkirtPlane(1,7,plane));
+	CHECK(!WaterHullContact::SkirtPlane(std::numeric_limits<float>::infinity(),7,plane));
+	CHECK(!WaterHullContact::SkirtPlane(11,std::numeric_limits<float>::quiet_NaN(),plane));
+}
+
+TEST(water_redux_gunboat_replaces_oversized_battleship_ring_only_with_modern_contact)
+{
+	using namespace WaterFoamParticlePolicy;
+	for(const char *name:{"GDIVehicleGunBoat","TalonVehicleGunBoat"}) {
+		const auto boat=VesselFor(true,true,false,name);
+		CHECK(boat==Vessel::ReduxGunboat);
+		CHECK(VesselFor(false,true,false,name)==Vessel::Surface);
+		CHECK(VesselFor(true,false,false,name)==Vessel::Surface);
+		CHECK(SuppressShipRipple("BattleShipWaterRipples","EXShockWav.tga",false,true,true,true,false,false,boat));
+		CHECK(SuppressShipRipple("BattleShipWaterRipples","EXShockWav.tga",false,true,true,false,true,true,boat));
+		CHECK(!SuppressShipRipple("BattleShipWaterRipples","EXShockWav.tga",false,true,true,false,false,true,boat));
+		CHECK(!SuppressShipRipple("BattleShipWaterRipples","EXShockWav.tga",false,true,true,true,true,false,boat));
+		CHECK(!SuppressShipRipple("BattleShipWaterRipples","EXShockWav.tga",false,true,false,true,false,false,boat));
+		CHECK(!SuppressShipRipple("BattleShipWaterRipples","custom.tga",false,true,true,true,false,false,boat));
+		CHECK(!SuppressShipRipple("AirCarrierWaterRipples","EXShockWav.tga",false,true,true,true,false,false,boat));
+	}
+}
+
+TEST(water_detailed_boat_contact_uses_complete_cross_sections_at_fragment_height)
+{
+	using namespace WaterHullVisual;
+	WaterHullSections::Builder boat(6,true),vehicle(6,false),broken(6,true);
+	// A flared transom and a pointed bow, with more distinct vertices than
+	// the packet can take. The entire starboard side comes after overflow.
+	const Point3 bottom[]={{-35,-2,-3},{20,-2,-3},{32,0,-3},{20,2,-3},{-35,2,-3}};
+	const Point3 top[]={{-35,-6,3},{20,-6,3},{36,0,3},{20,6,3},{-35,6,3}};
+	auto at=[](Point3 a,Point3 b,int i) {
+		return Point3{a.x+(b.x-a.x)*i/32,a.y+(b.y-a.y)*i/32,a.z};
+	};
+	for(unsigned k=0;k<5;++k) for(int i=0;i<32;++i) {
+		const unsigned next=(k+1)%5;
+		const auto a=at(bottom[k],bottom[next],i),b=at(bottom[k],bottom[next],i+1);
+		const auto c=at(top[k],top[next],i),d=at(top[k],top[next],i+1);
+		for(auto builder:{&boat,&vehicle,&broken}) {
+			builder->AddTriangle(a,b,c);
+			builder->AddTriangle(c,b,d);
+		}
+	}
+	Packet packet;
+	CHECK(boat.Finish(packet) && Valid(packet));
+	CHECK(packet.metadata[0]<=MaxVertices && packet.metadata[1]<=MaxTriangles);
+	CHECK(packet.data[SplitCount][3]==3);
+	Packet offset;
+	CHECK(Reframe(packet,3,1,offset));
+	for(unsigned i=0;i<3;++i) {
+		const float plane=offset.data[SplitCount+1+2*i][3];
+		const float endFace=offset.data[SplitCount+2+2*i][3];
+		CHECK(plane==(float(i)-1)*1.5f);
+		CHECK(endFace>0 && endFace<offset.metadata[1]);
+		for(unsigned t=0;t<unsigned(offset.metadata[1]);++t) {
+			unsigned a,b,c;
+			UnpackIndices(unsigned(offset.data[MaxVertices+t/4][t%4]),a,b,c);
+			for(unsigned v:{a,b,c}) CHECK(t<endFace?offset.data[v][2]<=plane:offset.data[v][2]>=plane);
+		}
+	}
+	for(float z:{-2.f,-1.f,0.f,.25f,1.f,2.f}) {
+		const auto sample=Query(packet,{0,7,z});
+		CHECK(sample.hasSegment && std::abs(sample.maxY-(4+z*2/3))<.001f);
+		CHECK(std::abs(sample.distance-(3-z*2/3))<.001f);
+		CHECK(std::abs(sample.positive.x-(34+z*2/3))<.001f && sample.negative.x==-35);
+	}
+	CHECK(!Query(packet,{0,0,3.1f}).hasSegment);
+	CHECK(!Query(packet,{0,0,-3.1f}).hasSegment);
+	CHECK(!vehicle.Finish(packet) && packet.metadata[3]==0);
+	CHECK(!broken.AddTriangle({0,NAN,0},bottom[0],bottom[1]));
+	CHECK(!broken.Finish(packet) && packet.metadata[3]==0);
+	WaterHullSections::Builder small(6,true);
+	CHECK(small.AddTriangle(bottom[0],bottom[1],top[1]));
+	CHECK(small.Finish(packet) && packet.metadata[0]==3 && packet.metadata[1]==1);
+	CHECK(packet.data[SplitCount][3]==0);
+}
+
+TEST(water_hull_rocking_boat_keeps_modern_foam_when_the_mean_slice_disappears)
+{
+	using namespace WaterHullModel;
+	using WaterHullModel::Polygon;
+	const Polygon contact=BuildPolygon({{-28,-3},{28,-3},{28,3},{-28,3}});
+	const Polygon sliver=BuildPolygon({{-28,-1},{-22,-1},{-22,1},{-28,1}});
+	const Polygon narrow=BuildPolygon({{-28,-.1f},{28,-.1f},{28,.1f},{-28,.1f}});
+	const Polygon full=BuildPolygon({{-27,-2},{27,-2},{27,2},{-27,2}});
+	const Polygon dry{};
+	for(const Polygon *slice:{&full,&sliver,&narrow,&dry,&narrow,&sliver,&full}) {
+		const auto *chosen=WaterHullContact::Waterline(*slice,contact,true);
+		CHECK(chosen==(slice==&full?&full:&contact));
+	}
+	CHECK(WaterHullContact::Waterline(dry,contact,false)==nullptr);
+	CHECK(WaterHullContact::Waterline(dry,dry,true)==nullptr);
+	CHECK(WaterHullContact::Waterline(full,dry,true)==&full);
+	CHECK(WaterHullContact::Waterline(narrow,dry,true)==nullptr);
+	Polygon broken=contact;broken.points[1].x=NAN;
+	CHECK(WaterHullContact::Waterline(dry,broken,true)==nullptr);
+}
+
 TEST(water_hull_contact_current_slab_stabilizes_a_tilted_keel_without_changing_mean_slice)
 {
 	using namespace WaterHullModel;
+	using WaterHullModel::Polygon;
 	const Point3 hull[8]={{-40,-.5f,-.25f},{40,-.5f,-.25f},{40,.5f,-.25f},{-40,.5f,-.25f},
 		{-44,-10,3},{44,-10,3},{44,10,3},{-44,10,3}};
 	const unsigned indices[12][3]={{0,2,1},{0,3,2},{4,5,6},{4,6,7},{0,1,5},{0,5,4},
@@ -2184,6 +2402,27 @@ TEST(water_foam_history_true_motion_ignores_contact_center_bobbing_after_stop)
 	const Point invalid={NAN,0};tilting.Advance(3.1);
 	CHECK(!tilting.Observe(1,foamTestHull(11.1f,0,30,0),3.1,true,false,&invalid));
 	CHECK(tilting.TrackedCount()==0 && tilting.SegmentCount()==2);
+}
+
+TEST(water_landing_keeps_the_drawn_wake_during_the_wet_to_dry_handoff)
+{
+	using namespace WaterFoamHistory;
+	History history;
+	history.Observe(1,foamTestHull(0,0,40,0),0);
+	CHECK(!history.HasTrail(1,7,false));
+	history.Observe(1,foamTestHull(4,0,40,0),.1);
+	CHECK(history.SegmentCount()==0 && history.HasTrail(1,7,false));
+	CHECK(!history.HasTrail(2,7,true) && !history.HasTrail(1,8,true));
+	history.Observe(1,foamTestHull(10,0,40,0),.25);
+	CHECK(history.SegmentCount()==1 && history.HasTrail(1,7,false));
+	history.Advance(.25+MaxObservationGap);
+	CHECK(history.HasTrail(1,7,false));
+	history.Advance(.26+MaxObservationGap);
+	CHECK(!history.HasTrail(1,7,false) && history.HasTrail(1,7,true));
+	history.Advance(.25+Lifetime);
+	CHECK(!history.HasTrail(1,7,true));
+	history.Clear();
+	CHECK(!history.HasTrail(1,7,false));
 }
 
 TEST(water_foam_history_removal_and_reentry_keep_the_existing_partial_tail)
@@ -3199,8 +3438,8 @@ TEST(water_native_ripple_diagnostic_is_explicit_exact_and_preserves_each_pass_ad
     const char *values[]={nullptr,"","0","1","true","false","off","ripples-extra"," ripples"};
     for(const char *value:values) CHECK(!RippleDiagnosticEnabled(value));
     for(const char *name:{"AirCarrierWaterRipples","BattleShipWaterRipples"}) {
-        // Authored splash rings remain visible with modern hull foam. Only the explicit
-        // diagnostic may isolate them, under the original owner/current-pass gates.
+        // Other owners retain their authored rings. The explicit diagnostic
+        // can still isolate those effects under the same pass and owner checks.
         CHECK(!KnownSurfaceFoam(name,"EXShockWav.tga"));
         CHECK(!Replace(name,"EXShockWav.tga",true,true,true,false));
         CHECK(!ExcludeSelfReflection(name,"EXShockWav.tga",true,true,true));
@@ -3208,20 +3447,20 @@ TEST(water_native_ripple_diagnostic_is_explicit_exact_and_preserves_each_pass_ad
             const bool enabled=(flags&1)!=0,ground=(flags&2)!=0,owner=(flags&4)!=0;
             const bool current=(flags&8)!=0,mirror=(flags&16)!=0,samePlane=(flags&32)!=0;
             const bool expected=enabled && ground && owner && (mirror?samePlane:current);
-            CHECK(IsolateDiagnosticRipple(name,"EXShockWav.tga",enabled,ground,owner,current,mirror,samePlane)==expected);
+            CHECK(SuppressShipRipple(name,"EXShockWav.tga",enabled,ground,owner,current,mirror,samePlane)==expected);
             const bool normalSkip=mirror?ExcludeSelfReflection(name,"EXShockWav.tga",ground,owner,samePlane):
                 Replace(name,"EXShockWav.tga",ground,owner,current,false);
-            CHECK(!normalSkip); // Every normal main/mirror admission preserves these splashes.
-            CHECK((normalSkip || IsolateDiagnosticRipple(name,"EXShockWav.tga",enabled,ground,owner,current,mirror,samePlane))==expected);
+            CHECK(!normalSkip); // Generic hull foam alone cannot identify a stock ship.
+            CHECK((normalSkip || SuppressShipRipple(name,"EXShockWav.tga",enabled,ground,owner,current,mirror,samePlane))==expected);
         }
         const char *textures[]={nullptr,"","EXWave01.tga","EXWater01.tga","Smoke.tga","Other/EXShockWav.tga","EXShockWav.tga.extra"};
-        for(const char *texture:textures) CHECK(!IsolateDiagnosticRipple(name,texture,true,true,true,true,false,true));
+        for(const char *texture:textures) CHECK(!SuppressShipRipple(name,texture,true,true,true,true,false,true));
     }
-    CHECK(IsolateDiagnosticRipple("aircarrierwaterripples","exshockwav.TGA",true,true,true,true,false,false));
+    CHECK(SuppressShipRipple("aircarrierwaterripples","exshockwav.TGA",true,true,true,true,false,false));
     const char *rejectedNames[]={nullptr,"","AirCarrierWaterRipplesExtra","BattleShipWaterRipple","AmphibWaveRest",
         "AirCarrierBowWake","AirCarrierSideWake","AirCarrierPropWake","AirCarrierWaterWake","AirCarrierWaterWakePort",
         "WaveSpray01","Smoke","MuzzleFlash","CustomWake"};
-    for(const char *name:rejectedNames) CHECK(!IsolateDiagnosticRipple(name,"EXShockWav.tga",true,true,true,true,false,true));
+    for(const char *name:rejectedNames) CHECK(!SuppressShipRipple(name,"EXShockWav.tga",true,true,true,true,false,true));
 }
 
 TEST(water_surface_foam_does_not_reflect_itself_into_same_modern_plane)
@@ -4652,7 +4891,7 @@ TEST(water_shore_optical_metadata_preserves_rg_and_cannot_create_polygon_or_deep
     using namespace WaterOpticalContext;
     const int side=48;std::vector<uint8_t> heights(side*side,0);
     for(int y=0;y<side;++y)for(int x=0;x<16;++x)heights[y*side+x]=20;
-    const std::vector<Polygon> polygons={opticalRectangle(-10,-10,600,600)};Field field;
+    const std::vector<WaterOpticalContext::Polygon> polygons={opticalRectangle(-10,-10,600,600)};Field field;
     CHECK(Build(heights.data(),side,side,0,10,1,4,polygons,field));
     CHECK(field.exposure.size()==heights.size() && field.coast.size()==heights.size());
     for(int y=0;y<side;++y)for(int x=0;x<side;++x) {
@@ -6391,7 +6630,6 @@ TEST(water_coastal_domain_stride_two_capacity_preserves_fine_connectivity_and_te
 #include "GameLogic/SidesList.h"
 #include "../Tools/WaterPreviewReflectionBar.h"
 #include "../Tools/WaterPreviewSurface.h"
-#include "Platform/WaterPerformanceSettings.h"
 #include "assetmgr.h"
 #include "dx8wrapper.h"
 #include "formconv.h"
@@ -6545,14 +6783,14 @@ public:
     }
     void seedPresentation() {
         m_modernHulls.resize(1);m_modernContactHulls.resize(1);m_modernVisualHulls.resize(1);
-        m_modernHullObjectIDs.push_back(42);m_modernFoamDrawObjectIDs.push_back(42);
+        m_modernHullObjectIDs.push_back(42);m_modernFoamOwners.push_back({42,7,TRUE});
         m_modernFoamDrawFrame=123;m_modernShoreReady=m_modernCoastalReady=m_modernCoastalViewReady=TRUE;
         m_modernCoastalRevision=42;m_modernProfile.frames=17;m_reflectionReused=FALSE;
     }
     void checkChanged(bool modern) {
         CHECK_EQ(bool(m_useModernWater),modern);
         CHECK(m_modernHulls.empty() && m_modernContactHulls.empty() && m_modernVisualHulls.empty());
-        CHECK(m_modernHullObjectIDs.empty() && m_modernFoamDrawObjectIDs.empty());
+        CHECK(m_modernHullObjectIDs.empty() && m_modernFoamOwners.empty());
         CHECK(!m_modernShoreReady && !m_modernCoastalReady && !m_modernCoastalViewReady);
         CHECK(m_modernCoastalRevision==0 && m_modernProfile.frames==0);
         CHECK(m_reflectionReused); // refresh on return to Modern even with a stationary camera
@@ -6565,9 +6803,22 @@ public:
         CHECK(flat==(modern?ENGINE_SHADER_WATER_TRAPEZOID:ENGINE_SHADER_WATER_CLASSIC_TRAPEZOID));
     }
     void checkUnchanged() {
-        CHECK(!m_modernHulls.empty() && !m_modernFoamDrawObjectIDs.empty());
+        CHECK(!m_modernHulls.empty() && !m_modernFoamOwners.empty());
         CHECK(m_modernShoreReady && m_modernCoastalRevision==42 && m_modernProfile.frames==17);
         CHECK(!m_reflectionReused); // no per-frame history reset or forced mirror refresh
+    }
+    void checkFleetFoam() {
+        m_modernFoamOwners.clear();
+        for(unsigned i=0;i<12;++i) m_modernFoamOwners.push_back({50+i,i==11?8.f:7.f,FALSE});
+        CHECK(!hasModernVesselFoam(60));
+        markModernFoamDrawn(7);
+        for(unsigned i=0;i<11;++i) CHECK(hasModernVesselFoam(50+i));
+        CHECK(!hasModernVesselFoam(61) && !hasModernVesselFoam(62));
+        markModernFoamDrawn(8);
+        CHECK(hasModernVesselFoam(60) && hasModernVesselFoam(61));
+        --m_modernFoamDrawFrame;
+        CHECK(!hasModernVesselFoam(60));
+        m_modernFoamOwners.clear();
     }
 #if defined(__linux__)
     void checkReflectionChanges() {
@@ -7018,6 +7269,7 @@ TEST(water_style_changes_at_render_boundary_without_advancing_paused_time_or_rel
                 water.updateRenderTargetTextures(NULL);water.checkChanged(modern);
                 water.seedPresentation();water.updateRenderTargetTextures(NULL);water.checkUnchanged();
             }
+            water.checkFleetFoam();
 #if defined(__linux__)
             water.checkReflectionChanges();
             water.checkPerformanceChanges();
@@ -7350,16 +7602,18 @@ public:
 
 #endif
 
-TEST(water_authored_splash_rings_survive_every_pass_admission)
+TEST(water_unclassified_owners_keep_authored_splash_rings_in_both_passes)
 {
     using namespace WaterFoamParticlePolicy;
     for(const char *name:{"AirCarrierWaterRipples","BattleShipWaterRipples"}) {
-        // Authored splash rings remain visible with modern hull foam, in the main and mirror passes.
+        // Only recognized ship/template pairs opt into replacement.
         CHECK(!KnownSurfaceFoam(name,"EXShockWav.tga"));
         for(unsigned flags=0;flags<8;++flags) {
             const bool ground=(flags&1)!=0,owner=(flags&2)!=0,admitted=(flags&4)!=0;
             CHECK(!Replace(name,"EXShockWav.tga",ground,owner,admitted,false));
             CHECK(!ExcludeSelfReflection(name,"EXShockWav.tga",ground,owner,admitted));
+            CHECK(!SuppressShipRipple(name,"EXShockWav.tga",false,ground,owner,admitted,false,true));
+            CHECK(!SuppressShipRipple(name,"EXShockWav.tga",false,ground,owner,true,true,admitted));
         }
     }
 }

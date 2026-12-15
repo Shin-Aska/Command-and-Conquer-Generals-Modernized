@@ -133,6 +133,20 @@ public:
     size_t SegmentCount() const { return segments.size(); }
     size_t TrackedCount() const { return emitters.size(); }
     const std::vector<Segment> &Segments() const { return segments; }
+    // The model can leave the water just before its wet particle system is
+    // retired. Cover that handoff only while there is a fresh path. A dying
+    // system can never emit again, so its old particles follow the full tail.
+    bool HasTrail(std::uint64_t id,double level,bool retiring) const {
+        auto matches=[&](const Sample& end) {
+            const double age=now-end.time;
+            return end.level==level && age>=0 && age<Lifetime && (retiring || age<=MaxObservationGap);
+        };
+        for(const Emitter& e:emitters)
+            if(e.id==id && Active(e.anchor,e.moving) && matches(e.moving)) return true;
+        for(auto s=segments.rbegin();s!=segments.rend();++s)
+            if(s->id==id && matches(s->end)) return true;
+        return false;
+    }
     bool HasFoam() const {
         if(!segments.empty()) return true;
         for(const Emitter &e:emitters)

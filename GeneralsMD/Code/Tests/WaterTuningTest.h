@@ -95,7 +95,7 @@ inline void Check() {
     SetMapDirection(0,0,false);CHECK(EffectiveTravelAngle(autoValues)==30); // next / dry map clears previous result
     // Runtime auto publication is atomic and separate from the manual INI.
     // Exercise the actual watcher used by the tuner, including map invalidation.
-    char directory[]="/tmp/water-auto-watch-XXXXXX";CHECK(mkdtemp(directory)!=nullptr);
+    char directory[]="water-auto-watch-XXXXXX";CHECK(mkdtemp(directory)!=nullptr);
     const std::string ini=std::string(directory)+"/water-tuning.ini";
     const char *oldFile=std::getenv("ZH_WATER_TUNING_FILE");const bool hadFile=oldFile!=nullptr;
     const std::string savedFile=oldFile?oldFile:"";setenv("ZH_WATER_TUNING_FILE",ini.c_str(),1);
@@ -103,6 +103,7 @@ inline void Check() {
         Watcher watcher;const auto now=std::chrono::steady_clock::now();
         SetMapDirection(90,.8,true);watcher.Poll(directory,now);
         std::ifstream file(ini+".auto");std::string metadata((std::istreambuf_iterator<char>(file)),{});
+        file.close(); // Windows needs the reader closed before the watcher's next atomic rename.
         CHECK(metadata=="{\"travel_angle\":90,\"strength\":0.8,\"dominant\":true}\n");
         std::ifstream config(ini);std::string manual((std::istreambuf_iterator<char>(config)),{});
         CHECK(manual.find("travel_angle=30\n")!=std::string::npos);

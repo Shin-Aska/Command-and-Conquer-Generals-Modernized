@@ -194,15 +194,12 @@ float3 oceanHullEffects(float2 world,float level,float time,float offshore,float
             float sideWidth=1.0+moving*min(2.0,sqrt(max(axis.w,1.0))*0.35)+collision*1.3;
             float rim=1.0-smoothstep(sideWidth,sideWidth+aa,distance);
             float sideStreak=smoothstep(0.43,0.68,wash)*(0.2+0.8*smoothstep(0.25,0.65,flecks));
-            float contact=exposed*max(rim*sideStreak*moving*0.38,
-                waterHullContactCoverage(distance,footprint,waveHeight,waveImpact,axis.w));
+            float contact=exposed*max(rim*sideStreak*moving*0.25,
+                waterHullWash(distance,footprint,waveHeight,waveImpact,axis.w,collision,moving,sideStreak));
             float outer=1.0-smoothstep(sideWidth,sideWidth+3.5,distance);
             // The leading waterline carries a concentrated bow impact, not an all-round halo.
-            float bowDistance=length((local-bow)/float2(max(axis.w*0.8,3.0),max(axis.w*0.9,3.0)));
-            float bowRegion=exp(-bowDistance*bowDistance*1.4);
-            float bowWidth=2.0+moving*min(7.0,3.0+sqrt(max(axis.w,1.0))*0.55);
-            float bowContact=exposed*(1.0-smoothstep(bowWidth,bowWidth+aa,distance))*bowRegion
-                *moving*(0.45+0.55*smoothstep(0.25,0.7,flecks));
+            float bowContact=exposed*waterHullBowWash(local-bow,velocity,speed,moving,axis.w,distance,
+                aa,collision,wash,flecks);
 )HLSL";
     if(visualContact) source+="            if(VisualHullMeta[h].w<0.5) {\n";
     source+=R"HLSL(            foam=max(foam,max(contact,bowContact*0.82));

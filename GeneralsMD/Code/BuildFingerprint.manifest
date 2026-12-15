@@ -3912,6 +3912,7 @@ Libraries/Include/Platform/WaterHullContact.h
 Libraries/Include/Platform/WaterHullContactFoam.h
 Libraries/Include/Platform/WaterHullModel.h
 Libraries/Include/Platform/WaterHullPoseCache.h
+Libraries/Include/Platform/WaterHullSections.h
 Libraries/Include/Platform/WaterHullVisual.h
 Libraries/Include/Platform/WaterHullVisualLayout.h
 Libraries/Include/Platform/WaterLegacyHooks.h
@@ -3961,6 +3962,7 @@ Libraries/Include/Platform/WaterSurfaceModel.h
 Libraries/Include/Platform/WaterTerrainCulling.h
 Libraries/Include/Platform/WaterTuning.h
 Libraries/Include/Platform/WaterUnderwaterClarity.h
+Libraries/Include/Platform/WaterVesselBuoyancy.h
 Libraries/Include/Platform/WaterVesselMotion.h
 Libraries/Include/Platform/WaterVesselWaves.h
 Libraries/Include/Platform/WaterWaveCage.h

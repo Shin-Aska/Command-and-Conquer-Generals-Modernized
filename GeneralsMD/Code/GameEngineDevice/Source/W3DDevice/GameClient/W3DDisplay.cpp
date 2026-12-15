@@ -3222,8 +3222,15 @@ AGAIN:
 			// does not cost the haze its levels and shroud the way pushing it from the default filter did.
 			W3DShaderManager::pushProtoHaze();
 
-			if (TheWaterRenderObj)
+			if (TheWaterRenderObj) {
+#if ZH_MODERN_WATER
+				// After interpolation and particle bone reads, before the mirror, shadows and main view.
+				if (rendersThisPass() && !TheGlobalData->m_loadScreenRender &&
+					!TheGlobalData->m_breakTheMovie && !TheGlobalData->m_disableRender)
+					TheWaterRenderObj->applyVesselBuoyancy();
+#endif
 				TheWaterRenderObj->updateRenderTargetTextures(primaryW3DView->get3DCamera());	//do a render into each texture
+			}
 
 			//Can't render into textures while rendering to screen so these textures need to be updated
 			//before we enter main rendering loop.
@@ -3501,6 +3508,10 @@ AGAIN:
 			// faded and parked the light pulses, so the frame after a seek was lit by its muzzle flashes.
 			stepDynamicLights();
 		}
+#if ZH_MODERN_WATER
+		// Restore even when the same tick is drawn again, before smooth motion restores its own poses.
+		if (TheWaterRenderObj) TheWaterRenderObj->restoreVesselTransforms();
+#endif
 #ifdef DEBUG_LOGGING
 		if (tOverlapStart)
 			TheOverlapWindowMS += w3dElapsedMS( tOverlapStart, Clock_Ticks() );

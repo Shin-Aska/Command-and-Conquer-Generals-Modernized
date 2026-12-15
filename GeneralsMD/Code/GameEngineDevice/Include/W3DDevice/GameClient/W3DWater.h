@@ -66,6 +66,7 @@
 #include "Platform/WaterHullModel.h"
 #include "Platform/WaterHullPoseCache.h"
 #include "Platform/WaterVesselMotion.h"
+#include "Platform/WaterFoamParticlePolicy.h"
 #include "Platform/WaterFoamHistory.h"
 #include "Platform/WaterShoreSource.h"
 #include "Platform/WaterCoastalRender.h"
@@ -153,6 +154,8 @@ public:
 	void update(void); ///< update phase of the water
 #if ZH_MODERN_WATER
 	void takeReadsForRender(void);
+	void applyVesselBuoyancy();
+	void restoreVesselTransforms();
 #endif
 	void enableWaterGrid(Bool state);	///< used to active custom water for special maps. (i.e DAM).  The grid is TerrainLogic's WaterGrid; this builds its buffers
 	void updateMapOverrides(void);	///< used to update any map specific map overrides for water appearance.
@@ -178,6 +181,8 @@ public:
 	void replaceSkyboxTexture(const AsciiString& oldTexName, const AsciiString& newTextName);
 	TextureClass *getSkyTexture(void) const { return m_settings[m_tod].skyTexture; }	///< the time of day's sky, as WaterSet names it
 	Bool hasModernVesselFoam(UnsignedInt objectID) const; ///< replacement was submitted for this hull in the current render frame
+	Bool hasModernVesselTrail(UnsignedInt objectID, Bool mirror, Bool retiring) const;
+	WaterFoamParticlePolicy::Vessel vesselEffect(UnsignedInt objectID) const;
 	/// the height of the plane the mirror reflects in: map water's the first water area in view decided.
 	/// FALSE when map water in view stands at more than one height, so the next mirror's plane is not known.
 	Bool getMirrorLevel(Real *level) const
@@ -354,8 +359,14 @@ protected:
 		Real level;
 		WaterVesselMotion::Point initialVelocity;
 		Bool vessel;
+		Bool boat=FALSE;
+		Bool floating=FALSE;
+		WaterFoamParticlePolicy::Vessel effect=WaterFoamParticlePolicy::Vessel::Surface;
 	};
 	std::unordered_map<UnsignedInt,ModernWaterObject> m_modernObjectsForDraw;
+	struct VesselTransform { RenderObjClass *model; Matrix3D transform; };
+	std::vector<VesselTransform> m_vesselTransforms;
+	Real vesselOffshore(const ModernWaterObject& object) const;
 	std::vector<UnsignedInt> m_modernObstacleObjectIDs;
 	UnsignedInt m_modernMotionFrame=0;
 	Bool m_modernMotionFrozen=FALSE,m_modernReadsReady=FALSE;
@@ -444,7 +455,9 @@ protected:
 	Real m_modernCoastalViewLevel=0;
 	std::vector<WaterCoastalSurf::Lookup> m_modernCoastalLookup;
 	unsigned m_modernFoamDrawFrame=~0u;
-	std::vector<UnsignedInt> m_modernFoamDrawObjectIDs;
+	struct ModernFoamOwner { UnsignedInt id; Real level; Bool drawn; };
+	std::vector<ModernFoamOwner> m_modernFoamOwners;
+	std::vector<Real> m_modernFoamDrawLevels;
 	struct ModernFoamTexture {
 		Real level=0,timestamp=-1;
 		TextureClass *texture=NULL;
@@ -574,6 +587,7 @@ protected:
 	void setupModernWaterShader(Bool river,Bool heightCorrection=FALSE,Bool waveCage=FALSE,Bool rotorHeight=FALSE);
 	void updateModernWaterTextures(void);
 	void updateModernWaterHulls(void);
+	void markModernFoamDrawn(Real level);
 	void clearModernWaterHulls(Bool admissions=TRUE);
 	void clearModernWaterFoam(Bool history=TRUE);
 	void bindModernWaterFoam(Real level,Bool river);

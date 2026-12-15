@@ -37,6 +37,7 @@
 
 // INCLUDES ///////////////////////////////////////////////////////////////////////////////////////
 #include "Common/ModManager.h"
+#include "Common/ModProfile.h"
 #include "Platform/SunShadow.h"
 #include "Platform/RenderWaterFoam.h"
 #include "Platform/ModernWaterBuild.h"
@@ -63,8 +64,11 @@
 #include "Platform/WaterFoamWindow.h"
 #include "Platform/WaterFoamParticlePolicy.h"
 #include "Platform/WaterHullContact.h"
+#include "Platform/WaterHullSections.h"
+#include "Platform/WaterVesselBuoyancy.h"
 #include "Platform/WaterBedMaterial.h"
 #include "Platform/WaterFftGeometry.h"
+#include "Platform/WaterFftSampling.h"
 #include "Platform/WaterScreenReflection.h"
 #if ZH_VULKAN_WATER
 #include "Platform/HardwareRaySun.h"
@@ -73,7 +77,6 @@
 #include "Platform/WaterPathTracing.h"
 #include "Platform/WaterCaptureVisibility.h"
 #include "W3DWaterPathScene.h"
-#include "Platform/WaterFftSampling.h"
 #include "Platform/WaterWaveHeading.h"
 #include "Platform/WaterLocalWaveField.h"
 #include "Platform/WaterMovementCompatibility.h"
@@ -83,6 +86,7 @@
 #include "Platform/WaterWaveCage.h"
 #include "Platform/WaterWaveCageMesh.h"
 #include "Common/ThingTemplate.h"
+#include "Common/NameKeyGenerator.h"
 #include "GameLogic/Object.h"
 #include "GameLogic/TerrainLogic.h"
 #include "GameLogic/Module/PhysicsUpdate.h"
@@ -628,6 +632,8 @@ void WaterRenderObjClass::clearModernWaterHulls(Bool admissions)
 	m_modernContactHulls.clear();
 	m_modernVisualHulls.clear();
 	m_modernHullObjectIDs.clear();
+	m_modernFoamOwners.clear();
+	m_modernFoamDrawLevels.clear();
 	m_modernHullSerial = 0;
 	m_modernHullTraceLines = 0;
 	m_modernVesselStateTraceFrame = ~0u;
@@ -654,13 +660,49 @@ Bool WaterRenderObjClass::isModernFullMirror() const
 #endif
 }
 
+WaterFoamParticlePolicy::Vessel WaterRenderObjClass::vesselEffect(UnsignedInt objectID) const
+{
+#if ZH_MODERN_WATER
+	if(m_modernReadsReady && usesModernMapWater() && m_trapezoidWaterPixelShader) {
+		const auto found=m_modernObjectsForDraw.find(objectID);
+		if(found!=m_modernObjectsForDraw.end()) return found->second.effect;
+	}
+#endif
+	return WaterFoamParticlePolicy::Vessel::Surface;
+}
+
+void WaterRenderObjClass::markModernFoamDrawn(Real level)
+{
+	m_modernFoamDrawFrame=WW3D::Get_Frame_Count();
+	if(std::find(m_modernFoamDrawLevels.begin(),m_modernFoamDrawLevels.end(),level)==m_modernFoamDrawLevels.end())
+		m_modernFoamDrawLevels.push_back(level);
+	for(ModernFoamOwner& owner:m_modernFoamOwners)
+		if(owner.level==level) owner.drawn=TRUE;
+}
+
+// A landing or a change of draw state retires the emitter before its old
+// particles die. Do not bring the entire classic wake back for those frames
+// if the same vessel's wake is still being drawn on that plane.
+Bool WaterRenderObjClass::hasModernVesselTrail(UnsignedInt objectID,Bool mirror,Bool retiring) const
+{
+#if ZH_MODERN_WATER
+	if(!m_modernReadsReady || !usesModernMapWater() || !m_trapezoidWaterPixelShader || mirror!=m_renderingMirror)
+		return FALSE;
+	if(mirror) return m_pReflectionTexture && m_modernFoamHistory.HasTrail(objectID,m_reflectionLevel,retiring);
+	if(m_modernFoamDrawFrame!=WW3D::Get_Frame_Count()) return FALSE;
+	for(Real level:m_modernFoamDrawLevels)
+		if(m_modernFoamHistory.HasTrail(objectID,level,retiring)) return TRUE;
+#endif
+	return FALSE;
+}
+
 Bool WaterRenderObjClass::hasModernVesselFoam(UnsignedInt objectID) const
 {
 #if ZH_MODERN_WATER
 	return m_useModernWater && !m_renderingMirror && m_trapezoidWaterPixelShader
 		&& m_modernFoamDrawFrame == WW3D::Get_Frame_Count()
-		&& std::find(m_modernFoamDrawObjectIDs.begin(), m_modernFoamDrawObjectIDs.end(), objectID)
-			!= m_modernFoamDrawObjectIDs.end();
+		&& std::any_of(m_modernFoamOwners.begin(),m_modernFoamOwners.end(),
+			[objectID](const ModernFoamOwner& owner){return owner.drawn && owner.id==objectID;});
 #else
 	return FALSE;
 #endif
@@ -1081,6 +1123,7 @@ void WaterRenderObjClass::takeReadsForRender(void)
 if (WaterScreenReflection::Supported() && m_waterTrackSystem) m_waterTrackSystem->takeReadsForRender();
 	if (!m_modernReadsReady) return;
 	const bool replaceWater = Mods::current().replaceWaterOverlays(usesModernMapWater());
+	const bool stockWater = !Mods::active() && usesModernMapWater();
 	for (const Object *object=TheGameLogic->getFirstObject();object;object=object->getNextObject()) {
 		if (object->isDestroyed()) continue;
 		// Redux reflection planes have map-sized boxes that would flatten the waves
@@ -1107,8 +1150,17 @@ if (WaterScreenReflection::Supported() && m_waterTrackSystem) m_waterTrackSystem
 		Real level=0.0f;
 		if (!TheTerrainLogic->isUnderwater(position.x,position.y,&level)) continue;
 		ModernWaterObject read={drawable,Vector3(position.x,position.y,position.z),level,{},FALSE};
-		read.vessel=!object->isKindOf(KINDOF_AIRCRAFT) && (object->isKindOf(KINDOF_AIRCRAFT_CARRIER) ||
-			object->isKindOf(KINDOF_BOAT) || object->isKindOf(KINDOF_VEHICLE));
+		read.boat=object->isKindOf(KINDOF_AIRCRAFT_CARRIER) || object->isKindOf(KINDOF_BOAT);
+		read.vessel=!object->isKindOf(KINDOF_AIRCRAFT) && (read.boat || object->isKindOf(KINDOF_VEHICLE));
+		if(read.vessel) {
+			static const NameKeyType floatUpdate=NAMEKEY("FloatUpdate");
+			read.effect=stockWater ? WaterFoamParticlePolicy::StockVessel(object->getTemplate()->getName().str()) :
+				WaterFoamParticlePolicy::VesselFor(replaceWater,read.boat,
+				object->testStatus(OBJECT_STATUS_STEALTHED),object->getTemplate()->getName().str());
+			if(read.effect==WaterFoamParticlePolicy::Vessel::Battleship) read.boat=TRUE;
+			read.floating=read.boat && read.effect!=WaterFoamParticlePolicy::Vessel::Submerged &&
+				object->findUpdateModule(floatUpdate)!=NULL;
+		}
 		const PhysicsBehavior *physics=read.vessel?object->getPhysics():NULL;
 		if (physics) {
 			const Coord3D &velocity=*physics->getVelocity();
@@ -1129,6 +1181,74 @@ if (WaterScreenReflection::Supported() && m_waterTrackSystem) m_waterTrackSystem
 		m_waterPathScene->takeReadsForRender(TheTerrainRenderObject);
 	}
 #endif
+}
+
+Real WaterRenderObjClass::vesselOffshore(const ModernWaterObject& object) const
+{
+	const Vector3& p=object.position;
+	Real offshore=0;
+	for(const auto& texture:m_modernOpticalTextures)
+		if(texture.level==object.level && !texture.ocean.empty())
+			offshore=max(offshore,WaterSurfaceModel::SampleOffshore(texture.ocean.data(),m_modernHeightWidth,m_modernHeightHeight,
+				p.X/MAP_XY_FACTOR+m_modernHeightBorder,p.Y/MAP_XY_FACTOR+m_modernHeightBorder,MAP_XY_FACTOR).height);
+	return offshore;
+}
+
+void WaterRenderObjClass::applyVesselBuoyancy()
+{
+	if(!m_modernReadsReady || !usesModernMapWater() || !m_trapezoidWaterPixelShader ||
+		!TheTerrainRenderObject || !TheTerrainRenderObject->getMap()) return;
+	const auto& swell=WaterVesselBuoyancy::RenderSwell();
+	for(const auto& entry:m_modernObjectsForDraw) {
+		const ModernWaterObject& object=entry.second;
+		const bool carrier=object.effect==WaterFoamParticlePolicy::Vessel::Carrier;
+		const bool capital=carrier || object.effect==WaterFoamParticlePolicy::Vessel::Battleship;
+		if(!object.floating && !capital) continue;
+		const Real offshore=vesselOffshore(object);
+		if(offshore<=.001f) continue;
+		const Real depth=WaterTerrainDepth(TheTerrainRenderObject->getMap(),object.position.X,object.position.Y,object.level);
+		const Real damping=offshore*WaterSurfaceModel::TerrainDamping(depth,offshore);
+		for(DrawModule **modules=object.drawable->getDrawModules();modules && *modules;++modules) {
+			const auto draw=(*modules)->getObjectDrawInterface();
+			if(!draw) continue;
+			RenderObjClass *model=static_cast<W3DModelDraw*>(draw)->getRenderObject();
+			if(!model || model->Is_Hidden() || model->Is_Animation_Hidden()) continue;
+			Matrix3D shown=model->Get_Transform();
+			const Vector3 pos=shown.Get_Translation(),x=shown.Get_X_Vector(),y=shown.Get_Y_Vector(),z=shown.Get_Z_Vector();
+			const Real horizontal=sqrtf(x.X*x.X+x.Y*x.Y);
+			// FloatUpdate's small instance rotations are Y then X. Keep heading,
+			// scale and translation. Leave scripted sinking and capsizing alone.
+			if(horizontal<.001f || z.Z<=0 || fabsf(x.Z)>.1f*horizontal || fabsf(y.Z)>.1f*z.Z) continue;
+			const AABoxClass& box=model->Get_Bounding_Box();
+			if(object.level+WaterHullContact::ContactCrestCap<box.Center.Z-box.Extent.Z ||
+				object.level>box.Center.Z+box.Extent.Z) continue;
+			AABoxClass local;
+			model->Get_Obj_Space_Bounding_Box(local);
+			const Real halfLength=max(2.f,local.Extent.X*x.Length()),halfBeam=max(1.f,local.Extent.Y*y.Length());
+			const Real cx=x.X/horizontal,cy=x.Y/horizontal;
+			WaterSurfaceModel::Sample wave{};
+			if(WaterFftSampling::Enabled()) {
+				wave=swell.Sample(pos.X,pos.Y,WaterFftSampling::PhaseTime(m_modernWaveTime),cx,cy,halfLength,halfBeam);
+			} else {
+				wave=WaterSurfaceModel::EvaluateBlended(pos.X,pos.Y,m_modernWaveTime,{offshore,0,0});
+			}
+			// The immobile carrier is also an airfield. Keep its deck close to
+			// the authored height and leave its independently animated parts in place.
+			const auto pose=WaterVesselBuoyancy::Response(wave,cx,cy,halfLength,halfBeam,carrier ? .2f*damping : damping);
+			m_vesselTransforms.push_back({model,shown});
+			if(object.floating) shown.Rotate_X(-atan2f(y.Z,z.Z));
+			shown.Rotate_Y((object.floating ? atan2f(x.Z,horizontal) : 0.f)+pose.pitch);
+			shown.Rotate_X(pose.roll);
+			shown.Adjust_Z_Translation(pose.heave-(object.floating?WaterVesselBuoyancy::DraftCorrection(pos.Z-object.level):0.f));
+			model->Set_Transform(shown);
+		}
+	}
+}
+
+void WaterRenderObjClass::restoreVesselTransforms()
+{
+	for(const auto& saved:m_vesselTransforms) saved.model->Set_Transform(saved.transform);
+	m_vesselTransforms.clear();
 }
 #else
 Real WaterRenderObjClass::getSkirtSeaLevel(Real, Real) const
@@ -1159,7 +1279,12 @@ Bool WaterRenderObjClass::isModernWaterMirrorForOwner(UnsignedInt objectID) cons
 		RenderObjClass *model=((W3DModelDraw*)draw)->getRenderObject();
 		if(!model || model->Is_Hidden() || model->Is_Animation_Hidden()) continue;
 		const AABoxClass &bounds=model->Get_Bounding_Box();
-		if(level>=bounds.Center.Z-bounds.Extent.Z-0.1f && level<=bounds.Center.Z+bounds.Extent.Z+0.1f) return TRUE;
+		float plane=level;
+		if(found->second.effect==WaterFoamParticlePolicy::Vessel::LandingCraft &&
+			(!WaterFoamParticlePolicy::SameResource(model->Get_Name(),"AVAMPHIB") ||
+			!WaterHullContact::SkirtPlane(model->Get_Transform().Get_Translation().Z,level,plane))) continue;
+		const float reach=found->second.boat?WaterHullContact::ContactCrestCap:0.f;
+		if(plane+reach>=bounds.Center.Z-bounds.Extent.Z-0.1f && plane<=bounds.Center.Z+bounds.Extent.Z+0.1f) return TRUE;
 	}
 #endif
 	return FALSE;
@@ -1179,6 +1304,7 @@ void WaterRenderObjClass::updateModernWaterHulls(void)
 	m_modernContactHulls.clear();
 	m_modernVisualHulls.clear();
 	m_modernHullObjectIDs.clear();
+	m_modernFoamOwners.clear();
 	if (!m_modernReadsReady || !TheTerrainRenderObject || !TheTerrainRenderObject->getMap()) {
 		clearModernWaterHulls();clearModernWaterFoam();return;
 	}
@@ -1189,26 +1315,37 @@ void WaterRenderObjClass::updateModernWaterHulls(void)
 	// Opt-in evidence of the actual displayed transform; never drives water or simulation.
 	const char *stateTraceOption=getenv("ZH_WATER_VESSEL_STATE_TRACE");
 	const UnsignedInt renderFrame=WW3D::Get_Frame_Count();
-	const Bool traceVesselState=stateTraceOption && stateTraceOption[0]=='1' && stateTraceOption[1]=='\0' &&
+	const Bool traceWakes=WaterFoamParticlePolicy::SameResource(stateTraceOption,"wakes");
+	const Bool traceVesselState=(traceWakes || WaterFoamParticlePolicy::SameResource(stateTraceOption,"1")) &&
 		!m_renderingMirror && m_modernVesselStateTraceLines<4096 && m_modernVesselStateTraceFrame!=renderFrame;
 	if(traceVesselState) m_modernVesselStateTraceFrame=renderFrame;
 	unsigned stateTraceRows=0;
-	struct Candidate { UnsignedInt objectID; const ModernWaterObject *object; RenderObjClass *model; Real level,score,samplePhase,crestRise; Bool influenceVisible; };
+	struct Candidate { UnsignedInt objectID; const ModernWaterObject *object; RenderObjClass *model; Real level,score,samplePhase,crestRise,contactPlane; Bool influenceVisible; };
 	m_modernFoamHistory.Advance(m_modernWaveTime);
 	std::vector<Candidate> candidates;
 	for (const auto &entry:m_modernObjectsForDraw) {
 		const ModernWaterObject &object=entry.second;
 		if (!object.vessel) continue;
+		if(object.effect==WaterFoamParticlePolicy::Vessel::Submerged) {
+			// Retire the emitter but keep its deposited foam. The mod's submerged
+			// bubble trail is independent of the surface replacement.
+			m_modernFoamHistory.Observe(entry.first,{},m_modernWaveTime,false);
+			if(traceVesselState && !traceWakes && stateTraceRows<8 && m_modernVesselStateTraceLines<4096) {
+				fprintf(stderr,"water-vessel-submerged: frame=%u object=%u\n",unsigned(motionFrame),unsigned(entry.first));
+				++stateTraceRows;++m_modernVesselStateTraceLines;
+			}
+			continue;
+		}
 		Drawable *drawable=object.drawable;
 		if (drawable->isDrawableEffectivelyHidden() || drawable->getFullyObscuredByShroud()) continue;
 		const Vector3 &position=object.position;
 		const Real level=object.level;
-		Real localOffshore=0.0f;
-		for (size_t i=0;i<m_modernOpticalTextures.size();++i)
-			if (m_modernOpticalTextures[i].level==level && !m_modernOpticalTextures[i].ocean.empty())
-				localOffshore=max(localOffshore,WaterSurfaceModel::SampleOffshore(m_modernOpticalTextures[i].ocean.data(),m_modernHeightWidth,m_modernHeightHeight,
-					position.X/MAP_XY_FACTOR+m_modernHeightBorder,position.Y/MAP_XY_FACTOR+m_modernHeightBorder,MAP_XY_FACTOR).height);
-		if (localOffshore<=0.001f) continue;
+		const Real localOffshore=vesselOffshore(object);
+		// Swell fades out before the shoreline. The landing craft's skirt
+		// continues to move water across those last shallows, until the
+		// same wet-terrain test as its hover locomotor says it is ashore.
+		const bool skirt=object.effect==WaterFoamParticlePolicy::Vessel::LandingCraft;
+		if (localOffshore<=0.001f && !skirt) continue;
 		const Real terrainDepth=WaterTerrainDepth(TheTerrainRenderObject->getMap(),position.X,position.Y,level);
 		const Real crestRise=WaterHullContact::ReachableCrest(terrainDepth,WaterSurfaceModel::TerrainDamping(terrainDepth,localOffshore));
 		for (DrawModule **modules=drawable->getDrawModules();modules && *modules;++modules) {
@@ -1222,7 +1359,11 @@ void WaterRenderObjClass::updateModernWaterHulls(void)
 			// visible water. Keep explicit visibility/shroud exclusions, then cull its influence.
 			if (!model || model->Is_Hidden() || model->Is_Animation_Hidden()) continue;
 			const AABoxClass &bounds=model->Get_Bounding_Box();
-			if (level<bounds.Center.Z-bounds.Extent.Z-0.01f || level>bounds.Center.Z+bounds.Extent.Z+0.01f) continue;
+			float plane=level;
+			if(skirt && (!WaterFoamParticlePolicy::SameResource(model->Get_Name(),"AVAMPHIB") ||
+				!WaterHullContact::SkirtPlane(model->Get_Transform().Get_Translation().Z,level,plane))) continue;
+			if (plane+((object.boat||skirt)?crestRise:0.0f)<bounds.Center.Z-bounds.Extent.Z-0.01f ||
+				plane>bounds.Center.Z+bounds.Extent.Z+0.01f) continue;
 			AABoxClass influence=bounds;
 			influence.Extent.X+=122.0f;influence.Extent.Y+=122.0f;
 			influence.Extent.Z+=WaterSurfaceModel::MaxDisplacement;
@@ -1230,7 +1371,7 @@ void WaterRenderObjClass::updateModernWaterHulls(void)
 			const Real dx=bounds.Center.X-m_modernCamera.X,dy=bounds.Center.Y-m_modernCamera.Y;
 			const Real radius=sqrtf(bounds.Extent.X*bounds.Extent.X+bounds.Extent.Y*bounds.Extent.Y);
 			const Real score=max(0.0f,sqrtf(dx*dx+dy*dy)-radius);
-			Candidate candidate={entry.first,&object,model,level,score,modelDraw->clientOnly_getRenderMotionSamplePhase(),crestRise,influenceVisible};
+			Candidate candidate={entry.first,&object,model,level,score,modelDraw->clientOnly_getRenderMotionSamplePhase(),crestRise,plane,influenceVisible};
 			size_t insert=0;
 			while(insert<candidates.size() && (candidates[insert].score<score ||
 				(candidates[insert].score==score && candidates[insert].objectID<entry.first))) ++insert;
@@ -1248,7 +1389,7 @@ void WaterRenderObjClass::updateModernWaterHulls(void)
 		if (!(axisLength>0.0001f)) continue;
 		axisX/=axisLength;axisY/=axisLength;
 		std::vector<WaterHullMesh> meshes;unsigned visited=0;
-		if (!CollectWaterHullMeshes(candidate.model,origin,axisX,axisY,candidate.level,candidate.crestRise,meshes,visited)) continue;
+		if (!CollectWaterHullMeshes(candidate.model,origin,axisX,axisY,candidate.contactPlane,candidate.crestRise,meshes,visited)) continue;
 		size_t slot=0;
 		for (;slot<m_modernHullCache.size();++slot)
 			if(m_modernHullCache[slot].model==candidate.model && m_modernHullCache[slot].objectID==(UnsignedInt)candidate.objectID) break;
@@ -1295,10 +1436,8 @@ void WaterRenderObjClass::updateModernWaterHulls(void)
 				}
 				if(!valid && !contactValid) break;
 			}
-			if(valid) {
-				cache.polygon=WaterHullModel::BuildPolygon(points);
-				if(contactValid) cache.contact=WaterHullModel::BuildPolygon(contactPoints);
-			}
+			if(valid) cache.polygon=WaterHullModel::BuildPolygon(points);
+			if(contactValid) cache.contact=WaterHullModel::BuildPolygon(contactPoints);
 			// Keep exactly the poses that produced these contours, including an empty result.
 			// Retained children prevent identity reuse when an HLOD replaces its mesh assets.
 			for(MeshModelClass *mesh:cache.slicedModels) REF_PTR_RELEASE(mesh);
@@ -1343,7 +1482,9 @@ void WaterRenderObjClass::updateModernWaterHulls(void)
 				if(leftMax-leftMin<rightMax-rightMin) cache.forwardSign=-1.0f;
 			}
 		}
-		if(traceVesselState && stateTraceRows<8 && m_modernVesselStateTraceLines<4096) {
+		const bool skirt=candidate.object->effect==WaterFoamParticlePolicy::Vessel::LandingCraft;
+		const auto *waterline=WaterHullContact::Waterline(cache.polygon,cache.contact,candidate.object->boat || skirt);
+		if(traceVesselState && (!traceWakes || skirt) && stateTraceRows<8 && m_modernVesselStateTraceLines<4096) {
 			const AABoxClass &bounds=candidate.model->Get_Bounding_Box();
 			// Model names normally contain only asset identifiers. Bound and sanitize the
 			// diagnostic string so malformed names cannot create JSON/log injection.
@@ -1362,10 +1503,10 @@ void WaterRenderObjClass::updateModernWaterHulls(void)
 			fprintf(stderr,"],\"contact\":[");
 			for(unsigned i=0;i<cache.contact.count && i<WaterHullModel::MaxVertices;++i)
 				fprintf(stderr,"%s[%.6g,%.6g]",i?",":"",cache.contact.points[i].x,cache.contact.points[i].y);
-			fprintf(stderr,"]}\n");
+			fprintf(stderr,"],\"waterline\":\"%s\"}\n",!waterline?"none":waterline==&cache.contact?"contact":"mean");
 			++stateTraceRows;++m_modernVesselStateTraceLines;
 		}
-		if(cache.polygon.count<3) continue;
+		if(!waterline) continue;
 		const WaterVesselMotion::Point initialVelocity=candidate.object->initialVelocity;
 		const WaterVesselMotion::State previousMotion=cache.motion;
 		const WaterVesselMotion::Point velocity=WaterVesselMotion::Update(cache.motion,{origin.X,origin.Y},
@@ -1403,10 +1544,10 @@ void WaterRenderObjClass::updateModernWaterHulls(void)
 			return TRUE;
 		};
 		WaterHullModel::Hull hull,contactHull;
-		if(!packHull(cache.polygon,hull,cache.forwardSign)) continue;
+		if(!packHull(*waterline,hull,cache.forwardSign)) continue;
 		// The displayed model axis is stable through pitch/roll. A sliced narrow-end
 		// heuristic can reverse on a keel sliver; actual velocity selects contact ends.
-		if(!packHull(cache.contact,contactHull,1.0f)) packHull(cache.polygon,contactHull,1.0f);
+		if(!packHull(cache.contact,contactHull,1.0f)) packHull(*waterline,contactHull,1.0f);
 		// Keep deposition independent of the eight nearest hulls sent to the shader. Visible
 		// vessels outside the camera still leave history in world space, subject to a fixed bound.
 		const double motionDt=(double(motionFrame)-previousMotion.frame+candidate.samplePhase-previousMotion.phase)/LOGICFRAMES_PER_SECOND;
@@ -1415,9 +1556,15 @@ void WaterRenderObjClass::updateModernWaterHulls(void)
 			motionDx*motionDx+motionDy*motionDy>pow(max(32.0,250.0*max(0.0,motionDt)),2.0));
 		const WaterFoamHistory::Point motionPosition={origin.X,origin.Y};
 		m_modernFoamHistory.Observe((UnsignedInt)candidate.objectID,contactHull,m_modernWaveTime,TRUE,resetMotion,&motionPosition);
-		if(candidate.influenceVisible && m_modernHulls.size()<WaterHullModel::MaxHulls) {
+		if(!candidate.influenceVisible) continue;
+		// A visible boat still contributes its wake outside the eight detailed
+		// slots. Changing camera priority must not re-enable its legacy rings.
+		const bool detailed=m_modernHulls.size()<WaterHullModel::MaxHulls;
+		if(detailed || candidate.object->boat || skirt)
+			m_modernFoamOwners.push_back({candidate.objectID,candidate.level,FALSE});
+		if(detailed) {
 			WaterHullVisual::Packet visualPacket={};
-			if(visualContact) {
+			if(visualContact && !skirt) {
 				// A separate cache keeps the mean-water clearance, pressure and history unchanged.
 				// Only the eight admitted shader hulls collect full reachable visual geometry.
 				const float bound=WaterFftGeometry::MaxVerticalDisplacement;
@@ -1430,7 +1577,7 @@ void WaterRenderObjClass::updateModernWaterHulls(void)
 					for(MeshModelClass *mesh:cache.visualModels) REF_PTR_RELEASE(mesh);
 					cache.visualModels.clear();
 				} else if(!reusable) {
-					WaterHullVisual::Builder builder(-bound,bound);
+					WaterHullSections::Builder builder(bound,candidate.object->boat);
 					Bool valid=TRUE;unsigned inspected=0;
 					for(const WaterHullMesh &mesh:visualMeshes) {
 						const unsigned count=mesh.model->Get_Polygon_Count();
@@ -1452,7 +1599,7 @@ void WaterRenderObjClass::updateModernWaterHulls(void)
 					}
 					cache.visual=WaterHullVisual::Packet();
 					if(valid) builder.Finish(cache.visual);
-					// Cache even complete-but-over-budget geometry; never truncate it to fit.
+					// Keep the exact packet or its complete set of lower-hull sections.
 					// Exact poses are required because nearly tangent slices amplify small motion.
 					for(MeshModelClass *mesh:cache.visualModels) REF_PTR_RELEASE(mesh);
 					cache.visualModels.clear();cache.visualModels.reserve(visualMeshes.size());
@@ -1610,7 +1757,7 @@ void WaterRenderObjClass::clearModernWaterFoam(Bool history)
 			double(m_modernWaveTime), m_modernFoamTextures.size());
 #endif
 	m_modernFoamDrawFrame = ~0u;
-	m_modernFoamDrawObjectIDs.clear();
+	m_modernFoamOwners.clear();
 	for (ModernFoamTexture &field : m_modernFoamTextures) REF_PTR_RELEASE(field.texture);
 	m_modernFoamTextures.clear();
 	if (history) m_modernFoamHistory.Clear();
@@ -5232,7 +5379,7 @@ void WaterRenderObjClass::Render(RenderInfoClass & rinfo)
 	// Retain scope cleanup for coastal resources without admitting overlay replacement.
 	WaterShoreOverlay::Scope shoreScope(DX8Wrapper::_Get_D3D_Device(), false);
 	m_modernProfileEnabled=m_useModernWater && std::getenv("ZH_WATER_PROFILE")!=NULL;
-	m_modernFoamDrawFrame=~0u;m_modernFoamDrawObjectIDs.clear();
+	m_modernFoamDrawFrame=~0u;m_modernFoamOwners.clear();m_modernFoamDrawLevels.clear();
 	const double profileRenderStart=m_modernProfileEnabled?modernWaterProfileMilliseconds():0;
 	unsigned oldModernCoordIndex=0,oldModernTransformFlags=0;
 	unsigned oldModernBaseCoordIndex=0,oldModernBaseTransformFlags=0;
@@ -8076,13 +8223,7 @@ void WaterRenderObjClass::drawModernWaterPatch(const Vector3 points[4], Bool riv
 	if (meshDebug) DX8Wrapper::Set_DX8_Render_State(D3DRS_FILLMODE, D3DFILL_SOLID);
 	// Legacy water particles can be replaced only after this view has submitted the
 	// modern surface for their hull's level. Cached or offscreen hulls alone are not enough.
-	if (!river && !meshDebug) {
-		m_modernFoamDrawFrame = WW3D::Get_Frame_Count();
-		for (size_t i = 0; i < m_modernHulls.size(); ++i) if (m_modernHulls[i].data[0][2] == points[0].Z &&
-			std::find(m_modernFoamDrawObjectIDs.begin(), m_modernFoamDrawObjectIDs.end(),
-				m_modernHullObjectIDs[i]) == m_modernFoamDrawObjectIDs.end())
-			m_modernFoamDrawObjectIDs.push_back(m_modernHullObjectIDs[i]);
-	}
+	if (!river && !meshDebug) markModernFoamDrawn(points[0].Z);
 	DX8Wrapper::Set_Pixel_Shader(NULL);
 	if (TheWaterTransparency->m_additiveBlend) DX8Wrapper::Set_DX8_Render_State(D3DRS_SRCBLEND, D3DBLEND_ONE);
 	if (!river && TheTerrainRenderObject->getShroud()) {
