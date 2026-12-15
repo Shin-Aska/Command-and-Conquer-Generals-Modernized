@@ -237,9 +237,21 @@ def release_metadata(source, repository, tag, output):
                 "release-notes.md": GENERIC_RELEASE_NOTES.encode()}
     if notes.exists():
         require(notes.is_file() and 0 < notes.stat().st_size <= 1024**2, "invalid release notes file")
-        text = notes.read_text(encoding="utf-8")
+        text = notes.read_bytes().decode("utf-8")
         require(text.strip() and "\0" not in text, "empty/invalid release notes")
-        payloads["release-notes.md"] = notes.read_bytes()
+
+        # GitHub release bodies have no docs/releases directory to resolve local images against.
+        def screenshot_url(match):
+            alt, name = match.groups()
+            screenshot = image.parent / name
+            require(not screenshot.is_symlink() and screenshot.is_file(), f"missing or invalid release screenshot: {name}")
+            path = screenshot.relative_to(source).as_posix()
+            return f"![{alt}](https://raw.githubusercontent.com/{repository}/{tag}/{path})"
+
+        text = re.sub(r"!\[([^\]\r\n]*)\]\(\.\./\.\./\.github/media/releases/([A-Za-z0-9_.-]+\.png)\)",
+                      screenshot_url, text)
+        payloads["release-notes.md"] = text.encode("utf-8")
+        require(len(payloads["release-notes.md"]) <= 1024**2, "invalid release notes file")
     if has_image:
         require(image.is_file() and 0 < image.stat().st_size <= 32 * 1024**2, "invalid launch image file")
         data = image.read_bytes()

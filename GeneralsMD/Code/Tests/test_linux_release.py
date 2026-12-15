@@ -419,6 +419,24 @@ class LinuxReleaseTests(unittest.TestCase):
             release.release_metadata(source, repository, tag, output)
         return output
 
+    def test_release_notes_resolve_local_screenshots_at_the_release_tag(self):
+        source, notes, image = self.metadata_sources()
+        detail = image.with_name("v3.2.0-classic-detail.png")
+        detail.write_bytes(image.read_bytes())
+        local = "../../.github/media/releases/"
+        remote = "https://raw.githubusercontent.com/owner/repository/v3.2.0-classic/.github/media/releases/"
+        original = notes.read_bytes() + (
+            f"| ![Overview]({local}{image.name}) | ![Detail]({local}{detail.name}) |\r\n"
+        ).encode()
+        notes.write_bytes(original)
+        output = self.stage_metadata(source)
+        self.assertEqual(notes.read_bytes(), original)
+        self.assertEqual((output / "release-notes.md").read_bytes(), original.replace(local.encode(), remote.encode()))
+        self.assertEqual(set(release.verify_checksums(output)), {"release-context.txt", "release-notes.md", image.name})
+        detail.unlink()
+        with self.assertRaisesRegex(ValueError, "v3.2.0-classic-detail.png"):
+            self.stage_metadata(source, self.work / "missing-screenshot")
+
     def publish_fixture(self, custom=True, with_artwork=True):
         native, flatpak = self.package_jobs()
         packages = self.work / "release"
