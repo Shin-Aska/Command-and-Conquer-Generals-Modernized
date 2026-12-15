@@ -2077,58 +2077,46 @@ void W3DInGameUI::drawAttackHints( View *view )
 
 }  // end drawAttackHints
 
+Bool W3DInGameUI::preparePlacementModels()
+{
+	if( !m_buildingPlacementAnchor )
+		m_buildingPlacementAnchor = W3DDisplay::m_assetManager->Create_Render_Obj( "Locater01" );
+	if( !m_buildingPlacementArrow )
+		m_buildingPlacementArrow = W3DDisplay::m_assetManager->Create_Render_Obj( "Locater02" );
+	return m_buildingPlacementAnchor && m_buildingPlacementArrow;
+}
+
 //-------------------------------------------------------------------------------------------------
 /** Draw the angle selection for placing building if needed */
 //-------------------------------------------------------------------------------------------------
 void W3DInGameUI::drawPlaceAngle( View *view )
 {
-//	Coord2D v, p, o;
-	//Real size = 15.0f;
-
-	//Create the anchor & arrow if not already created!
-	if( !m_buildingPlacementAnchor )
-	{
-		m_buildingPlacementAnchor = W3DDisplay::m_assetManager->Create_Render_Obj( "Locater01" );
-
-		// sanity
-		if( !m_buildingPlacementAnchor )
-		{
-			DEBUG_CRASH( ("Unable to create BuildingPlacementAnchor (Locator01.w3d) -- cursor for placing buildings") );
-			return;
-		}
-	}
-	if( !m_buildingPlacementArrow )
-	{
-		m_buildingPlacementArrow = W3DDisplay::m_assetManager->Create_Render_Obj( "Locater02" );
-
-		// sanity
-		if( !m_buildingPlacementArrow )
-		{
-			DEBUG_CRASH( ("Unable to create BuildingPlacementArrow (Locator02.w3d) -- cursor for placing buildings") );
-			return;
-		}
-	}
-
-	Bool anchorInScene = m_buildingPlacementAnchor->Peek_Scene() != NULL;
-	Bool arrowInScene	 = m_buildingPlacementArrow->Peek_Scene() != NULL;
-
 	// get out of here if this display isn't up anyway, and with shift or alt held it is not: that
 	// drag lays a row or a grid and turns nothing, so an anchor and an arrow would promise a turn
 	// it will not make
 	if( isPlacementAnchored() == FALSE || placesRow() )
 	{
-		if( anchorInScene )
+		if( m_buildingPlacementAnchor && m_buildingPlacementAnchor->Peek_Scene() )
 		{
 			//If our anchor is in the scene, remove it from the scene but don't delete it.
 			W3DDisplay::m_3DScene->Remove_Render_Object( m_buildingPlacementAnchor );
 		}
-		if( arrowInScene )
+		if( m_buildingPlacementArrow && m_buildingPlacementArrow->Peek_Scene() )
 		{
 			//If our arrow is in the scene, remove it from the scene but don't delete it.
 			W3DDisplay::m_3DScene->Remove_Render_Object( m_buildingPlacementArrow );
 		}
 		return;
 	}
+
+	// With preloading disabled, defer the disk reads until placement starts.
+	if( !preparePlacementModels() )
+	{
+		DEBUG_CRASH( ("Unable to create building placement cursor (Locater01.w3d, Locater02.w3d)") );
+		return;
+	}
+	Bool anchorInScene = m_buildingPlacementAnchor->Peek_Scene() != NULL;
+	Bool arrowInScene = m_buildingPlacementArrow->Peek_Scene() != NULL;
 
 	// get the anchor points
 	ICoord2D start, end;

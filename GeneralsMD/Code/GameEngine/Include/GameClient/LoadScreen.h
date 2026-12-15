@@ -124,6 +124,7 @@ public:
 	virtual void reset( void ) = 0;		///< Reset the system
 	virtual void update( void ) = 0;  ///< Update the state of the slider bars
 	virtual void update( Int percent ); ///< Update the state of the slider bars
+	void refresh(); ///< Pump events and repaint without announcing a new progress value.
 	virtual void processProgress(Int playerId, Int percentage) = 0;
 	virtual void setProgressRange( Int min, Int max ) = 0;
 	virtual void showRejoin( Int percent, Bool waitingForLog ) { }	///< a returning seat catches up behind the board

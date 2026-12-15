@@ -182,6 +182,7 @@ protected:
 	Bool prepareRelief(void);				///< the relief up for this frame's atlas; whether the ground takes it
 public:
 	virtual Bool sunPerPixelBaked(void) const { return m_sunPerPixel; }
+	void prewarmTerrainData(void) override;
 protected:
 	virtual Bool hasTerrainAtlas(void) const { return TRUE; }
 

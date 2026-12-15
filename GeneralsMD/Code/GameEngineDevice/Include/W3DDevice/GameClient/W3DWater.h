@@ -151,6 +151,9 @@ public:
 	void reset( void );  ///< reset any resources we need to
 	void load(void);	///< load/setup any map dependent features
 	void prewarmStaticMapData(void); ///< immutable modern water fields; never advances water/history time
+#if ZH_VULKAN_WATER
+	void describeWaterPipelines(struct RenderWarmupOptions &water) const;
+#endif
 	void update(void); ///< update phase of the water
 #if ZH_MODERN_WATER
 	void takeReadsForRender(void);

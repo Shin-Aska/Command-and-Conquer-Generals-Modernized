@@ -155,6 +155,8 @@ public:
 	/** LOGIC-THREAD.md phase 4: the camera of a picture drawn again while a tick runs on, built from what the
 		* scroll moved; the lock, the scripted moves, the shake and the height settle wait for the next update. */
 	void updateCameraBesideTick( void );
+	/// Apply the loaded pose and center the terrain without running the camera clock.
+	void prepareMapView( void );
 	/// how far the ground under the camera moved on the screen since recordPostDraw; 0 unless a
 	/// picture drawn again beside the tick scrolled, for the world-anchored overlays recorded there
 	ICoord2D overlayShift( void );

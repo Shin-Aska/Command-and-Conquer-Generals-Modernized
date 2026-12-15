@@ -231,6 +231,32 @@ void PosixDevice9::Set_Post_Warps(const RenderPost::Warp *records, unsigned coun
         s.LastView.Capture, warps, copied) && copied;
 }
 
+// These effects first appear after shroud, particles and shadow casters
+// become visible. Prepare their resources without arming a scene or a view.
+void PosixDevice9::Prewarm_Post(const RenderWarmupOptions &options)
+{
+    if (!options.ModernEffects || !Gpu) return;
+    if (!Post) Post = std::make_shared<PostSession>(*Gpu);
+    PostSession &s = *Post;
+    if (s.Routed || s.InView) return;
+    if (options.SmokeShadows) Gpu->Prewarm_Sun_Smoke();
+#if defined(ZH_SDL_GPU_VULKAN_SIDECAR)
+    if (options.ShadowMap && (HardwareRaySun::Requested() || HardwareRayTracing::Requested()) &&
+        ZHR_SDLRayQuerySupported(Gpu->Device(), nullptr, 0)) {
+        SdlRecordedDraw merge = {};
+        std::string error;
+        Gpu->Prepare_Sun_Merge(SDL_GPU_TEXTUREFORMAT_D32_FLOAT, merge, error);
+    }
+#endif
+    SdlTarget scene = Gpu->Back_Buffer_Target();
+    if (options.HdrScene) scene.ColourFormat = SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT;
+    if (supports_shroud(this))
+        s.SceneEffects.Prewarm(*Gpu, SdlGpuFrame::Target_Colour_Format(scene), options.SunShafts && supports_shafts(this),
+            options.ShroudWidth, options.ShroudHeight);
+    if (options.Heat && supports_environment(this) && supports_hdr(this))
+        s.Distortion.Prewarm_Heat(*Gpu, scene);
+}
+
 void PosixDevice9::Begin_Post(const RenderPost::Settings &settings)
 {
     if (!Gpu) return;

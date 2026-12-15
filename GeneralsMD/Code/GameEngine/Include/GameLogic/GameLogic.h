@@ -204,6 +204,8 @@ public:
 	void loadMapINI( AsciiString mapName );
 
 	void updateLoadProgress( Int progress );
+	void refreshLoadScreen();
+	void finishSaveLoadScreen();
 	void deleteLoadScreen( void );
 	void showRejoinProgress( Int percent, Bool waitingForLog );	///< the load screen stays up while a seat coming back catches up
 	void endRejoinScreen( void );																	///< the seat is back in the room: the game view again
@@ -558,6 +560,7 @@ private:
 	std::vector< std::pair< ObjectID, Int > > m_loadedSleepyOrder;
 	Bool m_loadedSleepyPending;
 	LoadScreen *getLoadScreen( Bool loadSaveGame );
+	void finishLoadProgress();
 	LoadScreen *m_loadScreen;
 	Bool m_gamePaused;
 	Bool m_inputEnabledMemory;// Latches used to remember what to restore to after we unpause

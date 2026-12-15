@@ -47,6 +47,7 @@
 #include "../Libraries/Source/WWVegas/WW3D2/ffshader.h"
 #include "../Libraries/Source/WWVegas/WW3D2/ffvertex.h"
 #include "Platform/EngineShaderName.h"
+#include "Platform/ModernWaterBuild.h"
 #include "Platform/WaterPerformanceSettings.h"
 #include "GameClient/TreeWaterSway.h"
 
@@ -180,7 +181,7 @@ static void check_scene_multisampling(PosixDevice9 *device)
 	}
 	begin(device, BLUE);
 	device->SetRenderState(D3DRS_ZENABLE, D3DZB_TRUE);
-	device->SetRenderState(D3DRS_ZWRITEENABLE, TRUE);
+	device->SetRenderState(D3DRS_ZWRITEENABLE, 1);
 	ScreenVertex vertices[6];
 	// The vertical edge crosses a pixel centre. A resolved pixel must contain both colours.
 	quad(vertices, 8, 8, 24, 24, 0.25f, RED);
@@ -192,13 +193,13 @@ static void check_scene_multisampling(PosixDevice9 *device)
 	CHECK(((at(8, 16) >> 16) & 0xff) > 0 && ((at(8, 16) >> 16) & 0xff) < 255);
 
 	// A new batch loads both attachments, including the previous pass's depth.
-	device->SetRenderState(D3DRS_ZWRITEENABLE, FALSE);
+	device->SetRenderState(D3DRS_ZWRITEENABLE, 0);
 	quad(vertices, 0, 0, 32, 32, 0.5f, YELLOW);
 	CHECK(device->DrawPrimitiveUP(D3DPT_TRIANGLELIST, 2, vertices, sizeof(ScreenVertex)) == D3D_OK);
 	read_back(device);
 	CHECK_PIXEL(16, 16, RED);
 	CHECK_PIXEL(4, 16, YELLOW);
-	device->SetRenderState(D3DRS_ZWRITEENABLE, TRUE);
+	device->SetRenderState(D3DRS_ZWRITEENABLE, 1);
 
 	// A later single-sample pass must still see the original geometry's depth.
 	frame->Set_Scene_Samples(0);
@@ -1504,13 +1505,13 @@ static void check_sun_trees(PosixDevice9 *device, bool grass = false)
     device->DrawPrimitiveUP(D3DPT_TRIANGLELIST,2,leafQuad,sizeof(TreeVertex));read_back(device);
     CHECK_PIXEL(12,16,0xff808080);CHECK_PIXEL(20,16,WHITE);
     if (grass) {
-        // Beyond the ring the native distance fold drops each blade to its root in the
-        // visible and mapped programs; full-grown coverage was compared above at every wind.
+        // The grass shader no longer folds blades to their roots at a camera radius.
+        // The old distance constant must leave the mapped depth at the authored height.
         const float outside[]={0,0,0,-1};device->SetVertexShaderConstantF(19,outside,1);
         CHECK(SunShadow::Begin(device,32));
         device->DrawPrimitiveUP(D3DPT_TRIANGLELIST,2,leafQuad,sizeof(TreeVertex));
         CHECK(SunShadow::End(device));CHECK(device->Read_Sun_Shadow(depth));
-        if (depth.size()==32*32) CHECK(std::abs(depth[16*32+16])<.00001f);
+        if (depth.size()==32*32) CHECK(std::abs(depth[16*32+16]-.75f)<.00001f);
     }
     device->SetVertexShader(nullptr);shader->Release();texture->Release();
     device->SetRenderState(D3DRS_ALPHATESTENABLE,0);
@@ -2228,6 +2229,67 @@ static void check_render_warmup(PosixDevice9 *device)
 	CHECK(hot.Programs == 0 && hot.Pipelines == 0 && hot.Failed == 0);
 	const auto disabled = device->Warm_Up_Render_Pipelines(true, 0);
 	CHECK(disabled.Programs == 0 && disabled.Pipelines == 0 && disabled.Attempts == 0);
+#if ZH_VULKAN_WATER
+	// Map loads enumerate the entire set even when the bounded caller's limits would stop at one.
+	// The final set can lose an authored surface and gain a material. Both sets must settle.
+	RenderWarmupOptions river;
+	river.MapSurfacesKnown = river.Rivers = river.AircraftRipples = true;
+	river.ShadowMap = river.HdrScene = river.LeafLighting = true;
+	river.Phase = RenderWarmupPhase::BeginMapLoad;
+	const auto queued = device->Warm_Up_Render_Pipelines(true, 1, 1, river);
+	CHECK(queued.Attempts > 192 && !queued.Limited && queued.Failed == 0);
+	CHECK(queued.Pending >= 2 && queued.Pipelines == 0 && queued.WaitMilliseconds == 0);
+	auto restored = river;
+	restored.Phase = RenderWarmupPhase::FinishMapLoad;
+	restored.Rivers = false;
+	restored.TeamGlow = true;
+	restored.ModernEffects = restored.SunShafts = restored.Heat = restored.SmokeShadows = true;
+	const auto sceneFrame = device->Get_Gpu()->Scene_Frame();
+	const auto finished = device->Warm_Up_Render_Pipelines(true, 1, 1, restored);
+	CHECK(finished.Attempts > 192 && !finished.Limited && finished.Failed == 0);
+	CHECK(finished.Pending == 0 && finished.Pipelines > queued.Pending);
+	// Revisit the authored river after the save removed it. Every original
+	// variant should still be cached regardless of driver or scheduler speed.
+	river.Phase = RenderWarmupPhase::FinishMapLoad;
+	const auto riverHot = device->Warm_Up_Render_Pipelines(true, 1, 1, river);
+	CHECK(riverHot.Attempts == queued.Attempts && !riverHot.Limited && riverHot.Pending == 0);
+	CHECK(riverHot.Programs == 0 && riverHot.Pipelines == 0 && riverHot.Failed == 0);
+	// Only an active planar reflection needs the reversed-culling variants.
+	river.Mirror = true;
+	const auto mirrored = device->Warm_Up_Render_Pipelines(true, 1, 1, river);
+	CHECK(mirrored.Attempts > riverHot.Attempts && mirrored.Pipelines > 0);
+	CHECK(mirrored.Pending == 0 && mirrored.Failed == 0);
+
+	// Close-up grass adds solid blades with and without sun shadows plus
+	// contact shading. The mirror pass skips all three.
+	restored.EnhancedGrass = true;
+	const auto grass = device->Warm_Up_Render_Pipelines(true, 1, 1, restored);
+	CHECK(grass.Pipelines >= 3 && grass.Pending == 0 && grass.Failed == 0);
+	river.EnhancedGrass = true;
+	const auto grassMirror = device->Warm_Up_Render_Pipelines(true, 1, 1, river);
+	CHECK(grassMirror.Pipelines == 0 && grassMirror.Pending == 0 && grassMirror.Failed == 0);
+
+	// With MSAA off, enabling the canopy changes only the individual tree
+	// vertex programs. Each light count must be ready before the first draw.
+	restored.TreeCanopy = true;
+	const auto canopy = device->Warm_Up_Render_Pipelines(true, 1, 1, restored);
+	CHECK(canopy.Programs >= MAXIMUM_VERTEX_LIGHTS && canopy.Pipelines >= MAXIMUM_VERTEX_LIGHTS);
+	CHECK(canopy.Pending == 0 && canopy.Failed == 0);
+
+	// Switching on MSAA adds scene colour, canopy coverage and depth replay pipelines.
+	// Repeating the load on the same device must reuse all of them.
+	auto *frame = device->Get_Gpu();
+	frame->Set_Scene_Samples(4);
+	if (frame->Scene_Samples()) {
+		const auto msaa = device->Warm_Up_Render_Pipelines(true, 1, 1, restored);
+		CHECK(msaa.Pipelines > 0 && msaa.Pending == 0 && msaa.Failed == 0);
+		const auto repeat = device->Warm_Up_Render_Pipelines(true, 1, 1, restored);
+		CHECK(repeat.Programs == 0 && repeat.Pipelines == 0 && repeat.Pending == 0 && repeat.Failed == 0);
+	}
+	frame->Set_Scene_Samples(0);
+	CHECK(frame->Sun_Smoke_Sampler() && !frame->Sun_Smoke_Texture() && !frame->Sun_Smoke_Count());
+	CHECK(frame->Finish_Warmup_Frame() && frame->Scene_Frame() == sceneFrame);
+#endif
 	for (unsigned i = 0; i < 256; ++i) device->GetRenderState((D3DRENDERSTATETYPE)i, &after[i]);
 	CHECK(device->Build_Vertex_Description(vertexAfter));
 	CHECK(memcmp(before, after, sizeof(before)) == 0);

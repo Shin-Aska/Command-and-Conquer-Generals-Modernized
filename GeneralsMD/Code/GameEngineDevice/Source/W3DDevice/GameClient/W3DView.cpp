@@ -1989,6 +1989,14 @@ void W3DView::updateView(void)
 	UPDATE();
 }
 
+void W3DView::prepareMapView()
+{
+	// Restoring a view dirties its transform. The loading screen can repaint
+	// many times before the first tick, so do not run update() to apply it.
+	invalidateCinematicCameraPose();
+	setCameraTransform();
+}
+
 void W3DView::updateCameraBesideTick( void )
 {
 	if (advanceCinematicCameraPicture(Clock_Milliseconds()))

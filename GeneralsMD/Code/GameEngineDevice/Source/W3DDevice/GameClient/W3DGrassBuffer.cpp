@@ -453,8 +453,8 @@ Bool W3DGrassBuffer::drawable(void) const
 
 void W3DGrassBuffer::classifyIfWanted(WorldHeightMap *map, const W3DTreeBuffer *trees)
 {
-	if (map == NULL || !drawable() || TheGlobalData->m_loadScreenRender) {
-		return;	// not while the load screen draws: the map's water and objects may be half in
+	if (map == NULL || !drawable()) {
+		return;
 	}
 	if (map != m_classifiedMap) {
 		classify(map, trees);

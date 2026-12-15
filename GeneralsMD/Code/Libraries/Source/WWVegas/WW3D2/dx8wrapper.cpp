@@ -6717,9 +6717,9 @@ const char *Renderer_GPU_Driver()
     return driver ? driver : "headless";
 }
 
-RenderWarmupStats Preload_Render_Pipelines(bool modernWater, const RenderWarmupWater &water)
+RenderWarmupStats Preload_Render_Pipelines(bool modernWater, const RenderWarmupOptions &options)
 {
-    return Preload_Render_Pipelines(DX8Wrapper::_Get_D3D_Device(), modernWater, water);
+    return Preload_Render_Pipelines(DX8Wrapper::_Get_D3D_Device(), modernWater, options);
 }
 #endif
 

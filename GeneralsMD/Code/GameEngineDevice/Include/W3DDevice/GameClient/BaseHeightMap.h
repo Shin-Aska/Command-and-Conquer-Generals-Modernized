@@ -276,6 +276,7 @@ public:
 	/// Whether the ground's tiles hold the light without the sun (HeightMapRenderObjClass): what sits
 	/// on the ground and is drawn under Direct3D11_Set_Terrain_Relight asks getStaticDiffuse the same.
 	virtual Bool sunPerPixelBaked(void) const { return FALSE; }
+	virtual void prewarmTerrainData(void) {}
 
 	virtual Int	getNumExtraBlendTiles(Bool visible) { return 0;}
 	Int getNumShoreLineTiles(Bool visible)	{ return visible?m_numVisibleShoreLineTiles:m_numShoreLineTiles;}

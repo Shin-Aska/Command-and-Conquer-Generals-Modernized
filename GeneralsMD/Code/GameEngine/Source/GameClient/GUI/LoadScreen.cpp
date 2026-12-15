@@ -180,7 +180,11 @@ LoadScreen::~LoadScreen( void )
 
 void LoadScreen::update( Int percent )
 {
-	// called from inside the map-load tick; the view update below may ask a locked object's height
+	refresh();
+}
+
+void LoadScreen::refresh()
+{
 	Thing::CachePeek loadScreenReadsLeaveNoCache;
 	TheGameEngine->serviceWindowsOS();
 	if (TheGameEngine->getQuitting())
@@ -195,8 +199,7 @@ void LoadScreen::update( Int percent )
 		TheGameConsole->readLoadScreenKeys();
 	TheWindowManager->update();
 	TheDisplay->update();
-	// redraw all views, update the GUI
-	TheDisplay->draw();
+	TheDisplay->drawLoadScreen();
 
 	setFPMode();
 }

@@ -43,6 +43,7 @@
 #include "GameClient/GameFont.h"
 
 class View;
+enum class RenderWarmupPhase;
 
 struct ShroudLevel
 {
@@ -232,8 +233,10 @@ public:
 	virtual void preloadTextureAssets( AsciiString texture ) = 0;	///< preload texture asset
 	/// preload a texture drawImage draws: one level, never reduced, the way drawImage asks for it
 	virtual void preloadImageTexture( AsciiString texture ) {}
-	/// Optional backend-only shader/pipeline creation; never draws or advances the world.
-	virtual void preloadRenderPipelines() {}
+	/// Repaint the loading UI without updating world views or stepping particles.
+	virtual void drawLoadScreen() { draw(); }
+	/// A true result at BeginMapLoad keeps the screen up until the final map data is ready.
+	virtual Bool preloadRenderPipelines(RenderWarmupPhase) { return FALSE; }
 
 	virtual void takeScreenShot(void) = 0;										///< saves screenshot to a file
 	virtual void toggleMovieCapture(void) = 0;							///< starts saving frames to an avi or frame sequence

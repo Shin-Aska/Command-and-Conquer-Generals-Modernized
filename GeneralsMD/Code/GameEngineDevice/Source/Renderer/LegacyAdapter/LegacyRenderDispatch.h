@@ -38,7 +38,7 @@ struct LegacyPostEnvironment : RenderPost::EnvironmentValues {
     IDirect3DBaseTexture9 *Sky = nullptr, *Shroud = nullptr;
 };
 #if defined(ZH_RENDERER_SDL_GPU)
-RenderWarmupStats Preload_Render_Pipelines(IDirect3DDevice9 *, bool, const RenderWarmupWater &);
+RenderWarmupStats Preload_Render_Pipelines(IDirect3DDevice9 *, bool, const RenderWarmupOptions &);
 namespace RenderLighting {
 void SetHeadlights(IDirect3DDevice9 *, const float *, unsigned, const float[3]);
 void SetBlastLights(IDirect3DDevice9 *, const float *, unsigned);

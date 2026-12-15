@@ -758,15 +758,18 @@ cache; this change removes disk reads for cached sounds rather than pre-decoding
 
 Options > Interface > Preload Assets controls this cache and is enabled by default, including
 for existing Options.ini files without the new key. Changes apply to the next map. The setting
-also warms common SDL renderer shaders and graphics pipelines after the existing model/texture
-preload. Warmup creates reusable GPU objects from local state descriptions; it does not bind a
-scene, upload assets, draw, advance particles, move the camera or run a simulation tick. Water,
-ordinary lit/alpha-tested meshes, sun receivers/casters and common unlit/transparent draws get a
-bounded set of variants. Other combinations still compile on demand. Work is limited to 192
-pipeline requests and a three-second budget checked between requests; an individual driver/compiler
-call can exceed the remaining budget. Objects stay in the normal caches until device reset or
-destruction. `RENDER PRELOAD` logs new program/pipeline counts, unavailable combinations, time and
-budget status. `ZH_RENDER_PRELOAD=0` disables only graphics warmup for an audio-enabled comparison.
+also starts Vulkan shader and pipeline compilation after the map and its overrides are read.
+Workers prepare water, terrain, models, foliage, shadows and MSAA variants while the world loads.
+The renderer checks the final water geometry after restoring saved elevations and waits for all
+queued pipelines. In single-player games it also renders the loaded view behind the loading
+screen without advancing the simulation. Classic renders it once. Modern can retry up to
+five times in a 350 ms window if a pass takes longer than one simulation tick. On Linux,
+Modern also uses idle time during the campaign fade to keep the GPU from downclocking.
+`RENDER VIEW PRELOAD` reports pass counts and elapsed time.
+A cold driver cache can extend loading. Materials first encountered during play can still
+compile on demand. `RENDER PRELOAD BEGIN` and `RENDER PRELOAD` report pending jobs, unavailable
+combinations and time spent waiting.
+`ZH_RENDER_PRELOAD=0` disables only graphics warmup.
 For a timing comparison, `ZH_AUDIO_PRELOAD=0` forces it off regardless of the saved setting.
 `ZH_AUDIO_TIMING=1` reports stream opens and slow audio reads or sample
 loads to stderr, including filenames, to identify sounds not covered by the cache. `AUDIO PRELOAD` in the debug log reports the file count, resident size,

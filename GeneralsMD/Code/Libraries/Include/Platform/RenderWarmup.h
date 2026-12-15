@@ -15,26 +15,60 @@
 **	You should have received a copy of the GNU General Public License
 **	along with this program.  If not, see <http://www.gnu.org/licenses/>.
 */
-// Optional SDL renderer warmup (port rule 2). Windows keeps its own renderer and shader cache.
-// This creates shader/pipeline objects only: no scene draw, camera update or simulation tick.
+// Optional SDL renderer warmup. Both Vulkan builds share the same pipeline cache.
+// Prepare reusable GPU resources before the first visible scene. No simulation ticks run here.
 #pragma once
 
 struct RenderWarmupStats
 {
-    unsigned Programs = 0, Pipelines = 0, Attempts = 0, Failed = 0;
-    double Milliseconds = 0;
+    unsigned Programs = 0, Pipelines = 0, Attempts = 0, Failed = 0, Pending = 0;
+    double Milliseconds = 0, WaitMilliseconds = 0;
     bool Limited = false;
 };
 
-struct RenderWarmupWater
+enum class RenderWarmupPhase
 {
+    Bounded,
+    BeginMapLoad,
+    FinishMapLoad,
+#ifdef __linux__
+    RefreshMapView, // Keep the GPU active during the campaign fade.
+#endif
+};
+
+struct RenderWarmupOptions
+{
+    RenderWarmupPhase Phase = RenderWarmupPhase::Bounded;
+    void (*RefreshLoadingScreen)() = nullptr;
     bool ScreenSpace = false;
+    bool Mirror = false;
     bool HdrScene = false;
+    bool ModernEffects = false;
+    unsigned ShroudWidth = 0, ShroudHeight = 0;
+    bool Heat = false;
+    bool SunShafts = false;
+    bool HemiAmbient = false;
+    bool TeamGlow = false;
+    bool ShadowMap = false;
+    bool SmokeShadows = false;
+    bool TerrainRelief = false;
+    bool TreeCanopy = false;
+    bool EnhancedGrass = false;
+    bool LeafLighting = false;
+    bool SmokeGlow = false;
     bool Additive = false;
+    bool MapSurfacesKnown = false;
+    bool MainLevel = false;
+    bool OtherLevels = false;
+    bool Rivers = false;
+    bool AircraftRipples = false;
+    bool OpenSea = false;
 };
 
 #if !defined(ZH_RENDERER_SDL_GPU)
-inline RenderWarmupStats Preload_Render_Pipelines(bool, const RenderWarmupWater & = {}) { return {}; }
+inline RenderWarmupStats Preload_Render_Pipelines(bool, const RenderWarmupOptions & = {}) { return {}; }
 #else
-RenderWarmupStats Preload_Render_Pipelines(bool modernWater, const RenderWarmupWater &water = {});
+RenderWarmupStats Preload_Render_Pipelines(bool modernWater, const RenderWarmupOptions &options = {});
+struct IDirect3DDevice9;
+bool Finish_Render_Warmup_Frame(IDirect3DDevice9 *device);
 #endif

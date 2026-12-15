@@ -330,7 +330,7 @@ public:
 	bool Terrain_Relight_Receives(int vertexProgram, int pixelProgram, const struct SdlTarget &) const;
 	bool Build_Terrain_Sun_Constants(struct SdlEnginePixelConstants &) const;
 	RenderWarmupStats Warm_Up_Render_Pipelines(bool modernWater, unsigned pipelineLimit = 192, unsigned budgetMS = 3000,
-		const RenderWarmupWater &water = {});
+		const RenderWarmupOptions &options = {});
 	// Standalone preview only; injects exact sampled inputs for the currently bound target.
 	bool Inject_Water_Snapshot(const std::vector<uint8_t> &bgra, const std::vector<float> &depth);
 	SdlResourceMirrors * Get_Mirrors() const { return Mirrors; }
@@ -633,6 +633,7 @@ protected:
 	SdlSamplerCache *Samplers;
 	SdlResourceMirrors *Mirrors;
 	struct PostSession;
+	void Prewarm_Post(const RenderWarmupOptions &options);
 	std::shared_ptr<PostSession> Post;
 	struct PreparedWaterFftDraw {
 		uint64_t token = 0, oceanGeneration = 0;

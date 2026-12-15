@@ -258,7 +258,7 @@ private:
 
 	void xferSaveData( Xfer *xfer, SnapshotType which );				///< save/load the file data
 
-	void gameStatePostProcessLoad( void );											///< post process entry point after a game load
+	void gameStatePostProcessLoad(Bool finishDiskMapLoad);
 
 	void clearAvailableGames( void );		///< clear any available games resources we got in our list
 

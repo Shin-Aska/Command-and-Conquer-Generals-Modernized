@@ -15,8 +15,8 @@
 **	You should have received a copy of the GNU General Public License
 **	along with this program.  If not, see <http://www.gnu.org/licenses/>.
 */
-// Bounded first-use work for common fixed-function draws. Descriptions and render states are
-// local values: no binding, upload, draw, Present, camera movement or random selection occurs.
+// Precompile common draws from local state descriptions. Map loading dispatches the finite
+// set early and reconciles restored materials before releasing the loading screen.
 #include "LegacyRenderDispatch.h"
 #include "PosixDevice9.h"
 #include "SdlGpuFrame.h"
@@ -25,14 +25,29 @@
 #include "ffshader.h"
 #include "ffvertex.h"
 #include "engineshader.h"
+#include "Platform/RigidOrderedRanges.h"
+#include "Platform/RigidOrderedShader.h"
 #include "Platform/WaterFftSampling.h"
 #include "Platform/WaterCleanSpectrum.h"
+#include "Platform/WaterPerformanceSettings.h"
 #include "SdlWaterRayFilter.h"
 
 #include <SDL3/SDL.h>
 #include <cstring>
 
 namespace {
+enum MaterialBlend {
+    Opaque, Alpha, Additive, Projected, Glow, AlphaDepthWrite, OpaqueReadOnly, OnePlusOne,
+    DestinationAlpha, Multiply, GrassContact, ScreenShadow, ScreenAlpha
+};
+struct PipelineTarget {
+    unsigned colour, depth, writeMask;
+    bool multisample = false;
+    unsigned stencilWrite = 0;
+    D3DPRIMITIVETYPE primitive = D3DPT_TRIANGLELIST;
+    unsigned casterStride = 0;
+};
+
 VertexPipelineDescription vertexDescription(unsigned fvf, unsigned stages, bool lit, unsigned lights = 0)
 {
     VertexPipelineDescription v;
@@ -81,168 +96,586 @@ CombinerDescription pixelDescription(unsigned mode, bool alpha, bool receives)
     }
     return p;
 }
+
+void project(VertexPipelineDescription &v, unsigned stage)
+{
+    v.Stages[stage].TextureCoordinateIndex = D3DTSS_TCI_CAMERASPACEPOSITION;
+    v.Stages[stage].TextureTransformFlags = D3DTTFF_COUNT2;
 }
 
-RenderWarmupStats PosixDevice9::Warm_Up_Render_Pipelines(bool modernWater, unsigned pipelineLimit, unsigned budgetMS,
-    const RenderWarmupWater &waterOptions)
+// Keep all program generation on the render thread. Only the completed native
+// pipeline keys (including the exact attachment formats) go to the workers.
+struct PipelineWarmup
 {
-    RenderWarmupStats result;
-    if (!Gpu || !Programs || !Pipelines || !pipelineLimit || !budgetMS) return result;
-    // Even direct callers cannot turn this optional loading work into an unbounded permutation walk.
-    if (pipelineLimit > 192) pipelineLimit = 192;
-    if (budgetMS > 3000) budgetMS = 3000;
-    const Uint64 start = SDL_GetTicksNS();
-    const unsigned programsBefore = Programs->Programs_Built(), pipelinesBefore = Pipelines->Pipelines_Built();
-    auto limited = [&]() {
-        const bool stop = result.Attempts >= pipelineLimit || SDL_GetTicksNS() - start >= Uint64(budgetMS) * 1000000;
-        result.Limited = result.Limited || stop;
-        return stop;
-    };
-    bool shadersOnly = true;
+    SdlGpuFrame &gpu;
+    SdlProgramCache &programs;
+    SdlPipelineCache &pipelines;
+    const RenderWarmupOptions &options;
+    bool modernWater;
+    unsigned pipelineLimit, budgetMS;
+    RenderWarmupStats result{};
+    const Uint64 budgetStart = SDL_GetTicksNS();
+    const bool mapLoad = options.Phase != RenderWarmupPhase::Bounded;
+    const bool beginLoad = options.Phase == RenderWarmupPhase::BeginMapLoad;
+    bool shadersOnly = false;
+
+    static constexpr unsigned mesh = D3DFVF_XYZ | D3DFVF_NORMAL | D3DFVF_TEX1;
+    static constexpr unsigned coloured = mesh | D3DFVF_DIFFUSE;
+    static constexpr unsigned dual = D3DFVF_XYZ | D3DFVF_NORMAL | D3DFVF_DIFFUSE | D3DFVF_TEX2;
+    static constexpr unsigned decal = D3DFVF_XYZ | D3DFVF_DIFFUSE | D3DFVF_TEX1;
     const bool fftWater = modernWater && WaterFftSampling::Enabled();
     const bool cleanWater = fftWater && WaterCleanSpectrum::Enabled();
-    const bool rayWater = modernWater && waterOptions.ScreenSpace && SdlWaterRayFilterSupported(Gpu->Device());
-    const bool hdrWater = cleanWater && waterOptions.HdrScene &&
-        SDL_GPUTextureSupportsFormat(Gpu->Device(), SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT,
+    const bool waterArray = fftWater && WaterFftSampling::ArrayOutputEnabled() &&
+        SDL_GPUTextureSupportsFormat(gpu.Device(), SDL_GPU_TEXTUREFORMAT_R32G32B32A32_FLOAT,
+            SDL_GPU_TEXTURETYPE_2D_ARRAY, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER);
+    const bool rayWater = modernWater && options.ScreenSpace && SdlWaterRayFilterSupported(gpu.Device());
+    const bool hdrScene = options.HdrScene &&
+        SDL_GPUTextureSupportsFormat(gpu.Device(), SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT,
             SDL_GPU_TEXTURETYPE_2D, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER);
-    auto warm = [&](const VertexPipelineDescription &v, const CombinerDescription &p, unsigned blend,
-                    unsigned cull, int enginePixel = ENGINE_SHADER_NONE, bool fft = false,
-                    bool caster = false, int engineVertex = ENGINE_SHADER_NONE, bool waterOpenSea = false, bool aircraftRipples = false) {
-        if (limited()) return;
-        if (!shadersOnly) ++result.Attempts;
-        const bool mapWater = enginePixel == ENGINE_SHADER_WATER_TRAPEZOID;
-        const bool cleanMain = mapWater && cleanWater;
-        const SdlProgram &vs = engineVertex != ENGINE_SHADER_NONE ? Programs->Engine_Vertex_Program(engineVertex)
-            : fft ? Programs->Water_Vertex_Program(v, cleanMain, cleanMain) : Programs->Vertex_Program(v);
-        const SdlProgram &ps = caster ? Programs->Sun_Pixel_Program(p, enginePixel)
-            : enginePixel != ENGINE_SHADER_NONE
-                ? Programs->Engine_Pixel_Program(enginePixel, p.PixelPipeline, waterOpenSea, cleanMain, mapWater && rayWater, aircraftRipples)
-            : Programs->Pixel_Program(p);
+    const unsigned backFormat = SdlGpuFrame::Target_Format();
+    const unsigned sceneFormat = hdrScene ? unsigned(SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT) : backFormat;
+    static constexpr unsigned rgb = D3DCOLORWRITEENABLE_RED | D3DCOLORWRITEENABLE_GREEN | D3DCOLORWRITEENABLE_BLUE;
+    const PipelineTarget sceneTarget{sceneFormat, gpu.Depth_Format(), rgb, mapLoad && gpu.Scene_Samples() != 0};
+    const PipelineTarget singleSampleTarget{sceneFormat, gpu.Depth_Format(), rgb};
+    const PipelineTarget reflectionTarget{backFormat, gpu.Depth_Format(), rgb};
+    const PipelineTarget defaultTarget{backFormat, gpu.Depth_Format(), rgb | D3DCOLORWRITEENABLE_ALPHA};
+    const PipelineTarget shadowTarget{0, unsigned(SDL_GPU_TEXTUREFORMAT_D32_FLOAT), 0};
+    const bool mapReflections = modernWater && options.Mirror &&
+        (options.MainLevel || options.OtherLevels || options.Rivers);
+
+    bool limited()
+    {
+        if (mapLoad) return false;
+        result.Limited = result.Attempts >= pipelineLimit ||
+            SDL_GetTicksNS() - budgetStart >= Uint64(budgetMS) * 1000000;
+        return result.Limited;
+    }
+
+    void submit(const SdlPipelineKey &key)
+    {
+        ++result.Attempts;
+        if (mapLoad && pipelines.Queue(key)) return;
+        // A device without workers builds on the final pass, still behind the loading screen.
+        if (!beginLoad && !pipelines.Pipeline(key)) ++result.Failed;
+    }
+
+    void draw(const VertexPipelineDescription &v, const SdlProgram &vs, const SdlProgram &ps,
+              MaterialBlend blend, unsigned cull, const PipelineTarget &target,
+              bool orderedRigid = false, SDL_GPUShader *coverage = nullptr)
+    {
         if (!vs.Shader || !ps.Shader) { ++result.Failed; return; }
-        if (shadersOnly) return;
-        RenderUInt32 rs[RENDER_STATE_COUNT] = {};
+        if (shadersOnly || limited()) return;
+        RenderUInt32 rs[PosixDevice9::RENDER_STATE_COUNT] = {};
         rs[D3DRS_FILLMODE] = D3DFILL_SOLID;
         rs[D3DRS_CULLMODE] = cull;
-        rs[D3DRS_ZENABLE] = (v.FVF & D3DFVF_POSITION_MASK) == D3DFVF_XYZRHW ? D3DZB_FALSE : D3DZB_TRUE;
-        rs[D3DRS_ZWRITEENABLE] = blend ? 0 : 1;
-        rs[D3DRS_ZFUNC] = D3DCMP_LESSEQUAL;
-        // The main water pass preserves the terrain's destination alpha.
-        rs[D3DRS_COLORWRITEENABLE] = D3DCOLORWRITEENABLE_RED | D3DCOLORWRITEENABLE_GREEN | D3DCOLORWRITEENABLE_BLUE;
-        if (!cleanMain) rs[D3DRS_COLORWRITEENABLE] |= D3DCOLORWRITEENABLE_ALPHA;
-        rs[D3DRS_ALPHABLENDENABLE] = blend != 0;
+        const bool screen = blend == ScreenShadow || blend == ScreenAlpha;
+        rs[D3DRS_ZENABLE] = !screen && (v.FVF & D3DFVF_POSITION_MASK) == D3DFVF_XYZRHW ? D3DZB_FALSE : D3DZB_TRUE;
+        rs[D3DRS_ZWRITEENABLE] = blend == Opaque || blend == AlphaDepthWrite || !target.colour;
+        rs[D3DRS_ZFUNC] = screen ? D3DCMP_ALWAYS : blend == Projected ? D3DCMP_EQUAL : D3DCMP_LESSEQUAL;
+        if (target.stencilWrite) {
+            rs[D3DRS_STENCILENABLE] = 1;
+            rs[D3DRS_STENCILMASK] = 0xff;
+            rs[D3DRS_STENCILWRITEMASK] = target.stencilWrite;
+            rs[D3DRS_STENCILFUNC] = D3DCMP_ALWAYS;
+            rs[D3DRS_STENCILZFAIL] = rs[D3DRS_STENCILFAIL] = D3DSTENCILOP_KEEP;
+            rs[D3DRS_STENCILPASS] = D3DSTENCILOP_REPLACE;
+        }
+        rs[D3DRS_COLORWRITEENABLE] = target.writeMask;
+        rs[D3DRS_ALPHABLENDENABLE] = blend != Opaque && blend != OpaqueReadOnly;
         rs[D3DRS_SRCBLEND] = D3DBLEND_SRCALPHA;
-        rs[D3DRS_DESTBLEND] = blend == 2 ? D3DBLEND_ONE : D3DBLEND_INVSRCALPHA;
+        rs[D3DRS_DESTBLEND] = D3DBLEND_INVSRCALPHA;
+        if (blend == DestinationAlpha) {
+            rs[D3DRS_SRCBLEND] = D3DBLEND_DESTALPHA;
+            rs[D3DRS_DESTBLEND] = D3DBLEND_INVDESTALPHA;
+        } else if (blend == GrassContact) {
+            rs[D3DRS_SRCBLEND] = D3DBLEND_ZERO;
+            rs[D3DRS_DESTBLEND] = D3DBLEND_INVSRCCOLOR;
+        } else if (blend == Projected || blend == ScreenShadow || blend == Multiply) {
+            rs[D3DRS_SRCBLEND] = blend == Multiply ? D3DBLEND_DESTCOLOR : D3DBLEND_ZERO;
+            rs[D3DRS_DESTBLEND] = D3DBLEND_SRCCOLOR;
+        } else if (blend == Glow || blend == Additive || blend == OnePlusOne) {
+            if (blend == Glow) rs[D3DRS_SRCBLEND] = D3DBLEND_BLENDFACTOR;
+            if (blend == OnePlusOne) rs[D3DRS_SRCBLEND] = D3DBLEND_ONE;
+            rs[D3DRS_DESTBLEND] = D3DBLEND_ONE;
+        }
         rs[D3DRS_BLENDOP] = D3DBLENDOP_ADD;
         SdlPipelineKey key;
         std::string refusal;
-        const unsigned colour = cleanMain && hdrWater ? unsigned(SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT)
-            : SdlGpuFrame::Target_Format();
-        if (!Sdl_Pipeline_Key(rs, D3DPT_TRIANGLELIST, vs.Shader, ps.Shader, v.FVF, caster ? 0 : colour,
-            caster ? unsigned(SDL_GPU_TEXTUREFORMAT_D32_FLOAT) : Gpu->Depth_Format(), key, refusal)
-            || !Pipelines->Pipeline(key)) ++result.Failed;
-    };
-
-    auto visit = [&]() {
-        // Water's large program is a measured opening hitch. Request its actual generated description,
-        // including the four-coordinate FFT wrapper, before spending the budget on smaller programs.
-        VertexPipelineDescription water = vertexDescription(D3DFVF_XYZ | D3DFVF_NORMAL | D3DFVF_DIFFUSE | D3DFVF_TEX2, 4, false);
-        for (unsigned i = 2; i < 4; ++i) {
-            water.Stages[i].TextureCoordinateIndex = D3DTSS_TCI_CAMERASPACEPOSITION;
-            water.Stages[i].TextureTransformFlags = D3DTTFF_COUNT2;
+        if (!Sdl_Pipeline_Key(rs, target.primitive, vs.Shader, ps.Shader, v.FVF, target.colour, target.depth, key, refusal)) {
+            ++result.Failed;
+            return;
         }
-        const int waterPixel = modernWater ? ENGINE_SHADER_WATER_TRAPEZOID : ENGINE_SHADER_WATER_CLASSIC_TRAPEZOID;
-        auto warmWater = [&](unsigned cull) {
-            const unsigned blend = modernWater && waterOptions.Additive ? 2 : 1;
-            warm(water, pixelDescription(0, false, false), blend, cull, waterPixel, fftWater);
-            if (modernWater) {
-                // The common flat-water effect is prioritized within the bounded warmup.
-                warm(water, pixelDescription(0, false, false), blend, cull, waterPixel, fftWater,
-                    false, ENGINE_SHADER_NONE, false, true);
-                warm(water, pixelDescription(0, false, false), blend, cull, waterPixel, fftWater,
-                    false, ENGINE_SHADER_NONE, true);
-                warm(water, pixelDescription(0, false, false), blend, cull, waterPixel, fftWater,
-                    false, ENGINE_SHADER_NONE, true, true);
-            }
+        key.ShadowCasterStride = target.casterStride;
+        auto submitDraw = [&]() {
+            submit(key);
+            if (!target.multisample || !key.DepthTest) return;
+            submit(gpu.Multisample_Key(key, coverage));
+            if (key.DepthWrite) submit(gpu.Depth_Replay_Key(key));
         };
-        if (shadersOnly || cleanWater) warmWater(D3DCULL_NONE);
+        submitDraw();
+        if (orderedRigid && RigidOrderedRanges::Enabled() && pipelines.Rigid_Input_Supported(key.Layout.AttributeCount)) {
+            key.VertexShader = programs.Ordered_Rigid_Vertex_Program(v).Shader;
+            key.ShadowCasterStride = RigidOrderedShader::PipelineFlag | key.Layout.Stride;
+            if (key.VertexShader) submitDraw(); else ++result.Failed;
+        }
+    }
 
-        // Common opaque/alpha-tested unit and building meshes, including the sun-receiving variants.
-        const unsigned formats[] = {D3DFVF_XYZ | D3DFVF_NORMAL | D3DFVF_TEX1,
-            D3DFVF_XYZ | D3DFVF_NORMAL | D3DFVF_DIFFUSE | D3DFVF_TEX2,
-            D3DFVF_XYZ | D3DFVF_NORMAL | D3DFVF_DIFFUSE | D3DFVF_TEX1,
-            D3DFVF_XYZ | D3DFVF_NORMAL};
-        // Ground and foliage have their own programs and are common opening-frame draws.
-        const auto terrainVertex = vertexDescription(D3DFVF_XYZ | D3DFVF_DIFFUSE | D3DFVF_TEX2, 2, false);
-        for (bool relight : {false,true}) {
-            auto ground = pixelDescription(0,false,false);
-            ground.PixelPipeline.TerrainRelight = relight;
-            warm(terrainVertex,ground,0,D3DCULL_CCW,ENGINE_SHADER_TERRAIN);
-            warm(terrainVertex,ground,0,D3DCULL_CCW,ENGINE_SHADER_TERRAIN_NOISE_2);
+    void world(VertexPipelineDescription v, const CombinerDescription &p, MaterialBlend blend,
+               unsigned cull = D3DCULL_CW, bool orderedRigid = false, int enginePixel = ENGINE_SHADER_NONE,
+               int engineVertex = ENGINE_SHADER_NONE, bool canopy = false)
+    {
+        if (limited() || (mapLoad && !options.ShadowMap && p.ShadowReceiving)) return;
+        if (mapLoad && v.LightingEnabled) v.HemiAmbient = options.HemiAmbient;
+        const auto &vs = engineVertex == ENGINE_SHADER_NONE ? programs.Vertex_Program(v)
+            : programs.Engine_Vertex_Program(engineVertex);
+        const auto &ps = enginePixel == ENGINE_SHADER_NONE ? programs.Pixel_Program(p)
+            : programs.Engine_Pixel_Program(enginePixel, p.PixelPipeline);
+        if (!mapLoad || (v.FVF & D3DFVF_POSITION_MASK) == D3DFVF_XYZRHW) {
+            draw(v, vs, ps, blend, cull, defaultTarget);
+            return;
         }
-        for (bool receives : {false,true}) {
-            auto foliage = pixelDescription(0,true,receives);
-            warm(vertexDescription(formats[2],1,false),foliage,0,D3DCULL_NONE,
-                ENGINE_SHADER_NONE,false,false,ENGINE_SHADER_GRASS);
+
+        SDL_GPUShader *coverage = nullptr;
+        if (sceneTarget.multisample && canopy) {
+            auto leaves = p;
+            leaves.PixelPipeline.AlphaToCoverage = true;
+            coverage = programs.Pixel_Program(leaves).Shader;
         }
-        for (unsigned fvf : formats) {
+        draw(v, vs, ps, blend, cull, sceneTarget, orderedRigid, coverage);
+        // The mirror reverses culling and uses a single-sample target without shadow receiving.
+        // W3DGrassBuffer skips the inverted-culling pass entirely.
+        if (mapReflections && engineVertex != ENGINE_SHADER_GRASS && !p.ShadowReceiving &&
+            (cull != D3DCULL_NONE || sceneFormat != backFormat))
+            draw(v, vs, ps, blend, cull == D3DCULL_CW ? D3DCULL_CCW : cull, reflectionTarget, orderedRigid);
+    }
+
+    void caster(VertexPipelineDescription v, const CombinerDescription &p, unsigned cull = D3DCULL_CW,
+                int engineVertex = ENGINE_SHADER_NONE, MaterialBlend blend = Opaque)
+    {
+        if (limited() || (mapLoad && !options.ShadowMap)) return;
+        v.HemiAmbient = false;
+        const auto &vs = engineVertex == ENGINE_SHADER_NONE ? programs.Vertex_Program(v)
+            : programs.Engine_Vertex_Program(engineVertex);
+        draw(v, vs, programs.Sun_Pixel_Program(p, ENGINE_SHADER_NONE), blend, cull, shadowTarget);
+    }
+
+    void waterSurface(int program, bool mainLevel, bool open, bool aircraft, unsigned cull = D3DCULL_NONE)
+    {
+        if (limited()) return;
+        auto v = vertexDescription(dual, 4, false);
+        project(v, 2);
+        const bool river = program == ENGINE_SHADER_WATER_RIVER || program == ENGINE_SHADER_WATER_CLASSIC_RIVER;
+        if (!modernWater) v.Stages[1].TextureCoordinateIndex = 0;
+        if (river) v.Stages[3].TextureCoordinateIndex = 1;
+        else project(v, 3);
+        const auto &vs = !river && fftWater ? programs.Water_Vertex_Program(v, waterArray, mainLevel)
+            : programs.Vertex_Program(v);
+        const auto &ps = programs.Engine_Pixel_Program(program, pixelDescription(0, false, false).PixelPipeline,
+            open, mainLevel, rayWater, aircraft);
+        const MaterialBlend blend = modernWater && options.Additive ? Additive : Alpha;
+        draw(v, vs, ps, blend, cull, singleSampleTarget);
+        if (!modernWater && !river) draw(v, vs, ps, DestinationAlpha, cull, singleSampleTarget);
+    }
+
+    void waterMaterials(unsigned cull = D3DCULL_NONE)
+    {
+        if (!modernWater) {
+            if (mapLoad) waterSurface(ENGINE_SHADER_WATER_CLASSIC_RIVER, false, false, false, cull);
+            waterSurface(ENGINE_SHADER_WATER_CLASSIC_TRAPEZOID, false, false, false, cull);
+            return;
+        }
+        // The full shoreline program can serve open sea, and its aircraft layout
+        // can render an empty packet. Queue those general programs first.
+        const bool ripples = !options.MapSurfacesKnown || options.AircraftRipples;
+        const bool main = !options.MapSurfacesKnown || options.MainLevel;
+        const bool other = options.OtherLevels || (main && !cleanWater);
+        for (bool open : {false, true}) {
+            if (open && (!fftWater || (options.MapSurfacesKnown && !options.OpenSea))) break;
+            for (bool aircraft : {true, false}) {
+                if (aircraft && !ripples) continue;
+                if (main && cleanWater)
+                    waterSurface(ENGINE_SHADER_WATER_TRAPEZOID, true, open, aircraft, cull);
+                if (other)
+                    waterSurface(ENGINE_SHADER_WATER_TRAPEZOID, false, open, aircraft, cull);
+                if (!open && options.Rivers)
+                    waterSurface(ENGINE_SHADER_WATER_RIVER, false, false, aircraft, cull);
+            }
+        }
+    }
+
+    void terrainAndFoliage()
+    {
+        // Terrain and roads generate coordinates for the noise textures in different stages.
+        auto ground = vertexDescription(D3DFVF_XYZ | D3DFVF_DIFFUSE | D3DFVF_TEX2, 4, false);
+        project(ground, 2);
+        project(ground, 3);
+        for (unsigned lighting = 0; lighting <= (options.TerrainRelief ? 2u : 1u); ++lighting) {
+            auto p = pixelDescription(0, false, false);
+            p.PixelPipeline.TerrainRelight = lighting != 0;
+            p.PixelPipeline.TerrainRelief = lighting == 2;
+            world(ground, p, Opaque, D3DCULL_CW, false, ENGINE_SHADER_TERRAIN_NOISE_2);
+            for (unsigned fvf : {dual, decal}) {
+                auto road = vertexDescription(fvf, 4, false);
+                project(road, 1);
+                project(road, 2);
+                world(road, p, Alpha, D3DCULL_CW, false, ENGINE_SHADER_ROAD_NOISE_2);
+            }
+        }
+
+        auto strip = vertexDescription(decal, 2, false);
+        project(strip, 1);
+        auto stripTarget = singleSampleTarget;
+        stripTarget.primitive = D3DPT_TRIANGLESTRIP;
+        draw(strip, programs.Vertex_Program(strip), programs.Pixel_Program(pixelDescription(2, false, false)),
+            Alpha, D3DCULL_NONE, stripTarget);
+
+        // Projected shroud, tree batches and individual canopies use different alpha tests
+        // and coordinate sets. Only the multisampled colour pass substitutes coverage alpha.
+        for (bool receives : {false, true}) {
+            auto shroud = vertexDescription(coloured, 2, false);
+            project(shroud, 1);
+            world(shroud, pixelDescription(2, true, receives), AlphaDepthWrite, D3DCULL_NONE);
+            auto leaves = pixelDescription(1, true, receives);
+            leaves.LeafLighting = options.LeafLighting;
+            world(shroud, leaves, Opaque, D3DCULL_NONE, false, ENGINE_SHADER_NONE, ENGINE_SHADER_TREES, options.TreeCanopy);
+            leaves.Stages[1].TextureCoordinateIndex = 0;
+            // W3DGrassBuffer uses leaf lighting for props and alpha-to-coverage
+            // for field tufts. The close-up blades have solid silhouettes.
+            world(shroud, leaves, Opaque, D3DCULL_NONE, false, ENGINE_SHADER_NONE, ENGINE_SHADER_GRASS);
+            if (options.EnhancedGrass) {
+                leaves.LeafLighting = false;
+                world(shroud, leaves, Opaque, D3DCULL_NONE, false, ENGINE_SHADER_NONE, ENGINE_SHADER_GRASS, true);
+                leaves.PixelPipeline.AlphaTestEnabled = false;
+                world(shroud, leaves, Opaque, D3DCULL_NONE, false, ENGINE_SHADER_NONE, ENGINE_SHADER_GRASS);
+                // Contact shading multiplies the ground and never receives sun shadows.
+                if (!receives)
+                    world(shroud, leaves, GrassContact, D3DCULL_NONE, false, ENGINE_SHADER_NONE, ENGINE_SHADER_GRASS);
+            }
+            // Individual trees can pick up point lights in addition to the sun.
+            // Without either tree effect, models() covers the ordinary cutout.
+            if (options.TreeCanopy || options.LeafLighting) {
+                auto leaf = pixelDescription(0, true, receives);
+                leaf.LeafLighting = options.LeafLighting;
+                for (unsigned lights = 1; lights <= MAXIMUM_VERTEX_LIGHTS; ++lights) {
+                    auto tree = vertexDescription(mesh, 1, true, lights);
+                    tree.TreeCanopy = options.TreeCanopy;
+                    tree.LeafLighting = options.LeafLighting;
+                    world(tree, leaf, Opaque, D3DCULL_NONE, false, ENGINE_SHADER_NONE, ENGINE_SHADER_NONE, tree.TreeCanopy);
+                }
+            }
+        }
+    }
+
+    void particles()
+    {
+        // A smoke or flame billboard in the mirror has no scene depth to soften against.
+        for (bool soft : {false, true}) {
+            auto sprite = vertexDescription(dual, 1, false);
+            sprite.SoftParticle = soft;
+            for (bool glow : {false, true}) {
+                if (glow && !options.SmokeGlow) continue;
+                sprite.SmokeGlow = glow;
+                auto smoke = pixelDescription(0, false, soft && options.ShadowMap);
+                smoke.SoftParticle = soft ? SOFT_PARTICLE_ALPHA : SOFT_PARTICLE_NONE;
+                smoke.SmokeGlow = glow;
+                world(sprite, smoke, Alpha, D3DCULL_NONE);
+            }
+            sprite.SmokeGlow = false;
+            auto flame = pixelDescription(0, false, false);
+            flame.SoftParticle = soft ? SOFT_PARTICLE_COLOUR : SOFT_PARTICLE_NONE;
+            for (bool fire : {false, true}) {
+                sprite.FireLook = fire;
+                flame.FireLook = fire ? FIRE_LOOK_COLOUR : FIRE_LOOK_NONE;
+                world(sprite, flame, soft ? Glow : OnePlusOne, D3DCULL_NONE);
+            }
+        }
+    }
+
+    void models()
+    {
+        // W3DScene writes the player's colour index, then marks occluding
+        // buildings in the high bit. These passes bypass MSAA and depth replay.
+        auto occludee = singleSampleTarget;
+        occludee.stencilWrite = 0xff;
+        auto occluder = singleSampleTarget;
+        occluder.stencilWrite = 0x80;
+        auto texture = pixelDescription(0, false, false);
+        auto &stage = texture.Stages[0];
+        stage.ColourOperation = stage.AlphaOperation = D3DTOP_SELECTARG1;
+        stage.ColourArgument2 = stage.AlphaArgument2 = D3DTA_CURRENT;
+        for (unsigned fvf : {mesh, coloured, unsigned(D3DFVF_XYZ | D3DFVF_DIFFUSE | D3DFVF_TEX2)}) {
+            auto projected = vertexDescription(fvf, 1, false);
+            project(projected, 0);
+            world(projected, texture, Projected);
+            if (fvf == mesh)
+                draw(projected, programs.Vertex_Program(projected), programs.Pixel_Program(texture),
+                    Projected, D3DCULL_CW, occluder);
+        }
+        auto mask = vertexDescription(dual, 1, false);
+        auto alphaTarget = singleSampleTarget;
+        alphaTarget.writeMask = D3DCOLORWRITEENABLE_ALPHA;
+        draw(mask, programs.Vertex_Program(mask), programs.Pixel_Program(texture), OpaqueReadOnly, D3DCULL_CW, alphaTarget);
+        auto decalPixel = pixelDescription(0, false, false);
+        decalPixel.Stages[0].ColourOperation = decalPixel.Stages[0].AlphaOperation = D3DTOP_SELECTARG1;
+        world(vertexDescription(decal, 1, false), decalPixel, Multiply);
+        caster(mask, pixelDescription(3, false, false), D3DCULL_NONE);
+        if (options.ShadowMap) {
+            // Instanced casters only read position, with the stride of their original mesh.
+            for (unsigned fvf : {mesh, coloured, unsigned(D3DFVF_XYZ | D3DFVF_NORMAL)}) {
+                SdlVertexLayout layout;
+                std::string refusal;
+                if (!Sdl_Vertex_Layout(fvf, layout, refusal)) continue;
+                auto target = shadowTarget;
+                target.casterStride = layout.Stride;
+                draw(vertexDescription(D3DFVF_XYZ, 0, false), programs.Instanced_Sun_Program(true),
+                    programs.Instanced_Sun_Program(false), Opaque, D3DCULL_CW, target);
+            }
+        }
+
+        // Keep shadow-only inputs independent of the scene's ambient lighting.
+        for (unsigned lights : {0u, 1u, 2u, 3u, 4u}) {
+            auto lit = vertexDescription(mesh, 1, true, lights);
+            lit.HemiAmbient = options.HemiAmbient;
+            auto solid = lit;
+            solid.FVF = D3DFVF_XYZ | D3DFVF_NORMAL;
+            auto environment = lit;
+            environment.Stages[0].TextureCoordinateIndex = D3DTSS_TCI_CAMERASPACEREFLECTIONVECTOR;
+            environment.Stages[0].TextureTransformFlags = D3DTTFF_COUNT2;
+            auto scrolling = lit;
+            scrolling.Stages[0].TextureTransformFlags = D3DTTFF_COUNT2;
+            auto detail = vertexDescription(dual, 1, true, lights);
+            detail.HemiAmbient = options.HemiAmbient;
+            for (bool receives : {false, true}) {
+                if (receives && !options.ShadowMap) continue;
+                auto paint = pixelDescription(0, false, receives);
+                auto cutout = pixelDescription(0, true, receives);
+                auto diffuse = pixelDescription(3, false, receives);
+                texture.ShadowReceiving = receives;
+                world(lit, texture, Opaque, D3DCULL_CW, true);
+                world(lit, paint, Opaque, D3DCULL_CW, true);
+                world(lit, cutout, Opaque, D3DCULL_CW, true);
+                world(lit, cutout, Opaque, D3DCULL_NONE, true);
+                world(solid, diffuse, Opaque, D3DCULL_CW, true);
+                world(environment, paint, Opaque, D3DCULL_CW, true);
+                if (lights == 1) {
+                    world(lit, paint, OpaqueReadOnly);
+                    world(lit, paint, Alpha, D3DCULL_CW, true);
+                    for (const auto &target : {occludee, occluder}) {
+                        for (auto blend : {Opaque, Alpha})
+                            draw(lit, programs.Vertex_Program(lit), programs.Pixel_Program(paint),
+                                blend, D3DCULL_CW, target, true);
+                    }
+                    world(lit, cutout, AlphaDepthWrite);
+                    world(detail, diffuse, Opaque);
+                    if (!receives && mapReflections) {
+                        for (const auto &v : {lit, detail})
+                            draw(v, programs.Vertex_Program(v), programs.Pixel_Program(diffuse),
+                                OnePlusOne, D3DCULL_CCW, reflectionTarget);
+                    }
+                }
+                if (options.TeamGlow) {
+                    paint.TeamGlow = diffuse.TeamGlow = true;
+                    world(lit, paint, Opaque);
+                    world(solid, diffuse, Opaque);
+                    world(environment, paint, Opaque);
+                }
+            }
+            auto paint = pixelDescription(0, false, false);
+            auto cutout = pixelDescription(0, true, false);
+            auto additive = cutout;
+            additive.PixelPipeline.AlphaFunction = D3DCMP_NEVER;
+            caster(lit, additive, D3DCULL_CW, ENGINE_SHADER_NONE, OnePlusOne);
+            texture.ShadowReceiving = false;
+            caster(lit, texture);
+            caster(lit, paint);
+            caster(lit, cutout);
+            caster(lit, cutout, D3DCULL_NONE);
+            caster(lit, cutout, D3DCULL_CW, ENGINE_SHADER_NONE, AlphaDepthWrite);
+            caster(environment, paint);
+            caster(detail, paint);
+            caster(detail, pixelDescription(3, false, false));
+            caster(detail, cutout, D3DCULL_CW, ENGINE_SHADER_NONE, AlphaDepthWrite);
+
+            // A cloaked model uses the scene lights for the shadow pass and one
+            // directional light when drawn translucent or revealed by a detector.
+            for (const auto &v : {scrolling, lit, detail}) {
+                auto cloak = pixelDescription(0, false, false);
+                cloak.DrawEffect = DRAW_EFFECT_CLOAK_SHADOW;
+                caster(v, cloak);
+                if (lights == 1) {
+                    cloak.DrawEffect = DRAW_EFFECT_CLOAK;
+                    cloak.ShadowReceiving = options.ShadowMap;
+                    world(v, cloak, AlphaDepthWrite);
+                    cloak.PixelPipeline.AlphaTestEnabled = true;
+                    world(v, cloak, AlphaDepthWrite);
+                }
+            }
+            if (lights == 1) {
+                const auto glow = hdrScene ? Glow : OnePlusOne;
+                draw(lit, programs.Vertex_Program(lit), programs.Pixel_Program(paint), glow, D3DCULL_CW, occluder);
+                auto animated = vertexDescription(dual, 2, true, lights);
+                animated.Stages[1].TextureTransformFlags = D3DTTFF_COUNT2;
+                world(animated, pixelDescription(1, false, false), glow);
+                auto sliding = detail;
+                sliding.Stages[0].TextureTransformFlags = D3DTTFF_COUNT2;
+                world(sliding, paint, glow);
+                for (unsigned cull : {D3DCULL_NONE, D3DCULL_CW}) {
+                    world(detail, paint, glow, cull);
+                    world(detail, paint, OnePlusOne, cull);
+                    world(detail, pixelDescription(0, false, options.ShadowMap), Alpha, cull);
+                }
+                auto detected = pixelDescription(0, false, options.ShadowMap);
+                detected.DrawEffect = DRAW_EFFECT_REVEALED;
+                world(lit, detected, Opaque);
+            }
+        }
+    }
+
+    void commonMaterials()
+    {
+        // Unlit ground and the single-texture grass path also occur in Classic.
+        auto ground = vertexDescription(D3DFVF_XYZ | D3DFVF_DIFFUSE | D3DFVF_TEX2, 2, false);
+        for (bool relight : {false, true}) {
+            auto p = pixelDescription(0, false, false);
+            p.PixelPipeline.TerrainRelight = relight;
+            for (int engine : {ENGINE_SHADER_TERRAIN, ENGINE_SHADER_TERRAIN_NOISE_2})
+                world(ground, p, Opaque, D3DCULL_CW, false, engine);
+        }
+        for (bool receives : {false, true})
+            world(vertexDescription(coloured, 1, false), pixelDescription(0, true, receives),
+                Opaque, D3DCULL_NONE, false, ENGINE_SHADER_NONE, ENGINE_SHADER_GRASS);
+
+        for (unsigned fvf : {mesh, dual, coloured, unsigned(D3DFVF_XYZ | D3DFVF_NORMAL)}) {
             for (unsigned lights : {1u, 2u, 3u, 4u, 0u}) {
                 if (!shadersOnly && lights == 0) continue;
-                for (unsigned mode = 0; mode < (shadersOnly && fvf == formats[1] ? 3u : 1u); ++mode)
+                for (unsigned mode = 0; mode < (shadersOnly && fvf == dual ? 3u : 1u); ++mode)
                     for (bool alpha : {false, true})
                         for (bool receives : {false, true})
-                            for (unsigned cull : {D3DCULL_CCW, D3DCULL_NONE})
-                                warm(vertexDescription(fvf, mode ? 2 : 1, true, lights),
-                                    pixelDescription(mode, alpha, receives), 0, cull);
+                            for (unsigned cull : {D3DCULL_CW, D3DCULL_NONE}) {
+                                if (mapLoad && fvf == mesh && (alpha || cull == D3DCULL_CW)) continue;
+                                // Opaque rigid batches also use meshes with vertex colour.
+                                const bool ordered = fvf == coloured && !alpha && cull == D3DCULL_CW;
+                                world(vertexDescription(fvf, mode ? 2 : 1, true, lights),
+                                    pixelDescription(mode, alpha, receives), Opaque, cull, ordered);
+                            }
             }
-            if (!shadersOnly && !cleanWater && fvf == formats[0])
-                for (unsigned cull : {D3DCULL_NONE, D3DCULL_CCW}) warmWater(cull);
+            if (!mapLoad && !options.MapSurfacesKnown && !shadersOnly && !cleanWater && fvf == mesh)
+                for (unsigned cull : {D3DCULL_NONE, D3DCULL_CCW}) waterMaterials(cull);
         }
-
-        // Environment-mapped and scrolling materials use a different vertex program with the same
-        // fragment program. The descriptions are the renderer's standard texture-transform modes.
         for (unsigned lights : {1u, 2u, 3u, 4u})
             for (unsigned coordinates : {0u, unsigned(D3DTSS_TCI_CAMERASPACEREFLECTIONVECTOR)})
                 for (bool alpha : {false, true})
                     for (bool receives : {false, true}) {
-                        auto v = vertexDescription(formats[0], 1, true, lights);
+                        if (mapLoad && coordinates && !alpha) continue;
+                        auto v = vertexDescription(mesh, 1, true, lights);
                         v.Stages[0].TextureCoordinateIndex = coordinates;
                         v.Stages[0].TextureTransformFlags = D3DTTFF_COUNT2;
-                        warm(v, pixelDescription(0, alpha, receives), 0, D3DCULL_CCW);
+                        world(v, pixelDescription(0, alpha, receives), Opaque);
                     }
 
-        // Depth-only casters and the tree vertex program; no shadow target or scene is created here.
-        for (unsigned fvf : {formats[0], formats[1], formats[2]})
+        for (unsigned fvf : {mesh, dual, coloured})
             for (bool alpha : {false, true}) {
-                const auto v = vertexDescription(fvf, 1, false);
-                const auto p = pixelDescription(0, alpha, false);
-                warm(v, p, 0, D3DCULL_CCW, ENGINE_SHADER_NONE, false, true);
-                if (fvf == formats[2]) warm(v, p, 0, D3DCULL_CCW, ENGINE_SHADER_NONE, false, true, ENGINE_SHADER_TREES);
-                if (fvf == formats[2]) warm(v, p, 0, D3DCULL_CCW, ENGINE_SHADER_NONE, false, true, ENGINE_SHADER_GRASS);
+                auto v = vertexDescription(fvf, 1, false);
+                auto p = pixelDescription(0, alpha, false);
+                caster(v, p);
+                if (fvf == coloured) {
+                    caster(v, p, D3DCULL_NONE, ENGINE_SHADER_TREES);
+                    caster(v, p, D3DCULL_NONE, ENGINE_SHADER_GRASS);
+                }
             }
 
-        // Unlit transparent world geometry, smoke sprites and the interface. Their data remains live;
-        // only the reusable programs and pipeline state are created, with no particle simulation.
-        for (unsigned fvf : {unsigned(D3DFVF_XYZ | D3DFVF_DIFFUSE | D3DFVF_TEX1), formats[2], formats[1],
-                unsigned(D3DFVF_XYZRHW | D3DFVF_DIFFUSE | D3DFVF_TEX1), unsigned(D3DFVF_XYZRHW | D3DFVF_DIFFUSE)})
-            for (bool receives : {false, true})
-                for (unsigned blend = 0; blend <= 2; ++blend)
-                    for (unsigned cull : {D3DCULL_CCW, D3DCULL_NONE}) {
-                        const auto v = vertexDescription(fvf, 1, false);
-                        warm(v, pixelDescription(0, false, receives), blend, cull);
-                        if (!(fvf & D3DFVF_NORMAL)) warm(v, pixelDescription(3, false, receives), blend, cull);
-                    }
+        if (mapLoad) {
+            const auto unlit = vertexDescription(dual, 1, false);
+            for (bool receives : {false, true}) {
+                world(unlit, pixelDescription(3, false, receives), Opaque, D3DCULL_NONE);
+                world(unlit, pixelDescription(3, false, receives), Alpha);
+                world(unlit, pixelDescription(0, true, receives), Opaque, D3DCULL_NONE);
+            }
+            world(unlit, pixelDescription(0, false, false), hdrScene ? Glow : OnePlusOne, D3DCULL_NONE);
+            auto overlay = vertexDescription(decal, 1, false);
+            draw(overlay, programs.Vertex_Program(overlay), programs.Pixel_Program(pixelDescription(3, false, false)),
+                ScreenShadow, D3DCULL_CW, reflectionTarget);
+            auto screen = vertexDescription(D3DFVF_XYZRHW | D3DFVF_DIFFUSE, 1, false);
+            auto screenPixel = pixelDescription(0, false, false);
+            screenPixel.Stages[0].ColourOperation = screenPixel.Stages[0].AlphaOperation = D3DTOP_SELECTARG2;
+            auto strip = singleSampleTarget;
+            strip.primitive = D3DPT_TRIANGLESTRIP;
+            draw(screen, programs.Vertex_Program(screen), programs.Pixel_Program(screenPixel), ScreenAlpha, D3DCULL_CW, strip);
+        }
 
-    };
-    visit();
-    shadersOnly = false;
-    visit();
-    result.Programs = Programs->Programs_Built() - programsBefore;
-    result.Pipelines = Pipelines->Pipelines_Built() - pipelinesBefore;
-    result.Milliseconds = double(SDL_GetTicksNS() - start) / 1.0e6;
-    return result;
+        // Unlit transparent world geometry and the interface.
+        for (unsigned fvf : {decal, coloured, dual, unsigned(D3DFVF_XYZRHW | D3DFVF_DIFFUSE | D3DFVF_TEX1),
+                unsigned(D3DFVF_XYZRHW | D3DFVF_DIFFUSE)})
+            for (bool receives : {false, true}) {
+                if (receives && (fvf & D3DFVF_POSITION_MASK) == D3DFVF_XYZRHW) continue;
+                for (auto blend : {Opaque, Alpha, Additive})
+                    for (unsigned cull : {D3DCULL_CW, D3DCULL_NONE}) {
+                        const auto v = vertexDescription(fvf, 1, false);
+                        world(v, pixelDescription(0, false, receives), blend, cull);
+                        if (!(fvf & D3DFVF_NORMAL)) world(v, pixelDescription(3, false, receives), blend, cull);
+                    }
+            }
+    }
+
+    RenderWarmupStats run()
+    {
+        const auto programsBefore = programs.Programs_Built(), pipelinesBefore = pipelines.Pipelines_Built();
+        if (mapLoad) {
+            waterMaterials();
+            terrainAndFoliage();
+            models();
+            particles();
+        } else {
+            // Bounded callers can cache additional shader programs even if the driver
+            // spends the rest of the budget compiling the first few pipelines.
+            shadersOnly = true;
+            waterMaterials();
+            commonMaterials();
+            shadersOnly = false;
+            if (options.MapSurfacesKnown || cleanWater) waterMaterials();
+        }
+        commonMaterials();
+        if (!beginLoad) {
+            const Uint64 waitStart = SDL_GetTicksNS();
+            result.Failed += pipelines.Finish_Queued(options.RefreshLoadingScreen);
+            result.WaitMilliseconds = double(SDL_GetTicksNS() - waitStart) / 1.0e6;
+        }
+        result.Pending = pipelines.Pending_Count();
+        result.Programs = programs.Programs_Built() - programsBefore;
+        result.Pipelines = pipelines.Pipelines_Built() - pipelinesBefore;
+        result.Milliseconds = double(SDL_GetTicksNS() - budgetStart) / 1.0e6;
+        return result;
+    }
+};
 }
 
-RenderWarmupStats Preload_Render_Pipelines(IDirect3DDevice9 *device, bool modernWater, const RenderWarmupWater &water)
+RenderWarmupStats PosixDevice9::Warm_Up_Render_Pipelines(bool modernWater, unsigned pipelineLimit, unsigned budgetMS,
+    const RenderWarmupOptions &options)
 {
-    return device ? static_cast<PosixDevice9 *>(device)->Warm_Up_Render_Pipelines(modernWater, 192, 3000, water) : RenderWarmupStats{};
+    if (!Gpu || !Programs || !Pipelines) return {};
+    if (options.Phase == RenderWarmupPhase::Bounded && (!pipelineLimit || !budgetMS)) return {};
+    if (options.Phase == RenderWarmupPhase::BeginMapLoad && !Pipelines->Supports_Background_Compilation()) return {};
+    if (options.MapSurfacesKnown) WaterBaselineRipples = options.AircraftRipples;
+    if (pipelineLimit > 192) pipelineLimit = 192;
+    if (budgetMS > 3000) budgetMS = 3000;
+    PipelineWarmup warmup{*Gpu, *Programs, *Pipelines, options, modernWater, pipelineLimit, budgetMS};
+    if (options.Phase == RenderWarmupPhase::FinishMapLoad) {
+        // These caches build directly on the render thread. Use the time while
+        // the workers are still compiling, after the map and any save are final.
+        if (warmup.fftWater && (options.MainLevel || options.OtherLevels))
+            Gpu->Prewarm_Ocean(WaterPerformanceSettings::Applied().requestedFftResolution);
+        Prewarm_Post(options);
+    }
+    return warmup.run();
+}
+
+bool Finish_Render_Warmup_Frame(IDirect3DDevice9 *device)
+{
+    auto *frame = device ? static_cast<PosixDevice9 *>(device)->Get_Gpu() : nullptr;
+    return frame && frame->Finish_Warmup_Frame();
+}
+
+RenderWarmupStats Preload_Render_Pipelines(IDirect3DDevice9 *device, bool modernWater, const RenderWarmupOptions &options)
+{
+    return device ? static_cast<PosixDevice9 *>(device)->Warm_Up_Render_Pipelines(modernWater, 192, 3000, options) : RenderWarmupStats{};
 }

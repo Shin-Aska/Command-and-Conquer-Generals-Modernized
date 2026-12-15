@@ -1286,7 +1286,7 @@ static const Int	FIELD_FADE_GONE				= FIELD_FADE_OUT;	///< logic frames, a field
 // Whether the fields are tracked the way the volumetric clouds need them: a
 // backend that draws them, and the Volumetric style chosen.  Classic keeps the
 // retail keys, owner choice, grace and initial delay on every platform.  Changed
-// only at the sync point (fieldCloudsSupported), never in the render, because
+// only at map load or the sync point (fieldCloudsSupported), never in the render, because
 // FieldKey ordering reads it and changing it while keys exist invalidates the map.
 static Int s_fieldRenderFrame = 0;
 static bool s_fieldCloudsSupported = false;
@@ -1386,7 +1386,7 @@ static bool fieldCloudsSupported()
 	// The Classic graphics setting is the game's own picture, and its clouds.
 	const bool volumetric = s_fieldCloudCapability && TheGlobalData
 		&& TheGlobalData->m_cloudStyle == 1 && !TheGlobalData->m_classicGraphics;
-	// The programs every layer shares are built here, on the shell map or a match's first frame,
+	// The programs every layer shares are built here, on the shell map or during map preload,
 	// or the frame the style is switched: built by the first hazard instead, a program the shader
 	// cache lacked froze that frame for three and a half seconds of FXC.
 	if (volumetric && (newDevice || !s_fieldCloudsSupported))
@@ -3972,6 +3972,12 @@ void W3DParticleSystemManager::refreshGpuSystems( void )
 void W3DParticleSystemManager::preloadAssets( TimeOfDay timeOfDay )
 {
 	ParticleSystemManager::preloadAssets( timeOfDay );
+	// Load-screen repaints skip the world. Prepare the selected cloud renderer
+	// here without collecting fields, emitting particles or advancing their clock.
+	// Volumetric clouds work independently of the GPU particle ring below.
+	if (W3DDisplay::isRenderPreloadingEnabled())
+		fieldCloudsSupported();
+
 	// a detail preset changed since the last match asks for another ring: made again here, between
 	// matches, never in one, and a size the device refused before may be one it takes now
 	if (m_gpuCapacity != 0 && TheGlobalData->getEffectiveGpuParticleCapacity() > 0 && gpuCapacityAsked() != m_gpuCapacity)

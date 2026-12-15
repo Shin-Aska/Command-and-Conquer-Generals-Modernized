@@ -93,6 +93,7 @@
 #include "GameClient/Drawable.h"
 #include "W3DDevice/GameClient/Module/W3DModelDraw.h"
 #include "W3DDevice/GameClient/W3DWater.h"
+#include "Platform/RenderWarmup.h"
 #include "W3DDevice/GameClient/HeightMap.h"
 #include "W3DDevice/GameClient/TerrainSkirt.h"
 #include "W3DDevice/GameClient/W3DShroud.h"
@@ -2696,6 +2697,46 @@ void WaterRenderObjClass::updateModernWaterTextures(void)
 	REF_PTR_RELEASE(surface);
 #endif
 }
+
+#if ZH_VULKAN_WATER
+void WaterRenderObjClass::describeWaterPipelines(RenderWarmupOptions &water) const
+{
+	if (water.Phase == RenderWarmupPhase::BeginMapLoad) {
+		// The map file is in memory. Optical masks, skirt seas and saved heights are settled
+		// later, so the final pass checks the exact draw list before the first gameplay frame.
+		Int firstLevel = 0;
+		for (const PolygonTrigger *p = PolygonTrigger::getFirstPolygonTrigger(); p; p = p->getNext()) {
+			if (!p->isWaterArea() || p->getNumPoints() < 3) continue;
+			if (p->isRiver()) {
+				water.Rivers = true;
+			} else {
+				if (!water.MainLevel) firstLevel = p->getPoint(0)->z;
+				water.MainLevel = true;
+				for (Int i = 0; i < p->getNumPoints() && !water.OtherLevels; ++i)
+					water.OtherLevels = p->getPoint(i)->z != firstLevel;
+			}
+		}
+		water.OpenSea = water.MainLevel && m_waterMovement.Current();
+		return;
+	}
+	water.OpenSea = m_waterMovement.Current() && std::any_of(m_modernOpticalTextures.begin(), m_modernOpticalTextures.end(),
+		[](const ModernOpticalTexture &level) { return level.localMask.Valid(); });
+	for (const auto &polygon : m_waterPolygonsForDraw) {
+		if (polygon.points.size() < 3) continue;
+		if (polygon.river) {
+			water.Rivers = true;
+			continue;
+		}
+		// A sloped polygon can contribute patches on either side of the main-level selection.
+		for (const auto &point : polygon.points) {
+			if (m_modernClean && modernWaterMediumApplies(point.z))
+				water.MainLevel = true;
+			else
+				water.OtherLevels = true;
+		}
+	}
+}
+#endif
 
 void WaterRenderObjClass::prewarmStaticMapData(void)
 {

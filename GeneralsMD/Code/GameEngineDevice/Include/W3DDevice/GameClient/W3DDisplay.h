@@ -164,7 +164,9 @@ public:
 	virtual void preloadModelAssets( AsciiString model );			///< preload model asset
 	virtual void preloadTextureAssets( AsciiString texture );	///< preload texture asset
 	virtual void preloadImageTexture( AsciiString texture );
-	virtual void preloadRenderPipelines();
+	void drawLoadScreen() override;
+	static Bool isRenderPreloadingEnabled();
+	Bool preloadRenderPipelines(RenderWarmupPhase phase) override;
 
 	/// @todo Need a scene abstraction
 	static RTS3DScene *m_3DScene;							///< our 3d scene representation
@@ -177,6 +179,7 @@ public:
 	virtual Int getLastFrameDrawCalls( void );				///< returns the number of draw calls issued in the previous frame
 
 protected:
+	void prewarmMapView(unsigned maxPasses);
 
 	void initAssets( void );									///< init assets for WW3D
 	void init3DScene( void );									///< init 3D scene for WW3D

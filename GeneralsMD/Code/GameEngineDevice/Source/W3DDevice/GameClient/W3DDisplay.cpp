@@ -127,6 +127,8 @@ static void resetSmoothMotionLiveRate(void);
 #include "W3DDevice/Common/W3DConvert.h"
 #include "W3DDevice/GameClient/W3DAssetManager.h"
 #include "W3DDevice/GameClient/W3DGameClient.h"
+#include "W3DDevice/GameClient/W3DGrassBuffer.h"
+#include "W3DDevice/GameClient/W3DInGameUI.h"
 #include "W3DDevice/GameClient/W3DFileSystem.h"
 #include "W3DDevice/GameClient/W3DDynamicLight.h"
 #include "W3DDevice/GameClient/HeightMap.h"
@@ -169,6 +171,7 @@ static void resetSmoothMotionLiveRate(void);
 
 #include "GameLogic/ScriptEngine.h"		// For TheScriptEngine - jkmcd
 #include "GameLogic/GameLogic.h"
+#include "GameLogic/FPUControl.h"
 #include "GameLogic/PartitionManager.h"
 
 #if defined(_WIN32)
@@ -2754,6 +2757,32 @@ CinematicAnimationClockMode CinematicCameraModeForClientUpdate()
 	mode.capture = TheGlobalData->m_screenShotFrame > 0 || s_screenShotPending || GameEngine_isShadowCaptureClock();
 	mode.pictureClock = GameEngine_videoPictures() > 1;
 	return mode;
+}
+
+void W3DDisplay::drawLoadScreen()
+{
+	// A file transfer can put its panel over a live menu. Only map loads
+	// own the whole display and can bypass the usual world update.
+	if (!TheGlobalData->m_loadScreenRender) {
+		draw();
+		return;
+	}
+	if (TheGlobalData->m_noRenderDevice || TheGlobalData->m_headless ||
+		TheGlobalData->m_breakTheMovie || TheGlobalData->m_disableRender || !TheWaterTransparency)
+		return;
+#if defined(_WIN32)
+	extern RenderWindow ApplicationHWnd;
+	if (ApplicationHWnd && ::IsIconic(ApplicationHWnd)) return;
+#endif
+	// A progress repaint must never settle the camera, age particles or replay
+	// overlays recorded for the previous world. Only paint the windows.
+	Thing::CachePeek loadReadsLeaveNoCache;
+	if (WW3D::Begin_Render(true, true, Vector3(0, 0, 0), TheWaterTransparency->m_minWaterOpacity) != WW3D_ERROR_OK)
+		return;
+	if (!CinemaDirector_hidesHud()) TheWindowManager->winRepaint();
+	if (TheMouse) TheMouse->draw();
+	if (TheGameConsole) TheGameConsole->render();
+	WW3D::End_Render();
 }
 
 void W3DDisplay::draw( void )
@@ -5763,40 +5792,143 @@ void W3DDisplay::dumpModelAssets(const char *path)
 	}
 }
 #endif	//only include above code in debug and internal
+// After a long load the first submits can take several logic ticks to retire.
+// Exercise the real scene targets while the loading screen is still in front.
+// Never update the view, step particles, tick the simulation or flip a preview.
+void W3DDisplay::prewarmMapView(unsigned maxPasses)
+{
+#if defined(ZH_RENDERER_SDL_VULKAN)
+	if (!TheGlobalData->m_loadScreenRender || TheGlobalData->m_headless ||
+		TheGlobalData->m_disableRender || TheGlobalData->m_breakTheMovie ||
+		!m_3DScene || !TheWaterTransparency || !TheTerrainRenderObject || !TheTerrainRenderObject->getMap() ||
+		!TheGameLogic || TheGameLogic->isInShellGame() || TheGameLogic->isInReplayGame() ||
+		TheGameLogic->isInMultiplayerGame() || LogicThread::isInsideWindow())
+		return;
+	auto *view = static_cast<W3DView *>(getFirstView());
+	auto *device = DX8Wrapper::_Get_D3D_Device();
+	if (!view || !view->get3DCamera() || !device || device->TestCooperativeLevel() != D3D_OK) return;
+
+	Thing::CachePeek loadReadsLeaveNoCache;
+	const UnsignedInt start = Clock_Milliseconds();
+	const UnsignedInt tick = 1000 / LOGICFRAMES_PER_SECOND;
+	// Loading UI repaints do not run the normal scene setup. Capture the
+	// current water and lighting inputs without stepping the world.
+	RenderLighting::AllowTeamGlow(TheGlobalData->m_teamGlow != FALSE);
+	if (TheWaterRenderObj) {
+		TheWaterRenderObj->takeReadsForRender();
+		TheWaterRenderObj->updateRenderTargetTextures(view->get3DCamera());
+	}
+	if (TheW3DProjectedShadowManager)
+		TheW3DProjectedShadowManager->updateRenderTargetTextures();
+	// The first pass uploads visible resources. Bound any further work,
+	// stopping as soon as a complete pass fits in one simulation tick.
+	UnsignedInt elapsed = 0, passes = 0, additionalStart = start;
+	do {
+		const UnsignedInt before = Clock_Milliseconds();
+		W3DShaderManager::pushProtoHaze();
+		W3DShaderManager::beginMainPostScene();
+		if (WW3D::Begin_Render(true, true, Vector3(0, 0, 0), TheWaterTransparency->m_minWaterOpacity) != WW3D_ERROR_OK)
+			break;
+		m_3DScene->doRender(view->get3DCamera());
+		RenderPost::FinishScene();
+		RenderPost::FinishFrame();
+		WW3D::End_Render(false);
+		if (!Finish_Render_Warmup_Frame(device)) break;
+		++passes;
+		elapsed = Clock_Milliseconds() - before;
+		if (passes == 1) additionalStart = Clock_Milliseconds();
+	} while (elapsed > tick && passes < maxPasses && Clock_Milliseconds() - additionalStart < 350);
+	setFPMode();
+	DEBUG_LOG(("RENDER VIEW PRELOAD: %u %s in %u ms, last %u ms\n", passes, passes == 1 ? "pass" : "passes", Clock_Milliseconds() - start, elapsed));
+#endif
+}
+
+Bool W3DDisplay::isRenderPreloadingEnabled()
+{
+	if (!TheGlobalData->m_assetPreloading || TheGlobalData->m_noRenderDevice ||
+		TheGlobalData->m_headless || !DX8Wrapper::_Get_D3D_Device()) return FALSE;
+	const char *enabled = getenv("ZH_RENDER_PRELOAD");
+	return !enabled || enabled[0] != '0';
+}
+
 //-------------------------------------------------------------------------------------------------
 /** Create common renderer programs and pipelines while the loading screen is active. */
 //-------------------------------------------------------------------------------------------------
-void W3DDisplay::preloadRenderPipelines()
+Bool W3DDisplay::preloadRenderPipelines(RenderWarmupPhase phase)
 {
-	if (!TheGlobalData->m_assetPreloading || TheGlobalData->m_noRenderDevice) return;
-	const char *enabled = getenv("ZH_RENDER_PRELOAD");
-	if (enabled && enabled[0] == '0') return;
+	if (!isRenderPreloadingEnabled()) return FALSE;
+	if (phase == RenderWarmupPhase::FinishMapLoad && TheInGameUI)
+		static_cast<W3DInGameUI *>(TheInGameUI)->preparePlacementModels();
 #if defined(ZH_RENDERER_SDL_VULKAN)
-	const bool modernWater = TheGlobalData->m_waterStyle == 1;
-	RenderWarmupWater water;
+#ifdef __linux__
+	if (phase == RenderWarmupPhase::RefreshMapView) {
+		if (!TheGlobalData->m_classicGraphics) prewarmMapView(1);
+		return TRUE;
+	}
+#endif
+	const bool modern = !TheGlobalData->m_classicGraphics;
+	const bool modernWater = modern && TheGlobalData->m_waterStyle != 0 && ModernWater::Supported();
+	RenderWarmupOptions options;
+	options.Phase = phase;
+	options.HemiAmbient = modern && TheGlobalData->m_hemiAmbient;
+	options.TeamGlow = modern && TheGlobalData->m_teamGlow;
+	options.ShadowMap = modern && TheGlobalData->m_shadowMap;
+	options.SmokeShadows = options.ShadowMap && TheGlobalData->m_volumetricSmokeShadows;
+	options.TerrainRelief = modern && TheGlobalData->m_terrainRelief;
+	options.TreeCanopy = modern && TheGlobalData->m_enhancedTrees;
+	options.EnhancedGrass = TheGlobalData->m_enhancedGrass && W3DGrassBuffer::available();
+	options.LeafLighting = modern && TheGlobalData->m_leafLightingMotion;
+	options.SmokeGlow = modern && TheGlobalData->m_smokeFireLighting;
+	DX11PostEffect chain[DX11_POST_CHAIN_LIMIT];
+	unsigned count = 0;
+	options.HdrScene = modern &&
+		DX11Post_Parse_Chain(TheGlobalData->m_direct3D11PostChain.str(), chain, count) &&
+		count && chain[0] == DX11_POST_BLOOM;
+	if (phase == RenderWarmupPhase::FinishMapLoad) {
+		options.RefreshLoadingScreen = [] { TheGameLogic->refreshLoadScreen(); };
+		if (TheTerrainRenderObject && TheTerrainRenderObject->getMap() && !LogicThread::isInsideWindow()) {
+			Thing::CachePeek loadReadsLeaveNoCache;
+			if (auto *view = static_cast<W3DView *>(getFirstView()))
+				view->prepareMapView();
+			TheTerrainRenderObject->prewarmTerrainData();
+			if (auto *shroud = TheTerrainRenderObject->getShroud()) {
+				options.ShroudWidth = shroud->getTextureWidth();
+				options.ShroudHeight = shroud->getTextureHeight();
+			}
+		}
+		options.ModernEffects = modern;
+		options.Heat = modern && (TheGlobalData->m_heatHaze || TheGlobalData->m_useHeatEffects);
+		options.SunShafts = options.ShadowMap && TheGlobalData->m_sunShafts > 0;
+	}
 	auto &waterConfiguration = WaterPerformanceSettings::Applied();
 	const auto previousWaterConfiguration = waterConfiguration;
 	if (modernWater) {
+		options.MapSurfacesKnown = true;
+		if (TheWaterRenderObj)
+			TheWaterRenderObj->describeWaterPipelines(options);
+		options.AircraftRipples = TheGlobalData->m_aircraftSurfaceEffects;
 		WaterPerformanceSettings::Apply(TheGlobalData->m_waterReflectionEnabled, TheGlobalData->m_waterFftResolution,
 			TheGlobalData->m_waterRefractionQuality, TheGlobalData->m_waterReflectionDetail);
 		waterConfiguration.activeFftResolution = waterConfiguration.requestedFftResolution;
-		water.ScreenSpace = WaterScreenReflection::Traces(WaterScreenReflection::ResolveRuntime(
-			TheGlobalData->m_waterReflection, waterConfiguration.sceneReflections));
-		water.Additive = TheWaterTransparency && TheWaterTransparency->m_additiveBlend;
-		DX11PostEffect chain[DX11_POST_CHAIN_LIMIT];
-		unsigned count = 0;
-		water.HdrScene = !TheGlobalData->m_classicGraphics &&
-			DX11Post_Parse_Chain(TheGlobalData->m_direct3D11PostChain.str(), chain, count) &&
-			count && chain[0] == DX11_POST_BLOOM;
+		const auto reflection = WaterScreenReflection::ResolveRuntime(
+			TheGlobalData->m_waterReflection, waterConfiguration.sceneReflections);
+		options.ScreenSpace = WaterScreenReflection::Traces(reflection);
+		// Path tracing can fall back to the planar mirror if the trace fails.
+		options.Mirror = WaterScreenReflection::UsesMirror(reflection) || WaterScreenReflection::IsPathTraced(reflection);
+		options.Additive = TheWaterTransparency && TheWaterTransparency->m_additiveBlend;
 	}
-	const RenderWarmupStats stats = Preload_Render_Pipelines(modernWater, water);
+	const RenderWarmupStats stats = Preload_Render_Pipelines(modernWater, options);
 	waterConfiguration = previousWaterConfiguration;
+	if (phase == RenderWarmupPhase::FinishMapLoad)
+		prewarmMapView(modern ? 6 : 1);
 #else
+	if (phase == RenderWarmupPhase::BeginMapLoad) return FALSE;
 	const RenderWarmupStats stats = Preload_Render_Pipelines(TheGlobalData->m_waterStyle == 1);
 #endif
-	DEBUG_LOG(("RENDER PRELOAD: %u programs, %u pipelines, %u attempts, %u unavailable, %.0f ms%s\n",
-		stats.Programs, stats.Pipelines, stats.Attempts, stats.Failed, stats.Milliseconds,
-		stats.Limited ? " (budget reached)" : ""));
+	DEBUG_LOG(("RENDER PRELOAD%s: %u programs, %u pipelines, %u attempts, %u unavailable, %u pending, %.0f ms (%.0f ms waiting)%s\n",
+		phase == RenderWarmupPhase::BeginMapLoad ? " BEGIN" : "", stats.Programs, stats.Pipelines,
+		stats.Attempts, stats.Failed, stats.Pending, stats.Milliseconds, stats.WaitMilliseconds, stats.Limited ? " (budget reached)" : ""));
+	return stats.Attempts != 0;
 }
 
 //-------------------------------------------------------------------------------------------------

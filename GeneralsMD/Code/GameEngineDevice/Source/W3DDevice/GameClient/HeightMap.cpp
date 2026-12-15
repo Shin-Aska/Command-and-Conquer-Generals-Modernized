@@ -85,6 +85,7 @@
 #include "W3DDevice/GameClient/W3DReachOverlay.h"
 #include "W3DDevice/GameClient/W3DBibBuffer.h"
 #include "W3DDevice/GameClient/W3DTreeBuffer.h"
+#include "W3DDevice/GameClient/W3DGrassBuffer.h"
 #include "W3DDevice/GameClient/W3DPropBuffer.h"
 #include "W3DDevice/GameClient/W3DRoadBuffer.h"
 #include "W3DDevice/GameClient/W3DBridgeBuffer.h"
@@ -1372,6 +1373,16 @@ Bool HeightMapRenderObjClass::prepareSunPerPixel(void)
 	light[39] = TheGlobalData->m_waterPositionZ;
 	RenderLighting::SetTerrainLight(light);
 	return TRUE;
+}
+
+// Only called after the map's trees, water and (for a save) structures are final.
+// The ordinary draw path still handles option changes and device resets.
+void HeightMapRenderObjClass::prewarmTerrainData(void)
+{
+	if (m_sunPerPixel && sunPerPixelWanted())
+		prepareRelief();
+	if (m_grassBuffer)
+		m_grassBuffer->classifyIfWanted(m_map, m_treeBuffer);
 }
 
 //=============================================================================

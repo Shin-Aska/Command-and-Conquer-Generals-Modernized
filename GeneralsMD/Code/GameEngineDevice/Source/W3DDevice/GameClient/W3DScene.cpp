@@ -1870,7 +1870,10 @@ void RTS3DScene::Customized_Render( RenderInfoClass &rinfo )
    }
    Visibility_Checked = false;
 
-	if (m_customPassMode == SCENE_PASS_DEFAULT && !ShaderClass::Is_Backface_Culling_Inverted())
+	// A load-only visit needs terrain buffers, but must not age lights,
+	// animations or emitters before the first simulation frame.
+	const bool loading = TheGlobalData->m_loadScreenRender;
+	if (!loading && m_customPassMode == SCENE_PASS_DEFAULT && !ShaderClass::Is_Backface_Culling_Inverted())
 		parkSpentDynamicLights();
 
 	RefRenderObjListIterator it(&UpdateList);
@@ -1884,7 +1887,7 @@ void RTS3DScene::Customized_Render( RenderInfoClass &rinfo )
 			// we only want to call On_Frame_Update if we aren't drawing water, as otherwise
 			// we get 2 frame updates per frame, and it screws up the particle emitters.
 			// The Modern mirror also reuses the terrain textures, visibility and LOD from that update.
-			it.Peek_Obj()->On_Frame_Update();
+			if (!loading || robj == terrainObject) robj->On_Frame_Update();
 		}
 	}
 

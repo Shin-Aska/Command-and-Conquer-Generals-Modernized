@@ -87,6 +87,7 @@
 #include "GameClient/Mouse.h"
 #include "GameClient/ParticleSys.h"
 #include "GameClient/TerrainVisual.h"
+#include "Platform/RenderWarmup.h"
 #if defined(__linux__)
 #include "Platform/RenderTiming.h"
 #endif
@@ -1358,6 +1359,47 @@ void GameLogic::updateLoadProgress( Int progress )
 
 }  // end updateLoadProgress
 
+void GameLogic::refreshLoadScreen()
+{
+	if (!m_loadScreen) return;
+	if (isInMultiplayerGame() && TheNetwork) {
+		// Pump the connection on every repaint. A progress message also resets
+		// the local slot's last-heard time, so only resend it as a heartbeat.
+		const UnsignedInt slot = TheNetwork->getLocalPlayerID();
+		if (slot < MAX_SLOTS && !TheNetwork->isRejoining() &&
+			Clock_Milliseconds() - UnsignedInt(m_progressCompleteTimeout[slot]) >= MSEC_PER_SECOND)
+			TheNetwork->updateLoadProgress(LOAD_PROGRESS_POST_STARTING_CAMERA_2);
+		TheNetwork->liteupdate();
+	}
+	m_loadScreen->refresh();
+}
+
+void GameLogic::finishLoadProgress()
+{
+	updateLoadProgress(LOAD_PROGRESS_END);
+	if (isInMultiplayerGame() && TheNetwork) {
+		TheNetwork->loadProgressComplete();
+		TheNetwork->liteupdate();
+	}
+	while (!isProgressComplete()) {
+		updateLoadProgress(101);
+		testTimeOut();
+		sleepMilliseconds(100);
+	}
+}
+
+void GameLogic::finishSaveLoadScreen()
+{
+	if (m_loadingWithoutScreen || (TheNetwork && TheNetwork->isRejoining())) return;
+	if (TheGlobalData->m_assetPreloading)
+		TheDisplay->preloadRenderPipelines(RenderWarmupPhase::FinishMapLoad);
+	if (!m_loadScreen) return;
+	finishLoadProgress();
+	TheMouse->setVisibility(TRUE);
+	deleteLoadScreen();
+	TheWritableGlobalData->m_loadScreenRender = FALSE;
+}
+
 // ------------------------------------------------------------------------------------------------
 /** Delete the load screen */
 // ------------------------------------------------------------------------------------------------
@@ -1837,6 +1879,10 @@ void GameLogic::startNewGame( Bool loadingSaveGame )
 		if (ClassicRemovedTemplateName(placed->getName()))
 			throw ERROR_UNSUPPORTED_CONTENT;
 	ScenarioDrill_validateContent();
+	// The authored surfaces and map.ini are known. Driver workers can compile while
+	// the loader creates players, objects, pathfinding data and the final water masks.
+	const Bool warmingMap = !isInShellGame() && !m_loadingWithoutScreen && TheGlobalData->m_assetPreloading &&
+		TheDisplay->preloadRenderPipelines(RenderWarmupPhase::BeginMapLoad);
 	// anytime the world's size changes, must reset the partition mgr
 	//ThePartitionManager->init();
 
@@ -2669,8 +2715,6 @@ void GameLogic::startNewGame( Bool loadingSaveGame )
 		{
 			TheGameClient->preloadAssets( TheGlobalData->m_timeOfDay );
 		}
-		if (TheGlobalData->m_assetPreloading)
-			TheDisplay->preloadRenderPipelines();
 	}
 
 	//put this here somewhat randomly.
@@ -2839,28 +2883,21 @@ void GameLogic::startNewGame( Bool loadingSaveGame )
 
 	// Saved heights/triggers arrive after startNewGame(TRUE); that path warms at
 	// the end of GameState::gameStatePostProcessLoad instead.
-	if (!loadingSaveGame && TheTerrainVisual)
-		TheTerrainVisual->prewarmMapRenderData();
+	if (!loadingSaveGame) {
+		if (TheTerrainVisual)
+			TheTerrainVisual->prewarmMapRenderData();
+		if (!isInShellGame() && !m_loadingWithoutScreen && TheGlobalData->m_assetPreloading)
+			TheDisplay->preloadRenderPipelines(RenderWarmupPhase::FinishMapLoad);
+	}
 #if defined(__linux__)
 	if (!loadingSaveGame && !isInShellGame())
 		PosixGpuTimingLoadMarker("load-ready", m_frame);
 #endif
-	updateLoadProgress(LOAD_PROGRESS_END);
-
-	if(isInMultiplayerGame() && TheNetwork)
-	{
-		TheNetwork->loadProgressComplete();
-		TheNetwork->liteupdate();
-	}
-
-	while(!isProgressComplete())
-	{
-		updateLoadProgress(101); // keep greater then 100
-		testTimeOut();
-		/* A wall-clock wait between polls, not a simulation step: no logic frame runs in this loop
-			 or the fade below, and how many times either polls is not part of any CRC. */
-		sleepMilliseconds( 100 );
-	}
+	// A disk save still has snapshots to restore and its final pipeline set to compile.
+	const Bool deferSaveScreen = loadingSaveGame && m_loadScreen && warmingMap &&
+		!(TheNetwork && TheNetwork->isRejoining());
+	if (!deferSaveScreen)
+		finishLoadProgress();
 
 	// if we're in a load game, don't fade yet; a seat coming back keeps the board up and fades nothing
 	if( loadingSaveGame == FALSE && !( TheNetwork && TheNetwork->isRejoining() ) )
@@ -2868,31 +2905,42 @@ void GameLogic::startNewGame( Bool loadingSaveGame )
 		if (m_loadScreen && isInSinglePlayerGame())
 			m_loadScreen->finishLoading();
 		TheTransitionHandler->setGroup("FadeWholeScreen");
+		const UnsignedInt fadeTick = MSEC_PER_SECOND / RETAIL_LOGICFRAMES_PER_SECOND;
+#if defined(__linux__) && defined(ZH_RENDERER_SDL_VULKAN)
+		const UnsignedInt fadeStart = Clock_Milliseconds();
+		Bool refreshView = warmingMap && m_loadScreen && isInSinglePlayerGame() && !TheGlobalData->m_classicGraphics;
+		UnsignedInt nextRefresh = MSEC_PER_SECOND / 3;
+#endif
 		while(!TheTransitionHandler->isFinished())
 		{
 			TheWindowManager->update();
 			if(!TheTransitionHandler->isFinished())
 			{
-				TheDisplay->draw();
+				TheDisplay->drawLoadScreen();
 				setFPMode();
-				sleepMilliseconds( 33 );
+				UnsignedInt remaining = fadeTick;
+#if defined(__linux__) && defined(ZH_RENDERER_SDL_VULKAN)
+				// A briefing and fade can leave the GPU idle long enough to
+				// downclock. Use the fade's waits, backing off once the loaded
+				// view has headroom and stopping if a pass stalls the fade.
+				if (refreshView && Clock_Milliseconds() - fadeStart >= nextRefresh) {
+					const UnsignedInt before = Clock_Milliseconds();
+					TheDisplay->preloadRenderPipelines(RenderWarmupPhase::RefreshMapView);
+					const UnsignedInt elapsed = Clock_Milliseconds() - before;
+					remaining = elapsed < fadeTick ? fadeTick - elapsed : 0;
+					nextRefresh = before - fadeStart + (elapsed < 3 * fadeTick / 4 ? 4 * fadeTick : fadeTick);
+					refreshView = nextRefresh < MSEC_PER_SECOND && elapsed < 2 * fadeTick;
+				}
+#endif
+				if (remaining) sleepMilliseconds(remaining);
 			}
 			
 		}
 	}
 
-	if(m_loadScreen)
+	if(m_loadScreen && !deferSaveScreen)
 	{
 		TheMouse->setVisibility(TRUE);
-
-/*
-		//
-		// delete load screen only when not loading a save game, for save games we still
-		// have more work to do and the load screen will be deleted elsewhere after
-		// we're all done with the load game progress
-		//
-		if( loadingSaveGame == FALSE )
-*/
 		// a seat coming back keeps it up until it has caught up with the room (endRejoinScreen)
 		const Bool rejoining = TheNetwork && TheNetwork->isRejoining();
 		if( !rejoining )
@@ -2996,7 +3044,7 @@ void GameLogic::startNewGame( Bool loadingSaveGame )
 	{
 		HideControlBar();
 	}
-	else if(m_loadScreen)
+	else if(m_loadScreen && !deferSaveScreen)
 	{
 		HideControlBar(TRUE);		// a seat coming back: the bar comes up with the game view (endRejoinScreen)
 	}

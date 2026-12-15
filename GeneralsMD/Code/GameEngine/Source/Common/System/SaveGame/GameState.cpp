@@ -882,7 +882,7 @@ Bool GameState::loadRejoinCheckpoint( AsciiString filepath, const std::function<
 	{
 		try
 		{
-			gameStatePostProcessLoad();
+			gameStatePostProcessLoad(FALSE);
 		}
 		catch( ... )
 		{
@@ -1017,7 +1017,7 @@ SaveCode GameState::loadGame( AvailableGameInfo gameInfo )
 	{
 		try
 		{
-			gameStatePostProcessLoad();
+			gameStatePostProcessLoad(getSaveGameInfo()->saveFileType != SAVE_FILE_TYPE_MISSION && !TheGameLogic->isInShellGame());
 		}
 		catch (...)
 		{
@@ -1040,7 +1040,12 @@ SaveCode GameState::loadGame( AvailableGameInfo gameInfo )
 		// clear it out, again
 		if (TheGameLogic->isInGame())
 			TheGameLogic->clearGameData( FALSE );
+		else
+			TheGameLogic->deleteLoadScreen();
 		TheGameEngine->reset();
+		// A failed snapshot can still have the disk-load screen up. Restore normal
+		// drawing on the original GlobalData after reset removes the map overrides.
+		TheWritableGlobalData->m_loadScreenRender = FALSE;
 
 		// print error message to the user
 		UnicodeString ufilepath;
@@ -1974,7 +1979,7 @@ void GameState::addPostProcessSnapshot( Snapshot *snapshot )
 // ------------------------------------------------------------------------------------------------
 /** Post process entry point after all game data has been xferd from disk */
 // ------------------------------------------------------------------------------------------------
-void GameState::gameStatePostProcessLoad( void )
+void GameState::gameStatePostProcessLoad(Bool finishDiskMapLoad)
 {
 
 	// post process each snapshot that registered with us
@@ -2005,6 +2010,9 @@ void GameState::gameStatePostProcessLoad( void )
 	// This prepares only immutable presentation data, without a simulation step.
 	if (TheTerrainVisual)
 		TheTerrainVisual->prewarmMapRenderData();
+	// Mission-start saves enter the fresh map loader. Checkpoint rewinds reuse the device cache.
+	if (finishDiskMapLoad)
+		TheGameLogic->finishSaveLoadScreen();
 
 	// last, so nothing the load did can draw from the stream after it is put back
 	TheGameLogic->restoreLoadedRandomState();
