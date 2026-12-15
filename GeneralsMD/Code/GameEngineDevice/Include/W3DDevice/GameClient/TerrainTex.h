@@ -173,6 +173,7 @@ public:
 		// How many retail tiles the texture spans, which the cloud's texture matrix divides its
 		// scale and its drift by (TerrainShader2Stage::updateNoise1): 1 until a texture is built.
 		static Int tilesPerRepeat(void) { return s_tilesPerRepeat; }
+		void synchronizeSource();
 
 		/// how dark the cloud shadow is, 1 as baked and 0 none, in sixteenths: the day and night cycle
 		/// fades it over the turn to the night instead of switching it off
@@ -182,6 +183,7 @@ private:
 		static Int textureSide(void);
 		void bake(void);
 		static Int s_tilesPerRepeat;
+		bool m_useBaseClouds;
 		std::vector<UnsignedInt> m_baked;	///< level 0 as baked, taken the first time the strength moves
 		Int m_strengthStep;								///< sixteenths of the strength the texture holds
 };

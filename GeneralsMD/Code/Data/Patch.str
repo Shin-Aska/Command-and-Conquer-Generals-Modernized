@@ -2733,6 +2733,18 @@ GUI:ModsWaterKeepHelp
 "Keep the mod's water effects with either water style, including the Redux reflection layers."
 END
 
+GUI:ModsClouds
+"Cloud rendering"
+END
+
+GUI:ModsCloudAutoHelp
+"Modern graphics use the game's clouds in RA and TD Redux. Classic keeps the mod's clouds."
+END
+
+GUI:ModsCloudKeepHelp
+"Keep the mod's cloud effects in both Modern and Classic graphics."
+END
+
 GUI:ModsPreferMod
 "Prefer the mod"
 END

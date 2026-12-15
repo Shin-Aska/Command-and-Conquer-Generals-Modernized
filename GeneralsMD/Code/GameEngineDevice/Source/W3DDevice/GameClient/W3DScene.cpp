@@ -61,6 +61,7 @@
 #include "W3DDevice/GameClient/HeightMap.h"
 #include "W3DDevice/GameClient/W3DScene.h"
 #include "W3DDevice/GameClient/W3DWater.h"
+#include "W3DDevice/GameClient/TerrainTex.h"
 #include "W3DDevice/GameClient/W3DInGameUI.h"
 #include "W3DDevice/GameClient/W3DGroundMarkers.h"
 #include "W3DDevice/GameClient/W3DRallyMarkers.h"
@@ -717,10 +718,16 @@ void RTS3DScene::Visibility_Check(CameraClass * camera)
 	m_numNonOccluderOrOccludee=0;
 	m_visibleObjects.clear();
 
-	// Redux maps draw animated reflection models over the actual water. Cull
-	// them in both passes without touching the objects or their hidden flags.
+	// Cull the decorative planes in both passes without touching their objects
+	// or hidden flags. Keep the mod clouds if the Modern cloud bake failed.
 	const bool replaceWater = Mods::current().replaceWaterOverlays(
 		TheWaterRenderObj && TheWaterRenderObj->usesModernMapWater());
+	const bool replaceClouds = Mods::current().replaceCloudOverlays(
+		!TheGlobalData->m_classicGraphics && CloudMapTerrainTextureClass::tilesPerRepeat() > 1);
+	const auto replacedOverlay = [=](RenderObjClass *model) {
+		return (replaceWater && Mods::isReduxWaterOverlay(model->Get_Name())) ||
+			(replaceClouds && Mods::isReduxCloudOverlay(model->Get_Name()));
+	};
 
 	Int currentFrame=0;
 	if (TheGameLogic) currentFrame = TheGameLogic->getFrame();
@@ -748,7 +755,7 @@ void RTS3DScene::Visibility_Check(CameraClass * camera)
 
 			// The Modern mirror admits ordinary scene models, but the cursor and order feedback
 			// are still UI even when their models live in the world scene.
-			if ((replaceWater && Mods::isReduxWaterOverlay(robj->Get_Name())) ||
+			if (replacedOverlay(robj) ||
 				(modernFullMirror && (robj == TheWaterRenderObj ||
 				(draw && draw->isNoSaveForDraw()) ||
 				(TheInGameUI && ((W3DInGameUI *)TheInGameUI)->isWorldSpaceUI(robj, draw)))))
@@ -802,7 +809,7 @@ void RTS3DScene::Visibility_Check(CameraClass * camera)
 			prefetchAhead(it);
 			keepLODWhole(robj);
 
-			if (replaceWater && Mods::isReduxWaterOverlay(robj->Get_Name())) {
+			if (replacedOverlay(robj)) {
 				robj->Set_Visible(false);
 				continue;
 			}

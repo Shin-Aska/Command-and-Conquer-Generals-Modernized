@@ -174,6 +174,11 @@ Library Manager::read() const
                 if (row >> water) {
                     check(water == "auto" || water == "preserve", "Invalid water rendering setting.");
                     if (water == "preserve") m.water = WaterRendering::Preserve;
+                    std::string clouds;
+                    if (row >> clouds) {
+                        check(clouds == "auto" || clouds == "preserve", "Invalid cloud rendering setting.");
+                        if (clouds == "preserve") m.clouds = CloudRendering::Preserve;
+                    }
                 }
             }
             catalog.mods.push_back(m);
@@ -190,16 +195,23 @@ void Manager::save(const Library &catalog) const
     std::ostringstream text;
     text << "[Mods]\nActiveMod=" << catalog.selected << "\nRemove=" << catalog.pendingRemoval << '\n';
     if (catalog.deleteProfile) text << "DeleteProfile=1\n";
-    for (const auto &m : catalog.mods)
+    for (const auto &m : catalog.mods) {
         text << "Mod=" << m.id << ' ' << m.digest << ' ' << m.installed << ' '
              << std::quoted(m.name) << ' ' << std::quoted(m.blocker)
-             << (m.priority == FilePriority::Game ? " game" : " mod")
-             << (m.water == WaterRendering::Preserve ? " preserve" : "") << '\n';
+             << (m.priority == FilePriority::Game ? " game" : " mod");
+        // Older catalogs stop at the priority or water field. Keep the
+        // water position explicit when only clouds are overridden.
+        if (m.water == WaterRendering::Preserve || m.clouds == CloudRendering::Preserve)
+            text << (m.water == WaterRendering::Preserve ? " preserve" : " auto");
+        if (m.clouds == CloudRendering::Preserve) text << " preserve";
+        text << '\n';
+    }
     atomicWrite(directory/"Mods.ini",text.str());
 }
 
 Mod Manager::importMod(const fs::path &file, Progress &progress, const std::string &replace,
-                       std::optional<FilePriority> priority, std::optional<WaterRendering> water)
+                       std::optional<FilePriority> priority, std::optional<WaterRendering> water,
+                       std::optional<CloudRendering> clouds)
 {
     prepare();
     auto catalog = read();
@@ -232,10 +244,12 @@ Mod Manager::importMod(const fs::path &file, Progress &progress, const std::stri
                 check(!progress.cancel, "Import cancelled.");
             }
             if (intact) {
-                if ((priority && *priority != m.priority) || (water && *water != m.water)) {
+                if ((priority && *priority != m.priority) || (water && *water != m.water) ||
+                    (clouds && *clouds != m.clouds)) {
                     check(!progress.cancel, "Import cancelled.");
                     if (priority) m.priority = *priority;
                     if (water) m.water = *water;
+                    if (clouds) m.clouds = *clouds;
                     save(catalog);
                 }
                 return m;
@@ -273,6 +287,7 @@ Mod Manager::importMod(const fs::path &file, Progress &progress, const std::stri
         auto it = std::find_if(catalog.mods.begin(), catalog.mods.end(),[&](const Mod &m){return m.id==next.id;});
         next.priority = priority.value_or(it == catalog.mods.end() ? FilePriority::Mod : it->priority);
         next.water = water.value_or(it == catalog.mods.end() ? WaterRendering::Automatic : it->water);
+        next.clouds = clouds.value_or(it == catalog.mods.end() ? CloudRendering::Automatic : it->clouds);
         if (it == catalog.mods.end()) catalog.mods.push_back(next);
         else *it = next;
         save(catalog);
@@ -286,7 +301,7 @@ Mod Manager::importMod(const fs::path &file, Progress &progress, const std::stri
 }
 
 void Manager::select(const std::string &id, std::optional<FilePriority> priority,
-                     std::optional<WaterRendering> water)
+                     std::optional<WaterRendering> water, std::optional<CloudRendering> clouds)
 {
     prepare();
     auto library = read();
@@ -298,11 +313,15 @@ void Manager::select(const std::string &id, std::optional<FilePriority> priority
         if (!m->blocker.empty()) throw std::runtime_error(m->blocker);
         if (priority) m->priority = *priority;
         if (water) m->water = *water;
+        if (clouds) m->clouds = *clouds;
     }
     library.selected = id;
     save(library);
     // No change to simulation inputs, archive lookup or save/replay identity.
-    if (this == store.get() && !id.empty() && id == activeId && water) mount.water = *water;
+    if (this == store.get() && !id.empty() && id == activeId) {
+        if (water) mount.water = *water;
+        if (clouds) mount.clouds = *clouds;
+    }
 }
 
 void Manager::remove(const std::string &id, bool eraseProfile, const std::string &running)
@@ -427,6 +446,7 @@ Mount Manager::launch(bool vanillaOnly, std::string &id)
         check(result.blocker.empty() && result.digest==mod->digest, "Mod files changed. Please reimport.");
         result.priority = mod->priority;
         result.water = mod->water;
+        result.clouds = mod->clouds;
         if (result.priority == FilePriority::Game) {
             // Saves and replays require the same effective rules. Keep the old
             // fingerprint for mod overrides and the catalog's content hash intact.

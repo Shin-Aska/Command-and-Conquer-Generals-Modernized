@@ -13,11 +13,13 @@ namespace Mods {
 namespace fs = std::filesystem;
 enum class FilePriority { Mod, Game };
 enum class WaterRendering { Automatic, Preserve };
+enum class CloudRendering { Automatic, Preserve };
 struct Mod {
     std::string id, name, digest, blocker;
     bool installed = true;
     FilePriority priority = FilePriority::Mod;
     WaterRendering water = WaterRendering::Automatic;
+    CloudRendering clouds = CloudRendering::Automatic;
 };
 struct Library {
     std::string selected, pendingRemoval;
@@ -38,15 +40,21 @@ struct Mount {
     size_t entries = 0;
     FilePriority priority = FilePriority::Mod;
     WaterRendering water = WaterRendering::Automatic;
-    bool reduxWater = false;
+    CloudRendering clouds = CloudRendering::Automatic;
+    bool reduxArt = false;
 
     bool contains(const std::string &path) const;
     bool hasTexture(const std::string &filename, const std::string &language) const;
+    bool suppressPropShadow(const char *model) const;
     bool replaceWaterOverlays(bool modern) const {
-        return modern && reduxWater && water == WaterRendering::Automatic;
+        return modern && reduxArt && water == WaterRendering::Automatic;
+    }
+    bool replaceCloudOverlays(bool modern) const {
+        return modern && reduxArt && clouds == CloudRendering::Automatic;
     }
 };
 bool isReduxWaterOverlay(const char *model);
+bool isReduxCloudOverlay(const char *model);
 bool isReduxWaterPlane(const char *objectTemplate);
 std::string key(std::string path);
 bool matches(const std::string &name, const std::string &pattern);
@@ -63,9 +71,10 @@ public:
     fs::path profile(const std::string &id) const;
     Library read() const;
     Mod importMod(const fs::path &source, Progress &progress, const std::string &replace = {},
-                  std::optional<FilePriority> priority = {}, std::optional<WaterRendering> water = {});
+                  std::optional<FilePriority> priority = {}, std::optional<WaterRendering> water = {},
+                  std::optional<CloudRendering> clouds = {});
     void select(const std::string &id, std::optional<FilePriority> priority = {},
-                std::optional<WaterRendering> water = {});
+                std::optional<WaterRendering> water = {}, std::optional<CloudRendering> clouds = {});
     void remove(const std::string &id, bool eraseProfile, const std::string &running);
     Mount launch(bool vanillaOnly, std::string &id);
     void ready();

@@ -47,6 +47,7 @@
 //-----------------------------------------------------------------------------
 //         Includes                                                      
 //-----------------------------------------------------------------------------
+#include "Common/ModManager.h"
 #include <stdlib.h>
 #include <string.h>
 #include <vector>
@@ -62,6 +63,8 @@
 #include "W3DDevice/GameClient/WorldHeightMap.h"
 #include "W3DDevice/GameClient/TileData.h"
 #include "Common/GlobalData.h"
+#include "Common/ArchiveFileSystem.h"
+#include "Common/file.h"
 #include "WW3D2/dx8wrapper.h"
 #include "Platform/RenderTypes.h"
 #include "d3dx9runtime.h"
@@ -1082,7 +1085,22 @@ CloudMapTerrainTextureClass::CloudMapTerrainTextureClass(MipCountType mipLevelCo
 	m_yOffset = 0;
 	m_strengthStep = 16;
 
+	m_useBaseClouds = Mods::current().replaceCloudOverlays(textureSide() == CloudShadowBake::SIDE);
 	bake();
+}
+
+// The main menu may keep a terrain texture alive across a mod options change.
+// Rebuild only on a source change, preserving the day/night fade.
+void CloudMapTerrainTextureClass::synchronizeSource()
+{
+	const bool useBase = Mods::current().replaceCloudOverlays(textureSide() == CloudShadowBake::SIDE);
+	if (useBase == m_useBaseClouds) return;
+	m_useBaseClouds = useBase;
+	const Int strength = m_strengthStep;
+	m_baked.clear();
+	m_strengthStep = 16;
+	bake();
+	setStrength(strength / 16.0f);
 }
 
 //=============================================================================
@@ -1102,6 +1120,21 @@ void CloudMapTerrainTextureClass::bake(void)
 
 	std::vector<unsigned char> source;
 	int sourceWidth = 0, sourceHeight = 0;
+	// Redux supplies a DXT5 TSCloudMed. The Modern cloud generator uses the
+	// original DXT1 tile for its tint. Read only that member from the base game
+	// so all other textures still follow the selected mod file priority.
+	if (m_useBaseClouds && TheArchiveFileSystem) {
+		File *base = TheArchiveFileSystem->openBaseGameFile("Art\\Textures\\TSCloudMed.dds", "Textures.big");
+		if (base) {
+			const Int size = base->size();
+			std::vector<unsigned char> bytes(size > 0 ? size : 0);
+			const Int count = size > 0 ? base->read(bytes.data(), size) : 0;
+			base->close();
+			if (count > 0)
+				CloudShadowBake::decodeDXT1(bytes.data(), (size_t)count, sourceWidth, sourceHeight, source);
+		}
+	}
+	if (source.empty())
 	{
 		file_auto_ptr file(_TheFileFactory, "TSCloudMed.dds");
 		if (file->Is_Available() && file->Open()) {

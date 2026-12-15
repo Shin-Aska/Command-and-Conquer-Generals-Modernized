@@ -36,6 +36,7 @@
 
 #define NO_DEBUG_CRC
 
+#include "Common/ModManager.h"
 #include "Platform/RenderLighting.h"
 #include "Platform/WaterCaptureFixture.h"
 #include <cstdlib>
@@ -2117,7 +2118,8 @@ is a projectile: a missile or a bomb with no shadow slides over the ground with 
 the terrain.  There can be dozens in the air at once, so it is always the cheap projected blob and
 never a volume; a zero decal size makes addShadow take the size from the model's own bounding box.
 Returns FALSE when this drawable gets no shadow at all. */
-static Bool fillShadowInfoFromTemplate(const ThingTemplate *tmplate, Shadow::ShadowTypeInfo *shadowInfo, Bool allowPropVolume = TRUE)
+static Bool fillShadowInfoFromTemplate(const ThingTemplate *tmplate, RenderObjClass *model,
+	Shadow::ShadowTypeInfo *shadowInfo, Bool allowPropVolume = TRUE)
 {
 	if (tmplate->getShadowType() == SHADOW_NONE)
 	{
@@ -2126,6 +2128,11 @@ static Bool fillShadowInfoFromTemplate(const ThingTemplate *tmplate, Shadow::Sha
 		//allowPropVolume is the retry for a model with no usable shadow geometry: it drops to the blob.
 		const Bool prop = TheGlobalData->m_shadowsForProps && tmplate->isKindOf(KINDOF_IMMOBILE) &&
 												!tmplate->isKindOf(KINDOF_PROJECTILE);
+
+		// The fallback decal takes its size from the mesh. For a Redux effect
+		// plane it fills the projected shadow's entire clipped terrain grid.
+		if (prop && Mods::current().suppressPropShadow(model->Get_Name()))
+			return FALSE;
 
 		if (prop && allowPropVolume && TheGlobalData->m_useShadowVolumes)
 		{
@@ -2223,7 +2230,7 @@ void W3DModelDraw::allocateShadows(void)
 	//A tree the buffer casts for us wants no decal of its own under it.
 	Shadow::ShadowTypeInfo shadowInfo;
 	if (!registerModelShadow() &&
-			m_shadow == NULL && m_renderObject && TheW3DShadowManager && fillShadowInfoFromTemplate(tmplate, &shadowInfo))
+			m_shadow == NULL && m_renderObject && TheW3DShadowManager && fillShadowInfoFromTemplate(tmplate, m_renderObject, &shadowInfo))
 	{
 		//a projectile's decal is ours rather than the template's - never trade it for a volume
 		Bool promotedToVolume = tmplate->getShadowType() != SHADOW_NONE &&
@@ -2236,7 +2243,7 @@ void W3DModelDraw::allocateShadows(void)
 
 		if (m_shadow == NULL && promotedToVolume)
 		{	//no usable shadow geometry in this model - fall back to the decal the template asked for
-			fillShadowInfoFromTemplate(tmplate, &shadowInfo, FALSE);
+			fillShadowInfoFromTemplate(tmplate, m_renderObject, &shadowInfo, FALSE);
 			m_shadow = TheW3DShadowManager->addShadow(m_renderObject, &shadowInfo);
 		}
 
@@ -4522,7 +4529,7 @@ void W3DModelDraw::setModelState(const ModelConditionInfo* newState)
 		Shadow::ShadowTypeInfo shadowInfo;
 		//a tree the buffer casts for us wants no decal of its own under it
 		if (!registerModelShadow() &&
-				m_renderObject && TheW3DShadowManager && fillShadowInfoFromTemplate(tmplate, &shadowInfo))
+				m_renderObject && TheW3DShadowManager && fillShadowInfoFromTemplate(tmplate, m_renderObject, &shadowInfo))
 		{
 			//a projectile's decal is ours rather than the template's - never trade it for a volume
 			Bool promotedToVolume = tmplate->getShadowType() != SHADOW_NONE &&
@@ -4535,7 +4542,7 @@ void W3DModelDraw::setModelState(const ModelConditionInfo* newState)
 
 			if (m_shadow == NULL && promotedToVolume)
 			{	//no usable shadow geometry in this model - fall back to the decal the template asked for
-				fillShadowInfoFromTemplate(tmplate, &shadowInfo, FALSE);
+				fillShadowInfoFromTemplate(tmplate, m_renderObject, &shadowInfo, FALSE);
 				m_shadow = TheW3DShadowManager->addShadow(m_renderObject, &shadowInfo, draw);
 			}
 

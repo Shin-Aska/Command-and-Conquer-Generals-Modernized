@@ -3088,6 +3088,9 @@ void BaseHeightMapRenderObjClass::updateCenter(CameraClass *camera , RefRenderOb
 		return;
 	}
 
+	if (m_stageTwoTexture)
+		m_stageTwoTexture->synchronizeSource();
+
 	if (m_treeBuffer) {
 		m_treeBuffer->doFullUpdate();	// Tell the trees to update for view change.
 	}

@@ -39,8 +39,25 @@ bool Mount::contains(const std::string &path) const
     return loose.count(name) || members.count(name);
 }
 
+// Called during scene culling, so compare the W3D names without allocating.
+static int upper(char c)
+{
+    return c >= 'a' && c <= 'z' ? c - 'a' + 'A' : int(c);
+}
+
+static bool consumePrefix(const char *&model, const char *prefix)
+{
+    while (*prefix)
+        if (upper(*model++) != *prefix++) return false;
+    return true;
+}
+
+bool isReduxCloudOverlay(const char *model)
+{
+    return model && consumePrefix(model, "BLOOMBOX") && !*model;
+}
+
 // Exact W3D model names for the six ocean and six inland planes, day and night.
-// This runs during culling, so reject other names without allocating strings.
 bool isReduxWaterOverlay(const char *model)
 {
     if (!model) return false;
@@ -50,9 +67,7 @@ bool isReduxWaterOverlay(const char *model)
         case 'W': case 'w': prefix = "WATERREFLECT"; break;
         default: return false;
     }
-    auto upper = [](char c) { return c >= 'a' && c <= 'z' ? c - 'a' + 'A' : int(c); };
-    while (*prefix)
-        if (upper(*model++) != *prefix++) return false;
+    if (!consumePrefix(model, prefix)) return false;
     if (!*model) return true;
     if (*model++ != '_' || !*model) return false;
     switch (upper(*model++)) {
@@ -61,6 +76,13 @@ bool isReduxWaterOverlay(const char *model)
             return !*model || (upper(*model) == 'N' && !model[1]);
         default: return false;
     }
+}
+
+// These planes cover the map. They never need a generated ground shadow,
+// even when the player keeps the mod's original cloud and water effects.
+bool Mount::suppressPropShadow(const char *model) const
+{
+    return reduxArt && (isReduxCloudOverlay(model) || isReduxWaterOverlay(model));
 }
 
 // The water obstacle pass reads template names on the logic side, before
@@ -666,7 +688,7 @@ Mount inspect(const fs::path &root, Progress *progress, bool forLaunch)
             if (name == "!shw_ini.gib") result.title = "ShockWave 1.201";
             if (name == "!rotr_ini.gib") result.title = "Rise of the Reds 1.85";
             if (name == "rebornomega_data.pak") result.title = "Reborn Omega";
-            if (name == "00_ccrardxart.gib" || name == "00_cctdrdxart.tdr") result.reduxWater = true;
+            if (name == "00_ccrardxart.gib" || name == "00_cctdrdxart.tdr") result.reduxArt = true;
         } else {
             require(result.loose.emplace(name,path.string()).second, "Ambiguous loose files.");
             if (reborn && rebornIni(name)) {

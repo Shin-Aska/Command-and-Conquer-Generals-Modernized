@@ -262,7 +262,7 @@ void modArtwork(const fs::path &root)
     manager.ready();
 }
 
-void reduxWater(const fs::path &root)
+void reduxEffects(const fs::path &root)
 {
     for (const std::string base : {"OCNWATRREF","waterreflect"})
         for (const std::string suffix : {"","_N","_S","_sn","_L","_Ln","_M","_MN","_b","_BN","_H","_HN"})
@@ -271,6 +271,10 @@ void reduxWater(const fs::path &root)
                        "WATERREFLECT_HN1","Waterfall","OCNWATRREFLECTION","WATERRIPPLES"})
         expect(!isReduxWaterOverlay(model),"Unrelated model would be hidden.");
     expect(!isReduxWaterOverlay(nullptr) && !Mount{}.replaceWaterOverlays(true),"Affected Vanilla.");
+    expect(isReduxCloudOverlay("BloomBox") && isReduxCloudOverlay("bLoOmBoX") &&
+           !isReduxCloudOverlay(nullptr) && !Mount{}.replaceCloudOverlays(true),"Incorrect cloud match.");
+    for (auto model : {"","Bloom","BLOOMBOX_D","BloomBoxCrate","WaterReflect","Cloud"})
+        expect(!isReduxCloudOverlay(model),"Unrelated model would be hidden as a cloud.");
     for (const std::string base : {"OceanWaterReflectionPlane","WaterReflectionPlane"})
         for (const std::string suffix : {"","Small","Long","Medium","Big","Huge"})
             expect(isReduxWaterPlane((base+suffix).c_str()),"Missed a Redux water obstacle.");
@@ -287,18 +291,30 @@ void reduxWater(const fs::path &root)
     const auto ra = library.importMod(root/"RA",p);
     const auto td = library.importMod(root/"TD",p,{},FilePriority::Mod,WaterRendering::Preserve);
     const auto other = library.importMod(root/"Other",p);
-    expect(!inspect(library.content(other.id)).replaceWaterOverlays(true),"Affected an unrelated archive.");
+    const auto unrelated = inspect(library.content(other.id));
+    expect(!unrelated.replaceWaterOverlays(true) && !unrelated.replaceCloudOverlays(true) &&
+           !unrelated.suppressPropShadow("OCNWATRREF_H") &&
+           !unrelated.suppressPropShadow("BloomBox") && !Mount{}.suppressPropShadow("BloomBox"),
+           "Affected an unrelated archive or Vanilla.");
     expect(library.read().find(ra.id)->water == WaterRendering::Automatic &&
            library.importMod(root/"TD",p).water == WaterRendering::Preserve,"Water options leaked or reset.");
     library.select(td.id);
     std::string id;
     const auto kept = library.launch(false,id);
     library.ready();
-    expect(kept.reduxWater && !kept.replaceWaterOverlays(true) && kept.digest == td.digest,
+    expect(kept.suppressPropShadow("BloomBox") && kept.suppressPropShadow("WATERREFLECT_H") &&
+           !kept.replaceWaterOverlays(true) && kept.digest == td.digest,
            "Preserve changed the image policy or save identity.");
+    expect(kept.replaceCloudOverlays(true) && !kept.replaceCloudOverlays(false),
+           "A water-only catalog entry must default to automatic clouds.");
+    const auto duplicate = library.importMod(root/"TD",p,{},{},{},CloudRendering::Preserve);
+    expect(duplicate.id == td.id && duplicate.water == WaterRendering::Preserve &&
+           library.read().find(td.id)->clouds == CloudRendering::Preserve,
+           "Reimport failed to save clouds independently.");
     put(root/"TD/Data/INI/Extra.ini","update");
     const auto updated = library.importMod(root/"TD",p,td.id);
-    expect(updated.water == WaterRendering::Preserve,"Mod update reset water preference.");
+    expect(updated.water == WaterRendering::Preserve && updated.clouds == CloudRendering::Preserve,
+           "Mod update reset rendering preferences.");
     library.select(ra.id);
 #ifdef _WIN32
     _putenv_s("ZH_USER_DATA_DIR",user.string().c_str());
@@ -309,15 +325,28 @@ void reduxWater(const fs::path &root)
     menuReady();
     expect(current().replaceWaterOverlays(true) && !current().replaceWaterOverlays(false),
            "Automatic must follow the active water renderer.");
-    manager().select(ra.id,{},WaterRendering::Preserve);
-    expect(!current().replaceWaterOverlays(true) && current().digest == ra.digest &&
+    expect(current().replaceCloudOverlays(true) && !current().replaceCloudOverlays(false),
+           "Automatic clouds must follow Modern graphics.");
+    expect(current().suppressPropShadow("BLOOMBOX") && current().suppressPropShadow("OCNWATRREF_HN") &&
+           !isReduxWaterOverlay("BLOOMBOX"),"Redux effect shadows must be independent of water visibility.");
+    for (auto model : {"BloomBoxCrate","BLOOMBOX_D","WATERREFLECT_HULL","PMCnvsShd",""})
+        expect(!current().suppressPropShadow(model),"Suppressed the shadow of an unrelated prop.");
+    expect(!current().suppressPropShadow(nullptr),"Matched an unnamed model.");
+    manager().select(ra.id,{},{},CloudRendering::Preserve);
+    expect(current().replaceWaterOverlays(true) && !current().replaceCloudOverlays(true) &&
+           current().digest == ra.digest && library.read().find(ra.id)->clouds == CloudRendering::Preserve &&
+           library.read().find(ra.id)->water == WaterRendering::Automatic,
+           "Live cloud preference changed water or save identity.");
+    manager().select(ra.id,{},WaterRendering::Preserve,CloudRendering::Automatic);
+    expect(!current().replaceWaterOverlays(true) && current().replaceCloudOverlays(true) && current().digest == ra.digest &&
            library.read().find(ra.id)->water == WaterRendering::Preserve,"Live water preference was lost.");
     manager().select(td.id,{},WaterRendering::Automatic);
-    expect(!current().replaceWaterOverlays(true),"A pending mod selection affected the running mod.");
+    expect(!current().replaceWaterOverlays(true) && current().replaceCloudOverlays(true),
+           "A pending mod selection affected the running mod.");
     startup(user.string(),false);
     menuReady();
-    expect(current().replaceWaterOverlays(true) && current().digest == updated.digest,
-           "TD Redux did not use Automatic on restart.");
+    expect(current().replaceWaterOverlays(true) && !current().replaceCloudOverlays(true) &&
+           current().digest == updated.digest,"TD Redux did not restore both settings on restart.");
 }
 
 void filePriority(const fs::path &root)
@@ -510,7 +539,7 @@ int main(int argc, char **argv)
             synthetic(temp.path);
             modArtwork(temp.path);
             extendedCommands(temp.path);
-            reduxWater(temp.path);
+            reduxEffects(temp.path);
             filePriority(temp.path);
         }
         return 0;
