@@ -215,6 +215,28 @@ void resample( const std::vector<PosixColor> &source, unsigned int sw, unsigned 
 	}
 }
 
+// The terrain relief atlas and other BGRA8 mip chains halve both dimensions.
+// Average the four texels directly, retaining the codec's float normalization,
+// double accumulation and nearest rounding without two full colour arrays.
+void halveBgra( PosixImage &dest, const PosixImage &source )
+{
+	const auto channel = []( uint8_t value ) { return double(value / 255.0f); };
+	for (unsigned int y = 0; y < dest.height(); ++y)
+	{
+		const uint8_t *top = source.bytes() + (size_t)(2 * y) * source.rowPitch();
+		const uint8_t *bottom = top + source.rowPitch();
+		uint8_t *out = dest.bytes() + (size_t)y * dest.rowPitch();
+		for (unsigned int x = 0; x < dest.width(); ++x, top += 8, bottom += 8, out += 4)
+		{
+			for (unsigned int k = 0; k < 4; ++k)
+			{
+				const double sum = channel(top[k]) + channel(top[k + 4]) + channel(bottom[k]) + channel(bottom[k + 4]);
+				out[k] = (uint8_t)lrintf( (float)(sum * 0.25) * 255.0f );
+			}
+		}
+	}
+}
+
 } // namespace
 
 RenderResult posixCopyImage( PosixImage &dest, const PosixRegion &destRegion,
@@ -234,6 +256,15 @@ RenderResult posixCopyImage( PosixImage &dest, const PosixRegion &destRegion,
 			&& blockAligned( source, sourceRegion ) && blockAligned( dest, destRegion ))
 	{
 		copyBlocks( dest, destRegion, source, sourceRegion );
+		dest.markWritten();
+		return D3D_OK;
+	}
+
+	if (filter == POSIX_FILTER_BOX && source.format() == D3DFMT_A8R8G8B8 && dest.format() == source.format()
+			&& sw == 2 * dw && sh == 2 * dh && !sourceRegion.left && !sourceRegion.top && !destRegion.left && !destRegion.top
+			&& sw == source.width() && sh == source.height() && dw == dest.width() && dh == dest.height())
+	{
+		halveBgra( dest, source );
 		dest.markWritten();
 		return D3D_OK;
 	}

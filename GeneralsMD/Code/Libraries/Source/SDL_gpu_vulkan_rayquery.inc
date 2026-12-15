@@ -14,10 +14,19 @@ typedef struct ZHR_RayBuffer {
     VkDeviceMemory memory;
     VkDeviceAddress address;
     VkDeviceSize bytes;
+    VkDeviceSize offset;
+    struct ZHR_RaySunBuildings *storage;
 } ZHR_RayBuffer;
 
 enum { ZHR_MaxSunBuildings = 128, ZHR_SunBuildingBytes = 32 * 1024 * 1024 };
 enum { ZHR_WaterRefitInterval = 32, ZHR_WaterRefitRetryInterval = 60 };
+
+enum { ZHR_SunBlockBytes = 4096, ZHR_SunPageBytes = 1024 * 1024 };
+typedef struct ZHR_RaySunPage {
+    VkDeviceMemory memory;
+    Uint32 type, live;
+    Uint8 used[ZHR_SunPageBytes / ZHR_SunBlockBytes];
+} ZHR_RaySunPage;
 
 typedef struct ZHR_RaySunBuilding {
     ZHR_SDLRayScene *scene;
@@ -39,6 +48,8 @@ typedef struct ZHR_RaySunBuildings {
     // retired the prior query and all current exact geometry hits are protected.
     bool storageReuse;
     Uint64 slotRewrites, storageAllocations, storageFallbacks, storageMapFailures;
+    ZHR_RaySunPage pages[8];
+    Uint64 pageAllocations, sharedBuffers;
 } ZHR_RaySunBuildings;
 
 struct ZHR_SDLRayScene {
@@ -90,6 +101,67 @@ bool ZHR_SDLRayQuerySupported(SDL_GPUDevice *device, char *diagnostic, size_t ca
     return r->zhrRayEnabled;
 }
 
+// A camera cut can introduce dozens of buildings, each with vertex, BLAS and
+// scratch storage. Share small, aligned ranges within this scene only. Charge
+// the entire page to the existing budget, including padding and free space.
+static bool ZHR_RaySunAllocate(VulkanRenderer *r, ZHR_RayBuffer *b, VkMemoryAllocateInfo ai, VkDeviceSize alignment)
+{
+    ZHR_RaySunBuildings *sun = b->storage;
+    if (alignment > ZHR_SunBlockBytes || b->bytes > ZHR_SunPageBytes / 4) return false;
+    const Uint32 blocks = (Uint32)((b->bytes + ZHR_SunBlockBytes - 1) / ZHR_SunBlockBytes);
+    ZHR_RaySunPage *empty = NULL, *page = NULL;
+    Uint32 first = 0;
+    for (Uint32 i = 0; !page && i < SDL_arraysize(sun->pages); ++i) {
+        ZHR_RaySunPage *candidate = &sun->pages[i];
+        if (!candidate->memory) { empty = candidate; continue; }
+        if (candidate->type != ai.memoryTypeIndex) continue;
+        Uint32 run = 0;
+        for (Uint32 j = 0; j < SDL_arraysize(candidate->used); ++j) {
+            run = candidate->used[j] ? 0 : run + 1;
+            if (run == blocks) {
+                first = j + 1 - blocks;
+                page = candidate;
+                break;
+            }
+        }
+    }
+    if (!page) {
+        if (!empty || sun->bytes > ZHR_SunBuildingBytes - ZHR_SunPageBytes) return false;
+        ai.allocationSize = ZHR_SunPageBytes;
+        VkDeviceMemory memory;
+        if (r->vkAllocateMemory(r->logicalDevice, &ai, NULL, &memory) != VK_SUCCESS) return false;
+        page = empty;
+        page->memory = memory;
+        page->type = ai.memoryTypeIndex;
+        sun->bytes += ZHR_SunPageBytes;
+        ++sun->pageAllocations;
+    }
+    SDL_memset(page->used + first, 1, blocks);
+    b->memory = page->memory;
+    b->offset = first * ZHR_SunBlockBytes;
+    ++page->live;
+    ++sun->sharedBuffers;
+    return true;
+}
+
+static void ZHR_RaySunRelease(VulkanRenderer *r, ZHR_RayBuffer *b)
+{
+    ZHR_RaySunBuildings *sun = b->storage;
+    for (Uint32 i = 0; i < SDL_arraysize(sun->pages); ++i) {
+        ZHR_RaySunPage *page = &sun->pages[i];
+        if (page->memory != b->memory) continue;
+        const Uint32 blocks = (Uint32)((b->bytes + ZHR_SunBlockBytes - 1) / ZHR_SunBlockBytes);
+        SDL_memset(page->used + b->offset / ZHR_SunBlockBytes, 0, blocks);
+        if (!--page->live) {
+            r->vkFreeMemory(r->logicalDevice, page->memory, NULL);
+            SDL_zero(*page);
+            sun->bytes -= ZHR_SunPageBytes;
+        }
+        return;
+    }
+    SDL_assert(false);
+}
+
 static bool ZHR_RayBufferCreateSized(VulkanRenderer *r, ZHR_RayBuffer *b, VkDeviceSize size,
     VkBufferUsageFlags usage, const void *data, VkDeviceSize dataBytes)
 {
@@ -110,11 +182,14 @@ static bool ZHR_RayBufferCreateSized(VulkanRenderer *r, ZHR_RayBuffer *b, VkDevi
     af.flags = VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT;
     VkMemoryAllocateInfo ai = { VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO };
     ai.pNext = &af; ai.allocationSize = req.size; ai.memoryTypeIndex = type;
-    if (r->vkAllocateMemory(r->logicalDevice, &ai, NULL, &b->memory) != VK_SUCCESS ||
-        r->vkBindBufferMemory(r->logicalDevice, b->buffer, b->memory, 0) != VK_SUCCESS) return SDL_SetError("ray query memory allocation/bind failed");
+    if (!b->storage || !ZHR_RaySunAllocate(r, b, ai, req.alignment)) {
+        b->storage = NULL;
+        if (r->vkAllocateMemory(r->logicalDevice, &ai, NULL, &b->memory) != VK_SUCCESS) return SDL_SetError("ray query memory allocation failed");
+    }
+    if (r->vkBindBufferMemory(r->logicalDevice, b->buffer, b->memory, b->offset) != VK_SUCCESS) return SDL_SetError("ray query memory bind failed");
     if (data) {
         void *mapped;
-        if (r->vkMapMemory(r->logicalDevice, b->memory, 0, dataBytes, 0, &mapped) != VK_SUCCESS) return SDL_SetError("ray query memory mapping failed");
+        if (r->vkMapMemory(r->logicalDevice, b->memory, b->offset, dataBytes, 0, &mapped) != VK_SUCCESS) return SDL_SetError("ray query memory mapping failed");
         SDL_memcpy(mapped, data, (size_t)dataBytes);
         r->vkUnmapMemory(r->logicalDevice, b->memory);
     }
@@ -220,7 +295,10 @@ static void ZHR_RayOwnGeometryDestroy(ZHR_SDLRayScene *s)
     ZHR_RayBuffer *buffers[] = { &s->vertex, &s->index, &s->instance, &s->blasBuffer, &s->tlasBuffer, &s->scratch };
     for (Uint32 i = 0; i < SDL_arraysize(buffers); ++i) {
         if (buffers[i]->buffer) r->vkDestroyBuffer(r->logicalDevice, buffers[i]->buffer, NULL);
-        if (buffers[i]->memory) r->vkFreeMemory(r->logicalDevice, buffers[i]->memory, NULL);
+        if (buffers[i]->memory) {
+            if (buffers[i]->storage) ZHR_RaySunRelease(r, buffers[i]);
+            else r->vkFreeMemory(r->logicalDevice, buffers[i]->memory, NULL);
+        }
         SDL_zero(*buffers[i]);
     }
     s->blas = s->tlas = VK_NULL_HANDLE;
@@ -284,10 +362,11 @@ void ZHR_SDLRayDestroySceneAfterRetirement(ZHR_SDLRayScene *s)
             (unsigned long long)sun->blasBuilds, (unsigned long long)sun->tlasBuilds,
             (unsigned long long)sun->evictions, (unsigned long long)sun->peakBytes);
         SDL_LogInfo(SDL_LOG_CATEGORY_GPU,
-            "Sun building storage: enabled=%u slot-rewrites=%llu allocations=%llu allocating-fallbacks=%llu map-failures=%llu",
+            "Sun building storage: enabled=%u slot-rewrites=%llu allocations=%llu allocating-fallbacks=%llu map-failures=%llu pages=%llu shared-buffers=%llu",
             (unsigned)sun->storageReuse, (unsigned long long)sun->slotRewrites,
             (unsigned long long)sun->storageAllocations, (unsigned long long)sun->storageFallbacks,
-            (unsigned long long)sun->storageMapFailures);
+            (unsigned long long)sun->storageMapFailures, (unsigned long long)sun->pageAllocations,
+            (unsigned long long)sun->sharedBuffers);
     }
     if (s->profilePool) {
         ZHR_RayProfileRead(s);
@@ -765,7 +844,7 @@ static bool ZHR_RaySunRewriteBuilding(ZHR_SDLRayScene *s, const float *xyz, Uint
     // caller's query fence has retired all reads of this BLAS and its inputs.
     // Mapping is the only fallible operation: leave every old cache key and
     // generation marker untouched if it fails, then use the allocating path.
-    if (r->vkMapMemory(r->logicalDevice, part->vertex.memory, 0, vertexBytes, 0, &mapped) != VK_SUCCESS) {
+    if (r->vkMapMemory(r->logicalDevice, part->vertex.memory, part->vertex.offset, vertexBytes, 0, &mapped) != VK_SUCCESS) {
         ++sun->storageMapFailures;
         return false;
     }
@@ -792,12 +871,17 @@ static bool ZHR_RaySunAddBuilding(ZHR_SDLRayScene *s, const float *xyz, Uint32 v
     next.scene = SDL_calloc(1, sizeof(*next.scene));
     if (!next.scene) return false;
     next.scene->renderer = r;
+    if (sun->storageReuse)
+        next.scene->vertex.storage = next.scene->blasBuffer.storage = next.scene->scratch.storage = sun;
     if (!ZHR_RayGeometryCreate(next.scene, xyz, vertices, NULL, vertices, true)) goto fail;
     VkAccelerationStructureDeviceAddressInfoKHR address = { VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_DEVICE_ADDRESS_INFO_KHR };
     address.accelerationStructure = next.scene->blas;
     next.address = ZHR_VK(vkGetAccelerationStructureDeviceAddressKHR)(r->logicalDevice, &address);
     if (!next.address) { SDL_SetError("sun building has no acceleration structure address"); goto fail; }
-    next.bytes = vertexBytes + sizeof(*next.scene) + next.scene->vertex.bytes + next.scene->blasBuffer.bytes + next.scene->scratch.bytes;
+    next.bytes = vertexBytes + sizeof(*next.scene)
+        + (next.scene->vertex.storage ? 0 : next.scene->vertex.bytes)
+        + (next.scene->blasBuffer.storage ? 0 : next.scene->blasBuffer.bytes)
+        + (next.scene->scratch.storage ? 0 : next.scene->scratch.bytes);
     if (next.bytes > ZHR_SunBuildingBytes) { SDL_SetError("sun building exceeds resident geometry budget"); goto fail; }
     // The caller has waited for every use of the preceding TLAS. Drop only
     // buildings absent from the new active list, and rebuild the TLAS before tracing.

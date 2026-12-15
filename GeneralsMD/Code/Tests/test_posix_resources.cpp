@@ -38,6 +38,7 @@
 #include "PosixResources9.h"
 
 #include <string.h>
+#include <utility>
 
 namespace {
 
@@ -484,6 +485,31 @@ TEST(posix_copy_converts_between_formats)
 	CHECK_EQ(posixCopyImage(rgb565, whole, argb, whole, POSIX_FILTER_POINT), D3D_OK);
 	CHECK_EQ((uint32_t)rgb565.bytes()[0] | ((uint32_t)rgb565.bytes()[1] << 8), 0x07e0u);
 	CHECK_EQ((uint32_t)rgb565.bytes()[2] | ((uint32_t)rgb565.bytes()[3] << 8), 0xf800u);
+}
+
+TEST(posix_bgra_mips_match_the_general_box_filter)
+{
+	// A padded crop takes the general path. Compare it with two complete
+	// mip levels, including half-way rounding in all four channels.
+	PosixImage atlas = image_of(D3DFMT_A8R8G8B8, 68, 36);
+	unsigned value = 17;
+	for (unsigned y = 0; y < atlas.height(); ++y) for (unsigned x = 0; x < atlas.width(); ++x) {
+		value = 1664525u * value + 1013904223u;
+		set_argb(atlas, x, y, value);
+	}
+	for (unsigned level = 0; level < 2; ++level) {
+		const auto w = atlas.width(), h = atlas.height();
+		const PosixRegion whole = {0, 0, w, h}, crop = {1, 1, w + 1, h + 1}, half = {0, 0, w / 2, h / 2};
+		PosixImage padded = image_of(D3DFMT_A8R8G8B8, w + 2, h + 2);
+		PosixImage mip = image_of(D3DFMT_A8R8G8B8, w / 2, h / 2);
+		PosixImage reference = image_of(D3DFMT_A8R8G8B8, w / 2, h / 2);
+		CHECK_EQ(posixCopyImage(padded, crop, atlas, whole, POSIX_FILTER_NONE), D3D_OK);
+		CHECK_EQ(posixCopyImage(mip, half, atlas, whole, POSIX_FILTER_BOX), D3D_OK);
+		CHECK_EQ(posixCopyImage(reference, half, padded, crop, POSIX_FILTER_BOX), D3D_OK);
+		for (unsigned y = 0; y < mip.height(); ++y) for (unsigned x = 0; x < mip.width(); ++x)
+			CHECK_EQ(argb_at(mip, x, y), argb_at(reference, x, y));
+		atlas = std::move(mip);
+	}
 }
 
 TEST(posix_copy_scales_with_d3dx_filters)

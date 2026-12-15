@@ -1682,7 +1682,8 @@ void MilesAudioManager::initFilters3D( PlayingAudio *audio, const Coord3D *pos )
 	audio->m_offscreenOcclusion = (event->getAudioEventInfo()->m_lowPassFreq > 0 && !isOnScreen(pos))
 		? 1.0f - event->getAudioEventInfo()->m_lowPassFreq : 0.0f;
 	applyOcclusion(audio);
-	noteReach(audio, pos);
+	if (TheGlobalData->m_wavEndFrame > 0)
+		noteReach(audio, pos);
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -2611,6 +2612,13 @@ void MilesAudioManager::logMix( void )
 	DEBUG_LOG(("AUDIO MIX frame %u: %d 3D starts, peak %u voices (%u battle), %d folded, %d taken, %d over budget, "
 		"%d replies let %d held\n", frame, m_mixCounts.started3D, m_mixCounts.peak3D, m_mixCounts.peakBattle,
 		m_mixCounts.merged, m_mixCounts.stolen, m_mixCounts.overBudget, m_mixCounts.repliesLet, m_mixCounts.repliesHeld));
+
+	// Only the -wav reach report needs these three terrain ray casts. At a
+	// shallow cinematic angle they can traverse most of the map in one tick.
+	if (TheGlobalData->m_wavEndFrame <= 0) {
+		memset(&m_mixCounts, 0, sizeof(m_mixCounts));
+		return;
+	}
 
 	// How far the microphone is from the ground at the middle of the screen's side and top and bottom
 	// edges, against which the battle sounds started this second in each part of the screen.

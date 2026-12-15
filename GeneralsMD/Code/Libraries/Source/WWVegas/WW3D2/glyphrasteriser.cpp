@@ -141,6 +141,21 @@ bool fileExists( const char *path )
 	 the wrong metrics beats no text. */
 bool fontconfigFile( const char *family, bool bold, std::string &path, bool &isBold )
 {
+	// The HUD can try a dozen sizes of a face to fit one button. The
+	// fontconfig pattern only depends on family and weight. Keep the file
+	// selection separate from the per-size FreeType face and metrics.
+	struct Match {
+		std::string family, file;
+		bool requestedBold, fileBold;
+	};
+	static thread_local std::vector<Match> matches;
+	for (const Match &match : matches) {
+		if (match.requestedBold == bold && match.family == family) {
+			path = match.file;
+			isBold = match.fileBold;
+			return true;
+		}
+	}
 	static FcConfig *config = FcInitLoadConfigAndFonts();
 	if (config == NULL)
 		return false;
@@ -178,6 +193,7 @@ bool fontconfigFile( const char *family, bool bold, std::string &path, bool &isB
 			}
 		}
 	}
+	if (ok) matches.push_back({family, path, bold, isBold});
 	FcPatternDestroy( match );
 	return ok;
 }

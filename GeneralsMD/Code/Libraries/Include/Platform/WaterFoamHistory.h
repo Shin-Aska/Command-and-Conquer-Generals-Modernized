@@ -226,10 +226,14 @@ public:
         if(!std::isfinite(map.originX)||!std::isfinite(map.originY)||!std::isfinite(map.widthWorld)||
             !std::isfinite(map.heightWorld)||map.widthWorld<=0||map.heightWorld<=0||!std::isfinite(level)||
             map.widthPixels<1||map.heightPixels<1||map.widthPixels>MaxAtlasSide||map.heightPixels>MaxAtlasSide) return false;
-        struct Cell {float density=0,age=0,fresh=0;};
+        // A wake typically covers only a few hundred of the 512x512 pixels.
+        // Use the zeroed output as a one-based index until all contributions
+        // are accumulated. Each pixel still receives them in segment order.
+        struct Cell {std::uint32_t pixel;float density=0,age=0,fresh=0;};
         struct DirectionCell {float x=0,y=0,width=0;};
-        const size_t count=size_t(map.widthPixels)*map.heightPixels;std::vector<Cell> cells(count);
-        std::vector<DirectionCell> directions(direction?count:0);
+        const size_t count=size_t(map.widthPixels)*map.heightPixels;
+        std::vector<Cell> cells;
+        std::vector<DirectionCell> directions;
         if(direction) direction->resize(count);
         argb.resize(count);const double pixelX=map.widthWorld/map.widthPixels,pixelY=map.heightWorld/map.heightPixels;
         auto rasterize=[&](const Segment &segment) {
@@ -267,12 +271,19 @@ public:
                     // time. Age is continuous along a section; no per-pixel exponential is needed.
                     const double first=amplitudes[0]*(1-kernel.mean),last=amplitudes[1]*kernel.mean;
                     const double dose=duration*kernel.mass,density=dose*(first+last);
-                    Cell &cell=cells[size_t(y)*map.widthPixels+x];
+                    const unsigned pixel=unsigned(y)*map.widthPixels+unsigned(x);
+                    auto &slot=argb[pixel];
+                    if(!slot) {
+                        cells.push_back({pixel});
+                        if(direction) directions.emplace_back();
+                        slot=std::uint32_t(cells.size());
+                    }
+                    Cell &cell=cells[slot-1];
                     cell.density+=float(density);
                     cell.age+=float(dose*(first*ages[0]+last*ages[1]));
                     cell.fresh+=float(dose*(first*freshness[0]+last*freshness[1]));
                     if(direction) {
-                        DirectionCell &d=directions[size_t(y)*map.widthPixels+x];
+                        DirectionCell &d=directions[slot-1];
                         // A zero-length lane has no recorded path direction. Its density still
                         // contributes to the denominator, softly reducing directional confidence.
                         if(length>1.0e-6) {
@@ -290,15 +301,17 @@ public:
         // Unobserved tails remain fixed and age normally until removal/eviction commits them.
         for(const Emitter &e:emitters)
             if(Active(e.anchor,e.moving)) rasterize({e.anchor,e.moving,e.id});
-        for(size_t i=0;i<count;++i) {
-            const Cell &cell=cells[i];if(cell.density<=0) {argb[i]=0;continue;}
+        for(size_t slot=0;slot<cells.size();++slot) {
+            const Cell &cell=cells[slot];
+            const auto i=cell.pixel;
+            if(cell.density<=0) {argb[i]=0;continue;}
             const double opacity=1-std::exp(-double(cell.density));
             const unsigned r=unsigned(Clamp(opacity*255+0.5,0,255));
             const unsigned g=unsigned(Clamp(opacity*cell.age/cell.density*255+0.5,0,255));
             const unsigned b=unsigned(Clamp(opacity*cell.fresh/cell.density*255+0.5,0,255));
             argb[i]=(r<<16)|(g<<8)|b;
             if(direction) {
-                const DirectionCell &d=directions[i];
+                const DirectionCell &d=directions[slot];
                 const unsigned dx=unsigned(Clamp(opacity*(1+Clamp(d.x/cell.density,-1,1))*127.5+0.5,0,255));
                 const unsigned dy=unsigned(Clamp(opacity*(1+Clamp(d.y/cell.density,-1,1))*127.5+0.5,0,255));
                 const unsigned width=unsigned(Clamp(opacity*d.width/cell.density/DirectionWidthScale*255+0.5,0,255));

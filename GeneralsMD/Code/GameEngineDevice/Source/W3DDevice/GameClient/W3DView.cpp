@@ -952,6 +952,7 @@ Real W3DView::cameraPresentationPitch() const
 void W3DView::captureCinematicCameraEligibility(const CinematicAnimationClockMode &mode)
 {
 	m_cinematicCameraSmooth = mode.allowsRenderTime();
+	m_cinematicCameraCuts = mode.allowsWaypointCuts();
 	if (!m_cinematicCameraSmooth)
 	{
 		if (m_cinematicCameraPoseValid) m_recalcCamera = true;
@@ -962,20 +963,24 @@ void W3DView::captureCinematicCameraEligibility(const CinematicAnimationClockMod
 Bool W3DView::updateCinematicCameraPose(Real phase, Bool movesAllowed, Bool eligible)
 {
 	const Bool wasValid = m_cinematicCameraPoseValid;
-	// One-step actions are cuts. Tracking an object uses an incremental recurrence, not the fixed
-	// start/end curve below; RealZoom and the frozen-time inner draw loop retain their legacy path.
-	const Bool zooming = m_doingZoomCamera && m_zcInfo.numFrames > 1;
-	const Bool pitching = m_doingPitchCamera && m_pcInfo.numFrames > 1;
-	const Bool rotating = m_doingRotateCamera && !m_rcInfo.trackObject && m_rcInfo.numFrames > 1;
-	if (!m_cinematicCameraSmooth || !eligible || m_useRealZoomCam || m_freeCamera || m_isCameraSlaved
-		|| m_diagnosticRouteCaptured || getCameraLockDrawable() != NULL || !(zooming || pitching || rotating))
+	// moveCameraTo places an instant waypoint immediately. Show its zoom
+	// and pitch together, even between 30 Hz steps. Leave the script clock
+	// and completion flags alone, and hold an already shown cut on pause.
+	const Bool cut = m_cinematicCameraCuts && (movesAllowed || wasValid);
+	const Bool zoomCut = cut && m_doingZoomCamera && m_zcInfo.presentWithCut;
+	const Bool pitchCut = cut && m_doingPitchCamera && m_pcInfo.presentWithCut;
+	const Bool zooming = m_cinematicCameraSmooth && m_doingZoomCamera && m_zcInfo.numFrames > 1;
+	const Bool pitching = m_cinematicCameraSmooth && m_doingPitchCamera && m_pcInfo.numFrames > 1;
+	const Bool rotating = m_cinematicCameraSmooth && m_doingRotateCamera && !m_rcInfo.trackObject && m_rcInfo.numFrames > 1;
+	if (!eligible || m_useRealZoomCam || m_freeCamera || m_isCameraSlaved
+		|| m_diagnosticRouteCaptured || getCameraLockDrawable() != NULL || !(zooming || pitching || rotating || zoomCut || pitchCut))
 	{
 		invalidateCinematicCameraPose();
 		return wasValid;
 	}
-	m_cinematicCameraZoom = m_zoom;
+	m_cinematicCameraZoom = zoomCut ? m_zcInfo.endZoom : m_zoom;
 	m_cinematicCameraAngle = m_angle;
-	m_cinematicCameraPitch = m_FXPitch;
+	m_cinematicCameraPitch = pitchCut ? m_pcInfo.endPitch : m_FXPitch;
 	if (zooming)
 	{
 		const Real step = m_cinematicZoomProgress.sample(m_zcInfo.curFrame, m_zcInfo.numFrames, phase, !movesAllowed);
@@ -2747,7 +2752,7 @@ void W3DView::update(void)
 	if (updateCinematicCameraPose(scriptedCameraPhase, scriptMovesAllowed,
 		!(isTimeFrozen() && !isCameraMovementFinished())))
 		recalcCamera = true;
-	m_cinematicCameraExtraPictures = m_cinematicCameraPoseValid && scriptMovesAllowed && !pictureClock
+	m_cinematicCameraExtraPictures = m_cinematicCameraSmooth && m_cinematicCameraPoseValid && scriptMovesAllowed && !pictureClock
 		&& !(isTimeFrozen() && !isCameraMovementFinished());
 	m_cinematicCameraClockTime = nowCameraStepTime;
 	m_cinematicCameraClockPhase = CinematicCameraProgress::clamp(scriptedCameraPhase);
@@ -4239,6 +4244,8 @@ void W3DView::zoomCamera( Real finalZoom, Int milliseconds, Real easeIn, Real ea
 	m_cinematicCameraPoseValid = false;
 	if (milliseconds<1) milliseconds = 1;
 	m_zcInfo.numFrames = milliseconds/CAMERA_STEP_MSEC;
+	m_zcInfo.presentWithCut = milliseconds == 1 && m_doingMoveCameraOnWaypointPath &&
+		m_mcwpInfo.totalTimeMilliseconds <= 1 && !TheGlobalData->m_disableCameraMovement;
 	if (m_zcInfo.numFrames < 1) {
 		m_zcInfo.numFrames = 1;
 	}
@@ -4257,6 +4264,8 @@ void W3DView::pitchCamera( Real finalPitch, Int milliseconds, Real easeIn, Real 
 	m_cinematicCameraPoseValid = false;
 	if (milliseconds<1) milliseconds = 1;
 	m_pcInfo.numFrames = milliseconds/CAMERA_STEP_MSEC;
+	m_pcInfo.presentWithCut = milliseconds == 1 && m_doingMoveCameraOnWaypointPath &&
+		m_mcwpInfo.totalTimeMilliseconds <= 1 && !TheGlobalData->m_disableCameraMovement;
 	if (m_pcInfo.numFrames < 1) {
 		m_pcInfo.numFrames = 1;
 	}

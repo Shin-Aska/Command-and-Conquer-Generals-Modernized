@@ -28,6 +28,7 @@ TEST(cinematic_camera_animation_clock_preserves_real_freezes_and_other_clock_mod
 		CinematicAnimationClockMode mode = normal;
 		mode.*exclusion = true;
 		CHECK(!mode.allowsRenderTime());
+		CHECK_EQ(mode.allowsWaypointCuts(), exclusion == &CinematicAnimationClockMode::fast);
 		CHECK(CinematicAnimationClockFrozen(false, true, mode));
 		CHECK(!CinematicAnimationClockFrozen(false, false, mode));
 		CHECK(CinematicAnimationClockFrozen(true, false, mode));
@@ -103,6 +104,11 @@ struct CinematicCameraTestAccess
 	static Bool pose(W3DView &view, Real phase, Bool allowed = TRUE, Bool eligible = TRUE)
 	{ return view.updateCinematicCameraPose(phase, allowed, eligible); }
 	static void step(W3DView &view) { view.updateCameraMovements(); }
+	static void waypoint(W3DView &view, Int duration)
+	{
+		view.m_doingMoveCameraOnWaypointPath = duration >= 0;
+		view.m_mcwpInfo.totalTimeMilliseconds = duration;
+	}
 	static Int zoomStep(const W3DView &view) { return view.m_zcInfo.curFrame; }
 	static Int angleStep(const W3DView &view) { return view.m_rcInfo.curFrame; }
 	static Int pitchStep(const W3DView &view) { return view.m_pcInfo.curFrame; }
@@ -555,6 +561,52 @@ TEST(cinematic_camera_uses_easing_and_preserves_authored_multi_turn_arcs)
 	for (Int step = 12; step < 25; ++step) CinematicCameraTestAccess::step(view);
 	CinematicCameraTestAccess::pose(view, 0.5f);
 	CHECK_NEAR(CinematicCameraTestAccess::shownAngle(view), -PI + 0.02f * PI, 1.0e-5f);
+}
+
+TEST(cinematic_camera_presents_instant_waypoint_framing_before_the_next_script_step)
+{
+	CinematicCameraFixture fixture;
+	using Access = CinematicCameraTestAccess;
+	for (Int duration = 0; duration <= 1; ++duration)
+	{
+		W3DView view;
+		fixture.prepare(view);
+		// moveAlongWaypointPath can mark the path complete (duration zero)
+		// before the script supplies the zoom and pitch for the same cut.
+		Access::waypoint(view, duration);
+		view.zoomCamera(0.5f, 0, 0, 0);
+		view.pitchCamera(0.75f, 0, 0, 0);
+		Access::waypoint(view, -1);
+		CHECK(!Access::pose(view, 0.0f, FALSE));
+		CHECK(!Access::pose(view, 0.0f, TRUE, FALSE));
+		for (Real phase : {0.0f, 0.4f, 0.9f}) {
+			CHECK(Access::pose(view, phase));
+			CHECK_EQ(Access::shownZoom(view), 0.5f);
+			CHECK_EQ(Access::shownPitch(view), 0.75f);
+			CHECK_EQ(Access::zoomStep(view), 0);
+			CHECK_EQ(Access::pitchStep(view), 0);
+			CHECK_EQ(view.getZoom(), 1.0f);
+		}
+		CHECK(Access::pose(view, 0.95f, FALSE));
+		CHECK_EQ(Access::shownZoom(view), 0.5f);
+		CinematicAnimationClockMode mode;
+		mode.singlePlayer = true;
+		mode.replay = true;
+		Access::clientMode(view, mode);
+		CHECK(!Access::pose(view, 0.95f));
+		mode.replay = false;
+		mode.fast = true;
+		Access::clientMode(view, mode);
+		CHECK(Access::pose(view, 0.95f));
+		CHECK_EQ(Access::shownPitch(view), 0.75f);
+		Access::step(view);
+		Access::pose(view, 0.0f);
+		CHECK(!Access::valid(view));
+		CHECK_EQ(view.getZoom(), 0.5f);
+		CHECK_EQ(Access::shownPitch(view), 0.75f);
+		CHECK_EQ(Access::zoomStep(view), 1);
+		CHECK_EQ(Access::pitchStep(view), 1);
+	}
 }
 
 TEST(cinematic_camera_keeps_cuts_tracking_real_zoom_and_other_camera_owners_legacy)

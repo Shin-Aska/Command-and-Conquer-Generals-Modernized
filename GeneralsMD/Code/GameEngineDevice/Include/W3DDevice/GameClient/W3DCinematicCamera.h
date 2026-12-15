@@ -17,11 +17,15 @@ struct CinematicAnimationClockMode
 	bool capture = false;
 	bool pictureClock = false;
 
-	bool allowsRenderTime() const
+	// A cut has no interpolated clock. Its modifiers can also be shown
+	// together during accelerated play, but leave recorded pictures alone.
+	bool allowsWaypointCuts() const
 	{
 		return singlePlayer && !network && !replay && !headless && !shell
-			&& !loading && !fast && !video && !capture && !pictureClock;
+			&& !loading && !video && !capture && !pictureClock;
 	}
+
+	bool allowsRenderTime() const { return !fast && allowsWaypointCuts(); }
 };
 
 // Snapshot only on the ordinary client/render path, never from a phase-4 extra picture.

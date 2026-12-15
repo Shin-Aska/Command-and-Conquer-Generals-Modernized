@@ -116,6 +116,7 @@ typedef struct
 	Int			startTimeMultiplier;
 	Int			endTimeMultiplier;
 	ParabolicEase ease;
+	Bool presentWithCut;					///< Instant modifier of an already positioned waypoint cut.
 } TPitchCameraInfo;
 
 // ------------------------------------------------------------------------------------------------
@@ -129,6 +130,7 @@ typedef struct
 	Int			startTimeMultiplier;
 	Int			endTimeMultiplier;
 	ParabolicEase ease;
+	Bool presentWithCut;					///< Instant modifier of an already positioned waypoint cut.
 } TZoomCameraInfo;
 
 // ------------------------------------------------------------------------------------------------
@@ -274,6 +276,7 @@ public:
 private:
 		friend struct CinematicCameraTestAccess;
 		Bool m_cinematicCameraSmooth; // automatic eligibility captured by the ordinary client update
+		Bool m_cinematicCameraCuts = false;
 		Bool m_cinematicCameraPoseValid;
 		Bool m_cinematicCameraExtraPictures;
 		UnsignedInt m_cinematicCameraClockTime;
