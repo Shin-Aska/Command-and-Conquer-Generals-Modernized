@@ -735,7 +735,7 @@ static void write_modern_water(std::string & hlsl, bool river,
 	const WaterPerformanceSettings::Configuration &quality = WaterPerformanceSettings::Configuration(),
 	bool waveHeading = false, bool waterOpenSea = false, bool liveTuning = false, bool cleanMain = false,
 	bool waterRayFilter = false, bool heldProjection = false, bool optimizeMaterial = false, bool aircraftRipples = false,
-    bool physicalRotor = false)
+    bool physicalRotor = false, bool inactiveWaterLevel = false)
 {
 	const char *coastalSurfOption=getenv("ZH_WATER_SURF_GPU");
 #if ZH_VULKAN_WATER
@@ -1036,7 +1036,8 @@ WaterRefractionSample waterRefractedScene(float2 originalPixel, float2 offset,
 	hlsl += ModernWaterMaterial::BubbleSource();
 	hlsl += WaterHullModel::GetHlslSource();
 	hlsl += WaterFftSampling::PixelSource(bowLift, WaterBowShoulder::Enabled(), true,
-		WaterFftSpectrum::ForResolution(quality.activeFftResolution), waveHeading && !river, waterOpenSea && !river,cleanMain);
+		WaterFftSpectrum::ForResolution(quality.activeFftResolution), waveHeading && !river, waterOpenSea && !river,
+		cleanMain, inactiveWaterLevel && waveHeading && !river && !cleanMain);
 	hlsl += WaterWaveCageShader::Source(false, optimizeMaterial);
 	char oceanBound[96];
 	snprintf(oceanBound, sizeof(oceanBound), "static const float oceanDisplacementBound = %.9g;\n",
@@ -2918,7 +2919,7 @@ current=float4(hullDepthRegion*saturate(0.5+0.5*(world.z-baseLevel)/fftVerticalB
 
 bool EngineShader_Pixel_Program(EngineShaderProgram program,
 	const PixelPipelineDescription & pipeline, std::string & hlsl, CombinerShaderTarget target,
-	bool waterOpenSea, bool waterCleanMain, bool waterRayFilter, bool aircraftRipples)
+	bool waterOpenSea, bool waterCleanMain, bool waterRayFilter, bool aircraftRipples, bool inactiveWaterLevel)
 {
 	// SDL ground programs share the Windows sun and smoke filters. Water keeps its own path.
 	if (target == COMBINER_SHADER_TARGET_D3D9) {
@@ -2932,7 +2933,7 @@ bool EngineShader_Pixel_Program(EngineShaderProgram program,
 			write_modern_water(hlsl, program == ENGINE_SHADER_WATER_RIVER, WaterPerformanceSettings::Applied(),
 				WaterFftSampling::Enabled(), waterOpenSea && program == ENGINE_SHADER_WATER_TRAPEZOID,true,
                 waterCleanMain && WaterCleanSpectrum::Enabled() && WaterFftSampling::Enabled() && program==ENGINE_SHADER_WATER_TRAPEZOID,
-				waterRayFilter,true,program == ENGINE_SHADER_WATER_TRAPEZOID,aircraftRipples,true);
+				waterRayFilter,true,program == ENGINE_SHADER_WATER_TRAPEZOID,aircraftRipples,true,inactiveWaterLevel);
 			if (!water_material_profile(hlsl)) return false;
 			const int hullDepthDiagnostic=water_hull_depth_diagnostic();
 			if(hullDepthDiagnostic) write_water_hull_depth_diagnostic(hlsl);

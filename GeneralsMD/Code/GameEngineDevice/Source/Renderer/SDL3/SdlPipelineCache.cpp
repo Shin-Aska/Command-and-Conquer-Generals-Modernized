@@ -28,6 +28,12 @@
 #include <stdio.h>
 #include <string.h>
 #include <string_view>
+#include <algorithm>
+#include <chrono>
+#include <condition_variable>
+#include <deque>
+#include <future>
+#include <mutex>
 
 //-------------------------------------------------------------------------------------------------
 // The pipeline key.
@@ -49,8 +55,77 @@ bool SdlPipelineKeyEqual::operator()(const SdlPipelineKey &left, const SdlPipeli
 // The pipeline cache.
 //-------------------------------------------------------------------------------------------------
 
+// Only the owner thread touches the cache, its shaders and the future map. Workers
+// receive value copies of keys and return native pipelines for the owner to adopt.
+struct SdlPipelineCache::Compiler
+{
+	struct Job {
+		SdlPipelineKey Key;
+		std::promise<SDL_GPUGraphicsPipeline *> Result;
+	};
+	SdlPipelineCache &Owner;
+	std::mutex Lock;
+	std::condition_variable Wake;
+	std::deque<Job> Jobs;
+	std::unordered_map<SdlPipelineKey, std::future<SDL_GPUGraphicsPipeline *>, SdlPipelineKeyHash, SdlPipelineKeyEqual> Pending;
+	static constexpr int MaxWorkers = 4;
+	SDL_Thread *Threads[MaxWorkers] = {};
+	bool Stopping = false;
+
+	explicit Compiler(SdlPipelineCache &owner) : Owner(owner)
+	{
+		const int workers = std::clamp(SDL_GetNumLogicalCPUCores() / 2, 1, MaxWorkers);
+		for (int i = 0; i < workers; ++i) {
+			Threads[i] = SDL_CreateThread(Run, "graphics pipeline", this);
+			if (!Threads[i]) break;
+		}
+	}
+
+	static int SDLCALL Run(void *data)
+	{
+		auto &self = *static_cast<Compiler *>(data);
+		for (;;) {
+			std::unique_lock<std::mutex> lock(self.Lock);
+			self.Wake.wait(lock, [&] { return self.Stopping || !self.Jobs.empty(); });
+			if (self.Stopping) return 0;
+			Job job = std::move(self.Jobs.front());
+			self.Jobs.pop_front();
+			lock.unlock();
+			job.Result.set_value(self.Owner.Create(job.Key, false, true));
+		}
+	}
+
+	void BuildIfQueued(const SdlPipelineKey &key, bool sunReceiver)
+	{
+		std::unique_lock<std::mutex> lock(Lock);
+		const auto it = std::find_if(Jobs.begin(), Jobs.end(), [&](const Job &job) {
+			return SdlPipelineKeyEqual{}(job.Key, key);
+		});
+		if (it == Jobs.end()) return; // A worker already owns this job.
+		Job job = std::move(*it);
+		Jobs.erase(it);
+		lock.unlock();
+		job.Result.set_value(Owner.Create(job.Key, sunReceiver, false));
+	}
+
+	~Compiler()
+	{
+		{
+			std::lock_guard<std::mutex> lock(Lock);
+			Stopping = true;
+			for (auto &job : Jobs) job.Result.set_value(nullptr);
+			Jobs.clear();
+		}
+		Wake.notify_all();
+		for (auto *thread : Threads) if (thread) SDL_WaitThread(thread, nullptr);
+		for (auto &entry : Pending)
+			if (auto *pipeline = entry.second.get()) SDL_ReleaseGPUGraphicsPipeline(Owner.Device, pipeline);
+	}
+};
+
 SdlPipelineCache::SdlPipelineCache(SDL_GPUDevice *device) :
 	Device(device),
+	BackgroundSupported(device && strcmp(SDL_GetGPUDeviceDriver(device), "vulkan") == 0),
 	LastPipeline(NULL),
 	Built(0)
 {
@@ -59,6 +134,7 @@ SdlPipelineCache::SdlPipelineCache(SDL_GPUDevice *device) :
 
 SdlPipelineCache::~SdlPipelineCache()
 {
+	Background.reset();
 	for (auto it = Pipelines.begin(); it != Pipelines.end(); ++it) {
 		if (it->second != NULL) {
 			SDL_ReleaseGPUGraphicsPipeline(Device, it->second);
@@ -73,6 +149,62 @@ bool SdlPipelineCache::Rigid_Input_Supported(unsigned ordinaryAttributes) const
     return locations>=0 && RigidOrderedShader::SupportsInput(ordinaryAttributes,uint64_t(locations));
 }
 
+bool SdlPipelineCache::Queue(const SdlPipelineKey &key)
+{
+	if (!BackgroundSupported || Pipelines.count(key)) return false;
+	if (!Background) Background = std::make_unique<Compiler>(*this);
+	if (!Background->Threads[0]) return false;
+	if (Background->Pending.count(key)) return true;
+	Compiler::Job job{key, {}};
+	Background->Pending.emplace(key, job.Result.get_future());
+	{
+		std::lock_guard<std::mutex> lock(Background->Lock);
+		Background->Jobs.push_back(std::move(job));
+	}
+	Background->Wake.notify_one();
+	return true;
+}
+
+SDL_GPUGraphicsPipeline *SdlPipelineCache::Ready(const SdlPipelineKey &key)
+{
+	if (LastPipeline && SdlPipelineKeyEqual{}(key, LastKey)) return LastPipeline;
+	const auto existing = Pipelines.find(key);
+	if (existing != Pipelines.end()) return existing->second;
+	if (!Background) return nullptr;
+	const auto pending = Background->Pending.find(key);
+	if (pending == Background->Pending.end() ||
+		pending->second.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return nullptr;
+	return Pipeline(key);
+}
+
+unsigned SdlPipelineCache::Pending_Count() const
+{
+	return Background ? static_cast<unsigned>(Background->Pending.size()) : 0;
+}
+
+unsigned SdlPipelineCache::Finish_Queued(void (*refresh)())
+{
+	unsigned failed = 0;
+	const auto interval = std::chrono::milliseconds(50);
+	auto nextRefresh = std::chrono::steady_clock::now() + interval;
+	while (Pending_Count()) {
+		const auto pending = Background->Pending.begin();
+		if (refresh) {
+			if (std::chrono::steady_clock::now() >= nextRefresh || pending->second.wait_until(nextRefresh) != std::future_status::ready) {
+				// Drawing the loading screen can itself consume a job. Look it up again afterwards.
+				refresh();
+				nextRefresh = std::chrono::steady_clock::now() + interval;
+				continue;
+			}
+		} else {
+			pending->second.wait();
+		}
+		const SdlPipelineKey key = pending->first;
+		if (!Pipeline(key)) ++failed;
+	}
+	return failed;
+}
+
 SDL_GPUGraphicsPipeline *SdlPipelineCache::Pipeline(const SdlPipelineKey &key, bool sunReceiver)
 {
 	if (LastPipeline != NULL && memcmp(&key, &LastKey, sizeof(key)) == 0) {
@@ -85,6 +217,23 @@ SDL_GPUGraphicsPipeline *SdlPipelineCache::Pipeline(const SdlPipelineKey &key, b
 		return existing->second;
 	}
 
+	if (Background) {
+		const auto pending = Background->Pending.find(key);
+		if (pending != Background->Pending.end()) {
+			// A loading-screen draw may need a cheap pipeline behind expensive world materials.
+			// Claim its job immediately if no worker has started it.
+			if (pending->second.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
+				Background->BuildIfQueued(key, sunReceiver);
+			auto *pipeline = pending->second.get();
+			Background->Pending.erase(pending);
+			return Store(key, pipeline);
+		}
+	}
+	return Store(key, Create(key, sunReceiver, false));
+}
+
+SDL_GPUGraphicsPipeline *SdlPipelineCache::Create(const SdlPipelineKey &key, bool sunReceiver, bool background)
+{
 	SdlVertexLayout layout = key.Layout;
 	std::string refusal;
 	SDL_GPUGraphicsPipeline *pipeline = NULL;
@@ -95,7 +244,7 @@ SDL_GPUGraphicsPipeline *SdlPipelineCache::Pipeline(const SdlPipelineKey &key, b
         // SDL caps total attributes at16, while the rigid shader uses locations8..19.
         // Refuse before pipeline creation on an unknown/lower-limit device.
         if(rigid && !Rigid_Input_Supported(layout.AttributeCount)) {
-            Pipelines[key]=nullptr;return nullptr;
+            return nullptr;
         }
 
 		buffers[0].pitch = instanced ? (key.ShadowCasterStride & ~RigidOrderedShader::PipelineFlag) : layout.Stride;
@@ -174,7 +323,7 @@ SDL_GPUGraphicsPipeline *SdlPipelineCache::Pipeline(const SdlPipelineKey &key, b
 		else pipeline = SDL_CreateGPUGraphicsPipeline(Device, &info);
 		if (Sdl_Creation_Log_Asked()) {
 			char detail[96];
-			snprintf(detail, sizeof(detail), "#%u, %u attributes, blend %u, depth %u/%u", Built + 1, layout.AttributeCount,
+			snprintf(detail, sizeof(detail), "%s, %u attributes, blend %u, depth %u/%u", background ? "worker" : "render", layout.AttributeCount,
 				(unsigned)key.BlendEnable, (unsigned)key.DepthTest, (unsigned)key.DepthWrite);
 			Sdl_Creation_Log("pipeline", started, Sdl_Now_Ms() - started, detail);
 		}
@@ -198,6 +347,13 @@ SDL_GPUGraphicsPipeline *SdlPipelineCache::Pipeline(const SdlPipelineKey &key, b
 			(unsigned)key.ColourOperation, (unsigned)key.SourceAlpha, (unsigned)key.DestinationAlpha,
 			(unsigned)key.AlphaOperation, (unsigned)key.WriteMask, (unsigned)key.DepthTest, (unsigned)key.DepthWrite,
 			(unsigned)key.DepthCompare, (unsigned)key.StencilEnable, key.DepthBias, key.SlopeBias);
+	}
+	return pipeline;
+}
+
+SDL_GPUGraphicsPipeline *SdlPipelineCache::Store(const SdlPipelineKey &key, SDL_GPUGraphicsPipeline *pipeline)
+{
+	if (!pipeline) {
 		if (Describe_Shader) {
 			fprintf(stderr, "SdlPipelineCache:   vertex program %s\nSdlPipelineCache:   pixel program %s\n",
 				Describe_Shader(key.VertexShader).c_str(), Describe_Shader(key.PixelShader).c_str());

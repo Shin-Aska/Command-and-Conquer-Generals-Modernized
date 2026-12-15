@@ -32,6 +32,7 @@
 #include <stdint.h>
 #include <string.h>
 #include <functional>
+#include <memory>
 #include <string>
 #include <unordered_map>
 
@@ -80,6 +81,7 @@ struct SdlPipelineKey
 	uint8_t BackFail, BackDepthFail, BackPass, BackCompare;
 	uint8_t SampleCount;				///< SDL_GPUSampleCount, zero for ordinary single-sample passes
 	uint8_t AlphaToCoverage;			///< only on multisampled colour draws with coverage alpha
+	uint8_t Reserved;					///< keep the final byte zero when copying a key into a worker job
 };
 
 struct SdlPipelineKeyHash
@@ -99,12 +101,25 @@ public:
 	/// Null when the device refuses it; logged once per key.
     bool Rigid_Input_Supported(unsigned ordinaryAttributes) const;
 	SDL_GPUGraphicsPipeline *Pipeline(const SdlPipelineKey &key, bool sunReceiver = false);
+	/// Queue immutable shader handles and render state for driver compilation. False if already cached or unavailable.
+	bool Queue(const SdlPipelineKey &key);
+	bool Supports_Background_Compilation() const { return BackgroundSupported; }
+	/// Poll without waiting or creating a pipeline on the caller's thread.
+	SDL_GPUGraphicsPipeline *Ready(const SdlPipelineKey &key);
+	unsigned Pending_Count() const;
+	/// Adopt every submitted job on the owner thread. Returns the number the device refused.
+	unsigned Finish_Queued(void (*refresh)() = nullptr);
 	unsigned int Pipelines_Built() const { return Built; }
 	/// Names a program for a refusal's log line (the device points it at SdlProgramCache::Key_Of).
 	std::function<std::string(const SDL_GPUShader *)> Describe_Shader;
 
 private:
+	struct Compiler;
+	std::unique_ptr<Compiler> Background;
+	SDL_GPUGraphicsPipeline *Create(const SdlPipelineKey &key, bool sunReceiver, bool background);
+	SDL_GPUGraphicsPipeline *Store(const SdlPipelineKey &key, SDL_GPUGraphicsPipeline *pipeline);
 	SDL_GPUDevice *Device;
+	bool BackgroundSupported;
 	std::unordered_map<SdlPipelineKey, SDL_GPUGraphicsPipeline *, SdlPipelineKeyHash, SdlPipelineKeyEqual> Pipelines;
 	SdlPipelineKey LastKey;
 	SDL_GPUGraphicsPipeline *LastPipeline;

@@ -342,6 +342,14 @@ bool SdlPostDistortion::Apply_Blast_Warp(SdlGpuFrame &frame, const SdlTarget &sc
     s.Applied = s.Main; s.Done = true; s.Ready = false; s.Count = 0; s.Post = nullptr;
     std::memset(s.Warps, 0, sizeof(s.Warps)); return true;
 }
+bool SdlPostDistortion::Prewarm_Heat(SdlGpuFrame &frame, const SdlTarget &scene)
+{
+    Impl &s = *State;
+    if (s.Owner && s.Owner != &frame) return s.fail("Release the previous owner before rebinding heat");
+    if (!scene.Width || !scene.Height || format_slot(SdlGpuFrame::Target_Colour_Format(scene)) > 2) return false;
+    s.Owner = &frame; s.Device = frame.Device();
+    return s.heat_resources(scene);
+}
 bool SdlPostDistortion::Prepare_Heat(SdlGpuFrame &frame, const SdlPostProcess &post, const SdlTarget &scene,
     const SdlSceneCaptureRequest &main, const float *records, unsigned count, bool smudgesOnly)
 {
@@ -363,9 +371,8 @@ bool SdlPostDistortion::Prepare_Heat(SdlGpuFrame &frame, const SdlPostProcess &p
         return s.fail("heat requires explicit unresolved main identity and scene depth");
     for(unsigned i=0;i<count*HeatSplatFloats;++i)
         if(!std::isfinite(records[i]))return s.fail("non-finite heat record");
-    s.Owner=&frame;s.Device=frame.Device();
     try {
-        if(!s.heat_resources(scene))return false;
+        if(!Prewarm_Heat(frame,scene))return false;
         s.HeatRecords.assign(records,records+count*HeatSplatFloats);
     }catch(const std::bad_alloc &){return s.fail("heat preparation allocation failed");}
     s.HeatMain=normalized(frame,main);s.HeatPost=direct ? nullptr : &post;s.HeatCount=count;s.HeatReady=true;s.LastError.clear();return true;

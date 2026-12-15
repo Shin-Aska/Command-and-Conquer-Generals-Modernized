@@ -273,7 +273,7 @@ const SdlProgram &SdlProgramCache::Water_Vertex_Program(const VertexPipelineDesc
 	const bool generated = !description.LightingEnabled
 		&&VertexShader_Generate(description, VERTEX_SHADER_TARGET_D3D11, hlsl)
 		&& WaterFftSampling::WrapVertex(hlsl, WaterBowLift::Enabled(), WaterBowShoulder::Enabled(), textureArray,
-		true,cleanMain) && SDL3_Shader_Retarget(hlsl, true);
+		true, cleanMain, WaterCleanSpectrum::Enabled() && !cleanMain) && SDL3_Shader_Retarget(hlsl, true);
 	const SdlProgram &made = Make(VertexPrograms, key, generated, hlsl, true);
 	byBytes.Add(&lookup, sizeof(lookup), &VertexPrograms[key]);
 	return made;
@@ -340,13 +340,16 @@ const SdlProgram &SdlProgramCache::Engine_Pixel_Program(int program,
 			: std::string())
 		+ (waterOpenSea ? ":open-sea" : "") + (waterCleanMain ? ":clean-main" : "")
         + (aircraftRipples ? ":aircraft-ripples" : "");
+    // Only the map renderer knows that a secondary clean elevation has a neutral
+    // depth atlas. Generic shader generation still supports a live depth field.
+    const bool inactiveLevel = engine == ENGINE_SHADER_WATER_TRAPEZOID && WaterCleanSpectrum::Enabled() && !waterCleanMain;
     if (lookup.WaterRayFilter) {
         const std::string rayKey = key + ":water-ray-filter";
         auto found = PixelPrograms.find(rayKey);
         if (found == PixelPrograms.end()) {
             std::string text;
             const bool generated = EngineShader_Pixel_Program(engine, pipeline, text,
-                COMBINER_SHADER_TARGET_SDL3_GPU, waterOpenSea, waterCleanMain, true, aircraftRipples);
+                COMBINER_SHADER_TARGET_SDL3_GPU, waterOpenSea, waterCleanMain, true, aircraftRipples, inactiveLevel);
             Make(PixelPrograms, rayKey, generated, text, false, true);
             found = PixelPrograms.find(rayKey);
         }
@@ -364,7 +367,7 @@ const SdlProgram &SdlProgramCache::Engine_Pixel_Program(int program,
 	}
 	std::string hlsl;
 	const bool written = EngineShader_Pixel_Program(engine, pipeline, hlsl,
-		COMBINER_SHADER_TARGET_SDL3_GPU, waterOpenSea,waterCleanMain,false,aircraftRipples);
+		COMBINER_SHADER_TARGET_SDL3_GPU, waterOpenSea, waterCleanMain, false, aircraftRipples, inactiveLevel);
 	const SdlProgram &made = Make(PixelPrograms, key, written, hlsl, false);
 	EnginePixelByBytes.Add(&lookup, sizeof(lookup), &PixelPrograms[key]);
 	return made;

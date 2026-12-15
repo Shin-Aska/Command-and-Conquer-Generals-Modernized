@@ -50,6 +50,7 @@ struct SDL_GPUSampler;
 struct SDL_GPUShader;
 struct SDL_GPUTexture;
 struct SDL_Window;
+struct SdlPipelineKey;
 struct ZHR_SDLGpuTimer;
 namespace WaterCoastalSurf { struct Node; struct Lookup; }
 namespace WaterShoreHistory { struct Mapping; }
@@ -186,7 +187,10 @@ public:
 	// Only scene geometry is multisampled. Public targets remain readable by the post and capture passes.
 	void Set_Scene_Samples(unsigned requested);
 	unsigned Scene_Samples() const { return SceneSamples; }
-	void Prepare_Multisample_Draw(const SdlTarget &, class SdlPipelineCache &, const struct SdlPipelineKey &, SdlRecordedDraw &,
+	// Map warmup and live draws must use identical colour and depth replay keys.
+	SdlPipelineKey Multisample_Key(const SdlPipelineKey &key, SDL_GPUShader *coveragePixel) const;
+	static SdlPipelineKey Depth_Replay_Key(const SdlPipelineKey &key);
+	void Prepare_Multisample_Draw(const SdlTarget &, class SdlPipelineCache &, const SdlPipelineKey &, SdlRecordedDraw &,
 		SDL_GPUShader *coveragePixel = nullptr);
 	/// Scene capture owners use these independent identities, never the water snapshot serial.
 	uint64_t Scene_Frame() const { return SceneFrame; }
@@ -197,6 +201,9 @@ public:
 	/// Sampleable depth-only sun target. A replacement retires after all recorded users.
 	/// Failure leaves the old allocation alive but returns no usable target.
 	bool Sun_Shadow_Target(unsigned int size, SdlTarget &target, std::string &error);
+	// The depth merge is shared by all ray-query scenes on this device.
+	bool Prepare_Sun_Merge(unsigned format, SdlRecordedDraw &draw, std::string &error);
+	void Prewarm_Sun_Smoke();
 	// Flush readers before replacing this persistent map; submission order owns its lifetime.
 	bool Fill_Sun_Smoke(const float *sun, const float *casters, unsigned count);
 	SDL_GPUTexture *Sun_Smoke_Texture() const;
@@ -221,6 +228,8 @@ public:
 
 	/// Runs what is recorded into the back buffer.  False when the GPU refused the work.
 	bool Flush();
+	/// End a load-only pass on this queue without acquiring or presenting a swapchain image.
+	bool Finish_Warmup_Frame();
 	/// Monotonic proof that no consumed/retained Flush failure occurred during a capture.
 	uint64_t Flush_Failure_Serial() const { return FlushFailureSerial; }
 	/// CPU work or deferred retirements still owned by this batch, including uploads and copies.
@@ -387,6 +396,8 @@ public:
 	/// Read-only lookup; never captures after water/overlays have already changed the scene.
 	SDL_GPUTexture * Ready_Water_Depth(const SdlTarget &source, uint64_t &serial) const;
 	SDL_GPUTexture * Ready_Scene_Depth(const SdlTarget &source, uint64_t &serial) const { return Ready_Water_Depth(source, serial); }
+	/// Allocate the immutable FFT inputs without choosing the first frame's time or cascades.
+	void Prewarm_Ocean(unsigned resolution);
 	/// Lazy, GPU-only Phillips spectrum/IFFT. Previous draws finish recording before maps change;
 	/// repeated paused times reuse the same field. Failure leaves the analytic water fallback usable.
 	/// HeadedCascades may omit broad fields; a later AllCascades request completes them at this phase.
@@ -572,6 +583,8 @@ private:
 	SDL_GPUTexture * DepthStencil;
 	SDL_GPUTexture * FrontCopy;			///< the last presented picture
 	SDL_GPUTexture * SunShadowTexture = NULL;
+	SDL_GPUGraphicsPipeline *SunMergePipeline = nullptr;
+	unsigned SunMergeFormat = 0;
 	struct SmokeResources;
 	SmokeResources *Smoke = NULL;
 	bool SmokeFailed = false;

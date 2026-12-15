@@ -38,9 +38,63 @@ bool SdlGpuFrame::Sun_Shadow_Target(unsigned int size, SdlTarget &target, std::s
 
 void SdlGpuFrame::Release_Sun_Shadow()
 {
+    if (SunMergePipeline) SDL_ReleaseGPUGraphicsPipeline(GpuDevice, SunMergePipeline);
+    SunMergePipeline = nullptr;
     if (SunShadowTexture) SDL_ReleaseGPUTexture(GpuDevice, SunShadowTexture);
     SunShadowTexture = NULL;
     SunShadowSize = 0;
+}
+
+// Geometry may disappear on a camera cut or a map change. The merge program
+// depends only on the depth format and uses the depth resolve's fullscreen
+// triangle and point sampler. It can be compiled before any casters exist.
+bool SdlGpuFrame::Prepare_Sun_Merge(unsigned format, SdlRecordedDraw &draw, std::string &error)
+{
+    if (!SunMergePipeline || SunMergeFormat != format) {
+        if (!Create_Scene_Depth_Pipeline()) { error = SDL_GetError(); return false; }
+        const char *pixel = R"hlsl(
+Texture2D<float> RayDepth : register(t0, space2);
+SamplerState PointSampler : register(s0, space2);
+cbuffer Parameters : register(b0, space3) { float4 Cache; float4 Extent; };
+float main(float4 position : SV_Position, float2 uv : TEXCOORD0) : SV_Depth {
+    float depth=RayDepth.SampleLevel(PointSampler,(position.xy*Extent.zw+Cache.xy+.5*(1-Extent.zw))/Extent.xy,0);
+    // Miss is a sentinel, not a point on the old far plane to be reprojected.
+    if(depth>=1) return 1;
+    depth=depth*Cache.z+Cache.w;
+    return depth>=0 && depth<=1 ? depth : 1;
+})hlsl";
+        std::vector<unsigned char> spirv;
+        if (!SDL3_Compile_HLSL_To_SPIRV(pixel, false, spirv, error)) return false;
+        SDL_GPUShader *shader = SDL3_Create_Shader(GpuDevice, spirv, false, error);
+        if (!shader) return false;
+        SDL_GPUGraphicsPipelineCreateInfo pipeline = {};
+        pipeline.vertex_shader = SceneDepthVertex;
+        pipeline.fragment_shader = shader;
+        pipeline.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
+        pipeline.rasterizer_state.fill_mode = SDL_GPU_FILLMODE_FILL;
+        pipeline.rasterizer_state.cull_mode = SDL_GPU_CULLMODE_NONE;
+        pipeline.depth_stencil_state.enable_depth_test = true;
+        pipeline.depth_stencil_state.enable_depth_write = true;
+        pipeline.depth_stencil_state.compare_op = SDL_GPU_COMPAREOP_LESS;
+        pipeline.target_info.has_depth_stencil_target = true;
+        pipeline.target_info.depth_stencil_format = SDL_GPUTextureFormat(format);
+        auto *replacement = SDL_CreateGPUGraphicsPipeline(GpuDevice, &pipeline);
+        SDL_ReleaseGPUShader(GpuDevice, shader);
+        if (!replacement) { error = SDL_GetError(); return false; }
+        if (SunMergePipeline) {
+            if (!Flush()) {
+                SDL_ReleaseGPUGraphicsPipeline(GpuDevice, replacement);
+                error = SDL_GetError();
+                return false;
+            }
+            SDL_ReleaseGPUGraphicsPipeline(GpuDevice, SunMergePipeline);
+        }
+        SunMergePipeline = replacement;
+        SunMergeFormat = format;
+    }
+    draw.Pipeline = SunMergePipeline;
+    draw.Samplers[0] = SceneDepthSampler;
+    return true;
 }
 
 // The depth-to-R32 pass the scene snapshots use avoids backend-specific raw depth download restrictions.

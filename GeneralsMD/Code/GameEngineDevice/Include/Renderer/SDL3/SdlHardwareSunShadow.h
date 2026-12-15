@@ -57,9 +57,6 @@ private:
     SDL_GPUGraphicsPipeline *CompositePipeline = nullptr;
     SDL_GPUSampler *CompositeSampler = nullptr;
     unsigned CompositeFormat = 0;
-    SDL_GPUShader *DepthMergePixel = nullptr;
-    SDL_GPUGraphicsPipeline *DepthMergePipeline = nullptr;
-    unsigned DepthMergeFormat = 0;
     bool DepthOutput = false, DepthIsSunDummy = false;
     bool SunMergeQueued = false;
     unsigned SunMergeQueuedFlush = 0;

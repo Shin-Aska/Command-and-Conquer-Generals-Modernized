@@ -10,6 +10,7 @@ public:
     ~SdlPostSceneEffects();
     SdlPostSceneEffects(const SdlPostSceneEffects &) = delete;
     SdlPostSceneEffects &operator=(const SdlPostSceneEffects &) = delete;
+    bool Prewarm(SdlGpuFrame &frame, unsigned format, bool shafts, unsigned shroudWidth, unsigned shroudHeight);
     bool Soften_Shroud(SdlGpuFrame &, SDL_GPUTexture *cells, unsigned width, unsigned height,
         uint64_t identity, float seconds, bool written, float fogLight, bool fogged);
     SDL_GPUTexture *Soft_Shroud() const;

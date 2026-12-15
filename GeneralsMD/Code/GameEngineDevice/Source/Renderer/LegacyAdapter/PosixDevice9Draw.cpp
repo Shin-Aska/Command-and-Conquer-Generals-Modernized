@@ -1343,6 +1343,7 @@ RenderResult PosixDevice9::Gpu_Draw(const DrawCall &call, bool allowTerrainRelie
 	bool aircraftRipples = modernWaterProgram
         && (WaterAircraftRipple::HasAnalyticEvents(&PixelShaderConstants[WaterAircraftRipple::Register],
                 PixelShaderConstants[6][3],PixelShaderConstants[1][1]) || aircraftDiagnostic);
+    const bool hasAircraftEvents = aircraftRipples;
 	const SdlProgram *pixel_program = SunActive ? &Programs->Sun_Pixel_Program(combiner, pixel_engine) : pixel_engine != ENGINE_SHADER_NONE
 		? &Programs->Engine_Pixel_Program(pixel_engine, combiner.PixelPipeline, open_sea, clean_main, waterReflectionQuery, aircraftRipples) : &Programs->Pixel_Program(combiner);
 	if (open_sea && !pixel_program->Shader) {
@@ -1527,10 +1528,35 @@ RenderResult PosixDevice9::Gpu_Draw(const DrawCall &call, bool allowTerrainRelie
 	phases.Mark("target+programs");
 	SdlRecordedDraw draw;
 	memset(&draw, 0, sizeof(draw));
+    SDL_GPUGraphicsPipeline *waterPipeline = nullptr;
+    const bool baseRipples = WaterBaselineRipples || hasAircraftEvents;
+    if (modernWaterProgram && Pipelines->Supports_Background_Compilation() && !aircraftDiagnostic &&
+        (effectiveOpenSea || aircraftRipples != baseRipples)) {
+        waterPipeline = Pipelines->Ready(key);
+        if (!waterPipeline) {
+            // The full shoreline shader evaluates open water too. Its aircraft-capable
+            // layout produces idle water with an empty packet, including the same ray filter.
+            const auto &base = Programs->Engine_Pixel_Program(pixel_engine, combiner.PixelPipeline,
+                false, clean_main, pixel_program->WaterRayFilter, baseRipples);
+            if (base.Shader && base.Shader != key.PixelShader && base.WaterRayFilter == pixel_program->WaterRayFilter) {
+                auto baseKey = key;
+                baseKey.PixelShader = base.Shader;
+                auto *basePipeline = Pipelines->Ready(baseKey);
+                if (basePipeline && Pipelines->Queue(key)) {
+                    key = baseKey;
+                    pixel_program = legacy_pixel_program = &base;
+                    effectiveOpenSea = false;
+                    aircraftRipples = baseRipples;
+                    waterPipeline = basePipeline;
+                }
+            }
+        }
+    }
     draw.Pipeline = ((sprite_fault & 4) && (combiner.SoftParticle || combiner.FireLook)) ||
         ((model_fault & 8) && (combiner.DrawEffect || combiner.TeamGlow)) ||
         ((foam_fault & 4) && classic_foam) ? nullptr :
-        (directTerrain ? SdlGpuDirectTerrain::PipelineFor(key) : Pipelines->Pipeline(key,combiner.ShadowReceiving && pixel_engine == ENGINE_SHADER_NONE));
+        (directTerrain ? SdlGpuDirectTerrain::PipelineFor(key) : waterPipeline ? waterPipeline :
+            Pipelines->Pipeline(key,combiner.ShadowReceiving && pixel_engine == ENGINE_SHADER_NONE));
 	if (!draw.Pipeline && combiner.PixelPipeline.TerrainRelief) return Gpu_Draw(call, false);
     if (!draw.Pipeline && pixel_program->WaterRayFilter) {
         pixel_program = &Programs->Engine_Pixel_Program(pixel_engine, combiner.PixelPipeline, open_sea, clean_main, false, aircraftRipples);
@@ -2210,7 +2236,7 @@ RenderResult PosixDevice9::Gpu_Draw(const DrawCall &call, bool allowTerrainRelie
     // River strips are short draws: partitioning each into up to five submissions
     // costs more than their shader's packet/union rejection. Keep the screen split
     // for standing water, and do not prepare its extra idle layout for rivers.
-    const bool aircraftSplitEligible = aircraftRipples && !aircraftDiagnostic
+    const bool aircraftSplitEligible = aircraftRipples && hasAircraftEvents && !aircraftDiagnostic
         && pixel_engine == ENGINE_SHADER_WATER_TRAPEZOID;
 	if (pixel_program->UniformBuffers != 0 &&
 		(pixel_engine == ENGINE_SHADER_WATER_TRAPEZOID || pixel_engine == ENGINE_SHADER_WATER_RIVER)) {
@@ -2256,7 +2282,8 @@ RenderResult PosixDevice9::Gpu_Draw(const DrawCall &call, bool allowTerrainRelie
                     idleWaterConstantsSize = draw.PixelConstantsSize;
                 }
                 ActiveConstants constants = {};
-                std::memcpy(constants.AircraftRipples, PixelShaderConstants[WaterAircraftRipple::Register], sizeof(constants.AircraftRipples));
+                if (hasAircraftEvents)
+                    std::memcpy(constants.AircraftRipples, PixelShaderConstants[WaterAircraftRipple::Register], sizeof(constants.AircraftRipples));
                 upload(constants);
             } else {
                 IdleConstants constants = {};
@@ -2463,7 +2490,9 @@ RenderResult PosixDevice9::Gpu_Draw(const DrawCall &call, bool allowTerrainRelie
                 && idleProgram.UniformBuffers == pixel_program->UniformBuffers) {
                 SdlPipelineKey idleKey = key;
                 idleKey.PixelShader = idleProgram.Shader;
-                SDL_GPUGraphicsPipeline *idlePipeline = Pipelines->Pipeline(idleKey);
+                SDL_GPUGraphicsPipeline *idlePipeline = Pipelines->Supports_Background_Compilation() ?
+                    Pipelines->Ready(idleKey) : Pipelines->Pipeline(idleKey);
+                if (!idlePipeline && Pipelines->Supports_Background_Compilation()) Pipelines->Queue(idleKey);
                 if (idlePipeline) {
                     SdlRecordedDraw idle = draw;
                     idle.Pipeline = idlePipeline;

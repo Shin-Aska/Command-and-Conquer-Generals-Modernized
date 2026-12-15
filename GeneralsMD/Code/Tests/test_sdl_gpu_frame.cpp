@@ -154,7 +154,22 @@ public:
 			CHECK(Sdl_Pipeline_Key(states, D3DPT_TRIANGLELIST, Vertex, Pixel, D3DFVF_XYZ,
 				0, SDL_GPU_TEXTUREFORMAT_D32_FLOAT, key, error));
 			Cache = new SdlPipelineCache(frame->Device());
+			const bool background = Cache->Supports_Background_Compilation();
+			if (background) {
+				CHECK(!Cache->Ready(key));
+				CHECK(Cache->Queue(key));
+				CHECK(Cache->Queue(key));
+				auto immediate = key;
+				immediate.Cull = SDL_GPU_CULLMODE_BACK;
+				CHECK(Cache->Queue(immediate) && Cache->Pending_Count() == 2);
+				CHECK(Cache->Pipeline(immediate) != nullptr);
+				CHECK(Cache->Pending_Count() == 1);
+				CHECK(Cache->Finish_Queued() == 0 && Cache->Pending_Count() == 0);
+				CHECK(Cache->Ready(key) != nullptr);
+			}
 			Pipeline = Cache->Pipeline(key);
+			CHECK(Cache->Ready(key) == Pipeline && Cache->Pipelines_Built() == (background ? 2u : 1u));
+			CHECK(!Cache->Queue(key));
 		} else Pipeline = SDL_CreateGPUGraphicsPipeline(frame->Device(), &info);
 		CHECK(Pipeline != NULL);
 		if (vertexTexture) {
@@ -7399,6 +7414,15 @@ static void check_gpu_fft_ocean(SdlGpuFrame *frame)
 	using namespace WaterFftSpectrum;
 	CHECK(frame->Ocean_Map(0)==NULL && frame->Ocean_Sampler()==NULL);
 	CHECK(!frame->Prepare_Ocean(NAN));
+	// A load-only allocation has no water time. It must not publish a map,
+	// change phase on repeat, or suppress the first actual FFT dispatch.
+	frame->Fail_Next_Ocean_Rebuild_For_Test();
+	frame->Prewarm_Ocean(Resolution);
+	const auto generationBeforeWarmup = frame->Ocean_Generation();
+	frame->Prewarm_Ocean(Resolution);
+	frame->Prewarm_Ocean(Resolution);
+	CHECK(frame->Ocean_Generation() == generationBeforeWarmup && frame->Ocean_Updates() == 0);
+	CHECK(!frame->Ocean_Map(0) && !frame->Ocean_Sampler() && !frame->Ocean_Ready_Cascades());
 	CHECK(frame->Prepare_Ocean(1.375f));if(!frame->Ocean_Map(0)) return;
 	CHECK(frame->Ocean_Map(6)==NULL && frame->Ocean_Sampler()!=NULL && frame->Ocean_Updates()==1);
 	CHECK(frame->Ocean_Passes()==(frame->Ocean_Uses_Compute_Fft() ? Maps + Phases : 2 + 3 * Phases));

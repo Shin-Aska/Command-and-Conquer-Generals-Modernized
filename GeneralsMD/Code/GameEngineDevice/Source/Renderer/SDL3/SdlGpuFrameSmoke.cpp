@@ -38,6 +38,17 @@ bool SdlGpuFrame::Fail_Sun_Smoke(const char *reason)
     return false;
 }
 
+void SdlGpuFrame::Prewarm_Sun_Smoke()
+{
+    if (Smoke || SmokeFailed) return;
+    if (!Create_Sun_Smoke()) {
+        // No recorded draws reference a newly allocated map. Let the real
+        // pass retry if the speculative allocation failed during loading.
+        Release_Sun_Smoke();
+        SmokeFailed = false;
+    }
+}
+
 bool SdlGpuFrame::Create_Sun_Smoke()
 {
     if (SmokeFailed) return false;

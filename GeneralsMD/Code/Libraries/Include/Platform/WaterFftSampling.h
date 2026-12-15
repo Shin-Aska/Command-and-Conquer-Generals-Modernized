@@ -434,7 +434,7 @@ inline bool WindRequested() {
 }
 inline bool OneMediumWindEnabled() {return WaterCleanSpectrum::Enabled() || SharedEnabled() || WindRequested();}
 // A/B experiment only: D's extra atlas word preserves all height/cage channels and bindings.
-inline std::string MediumDepthSource(bool cleanMain=false) {
+inline std::string MediumDepthSource(bool cleanMain=false, bool inactiveLevel=false) {
     if(cleanMain) {
         std::string source=R"HLSL(
 float4 fftMediumDepthField(float2 p) {
@@ -464,7 +464,13 @@ void fftMediumScale(inout float3 d,inout float3 dx,inout float3 dy,float3 gain) 
         }
         return source;
     }
-    std::string source=R"HLSL(
+    // The renderer binds clean depth only for the selected elevation. Other elevations
+    // carry the same neutral word (0x0000ff00) in every cell of their heading atlas.
+    std::string source=inactiveLevel ? R"HLSL(
+float4 fftMediumDepthField(float2 p) {
+    return float4(40,0,0,0);
+}
+)HLSL" : R"HLSL(
 float4 fftMediumDepthField(float2 p) {
     if(TerrainParameters.w<0.5 || FftParameters.z<=0.5)return float4(40,0,0,0);
     uint width,height;FftHeadingTexture.GetDimensions(width,height);
@@ -485,7 +491,8 @@ float4 fftMediumDepthField(float2 p) {
         lerp(depths.y-depths.x,depths.w-depths.z,f.y)*scale*inside.x,
         lerp(depths.z-depths.x,depths.w-depths.y,f.x)*scale*inside.y,valid);
 }
-float3 fftMediumGain(float4 depth,float reach) {
+)HLSL";
+    source+=R"HLSL(float3 fftMediumGain(float4 depth,float reach) {
     float t=saturate(depth.x/reach);
     return float3(t*t*(3-2*t),depth.yz*(6*t*(1-t)/reach));
 }
@@ -506,7 +513,7 @@ void fftMediumScale(inout float3 d,inout float3 dx,inout float3 dy,float3 gain) 
     dx=dx*gain.x+d*gain.y;dy=dy*gain.x+d*gain.z;d*=gain.x;
 }
 )HLSL";
-    if(WaterCleanSpectrum::Enabled()) {
+    if(!inactiveLevel && WaterCleanSpectrum::Enabled()) {
         const size_t field=source.find("float4 fftMediumDepthField"),begin=source.find("    if(TerrainParameters.w",field),end=source.find("\n}\nfloat3 fftMediumGain",begin);
         std::string legacy=source.substr(field,end+3-field);
         CleanReplace(legacy,"fftMediumDepthField(","fftCleanLegacyDepthField(");
@@ -528,7 +535,7 @@ void fftMediumScale(inout float3 d,inout float3 dx,inout float3 dy,float3 gain) 
     return float4(depth,(coefficients.xy+coefficients.z*f.yx)*scale*inside,1);)HLSL");
         if(!WaterCleanProfile::Get().nodepth)source.insert(field,legacy);
     }
-    if(WaterCleanSpectrum::Enabled() && WaterCleanProfile::Get().nodepth) {
+    if(!inactiveLevel && WaterCleanSpectrum::Enabled() && WaterCleanProfile::Get().nodepth) {
         const size_t begin=source.find("    if(TerrainParameters.w"),end=source.find("\n}\nfloat3 fftMediumGain",begin);
         source.replace(begin,end-begin,"    return float4(40,0,0,step(8.0,FftParameters.w)*step(0.5,FftParameters.z)*step(0.5,TerrainParameters.w));");
     }
@@ -571,7 +578,7 @@ float2 fftMediumFlowWeight(float2 age) {return 1.0-abs(2.0*age-1.0);}
 }
 // Opt-in Linux field; default/shared shader text remains unchanged.
 inline std::string HeadingSource(bool vertex, unsigned resolution = WaterFftSpectrum::Resolution,
-    bool openSea = false)
+    bool openSea = false, bool inactiveLevel = false)
 {
     char constants[2048];
     const double noiseVariance = (26.0 / 35) * (26.0 / 35) / 12;
@@ -608,7 +615,7 @@ SamplerState FftHeadingSampler : register(s11);
                         "Texture2D FftCleanRotation : register(t6);SamplerState FftCleanRotationSampler : register(s6);\n"
                       : "Texture2D FftCleanDepth : register(t12);SamplerState FftCleanDepthSampler : register(s12);\n"
                         "Texture2D FftCleanRotation : register(t13);SamplerState FftCleanRotationSampler : register(s13);\n") : std::string())
-        + constants + headingBase + (medium ? MediumDepthSource() : std::string()) + R"HLSL(
+        + constants + headingBase + (medium ? MediumDepthSource(false, inactiveLevel) : std::string()) + R"HLSL(
 float2 fftRotate(float2 p,float2 cs) {return float2(cs.x*p.x-cs.y*p.y,cs.y*p.x+cs.x*p.y);}
 float3 fftRotateVector(float3 v,float2 cs) {return float3(fftRotate(v.xy,cs),v.z);}
 struct FftSwell {float3 displacement,derivativeX,derivativeY,shadingDisplacement,shadingDerivativeX,shadingDerivativeY;float variance;
@@ -1087,7 +1094,7 @@ FftSurface fftSharedSurface(FftSharedWave sw,float2 p,float4 depth,float lod,boo
 
 
 inline std::string VertexSource(bool bowLift = false, bool bowShoulder = WaterBowShoulder::Enabled(),
-    bool textureArray = false, bool waveHeading = false, bool cleanMain = false)
+    bool textureArray = false, bool waveHeading = false, bool cleanMain = false, bool inactiveLevel = false)
 {
     std::string source=std::string(R"HLSL(
 Texture2D FftDisplacement0 : register(t0);
@@ -1147,7 +1154,7 @@ float3 fftVertexDisplacement(float2 p) {return fftVertexDisplacement(p,WaterPara
         source.replace(source.find(entry), entry.size(), "float3 fftUnrotatedDisplacement(float2 p)");
         const size_t end = source.find("\n}",
             source.find("float3 fftUnrotatedDisplacement")) + 3;
-        source.insert(end, HeadingSource(true) + HeadingVertexSource());
+        source.insert(end, HeadingSource(true, WaterFftSpectrum::Resolution, false, inactiveLevel) + HeadingVertexSource());
     }
     if(waveHeading && WaterCleanSpectrum::Enabled()) {
         const std::string rawEntry=bowLift?"float3 fftVertexBowDisplacement(float2 p,float level,float horizontalScale,out float bowHeight) {":"float3 fftVertexDisplacement(float2 p,float level,float horizontalScale) {";
@@ -1197,7 +1204,8 @@ float3 fftVertexDisplacement(float2 p) {return fftVertexDisplacement(p,WaterPara
 // Add a water-only wrapper to the generated fixed vertex program. It retains the engine's
 // original projection, shroud coordinate generation and fog after moving the actual vertex.
 inline bool WrapVertex(std::string & hlsl, bool bowLift = WaterBowLift::Enabled(),
-    bool bowShoulder = WaterBowShoulder::Enabled(), bool textureArray = false, bool waveHeading = false, bool cleanMain = false)
+    bool bowShoulder = WaterBowShoulder::Enabled(), bool textureArray = false, bool waveHeading = false,
+    bool cleanMain = false, bool inactiveLevel = false)
 {
     const std::string entry="Output main(Input input)";
     const size_t at=hlsl.find(entry);
@@ -1205,7 +1213,7 @@ inline bool WrapVertex(std::string & hlsl, bool bowLift = WaterBowLift::Enabled(
         || hlsl.find("float2 TexCoord1")==std::string::npos) return false;
     hlsl.replace(at,entry.size(),"Output waterFixedVertex(Input input)");
     hlsl+=UniformSource("WaterVertexParameters",1);
-    hlsl += VertexSource(bowLift, bowShoulder, textureArray, waveHeading, cleanMain);
+    hlsl += VertexSource(bowLift, bowShoulder, textureArray, waveHeading, cleanMain, inactiveLevel);
     hlsl+=WaterWaveCageShader::Source(true);
     hlsl+=WaterAircraftRipple::PhysicalSource();
     hlsl+=std::string(R"HLSL(
@@ -1285,7 +1293,7 @@ Output main(Input input)
 inline std::string PixelSource(bool bowLift = false, bool bowShoulder = WaterBowShoulder::Enabled(),
     bool textureArray = false,
     WaterFftSpectrum::Configuration configuration = WaterFftSpectrum::ForResolution(WaterFftSpectrum::Resolution),
-    bool waveHeading = false, bool openSea = false, bool cleanMain = false)
+    bool waveHeading = false, bool openSea = false, bool cleanMain = false, bool inactiveLevel = false)
 {
     std::string source=CommonSource()+(bowLift?WaterBowLift::Source():std::string())+WaterVesselWaves::Source(true,bowShoulder)+WaterFftFiltering::Source(configuration,waveHeading && WaterCleanSpectrum::Enabled())+R"HLSL(
 )HLSL"+(bowLift?R"HLSL(struct FftSurface {
@@ -1540,7 +1548,7 @@ void fftRawAndShadingSurface(float2 p,float3 lod,out FftSurface physical,out Fft
                 at + std::strlen(names.second)))
                 raw.replace(at, std::strlen(names.first), names.second);
         source.replace(begin, end - begin, raw + HeadingSource(false,
-            configuration.resolution, openSea) + HeadingPixelSource(configuration));
+            configuration.resolution, openSea, inactiveLevel) + HeadingPixelSource(configuration));
         const std::string surface = "struct FftSurface {";
         source.insert(source.find(surface) + surface.size(), "\n    float localInfluence,localVariance;");
         // A/B experiment only: incoming phase-locked swell breaking follows the same evaluator.

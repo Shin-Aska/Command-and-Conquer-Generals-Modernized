@@ -37,6 +37,7 @@ public:
     // bends it into output. Never samples the active destination or touches depth.
     // Output alpha is preserved; original RGB formulas and border settling are unchanged.
     bool Apply_Blast_Warp(SdlGpuFrame &frame, const SdlTarget &scene, const SdlTarget &output);
+    bool Prewarm_Heat(SdlGpuFrame &frame, const SdlTarget &scene);
     // Heat records retain the DX11 four-float4 layout (limit2048), supplied as
     // native instance vertex attributes rather than a later storage subsystem. Copied
     // at Prepare. Optional haze comes first, followed by stock smudges (Heat.w

@@ -126,6 +126,11 @@ static void check_keys(PosixDevice9 *device)
 	CHECK(Sdl_Vertex_Layout(D3DFVF_XYZ, layout, refusal));
 	CHECK(Sdl_Pipeline_Key(states, D3DPT_TRIANGLELIST, NULL, NULL, layout, colour, depth, other, refusal));
 	CHECK(SdlPipelineKeyEqual()(key, other) && SdlPipelineKeyHash()(key) == SdlPipelineKeyHash()(other));
+	// Resetting DX8's depth bias can produce -0 while preloading uses +0.
+	states[D3DRS_DEPTHBIAS] = states[D3DRS_SLOPESCALEDEPTHBIAS] = 0x80000000u;
+	CHECK(Sdl_Pipeline_Key(states, D3DPT_TRIANGLELIST, NULL, NULL, layout, colour, depth, other, refusal));
+	CHECK(SdlPipelineKeyEqual()(key, other) && SdlPipelineKeyHash()(key) == SdlPipelineKeyHash()(other));
+	states[D3DRS_DEPTHBIAS] = states[D3DRS_SLOPESCALEDEPTHBIAS] = 0;
 	layout.Stride += sizeof(float);
 	CHECK(Sdl_Pipeline_Key(states, D3DPT_TRIANGLELIST, NULL, NULL, layout, colour, depth, other, refusal));
 	CHECK(!SdlPipelineKeyEqual()(key, other));

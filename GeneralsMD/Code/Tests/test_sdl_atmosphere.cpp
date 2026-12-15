@@ -195,9 +195,15 @@ static void sceneEffects(SdlGpuFrame &frame)
 {
     SdlPostSceneEffects effects;
     auto *cells=texture(frame,2,1,SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM);
+    CHECK(effects.Prewarm(frame, SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM, true, 1, 1));
+    CHECK(effects.Prewarm(frame, SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM, true, 2, 1));
+    CHECK(!effects.Soft_Shroud() && !effects.Fogged());
     auto *preview=texture(frame,8,4,SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM);
     uint32_t values[]={0xff000000,0xffffffff};upload(frame,cells,2,1,values,sizeof(values));
     CHECK(effects.Soften_Shroud(frame,cells,2,1,1,0,true,.5f,true));
+    auto *activeShroud = effects.Soft_Shroud();
+    CHECK(effects.Prewarm(frame, SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM, false, 4, 4));
+    CHECK(activeShroud && effects.Soft_Shroud() == activeShroud);
     const int32_t rect[]={0,0,8,4};
     auto softPixels=[&]() {
         frame.Record_Blit(effects.Soft_Shroud(),rect,preview,rect,false);

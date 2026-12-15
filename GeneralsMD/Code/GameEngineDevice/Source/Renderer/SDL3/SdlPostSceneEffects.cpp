@@ -54,6 +54,22 @@ struct SdlPostSceneEffects::Impl {
         if(!next)return fail(SDL_GetError());
         drop(texture);texture=next;return true;
     }
+    // Allocate storage independently of the first live cells. A loading
+    // screen must neither publish a shroud nor start its easing clock.
+    bool shroudTargets(unsigned width, unsigned height) {
+        if (Held[0] && Held[1] && Soft && Width == width && Height == height) return true;
+        SoftReady = false;
+        Width = Height = 0;
+        unsigned scale = 4;
+        while (scale > 1 && std::max(width, height) > 4096 / scale) --scale;
+        const unsigned format = SDL_GPU_TEXTUREFORMAT_R16G16B16A16_UNORM;
+        if (!target(Held[0], width, height, format) || !target(Held[1], width, height, format)
+            || !target(Soft, width * scale, height * scale, format)) return false;
+        Width = width;
+        Height = height;
+        Scale = scale;
+        return true;
+    }
     bool program(Effect effect,unsigned format) {
         const unsigned slot=format_slot(format);if(slot==5)return fail("unsupported effect target format");
         auto *device=Owner->Device();std::string source,error;std::vector<unsigned char> spirv;
@@ -127,6 +143,17 @@ SdlPostSceneEffects::~SdlPostSceneEffects(){if(State->Owner)Release(*State->Owne
 SDL_GPUTexture *SdlPostSceneEffects::Soft_Shroud() const {return State->SoftReady?State->Soft:nullptr;}
 bool SdlPostSceneEffects::Fogged() const {return State->SoftReady && State->HasFog;}
 const std::string &SdlPostSceneEffects::Error() const{return State->LastError;}
+bool SdlPostSceneEffects::Prewarm(SdlGpuFrame &frame, unsigned format, bool shafts, unsigned shroudWidth, unsigned shroudHeight)
+{
+    Impl &s = *State;
+    if (s.Owner && s.Owner != &frame) return s.fail("effect frame owner changed without release");
+    s.Owner = &frame;
+    const unsigned shroud = SDL_GPU_TEXTUREFORMAT_R16G16B16A16_UNORM;
+    const unsigned half = SDL_GPU_TEXTUREFORMAT_R32G32_FLOAT;
+    return s.program(Ease, shroud) && s.program(Soften, shroud) && s.program(::Memory, format)
+        && (!shafts || (s.program(March, half) && s.program(Blur, half) && s.program(Composite, format)))
+        && (s.SoftReady || !shroudWidth || !shroudHeight || s.shroudTargets(shroudWidth, shroudHeight));
+}
 bool SdlPostSceneEffects::Soften_Shroud(SdlGpuFrame &frame,SDL_GPUTexture *cells,unsigned width,unsigned height,
     uint64_t identity,float seconds,bool written,float fogLight,bool fogged) {
     Impl &s=*State;if(s.Owner && s.Owner!=&frame)return s.fail("effect frame owner changed without release");s.Owner=&frame;
@@ -135,10 +162,10 @@ bool SdlPostSceneEffects::Soften_Shroud(SdlGpuFrame &frame,SDL_GPUTexture *cells
     const unsigned format=SDL_GPU_TEXTUREFORMAT_R16G16B16A16_UNORM;
     if(!s.program(Ease,format)||!s.program(Soften,format))return false;
     const bool fresh = !s.SoftReady || s.Width != width || s.Height != height || s.Identity != identity;
-    if(fresh){unsigned scale=4;while(scale>1 && std::max(width,height)*scale>4096)--scale;
-        if(!s.target(s.Held[0],width,height,format)||!s.target(s.Held[1],width,height,format)
-            ||!s.target(s.Soft,width*scale,height*scale,format)){s.SoftReady=false;return false;}
-        s.Width=width;s.Height=height;s.Scale=scale;s.Identity=identity;s.Current=0;}
+    if(fresh) {
+        if(!s.shroudTargets(width,height))return false;
+        s.Identity=identity;s.Current=0;
+    }
     s.FogLight=fogLight;if(written||fresh)s.Settle=.6f;s.HasFog=fogged||s.Settle>0;
     if(s.Settle<=0)return s.SoftReady;
     seconds=std::max(seconds,0.f);s.Settle-=seconds;

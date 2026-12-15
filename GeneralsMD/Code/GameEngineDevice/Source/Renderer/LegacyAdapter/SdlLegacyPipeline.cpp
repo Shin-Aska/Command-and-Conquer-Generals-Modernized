@@ -218,8 +218,12 @@ bool Sdl_Pipeline_Key(const RenderUInt32 rs[256], D3DPRIMITIVETYPE primitive, SD
 		case D3DCULL_CCW:	key.Cull = SDL_GPU_CULLMODE_BACK; break;
 		default: refusal = "an unknown cull mode"; return false;
 	}
-	key.DepthBias = float_of(rs[D3DRS_DEPTHBIAS]) * DEPTH_BIAS_UNIT_SCALE;
-	key.SlopeBias = float_of(rs[D3DRS_SLOPESCALEDEPTHBIAS]);
+	// DX8 can submit negative zero when it resets the bias. The GPU treats both
+	// signs alike, and the bytewise cache key must match the loading-screen key.
+	const float depthBias = float_of(rs[D3DRS_DEPTHBIAS]);
+	const float slopeBias = float_of(rs[D3DRS_SLOPESCALEDEPTHBIAS]);
+	key.DepthBias = depthBias == 0.0f ? 0.0f : depthBias * DEPTH_BIAS_UNIT_SCALE;
+	key.SlopeBias = slopeBias == 0.0f ? 0.0f : slopeBias;
 
 	// Blending.  Disabled, the factors are left at zero so every disabled blend is one key.
 	key.BlendEnable = rs[D3DRS_ALPHABLENDENABLE] != 0;

@@ -21,10 +21,14 @@ TEST(clean_shader_stages_compile_with_split_cache_bindings) {
         for(unsigned i=0;i<4;++i)description.Stages[i].TextureCoordinateIndex=i<2?i:0;
         std::string vertex,pixel;PixelPipelineDescription pipeline={};
         CHECK(VertexShader_Generate(description,VERTEX_SHADER_TARGET_D3D11,vertex));
-        CHECK(WaterFftSampling::WrapVertex(vertex,false,false,array,true,activeMain));
+        const bool inactiveLevel=clean && !mainLevel;
+        CHECK(WaterFftSampling::WrapVertex(vertex,false,false,array,true,activeMain,inactiveLevel));
         CHECK(SDL3_Shader_Retarget(vertex,true));
         CHECK(EngineShader_Pixel_Program(ENGINE_SHADER_WATER_TRAPEZOID,pipeline,pixel,
-            COMBINER_SHADER_TARGET_SDL3_GPU,false,activeMain,false,true));
+            COMBINER_SHADER_TARGET_SDL3_GPU,false,activeMain,false,true,inactiveLevel));
+        const char *neutralDepth="float4 fftMediumDepthField(float2 p) {\n    return float4(40,0,0,0);\n}";
+        CHECK((vertex.find(neutralDepth)!=std::string::npos)==inactiveLevel);
+        CHECK((pixel.find(neutralDepth)!=std::string::npos)==inactiveLevel);
         // Aircraft disturbances must affect both optical and environment normals and retain
         // their empty-packet and spatial fast paths in every generated ocean variant.
         CHECK(pixel.find("AircraftRippleHeader[0].x>0.0")!=std::string::npos);

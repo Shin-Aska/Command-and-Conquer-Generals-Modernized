@@ -527,6 +527,7 @@ protected:
 	struct SDL_GPUTexture *Sun_Texture() const;
 	struct SDL_GPUSampler *Sun_Sampler() const;
 	bool CleanWaterActive=false, CleanWaterMain=false;
+	bool WaterBaselineRipples = false;
 	bool CoastalActive=false;
 	uint64_t CoastalRevision=0,CoastalViewRevision=0;
 	WaterShoreHistory::Mapping CoastalMapping={};

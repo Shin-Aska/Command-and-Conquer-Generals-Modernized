@@ -419,6 +419,46 @@ int main(int argc,char **argv)
             }
             frame->Set_Target(target);
         }
+        // Three sizes of 64 buildings force eviction from the 128-entry cache.
+        // The last pass rewrites the larger, multi-block vertex ranges in place.
+        // Each screen column must retain its own depth, including after reuse.
+        {
+            std::unique_ptr<SdlHardwareSunShadow> columns;
+            const unsigned subdivisions[] = {1, 2, 64, 64};
+            for (unsigned pass = 0; pass < 4; ++pass) {
+                const unsigned rows = subdivisions[pass];
+                const auto depth = [pass](unsigned x) { return .1f * (pass + 1) + x / 256.f; };
+                std::vector<float> vertices;
+                std::vector<uint32_t> ends;
+                for (unsigned x = 0; x < 64; ++x) {
+                    const float l = x / 32.f - 1, r = (x + 1) / 32.f - 1, z = depth(x);
+                    for (unsigned y = 0; y < rows; ++y) {
+                        const float b = 2.f * y / rows - 1, t = 2.f * (y + 1) / rows - 1;
+                        vertices.insert(vertices.end(), {l,b,z, r,b,z, r,t,z, l,b,z, r,t,z, l,t,z});
+                    }
+                    ends.push_back(uint32_t(vertices.size() / 9));
+                }
+                const uint32_t count = ends.back() * 3;
+                if (!pass) columns.reset(SdlHardwareSunShadow::Create(
+                    *frame,vertices.data(),count,nullptr,count,error,ends,ends));
+                frame->Set_Target(sunTarget);
+                frame->Clear_Back_Buffer(false,true,false,0,.75f,0);
+                if (!columns || (pass && !columns->UpdateGeometry(vertices.data(),count,nullptr,count,error,ends,ends)) ||
+                    !columns->RenderSunDepth(sunTarget,inverse,error) ||
+                    !columns->MergeSunDepth(sunTarget,error,false) ||
+                    !frame->Read_Depth(sunTarget.Depth,64,64,mask) || mask.size()!=4096) {
+                    std::fprintf(stderr,"sun storage pass %u failed: %s / %s\n",pass,error.c_str(),SDL_GetError());
+                    ++failures;
+                    break;
+                }
+                unsigned mismatches = 0;
+                for (unsigned i = 0; i < mask.size(); ++i)
+                    if (!std::isfinite(mask[i]) || std::fabs(mask[i] - depth(i % 64)) > 1e-5f) ++mismatches;
+                std::printf("sun storage pass %u: mismatches=%u\n",pass,mismatches);
+                if (mismatches) ++failures;
+            }
+            frame->Set_Target(target);
+        }
         // Geometry outside the first view lives in uninitialized guard tiles.
         // Entering it must populate only the newly exposed cells before merging.
         const float lazyPositions[]={

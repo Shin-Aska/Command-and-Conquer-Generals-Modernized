@@ -339,8 +339,10 @@ SdlHardwareSunShadow *SdlHardwareSunShadow::Create(SdlGpuFrame &frame, const flo
     if (!ZHR_SDLRayQuerySupported(frame.Device(), diagnostics, sizeof(diagnostics))) {
         error = diagnostics[0] ? diagnostics : SDL_GetError(); return nullptr;
     }
-    std::vector<unsigned char> spirv;
-    if (!SDL3_Compile_Ray_Query_GLSL(RayShader, spirv, error)) return nullptr;
+    // The device probe and all maps use exactly the same ray-query program.
+    // Keep only successful bytecode, never scene geometry or device handles.
+    static thread_local std::vector<unsigned char> spirv;
+    if (spirv.empty() && !SDL3_Compile_Ray_Query_GLSL(RayShader, spirv, error)) return nullptr;
     auto *shadow = new SdlHardwareSunShadow(frame);
     shadow->DeviceDiagnostics = diagnostics;
     try {
@@ -459,8 +461,6 @@ SdlHardwareSunShadow::~SdlHardwareSunShadow()
     // The private scene destructor waits for GPU completion before releasing native resources.
     if (Scene) ZHR_SDLRayDestroyScene(Scene);
     if (InFlight) SDL_ReleaseGPUFence(Frame.Device(), InFlight);
-    if (DepthMergePipeline) SDL_ReleaseGPUGraphicsPipeline(Frame.Device(), DepthMergePipeline);
-    if (DepthMergePixel) SDL_ReleaseGPUShader(Frame.Device(), DepthMergePixel);
     if (CompositePipeline) SDL_ReleaseGPUGraphicsPipeline(Frame.Device(), CompositePipeline);
     if (CompositeVertex) SDL_ReleaseGPUShader(Frame.Device(), CompositeVertex);
     if (CompositePixel) SDL_ReleaseGPUShader(Frame.Device(), CompositePixel);
@@ -820,75 +820,12 @@ bool SdlHardwareSunShadow::MergeSunDepth(const SdlTarget &target, std::string &e
         error = "unprepared ray-query sun depth merge"; return false;
     }
     if(SunMergeRectangles.empty()) { ReportSunCache(); error.clear(); return true; }
-    // Separate graphics pipeline: no colour output or multiplicative composite.
-    if (!DepthMergePipeline || DepthMergeFormat != target.DepthFormat) {
-        // An existing pipeline may still be referenced by queued or submitted draws.
-        if (DepthMergePipeline) {
-            if (!Frame.Flush() || !SDL_WaitForGPUIdle(Frame.Device())) {
-                error = SDL_GetError();
-                return false;
-            }
-            SDL_ReleaseGPUGraphicsPipeline(Frame.Device(), DepthMergePipeline);
-            DepthMergePipeline = nullptr;
-        }
-        const char *vertex = R"hlsl(
-struct Output { float4 Position : SV_Position; float2 UV : TEXCOORD0; };
-Output main(uint id : SV_VertexID) {
-    Output output;
-    output.UV = float2((id << 1) & 2, id & 2);
-    output.Position = float4(output.UV * float2(2,-2) + float2(-1,1),0,1);
-    return output;
-})hlsl";
-        const char *pixel = R"hlsl(
-Texture2D<float> RayDepth : register(t0, space2);
-SamplerState PointSampler : register(s0, space2);
-cbuffer Parameters : register(b0, space3) { float4 Cache; float4 Extent; };
-float main(float4 position : SV_Position, float2 uv : TEXCOORD0) : SV_Depth {
-    float depth=RayDepth.SampleLevel(PointSampler,(position.xy*Extent.zw+Cache.xy+.5*(1-Extent.zw))/Extent.xy,0);
-    // Miss is a sentinel, not a point on the old far plane to be reprojected.
-    if(depth>=1) return 1;
-    depth=depth*Cache.z+Cache.w;
-    return depth>=0 && depth<=1 ? depth : 1;
-})hlsl";
-        std::vector<unsigned char> spirv;
-        if (!CompositeVertex) {
-            if (!SDL3_Compile_HLSL_To_SPIRV(vertex, true, spirv, error)) return false;
-            CompositeVertex = SDL3_Create_Shader(Frame.Device(), spirv, true, error);
-            if (!CompositeVertex) return false;
-        }
-        if (!DepthMergePixel) {
-            if (!SDL3_Compile_HLSL_To_SPIRV(pixel, false, spirv, error)) return false;
-            DepthMergePixel = SDL3_Create_Shader(Frame.Device(), spirv, false, error);
-            if (!DepthMergePixel) return false;
-        }
-        if (!CompositeSampler) {
-            SDL_GPUSamplerCreateInfo sampler = {};
-            sampler.min_filter = sampler.mag_filter = SDL_GPU_FILTER_NEAREST;
-            sampler.mipmap_mode = SDL_GPU_SAMPLERMIPMAPMODE_NEAREST;
-            sampler.address_mode_u = sampler.address_mode_v = sampler.address_mode_w = SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE;
-            CompositeSampler = SDL_CreateGPUSampler(Frame.Device(), &sampler);
-            if (!CompositeSampler) { error = SDL_GetError(); return false; }
-        }
-        SDL_GPUGraphicsPipelineCreateInfo pipeline = {};
-        pipeline.vertex_shader = CompositeVertex;
-        pipeline.fragment_shader = DepthMergePixel;
-        pipeline.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
-        pipeline.rasterizer_state.fill_mode = SDL_GPU_FILLMODE_FILL;
-        pipeline.rasterizer_state.cull_mode = SDL_GPU_CULLMODE_NONE;
-        pipeline.depth_stencil_state.enable_depth_test = true;
-        pipeline.depth_stencil_state.enable_depth_write = true;
-        pipeline.depth_stencil_state.compare_op = SDL_GPU_COMPAREOP_LESS;
-        pipeline.target_info.has_depth_stencil_target = true;
-        pipeline.target_info.depth_stencil_format = SDL_GPUTextureFormat(target.DepthFormat);
-        DepthMergePipeline = SDL_CreateGPUGraphicsPipeline(Frame.Device(), &pipeline);
-        if (!DepthMergePipeline) { error = SDL_GetError(); return false; }
-        DepthMergeFormat = target.DepthFormat;
-    }
     SdlRecordedDraw draw = {};
-    draw.Pipeline = DepthMergePipeline; draw.Count = 3;
+    if (!Frame.Prepare_Sun_Merge(target.DepthFormat, draw, error)) return false;
+    draw.Count = 3;
     draw.Viewport[2] = float(target.Width); draw.Viewport[3] = float(target.Height); draw.Viewport[5] = 1;
     draw.SamplerCount = 1;
-    draw.Textures[0] = Visibility; draw.Samplers[0] = CompositeSampler;
+    draw.Textures[0] = Visibility;
     const float tuning[8]={float(SunSampleOffset[0]),float(SunSampleOffset[1]),SunDepthScale,SunDepthBias,
         float(Width),float(Height),float(SunSampleStride[0]),float(SunSampleStride[1])};
     const SdlNativeUniformBlock block={1,0,tuning,sizeof(tuning)};

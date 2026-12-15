@@ -204,6 +204,12 @@ static void gpu()
         in.SampledDepth=sampled;in.DepthWidth=width;in.DepthHeight=height;in.DepthFormat=SDL_GPU_TEXTUREFORMAT_R32_FLOAT;return in;};
     auto end=[&] {CHECK(post.Finish(*frame,scene,output));CHECK(frame->Present(nullptr));};
     const Splat smudge={0,0,.73f,.77f,.45f,-.042f,.033f,.85f};
+    const auto frameId = frame->Scene_Frame();
+    CHECK(module.Prewarm_Heat(*frame, frame->Back_Buffer_Target()));
+    const auto preloaded = module.Resources();
+    CHECK(preloaded.Creations > 0 && frame->Scene_Frame() == frameId);
+    CHECK(module.Prewarm_Heat(*frame, frame->Back_Buffer_Target()));
+    CHECK(module.Resources().Creations == preloaded.Creations);
     for(unsigned fixture=0;fixture<10;++fixture) {
         const bool hdr=fixture==6 || fixture==9;
         auto depth=begin(hdr,fixture==2 || fixture==7 || fixture==8 ? .1f:1,fixture==8 ? .1f:1);
@@ -217,6 +223,7 @@ static void gpu()
         if(fixture==9)records={flame,smudge};
         const auto copied=records;
         CHECK(module.Prepare_Heat(*frame,post,scene,identity(*frame,scene),records[0].data(),unsigned(records.size())));
+        if (!fixture) CHECK(module.Resources().Creations == preloaded.Creations);
         records[0]={};CHECK(module.Apply_Heat(*frame,scene,inputs()));CHECK(!module.Apply_Heat(*frame,scene,inputs()));
         auto actual=read(*frame,scene);compare(actual,reference(before,width,height,depth,copied),hdr);
         if(fixture==0 || fixture==8)CHECK(actual==before);

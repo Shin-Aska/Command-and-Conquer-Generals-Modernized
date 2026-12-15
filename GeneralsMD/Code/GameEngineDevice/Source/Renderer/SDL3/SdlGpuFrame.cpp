@@ -541,6 +541,25 @@ bool SdlGpuFrame::Prepare_Multisample_Target(unsigned slot)
 	return target.Load != nullptr;
 }
 
+SdlPipelineKey SdlGpuFrame::Multisample_Key(const SdlPipelineKey &key, SDL_GPUShader *coveragePixel) const
+{
+	SdlPipelineKey variant = key;
+	variant.SampleCount = sample_count(SceneSamples);
+	if (coveragePixel) {
+		variant.PixelShader = coveragePixel;
+		variant.AlphaToCoverage = 1;
+	}
+	return variant;
+}
+
+SdlPipelineKey SdlGpuFrame::Depth_Replay_Key(const SdlPipelineKey &key)
+{
+	SdlPipelineKey variant = key;
+	variant.WriteMask = 0;
+	variant.BlendEnable = false;
+	return variant;
+}
+
 void SdlGpuFrame::Prepare_Multisample_Draw(const SdlTarget &target, SdlPipelineCache &cache,
 	const SdlPipelineKey &key, SdlRecordedDraw &draw, SDL_GPUShader *coveragePixel)
 {
@@ -550,28 +569,16 @@ void SdlGpuFrame::Prepare_Multisample_Draw(const SdlTarget &target, SdlPipelineC
 	const unsigned format = Target_Colour_Format(target);
 	if (format != BACK_BUFFER_FORMAT && format != SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT) return;
 	if (!Prepare_Multisample_Target(format != BACK_BUFFER_FORMAT)) return;
-	SdlPipelineKey variant = key;
-	variant.SampleCount = sample_count(SceneSamples);
 	// Keep the ordinary clip for single-sample depth replay, including when
 	// an optional coverage shader or the MSAA colour pipeline is unavailable.
-	if (coveragePixel) {
-		variant.PixelShader = coveragePixel;
-		variant.AlphaToCoverage = 1;
-	}
-	auto *geometry = cache.Pipeline(variant);
-	if (!geometry && coveragePixel) {
-		variant.PixelShader = key.PixelShader;
-		variant.AlphaToCoverage = 0;
-		geometry = cache.Pipeline(variant);
-	}
+	auto *geometry = cache.Pipeline(Multisample_Key(key, coveragePixel));
+	if (!geometry && coveragePixel)
+		geometry = cache.Pipeline(Multisample_Key(key, nullptr));
 	if (!geometry) return;
 	if (key.DepthWrite) {
 		// SDL only resolves colour. Preserve alpha testing and depth bias when reproducing
 		// depth for water, AO and later single-sample draws, without touching resolved colour.
-		variant = key;
-		variant.WriteMask = 0;
-		variant.BlendEnable = false;
-		draw.DepthReplayPipeline = cache.Pipeline(variant);
+		draw.DepthReplayPipeline = cache.Pipeline(Depth_Replay_Key(key));
 		if (!draw.DepthReplayPipeline) return;
 	}
 	draw.MultisamplePipeline = geometry;
@@ -1044,6 +1051,15 @@ bool SdlGpuFrame::Upload_Ocean_Spectrum(bool cycle)
 	Ocean->TuningRevision=WaterTuning::SpectrumRevision();
 	WaterVesselBuoyancy::RenderSwell().Prepare(Resolution,initial);
 	return true;
+}
+
+void SdlGpuFrame::Prewarm_Ocean(unsigned resolution)
+{
+	// Leave an existing field alone. Prepare_Ocean owns resolution changes and
+	// rollback, and will still choose the phase of the first actual water draw.
+	if (Ocean || OceanFailed) return;
+	if (!Create_Ocean(WaterFftSpectrum::ForResolution(resolution)))
+		OceanFailed = false; // a failed speculative allocation must not disable the normal path
 }
 
 bool SdlGpuFrame::Prepare_Ocean(float time, unsigned resolution, unsigned cascades)
@@ -2113,6 +2129,15 @@ void SdlGpuFrame::Discard_Pending_Work_For_Teardown()
 	// Submitted commands already hold their SDL resources. Only unsubmitted CPU packets are dropped.
 	// End_Batch also takes ownership of the deferred resource retirements away from this frame.
 	End_Batch();
+}
+
+bool SdlGpuFrame::Finish_Warmup_Frame()
+{
+	if (!Flush()) return false;
+	// The last submit covers this pass and any earlier texture uploads. Keep the
+	// normal queue depth and asynchronous presentation policy during gameplay.
+	if (FlushFences.empty()) return true; // serial diagnostics already waited
+	return SDL_WaitForGPUFences(GpuDevice, true, &FlushFences.back(), 1);
 }
 
 bool SdlGpuFrame::Flush()
