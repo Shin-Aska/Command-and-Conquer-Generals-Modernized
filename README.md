@@ -64,25 +64,47 @@ The game checks registered installations and both `Program Files` and `Program F
 
 You can play one mod at a time, offline only. Each mod has its own saves, replays and settings.
 
-From the main menu, open **Options → Mods**. Use **Import Folder** for an unpacked mod. **Import Mods** accepts ZIP files, BIG archives (`.big`, `.gib`, `.pak`) and some Clickteam and Inno Setup installers. Select the mod, press **Accept** and restart. Choose **Vanilla** the same way to switch back.
+### How to import a mod
 
-### Older Generals and Zero Hour mods
+**We recommend a ZIP containing the mod's game files.** You can import it directly, even if the mod's installer is unsupported.
 
-**Rise of the Reds**, **Contra**, **ShockWave** and **Reborn Omega** are known to work.
+1. From the main menu, open **Options → Mods**.
+2. Choose **Import File** for a ZIP, a supported installer or a BIG archive (`.big`, `.gib`, `.pak`, `.tdr`). For unpacked game files, choose **Import Folder**.
+3. Select the mod under **Installed mods**, press **Accept** and confirm the restart.
 
-Generals Modernized reads the original INI files and BIG archives. Loose mod files take priority over mod archives. The game looks for missing files in Zero Hour first, then Generals. Mods that only add or change units work best.
+To play without mods, select **Vanilla**, press **Accept** and restart.
 
-The importer loads game data without running custom executables or DLLs, so total conversions may need an adapter. We added an adapter for Reborn Omega and expanded command sets to 27 slots. Some Reborn Omega commands and effects still require its custom executable. We can add adapters for other mods if enough players request them.
+### Supported installers
+
+On Windows and Linux, Generals Modernized can open some Clickteam and Inno Setup installers (`.exe`) as archives. The installers we tested for **Reborn Omega**, **Rise of the Reds**, **Tiberian Dawn Redux** and **Red Alert Redux** use these formats.
+
+The importer extracts game data without running the installer or loading the mod's executable or DLLs. If a ZIP contains only an `.exe`, the importer still needs to support that installer.
+
+### Tested mods
+
+- **Rise of the Reds** and **ShockWave** work with the default import settings.
+- **Reborn Omega** uses custom INI files and up to 27 command slots. Generals Modernized supports both, but some commands and effects still require Reborn's own executable.
+
+### Tested total conversions
+
+**Tiberian Dawn Redux** and **Red Alert Redux** have custom water support. For either mod, use one of these settings to avoid reflection issues.
+
+- Under **Options → Water**, set **Water Style** to **Modern**.
+- If Modern water slows the game down, use **Original** water. Under **Options → Mods**, select the mod and set **Water rendering** to **Disable custom reflections**.
+
+**Cold War Crisis** worked in skirmish on a map with AI support. It uses the Generals Modernized main menu, and the campaign doesn't work as intended.
 
 ### Make your own mod
 
-Keep the original paths under `Data/`, `Art/`, `Audio/`, `Maps/` or `Window/`. Include only the files you add or change.
+Include only the files you add or change. Keep their original paths under `Data/`, `Art/`, `Audio/`, `Maps/` or `Window/`. With **Prefer the mod** selected, the game checks loose mod files first, then mod archives, Zero Hour and Generals.
 
-1. Use a BIG archive editor to extract `AmericaVehicle.ini` from Zero Hour's `INIZH.big`. Save it outside the game folder as `CheapDozers/Data/INI/Object/AmericaVehicle.ini`.
-2. In a text editor, find `Object AmericaVehicleDozer` and change its `BuildCost` from `1000` to `500`. Keep the rest of the file intact.
-3. Import the `CheapDozers` folder, press **Accept** and restart. In a USA skirmish, a Construction Dozer should now cost $500 at the Command Center.
+To halve the cost of a USA Construction Dozer, create a `CheapDozers` folder outside the game folder.
 
-The importer makes a copy. To test edits, restart in **Vanilla**, select your mod and check **Update selected mod on import** before importing the folder again.
+1. Use a BIG archive editor to extract `AmericaVehicle.ini` from Zero Hour's `INIZH.big` to `CheapDozers/Data/INI/Object/AmericaVehicle.ini`.
+2. Find `Object AmericaVehicleDozer` in the file and change its `BuildCost` from `1000` to `500`.
+3. Import `CheapDozers` with **Import Folder**, press **Accept** and restart. In a USA skirmish, a dozer should now cost $500 at the Command Center.
+
+Generals Modernized imports a copy. To test changes, restart in **Vanilla**, select your mod, check **Update this mod** and import the folder again.
 
 ## Multiplayer
 
