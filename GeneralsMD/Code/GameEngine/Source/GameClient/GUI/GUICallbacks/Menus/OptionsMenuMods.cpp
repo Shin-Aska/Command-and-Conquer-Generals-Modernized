@@ -22,7 +22,7 @@
 
 namespace {
 GameWindow *list = nullptr, *status = nullptr, *priority = nullptr, *order = nullptr;
-GameWindow *water = nullptr, *waterHelp = nullptr;
+GameWindow *water = nullptr, *waterSummary = nullptr, *waterHelp = nullptr;
 GameWindow *clouds = nullptr, *cloudHelp = nullptr;
 GameWindow *importFile = nullptr, *importFolder = nullptr, *removeButton = nullptr;
 GameWindow *erase = nullptr, *cancel = nullptr, *update = nullptr;
@@ -35,6 +35,11 @@ Mods::WaterRendering savedWater = Mods::WaterRendering::Automatic;
 Mods::CloudRendering savedClouds = Mods::CloudRendering::Automatic;
 Mods::Progress progress;
 std::future<Mods::Mod> pending;
+// Inspect inactive mods off the UI thread, once per content digest while
+// the page is open. A late result belongs to its own row, never the next one.
+std::map<std::string,std::optional<Mods::WaterOverlay>> waterChecks;
+std::future<Mods::WaterOverlay> checkingWater;
+std::string checkingDigest, selectedDigest;
 
 // The picker may finish on another thread, even after the layout has closed.
 // Never capture a GameWindow or call the engine from that callback.
@@ -75,27 +80,77 @@ void showPriority()
     GadgetStaticTextSetText(order,TheGameText->fetch(key));
 }
 
-bool preserveEffects(GameWindow *control)
+Mods::WaterRendering waterRendering()
 {
     Int index = 0;
-    GadgetComboBoxGetSelectedPos(control,&index);
-    return index == 1;
+    GadgetComboBoxGetSelectedPos(water,&index);
+    if (index == 2) return Mods::WaterRendering::DisableReflections;
+    if (index == 1) return Mods::WaterRendering::Preserve;
+    return Mods::WaterRendering::Automatic;
+}
+
+Mods::CloudRendering cloudRendering()
+{
+    Int index = 0;
+    GadgetComboBoxGetSelectedPos(clouds,&index);
+    return index == 1 ? Mods::CloudRendering::Preserve : Mods::CloudRendering::Automatic;
+}
+
+void finishWaterCheck()
+{
+    if (!checkingWater.valid()) return;
+    try { waterChecks[checkingDigest] = checkingWater.get(); }
+    catch (const std::exception &) { waterChecks[checkingDigest] = std::nullopt; }
+}
+
+std::optional<Mods::WaterOverlay> selectedWater()
+{
+    if (selection.empty()) return {};
+    if (selection == Mods::running() && filePriority() == Mods::current().priority)
+        return Mods::current().waterSummary();
+    const auto found = waterChecks.find(selectedDigest);
+    if (found != waterChecks.end()) return found->second;
+    if (!checkingWater.valid()) {
+        try {
+            const auto path = Mods::manager().content(selection);
+            checkingDigest = selectedDigest;
+            checkingWater = std::async(std::launch::async,[path] { return Mods::inspectWater(path); });
+        } catch (const std::exception &) { waterChecks[selectedDigest] = std::nullopt; }
+    }
+    return {};
 }
 
 void showEffects()
 {
-    GadgetStaticTextSetText(waterHelp,TheGameText->fetch(preserveEffects(water) ?
-        "GUI:ModsWaterKeepHelp" : "GUI:ModsWaterAutoHelp"));
-    GadgetStaticTextSetText(cloudHelp,TheGameText->fetch(preserveEffects(clouds) ?
+    const auto detected = selectedWater();
+    UnicodeString summary;
+    if (selection.empty()) summary = TheGameText->fetch("GUI:ModsWaterBeforeImport");
+    else if (!detected) summary = TheGameText->fetch(waterChecks.count(selectedDigest) ?
+        "GUI:ModsWaterUnavailable" : "GUI:ModsWaterChecking");
+    else if (!detected->layers) summary = TheGameText->fetch("GUI:ModsWaterNone");
+    else if (detected->layers == 1) summary = TheGameText->fetch("GUI:ModsWaterLayer");
+    else summary.format(TheGameText->fetch("GUI:ModsWaterLayers"),int(detected->layers));
+    GadgetStaticTextSetText(waterSummary,summary);
+
+    const auto mode = waterRendering();
+    const char *help = "GUI:ModsWaterAutoHelp";
+    if (mode == Mods::WaterRendering::Preserve) help = "GUI:ModsWaterKeepHelp";
+    else if (mode == Mods::WaterRendering::DisableReflections) help = "GUI:ModsWaterDisableHelp";
+    else if (detected) help = detected->streaks ? "GUI:ModsWaterStreakHelp" :
+        detected->replaceModern ? "GUI:ModsWaterModernHelp" : "GUI:ModsWaterUnchanged";
+    GadgetStaticTextSetText(waterHelp,TheGameText->fetch(help));
+    GadgetStaticTextSetText(cloudHelp,TheGameText->fetch(cloudRendering() == Mods::CloudRendering::Preserve ?
         "GUI:ModsCloudKeepHelp" : "GUI:ModsCloudAutoHelp"));
 }
 
 void selectRow(const Mods::Mod &mod)
 {
     selection = mod.id;
+    selectedDigest = mod.digest;
     GadgetCheckBoxSetChecked(update,FALSE);
     GadgetComboBoxSetSelectedPos(priority,mod.priority == Mods::FilePriority::Game ? 1 : 0);
-    GadgetComboBoxSetSelectedPos(water,mod.water == Mods::WaterRendering::Preserve ? 1 : 0);
+    GadgetComboBoxSetSelectedPos(water,mod.water == Mods::WaterRendering::DisableReflections ? 2 :
+                                      mod.water == Mods::WaterRendering::Preserve ? 1 : 0);
     GadgetComboBoxSetSelectedPos(clouds,mod.clouds == Mods::CloudRendering::Preserve ? 1 : 0);
     showPriority();
     showEffects();
@@ -268,6 +323,7 @@ void OptionsModsInit()
     priority = TheWindowManager->winGetWindowFromId(nullptr,NAMEKEY("OptionsMenu.wnd:ComboBoxModPriority"));
     order = TheWindowManager->winGetWindowFromId(nullptr,NAMEKEY("OptionsMenu.wnd:ModsOrder"));
     water = TheWindowManager->winGetWindowFromId(nullptr,NAMEKEY("OptionsMenu.wnd:ComboBoxModWater"));
+    waterSummary = TheWindowManager->winGetWindowFromId(nullptr,NAMEKEY("OptionsMenu.wnd:ModsWaterSummary"));
     waterHelp = TheWindowManager->winGetWindowFromId(nullptr,NAMEKEY("OptionsMenu.wnd:ModsWaterHelp"));
     clouds = TheWindowManager->winGetWindowFromId(nullptr,NAMEKEY("OptionsMenu.wnd:ComboBoxModClouds"));
     cloudHelp = TheWindowManager->winGetWindowFromId(nullptr,NAMEKEY("OptionsMenu.wnd:ModsCloudHelp"));
@@ -277,7 +333,7 @@ void OptionsModsInit()
     erase = TheWindowManager->winGetWindowFromId(nullptr,NAMEKEY("OptionsMenu.wnd:CheckModErase"));
     update = TheWindowManager->winGetWindowFromId(nullptr,NAMEKEY("OptionsMenu.wnd:CheckModUpdate"));
     cancel = TheWindowManager->winGetWindowFromId(nullptr,NAMEKEY("OptionsMenu.wnd:ButtonModCancel"));
-    if (!status || !priority || !order || !water || !waterHelp || !clouds || !cloudHelp ||
+    if (!status || !priority || !order || !water || !waterSummary || !waterHelp || !clouds || !cloudHelp ||
         !importFile || !importFolder || !removeButton || !erase || !update || !cancel) {
         list = nullptr;
         return;
@@ -291,6 +347,7 @@ void OptionsModsInit()
         GadgetComboBoxAddEntry(control,TheGameText->fetch("GUI:ModsWaterAuto"),UIStyle::INK);
         GadgetComboBoxAddEntry(control,TheGameText->fetch("GUI:ModsWaterKeep"),UIStyle::INK);
     }
+    GadgetComboBoxAddEntry(water,TheGameText->fetch("GUI:ModsWaterDisable"),UIStyle::INK);
     try {
         auto library = Mods::manager().read();
         const auto *selected = library.find(library.selected);
@@ -303,6 +360,8 @@ void OptionsModsInit()
 void OptionsModsClose()
 {
     list = nullptr;
+    finishWaterCheck();
+    waterChecks.clear();
     picker.reset();
     progress.cancel = true;
     if (pending.valid()) pending.wait();
@@ -314,6 +373,10 @@ void OptionsModsUpdate()
 {
     if (!list) return;
     try {
+        if (checkingWater.valid() && checkingWater.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+            finishWaterCheck();
+            showEffects();
+        }
         if (picker) {
             auto reply = picker;
             std::lock_guard<std::mutex> guard(reply->mutex);
@@ -323,6 +386,7 @@ void OptionsModsUpdate()
                 show(reply->error.empty() ? TheGameText->fetch("GUI:ModsNotice") : label(reply->error));
                 return;
             }
+            finishWaterCheck();
             progress.bytes = 0;
             progress.cancel = false;
             pending = std::async(std::launch::async,[path=reply->path, replace=reply->replace,
@@ -334,6 +398,7 @@ void OptionsModsUpdate()
         if (!pending.valid()) return;
         if (pending.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
             auto mod = pending.get();
+            waterChecks.erase(mod.digest);
             if (mod.id == Mods::running()) restartForImport = needsRestart(mod.id,mod.priority);
             fill(mod.id,mod.blocker.empty() ? TheGameText->fetch("GUI:ModsImported") : label(mod.blocker));
         } else {
@@ -349,6 +414,7 @@ Bool OptionsModsHandle(UnsignedInt msg, GameWindow *control, WindowMsgData row)
     if (!list || filling || !canSwitch()) return FALSE;
     if (control == priority && msg == GCM_SELECTED) {
         showPriority();
+        showEffects();
         return TRUE;
     }
     if ((control == water || control == clouds) && msg == GCM_SELECTED) {
@@ -376,8 +442,8 @@ Bool OptionsModsHandle(UnsignedInt msg, GameWindow *control, WindowMsgData row)
             if (replacing && !confirm(true)) return TRUE;
             choose(control == importFolder);
             picker->priority = filePriority();
-            picker->water = preserveEffects(water) ? Mods::WaterRendering::Preserve : Mods::WaterRendering::Automatic;
-            picker->clouds = preserveEffects(clouds) ? Mods::CloudRendering::Preserve : Mods::CloudRendering::Automatic;
+            picker->water = waterRendering();
+            picker->clouds = cloudRendering();
             if (replacing) picker->replace = selection;
             GadgetCheckBoxSetChecked(update,FALSE);
             show(TheGameText->fetch("GUI:ModsPicking"));
@@ -388,6 +454,7 @@ Bool OptionsModsHandle(UnsignedInt msg, GameWindow *control, WindowMsgData row)
                 GadgetCheckBoxSetChecked(erase,FALSE);
                 show(TheGameText->fetch(running ? "GUI:ModsRemovalActive" : "GUI:ModsRemoval"));
             } else {
+                finishWaterCheck();
                 Mods::manager().remove(selection,GadgetCheckBoxIsChecked(erase),Mods::running());
                 fill(Mods::manager().read().selected,TheGameText->fetch(running ? "GUI:ModsPending" : "GUI:ModsNotice"));
                 if (running) offerRestart();
@@ -402,8 +469,8 @@ Bool OptionsModsAccept()
     if (!list || !canSwitch()) return TRUE;
     if (picker || pending.valid() || confirming) return FALSE;
     const auto preference = filePriority();
-    const auto waterMode = preserveEffects(water) ? Mods::WaterRendering::Preserve : Mods::WaterRendering::Automatic;
-    const auto cloudMode = preserveEffects(clouds) ? Mods::CloudRendering::Preserve : Mods::CloudRendering::Automatic;
+    const auto waterMode = waterRendering();
+    const auto cloudMode = cloudRendering();
     const bool effectsChanged = waterMode != savedWater || cloudMode != savedClouds ||
         (selection == Mods::running() && (waterMode != Mods::current().water || cloudMode != Mods::current().clouds));
     if (selection == saved && (selection.empty() ||

@@ -262,6 +262,77 @@ void modArtwork(const fs::path &root)
     manager.ready();
 }
 
+// Minimal W3D chunks, independently serialized in the on-disk order. The
+// model and package names intentionally have no connection to Redux.
+std::string waterSurface(bool reordered = false, unsigned mapping = 0x120300)
+{
+    auto word = [](unsigned n) { return std::string{char(n),char(n>>8),char(n>>16),char(n>>24)}; };
+    auto chunk = [&](unsigned type, const std::string &data, bool nested = false) {
+        return word(type) + word(unsigned(data.size()) | (nested ? 0x80000000u : 0)) + data;
+    };
+    const auto zero = word(0), one = word(0x3f800000);
+    std::string header(116,'\0');
+    header.replace(0,4,word(0x40002));
+    header.replace(8,10,"REFLECTION");
+    header.replace(24,7,"OCEANFX");
+    header.replace(40,8,word(2)+word(4));
+    header.replace(88,8,one+one);
+    auto mesh = chunk(0x1f,header) + chunk(2,zero+zero+zero+one+zero+zero+zero+one+zero+one+one+zero);
+    mesh += chunk(0x28,word(3)+word(3)+word(2)+word(5));
+    std::string materials, textures;
+    for (unsigned flags : {0x120400u,mapping,0x30300u})
+        materials += chunk(0x2b,chunk(0x2d,word(flags)+std::string(28,'\0')),true);
+    for (std::string name : {"water06.tga","waterripples.TGA","WaterReflection2.DDS",
+                             "watersurfacebubbles02.tga","skyreflect09.TGA"})
+        textures += chunk(0x31,chunk(0x32,name+'\0'),true);
+    mesh += chunk(0x2a,materials,true) + chunk(0x30,textures,true);
+    auto stage = [&](unsigned id) { return chunk(0x48,chunk(0x49,word(id)),true); };
+    const auto surface = chunk(0x38,chunk(0x39,word(0))+stage(0)+stage(1),true);
+    const auto projected = chunk(0x38,chunk(0x39,word(1))+stage(2)+stage(3),true);
+    const auto sky = chunk(0x38,chunk(0x39,word(2))+stage(4),true);
+    return chunk(0,mesh+surface+(reordered ? sky+projected : projected+sky),true);
+}
+
+void reflectionEffects(const fs::path &root)
+{
+    const auto input = root/"reflection";
+    const auto name = "Art\\W3D\\OceanFx.w3d";
+    const auto data = waterSurface();
+    put(input/"art.big",big(name,data));
+    put(input/"later.big",big(name,"not the winning model"));
+    const auto mod = inspect(input);
+    const auto automatic = WaterRendering::Automatic;
+    const auto off = WaterRendering::DisableReflections;
+    const auto keep = WaterRendering::Preserve;
+    const auto overlay = mod.waterModel("OceanFX");
+    expect(!mod.reduxArt && overlay.layers == 3 && inspectWater(input).streaks == 2 &&
+           !mod.waterModel("OceanFxHull").layers && !mod.waterModel(nullptr).layers,
+           "Did not recognize a repackaged reflection surface by its materials.");
+    expect(!overlay.hide(automatic,false) && overlay.hiddenPasses(automatic,false) == 2 &&
+           overlay.hide(automatic,true),"Automatic must retain the Classic surface and sky passes.");
+    for (bool modern : {false,true})
+        expect(!overlay.hide(keep,modern) && !overlay.hiddenPasses(keep,modern) &&
+               overlay.hide(off,modern) && !WaterOverlay{}.hide(off,modern),
+               "Incorrect water setting for the selected style.");
+    const auto loose = input/"Art/W3D/OceanFx.w3d";
+    put(loose,waterSurface(true));
+    expect(inspect(input).waterSummary().streaks == 4 && inspectWater(input).streaks == 4,
+           "The loose model's bindings must determine which pass to skip.");
+    put(loose,waterSurface(false,0x120400));
+    const auto unknown = inspectWater(input);
+    expect(unknown.layers == 3 && !unknown.streaks && !unknown.hide(automatic,true) && unknown.hide(off,false),
+           "A different projection is opt-in only.");
+    auto different = data;
+    different.replace(different.find("WaterReflection2.DDS"),20,"WaterReflection2.xyz");
+    put(loose,different);
+    expect(!inspectWater(input).streaks,"A shared bubbles texture is not sufficient to hide a layer.");
+    for (const auto &invalid : {data.substr(0,data.size()-1),data+data,std::string(9000,'a')}) {
+        put(loose,invalid);
+        expect(!inspectWater(input).layers && inspect(input).waterModels.empty(),
+               "An invalid or compound model must not inherit the archived pass mask.");
+    }
+}
+
 void reduxEffects(const fs::path &root)
 {
     for (const std::string base : {"OCNWATRREF","waterreflect"})
@@ -347,6 +418,18 @@ void reduxEffects(const fs::path &root)
     menuReady();
     expect(current().replaceWaterOverlays(true) && !current().replaceCloudOverlays(true) &&
            current().digest == updated.digest,"TD Redux did not restore both settings on restart.");
+    manager().select(td.id,{},WaterRendering::DisableReflections);
+    expect(current().replaceWaterOverlays(false) && current().replaceWaterOverlays(true) &&
+           !current().replaceCloudOverlays(true) && current().digest == updated.digest &&
+           library.read().find(ra.id)->water == WaterRendering::Preserve,
+           "Disabling reflections changed clouds, save identity or another mod.");
+    const auto reimported = library.importMod(root/"TD",p);
+    expect(reimported.water == WaterRendering::DisableReflections &&
+           reimported.clouds == CloudRendering::Preserve,"Lost the new preference on reimport.");
+    startup(user.string(),false);
+    menuReady();
+    expect(current().water == WaterRendering::DisableReflections && !current().replaceCloudOverlays(true),
+           "Failed to reload custom reflection and cloud preferences together.");
 }
 
 void filePriority(const fs::path &root)
@@ -539,6 +622,7 @@ int main(int argc, char **argv)
             synthetic(temp.path);
             modArtwork(temp.path);
             extendedCommands(temp.path);
+            reflectionEffects(temp.path);
             reduxEffects(temp.path);
             filePriority(temp.path);
         }

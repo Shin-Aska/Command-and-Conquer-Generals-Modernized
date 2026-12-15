@@ -1122,13 +1122,16 @@ void WaterRenderObjClass::takeReadsForRender(void)
 
 if (WaterScreenReflection::Supported() && m_waterTrackSystem) m_waterTrackSystem->takeReadsForRender();
 	if (!m_modernReadsReady) return;
-	const bool replaceWater = Mods::current().replaceWaterOverlays(usesModernMapWater());
-	const bool stockWater = !Mods::active() && usesModernMapWater();
+	const auto &mod = Mods::current();
+	const bool modernWater = usesModernMapWater();
+	const bool replaceWater = mod.replaceWaterOverlays(modernWater);
+	const bool skipPlanes = replaceWater || mod.waterSummary().hide(mod.water,modernWater);
+	const bool stockWater = !Mods::active() && modernWater;
 	for (const Object *object=TheGameLogic->getFirstObject();object;object=object->getNextObject()) {
 		if (object->isDestroyed()) continue;
-		// Redux reflection planes have map-sized boxes that would flatten the waves
-		// even after we stop drawing their decorative surface.
-		if (replaceWater && object->isKindOf(KINDOF_INERT) && object->isKindOf(KINDOF_IMMOBILE) &&
+		// Reused reflection planes can flatten the waves even after being hidden.
+		// Recognizing one does not opt another mod into Redux ship effects.
+		if (skipPlanes && object->isKindOf(KINDOF_INERT) && object->isKindOf(KINDOF_IMMOBILE) &&
 			Mods::isReduxWaterPlane(object->getTemplate()->getName().str())) continue;
 		const Coord3D &position=*object->getPosition();
 		if (object->isKindOf(KINDOF_STRUCTURE) || object->isKindOf(KINDOF_BRIDGE) || object->isKindOf(KINDOF_IMMOBILE)) {

@@ -172,6 +172,12 @@ public:
 	void								Make_Unique(bool force_meshmdl_clone = false);
 	unsigned							Get_Debug_Id() const { return  MeshDebugId; }
 
+	// Per instance. The material and polygon renderer may be shared with other meshes.
+	void Set_Hidden_Material_Passes(unsigned char mask) { HiddenMaterialPasses = mask; }
+	bool Is_Material_Pass_Hidden(unsigned pass) const {
+		return HiddenMaterialPasses && pass < 8 && (HiddenMaterialPasses & (1u << pass));
+	}
+
 	void								Set_Debugger_Disable(bool b) { IsDisabledByDebugger=b; }
 	bool								Is_Disabled_By_Debugger() const { return IsDisabledByDebugger; }
 
@@ -201,6 +207,7 @@ protected:
 
 	unsigned							MeshDebugId;
 	bool								IsDisabledByDebugger;
+	unsigned char					HiddenMaterialPasses = 0;
 
 	friend class MeshBuilderClass;
 };

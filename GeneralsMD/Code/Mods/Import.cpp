@@ -587,7 +587,30 @@ void collectIni(Mount &result, const std::string &name, std::ifstream &file, uin
     result.adapted[name].assign(raw.begin(),raw.end());
 }
 
-void indexArchive(std::ifstream &file, uint64_t size, Mount &result, uint64_t *iniBytes)
+bool modelFile(const std::string &path)
+{
+    return path.size() > 12 && path.size() <= 27 && path.compare(0,8,"art/w3d/") == 0 &&
+           path.compare(path.size()-4,4,".w3d") == 0 && path.find('/',8) == path.npos;
+}
+
+// Bound optional artwork inspection, including for a catalog preview. A
+// decorative two-triangle surface is normally about 2 KiB.
+struct WaterScan {
+    bool preview;
+    unsigned remaining = 4096;
+    static constexpr unsigned maxBytes = 8192;
+
+    void add(Mount &result, const std::string &name, std::ifstream &file, uint64_t offset, uint64_t size)
+    {
+        const auto model = name.substr(8,name.size()-12);
+        if (remaining && size && size <= maxBytes) {
+            --remaining;
+            result.indexWaterModel(model,read(file,offset,size));
+        } else result.waterModels.erase(model);
+    }
+};
+
+void indexArchive(std::ifstream &file, uint64_t size, Mount &result, uint64_t *iniBytes, WaterScan &water)
 {
     auto h = read(file,0,16);
     bool reborn = !std::memcmp(h.data(),"BIGR",4);
@@ -598,8 +621,8 @@ void indexArchive(std::ifstream &file, uint64_t size, Mount &result, uint64_t *i
     result.entries += entries;
     uint64_t first = size;
     std::set<std::string> paths;
-    struct Ini { std::string name; uint64_t offset, length; };
-    std::vector<Ini> definitions;
+    struct Member { std::string name; uint64_t offset, length; };
+    std::vector<Member> definitions, models;
     uint64_t commandOffset = 0, commandSize = 0;
     for (unsigned i=0; i<entries; ++i) {
         unsigned char record[8];
@@ -610,16 +633,20 @@ void indexArchive(std::ifstream &file, uint64_t size, Mount &result, uint64_t *i
         char path[241];
         require(bool(file.getline(path,sizeof(path),'\0')));
         auto name = key(safe(path));
-        if (name == "data/ini/commandset.ini" && !result.members.count(name)) {
+        if (!water.preview && name == "data/ini/commandset.ini" && !result.members.count(name)) {
             commandOffset = start;
             commandSize = length;
         }
         if (iniBytes && rebornIni(name) && !result.members.count(name) && !result.loose.count(name))
             definitions.push_back({name,start,length});
-        if (!protectedAsset(name)) result.members.emplace(name,result.archives.size());
+        if (!protectedAsset(name) && result.members.emplace(name,result.archives.size()).second &&
+            modelFile(name) && length <= WaterScan::maxBytes && !result.loose.count(name))
+            models.push_back({name,start,length});
         require(paths.insert(name).second, "Duplicate path within a BIG archive.");
     }
     require(uint64_t(file.tellg()) <= first, "Archive directory overlaps data.");
+    for (const auto &model : models)
+        water.add(result,model.name,file,model.offset,model.length);
     for (const auto &ini : definitions)
         collectIni(result,ini.name,file,ini.offset,ini.length,*iniBytes);
     if (commandSize && !result.loose.count("data/ini/commandset.ini"))
@@ -665,9 +692,10 @@ void extract(const fs::path &file, const fs::path &staging, Progress &progress)
     }
 }
 
-Mount inspect(const fs::path &root, Progress *progress, bool forLaunch)
+static Mount inspectFiles(const fs::path &root, Progress *progress, bool forLaunch, bool preview)
 {
     Mount result;
+    WaterScan water{preview};
     auto files = listing(root,progress);
     std::sort(files.begin(),files.end(),[](const Entry &a, const Entry &b){return key(a.name) < key(b.name);});
     Sha256 digest;
@@ -678,11 +706,12 @@ Mount inspect(const fs::path &root, Progress *progress, bool forLaunch)
     for (const auto &item : files) {
         std::string name = key(item.name);
         require(dataFile(name) && item.size < 2*GiB && (total += item.size) <= 6*GiB, "Invalid mod content.");
+        if (preview && !archive(name) && !modelFile(name)) continue;
         auto path = root / fs::u8path(item.name);
         std::ifstream input(path,std::ios::binary);
         require(bool(input), "Cannot read mod content.");
         if (archive(name)) {
-            indexArchive(input,item.size,result,reborn ? &iniBytes : nullptr);
+            indexArchive(input,item.size,result,reborn ? &iniBytes : nullptr,water);
             input.seekg(0);
             result.archives.push_back(path.string());
             if (name == "!shw_ini.gib") result.title = "ShockWave 1.201";
@@ -691,6 +720,10 @@ Mount inspect(const fs::path &root, Progress *progress, bool forLaunch)
             if (name == "00_ccrardxart.gib" || name == "00_cctdrdxart.tdr") result.reduxArt = true;
         } else {
             require(result.loose.emplace(name,path.string()).second, "Ambiguous loose files.");
+            if (modelFile(name)) {
+                water.add(result,name,input,0,item.size);
+                input.seekg(0);
+            }
             if (reborn && rebornIni(name)) {
                 collectIni(result,name,input,0,item.size,iniBytes);
                 input.seekg(0);
@@ -702,6 +735,7 @@ Mount inspect(const fs::path &root, Progress *progress, bool forLaunch)
                 input.seekg(0);
             }
         }
+        if (preview) continue;
         Sha256 file;
         copy(input,item.size,[&](const unsigned char *data,size_t count) {
             poll(progress);
@@ -718,7 +752,18 @@ Mount inspect(const fs::path &root, Progress *progress, bool forLaunch)
         result.members.erase("window/menus/skirmishgameoptionsmenu.wnd");
         adaptReborn(result.adapted);
     }
-    result.digest = hash(digest);
+    if (!preview) result.digest = hash(digest);
     return result;
+}
+
+Mount inspect(const fs::path &root, Progress *progress, bool forLaunch)
+{
+    return inspectFiles(root,progress,forLaunch,false);
+}
+
+WaterOverlay inspectWater(const fs::path &root)
+{
+    // The Mods page needs the winning art files, not a full second content hash.
+    return inspectFiles(root,nullptr,false,true).waterSummary();
 }
 } // namespace Mods

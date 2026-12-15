@@ -12,8 +12,23 @@
 namespace Mods {
 namespace fs = std::filesystem;
 enum class FilePriority { Mod, Game };
-enum class WaterRendering { Automatic, Preserve };
+enum class WaterRendering { Automatic, Preserve, DisableReflections };
 enum class CloudRendering { Automatic, Preserve };
+
+// One decorative water surface. Day/night and size variants of the same
+// surface are alternatives, not additional layers in the compatibility UI.
+struct WaterOverlay {
+    unsigned layers = 0;
+    unsigned char streaks = 0; // material passes that project white bands
+    bool replaceModern = false;
+    bool hide(WaterRendering mode, bool modern) const {
+        return layers && (mode == WaterRendering::DisableReflections ||
+                          (mode == WaterRendering::Automatic && modern && replaceModern));
+    }
+    unsigned char hiddenPasses(WaterRendering mode, bool modern) const {
+        return mode == WaterRendering::Automatic && !modern ? streaks : 0;
+    }
+};
 struct Mod {
     std::string id, name, digest, blocker;
     bool installed = true;
@@ -42,12 +57,17 @@ struct Mount {
     WaterRendering water = WaterRendering::Automatic;
     CloudRendering clouds = CloudRendering::Automatic;
     bool reduxArt = false;
+    std::map<std::string, WaterOverlay, std::less<>> waterModels;
 
     bool contains(const std::string &path) const;
     bool hasTexture(const std::string &filename, const std::string &language) const;
     bool suppressPropShadow(const char *model) const;
+    void indexWaterModel(const std::string &name, const std::vector<unsigned char> &bytes);
+    WaterOverlay waterModel(const char *model) const;
+    WaterOverlay waterSummary() const;
     bool replaceWaterOverlays(bool modern) const {
-        return modern && reduxArt && water == WaterRendering::Automatic;
+        return reduxArt && (water == WaterRendering::DisableReflections ||
+                            (modern && water == WaterRendering::Automatic));
     }
     bool replaceCloudOverlays(bool modern) const {
         return modern && reduxArt && clouds == CloudRendering::Automatic;
@@ -60,6 +80,7 @@ std::string key(std::string path);
 bool matches(const std::string &name, const std::string &pattern);
 bool protectedAsset(const std::string &path);
 Mount inspect(const fs::path &content, Progress *progress = nullptr, bool forLaunch = false);
+WaterOverlay inspectWater(const fs::path &content);
 void adaptReborn(std::map<std::string, std::string> &files);
 void extract(const fs::path &source, const fs::path &staging, Progress &progress);
 

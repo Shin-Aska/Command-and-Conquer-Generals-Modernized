@@ -229,6 +229,7 @@ MeshClass & MeshClass::operator = (const MeshClass & that)
 
 		REF_PTR_SET(Model,that.Model);				// mesh instances share models by default
 		BaseVertexOffset = that.BaseVertexOffset;
+		HiddenMaterialPasses = 0;
 
 		// just dont copy the decals or light environment
 		REF_PTR_RELEASE(DecalMesh);

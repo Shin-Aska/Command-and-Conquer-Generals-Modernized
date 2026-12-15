@@ -172,8 +172,9 @@ Library Manager::read() const
                 if (priority == "game") m.priority = FilePriority::Game;
                 std::string water;
                 if (row >> water) {
-                    check(water == "auto" || water == "preserve", "Invalid water rendering setting.");
                     if (water == "preserve") m.water = WaterRendering::Preserve;
+                    else if (water == "disable-reflections") m.water = WaterRendering::DisableReflections;
+                    else check(water == "auto", "Invalid water rendering setting.");
                     std::string clouds;
                     if (row >> clouds) {
                         check(clouds == "auto" || clouds == "preserve", "Invalid cloud rendering setting.");
@@ -201,8 +202,9 @@ void Manager::save(const Library &catalog) const
              << (m.priority == FilePriority::Game ? " game" : " mod");
         // Older catalogs stop at the priority or water field. Keep the
         // water position explicit when only clouds are overridden.
-        if (m.water == WaterRendering::Preserve || m.clouds == CloudRendering::Preserve)
-            text << (m.water == WaterRendering::Preserve ? " preserve" : " auto");
+        if (m.water == WaterRendering::DisableReflections) text << " disable-reflections";
+        else if (m.water == WaterRendering::Preserve) text << " preserve";
+        else if (m.clouds == CloudRendering::Preserve) text << " auto";
         if (m.clouds == CloudRendering::Preserve) text << " preserve";
         text << '\n';
     }
@@ -510,6 +512,10 @@ void resolveFilePriority(const std::function<bool(const char *)> &gameHasFile)
     };
     filter(mount.members);
     filter(mount.loose);
+    for (auto it = mount.waterModels.begin(); it != mount.waterModels.end();) {
+        if (!mount.contains("art/w3d/"+it->first+".w3d")) it = mount.waterModels.erase(it);
+        else ++it;
+    }
 }
 const std::string &running() { return activeId; }
 const std::string &message() { return notice; }

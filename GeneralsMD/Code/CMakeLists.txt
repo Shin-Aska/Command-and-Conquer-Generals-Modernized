@@ -1139,10 +1139,10 @@ file(GLOB_RECURSE ZH_ONLINE_SOURCES ${GE}/Source/GameNetwork/GeneralsOnline/*.cp
 list(REMOVE_ITEM GAMEENGINE_SOURCES ${ZH_ONLINE_SOURCES})
 
 # Data-only mod support is shared by both native launchers and the fixture tests.
-add_library(zhmods STATIC Mods/ModManager.cpp Mods/Import.cpp Mods/Reborn.cpp Mods/Bzip.cpp Mods/Lzma.cpp)
+add_library(zhmods STATIC Mods/ModManager.cpp Mods/Import.cpp Mods/Water.cpp Mods/Reborn.cpp Mods/Bzip.cpp Mods/Lzma.cpp)
 set_target_properties(zhmods PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
 target_compile_definitions(zhmods PRIVATE Z_PREFIX)
-target_include_directories(zhmods PRIVATE ${GE}/Include ${WW}/WWLib ${COMP})
+target_include_directories(zhmods PRIVATE ${GE}/Include ${WW}/WWLib ${WW}/WW3D2 ${COMP})
 target_link_libraries(zhmods PRIVATE compression wwlib)
 if(WIN32)
   target_link_libraries(zhmods PRIVATE shell32)

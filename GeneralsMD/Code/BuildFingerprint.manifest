@@ -5018,6 +5018,7 @@ Mods/Lzma.cpp
 Mods/Lzma.h
 Mods/ModManager.cpp
 Mods/Reborn.cpp
+Mods/Water.cpp
 Portraits/Art/Textures/HDPortrait_AngryMobFireBomb.tga
 Portraits/Art/Textures/HDPortrait_AngryMobFireBomb_L.tga
 Portraits/Art/Textures/HDPortrait_BuildingCreated.tga

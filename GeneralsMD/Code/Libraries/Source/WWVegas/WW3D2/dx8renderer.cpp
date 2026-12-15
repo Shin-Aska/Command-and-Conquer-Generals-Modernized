@@ -294,6 +294,7 @@ DX8TextureCategoryClass::~DX8TextureCategoryClass()
 
 void DX8TextureCategoryClass::Add_Render_Task(DX8PolygonRendererClass * p_renderer,MeshClass * p_mesh)
 {
+	if (p_mesh && p_mesh->Is_Material_Pass_Hidden(pass)) return;
 	PolyRenderTaskClass * new_prt = new PolyRenderTaskClass(p_renderer,p_mesh,this);
 	new_prt->Set_Next_Visible(render_task_head);
 	render_task_head = new_prt;

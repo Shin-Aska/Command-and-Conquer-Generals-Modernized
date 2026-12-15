@@ -1,0 +1,166 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "Common/ModManager.h"
+#include <algorithm>
+#include <cstring>
+#include <string_view>
+#ifdef NOMINMAX
+#undef NOMINMAX // The W3D headers supply their own definition.
+#endif
+#include "w3d_file.h"
+
+namespace Mods {
+namespace {
+using View = std::string_view;
+
+// Read only the directly nested W3D chunks we need. An unfamiliar layout or a
+// bad length means no match, never an import failure or a partial match.
+template<class T>
+bool unpack(View bytes, T &value)
+{
+    if (bytes.size() != sizeof(T)) return false;
+    std::memcpy(&value,bytes.data(),sizeof(T));
+    return true;
+}
+
+std::vector<View> chunks(View bytes, uint32_t type)
+{
+    std::vector<View> found;
+    while (!bytes.empty()) {
+        uint32_t header[2];
+        if (!unpack(bytes.substr(0,8),header)) return {};
+        bytes.remove_prefix(8);
+        const auto length = header[1] & 0x7fffffffu;
+        if (length > bytes.size()) return {};
+        if (header[0] == type) found.push_back(bytes.substr(0,length));
+        bytes.remove_prefix(length);
+    }
+    return found;
+}
+
+View single(View bytes, uint32_t type)
+{
+    const auto matches = chunks(bytes,type);
+    return matches.size() == 1 ? matches.front() : View{};
+}
+
+std::string nameOf(View bytes)
+{
+    auto end = bytes.find('\0');
+    return end == View::npos ? std::string() : key(std::string(bytes.substr(0,end)));
+}
+
+bool isTexture(const std::string &file, View stem)
+{
+    const auto dot = file.find_last_of('.');
+    return dot != file.npos && View(file).substr(0,dot) == stem &&
+           (View(file).substr(dot) == ".tga" || View(file).substr(dot) == ".dds");
+}
+
+bool surfaceQuad(View mesh, const W3dMeshHeader3Struct &header)
+{
+    if (header.NumTris != 2 || header.NumVertices < 4 || header.NumVertices > 6 ||
+        !(header.Max.Z >= header.Min.Z && header.Max.Z - header.Min.Z < 0.1f) ||
+        !(header.Max.X > header.Min.X && header.Max.Y > header.Min.Y)) return false;
+    auto vertices = single(mesh,W3D_CHUNK_VERTICES);
+    if (vertices.size() != header.NumVertices * sizeof(W3dVectorStruct)) return false;
+    // Some exporters duplicate the two vertices along the diagonal.
+    unsigned corners = 0;
+    while (!vertices.empty()) {
+        W3dVectorStruct v;
+        if (!unpack(vertices.substr(0,sizeof(v)),v) ||
+            !(v.Z >= header.Min.Z && v.Z <= header.Max.Z) ||
+            (v.X != header.Min.X && v.X != header.Max.X) ||
+            (v.Y != header.Min.Y && v.Y != header.Max.Y)) return false;
+        corners |= 1u << ((v.X == header.Max.X ? 1 : 0) + (v.Y == header.Max.Y ? 2 : 0));
+        vertices.remove_prefix(sizeof(v));
+    }
+    return corners == 15;
+}
+
+WaterOverlay identify(const std::string &name, View bytes)
+{
+    // A surface is a separate flat quad. Never hide part of a ship, building,
+    // or compound model just because it uses a reflection texture.
+    const auto mesh = single(bytes,W3D_CHUNK_MESH);
+    W3dMeshHeader3Struct header;
+    if (!unpack(single(mesh,W3D_CHUNK_MESH_HEADER3),header) || !surfaceQuad(mesh,header)) return {};
+    const auto part = nameOf({header.MeshName,sizeof(header.MeshName)});
+    const auto parent = nameOf({header.ContainerName,sizeof(header.ContainerName)});
+    if (part.empty() || (parent.empty() ? part : parent) != name) return {};
+    const bool reflection = part == "reflection" || isReduxWaterOverlay(name.c_str()) ||
+        (name.find("refl") != name.npos && (name.find("water") != name.npos || name.find("ocn") != name.npos));
+
+    W3dMaterialInfoStruct info;
+    if (!unpack(single(mesh,W3D_CHUNK_MATERIAL_INFO),info) || !info.PassCount || info.PassCount > 4) return {};
+    const auto passes = chunks(mesh,W3D_CHUNK_MATERIAL_PASS);
+    const auto textures = chunks(single(mesh,W3D_CHUNK_TEXTURES),W3D_CHUNK_TEXTURE);
+    const auto materials = chunks(single(mesh,W3D_CHUNK_VERTEX_MATERIALS),W3D_CHUNK_VERTEX_MATERIAL);
+    if (passes.size() != info.PassCount || textures.size() != info.TextureCount ||
+        materials.size() != info.VertexMaterialCount) return {};
+
+    WaterOverlay overlay;
+    bool water = false;
+    for (unsigned i = 0; i < passes.size(); ++i) {
+        uint32_t material;
+        W3dVertexMaterialStruct vertex;
+        if (!unpack(single(passes[i],W3D_CHUNK_VERTEX_MATERIAL_IDS),material) || material >= materials.size() ||
+            !unpack(single(materials[material],W3D_CHUNK_VERTEX_MATERIAL_INFO),vertex)) return {};
+        const auto stages = chunks(passes[i],W3D_CHUNK_TEXTURE_STAGE);
+        if (stages.empty() || stages.size() > 2) return {};
+        std::string texture[2];
+        for (unsigned j = 0; j < stages.size(); ++j) {
+            uint32_t id;
+            if (!unpack(single(stages[j],W3D_CHUNK_TEXTURE_IDS),id) || id >= textures.size()) return {};
+            texture[j] = nameOf(single(textures[id],W3D_CHUNK_TEXTURE_NAME));
+            if (texture[j].empty()) return {};
+            water |= texture[j].find("water") != std::string::npos || texture[j].find("ocean") != std::string::npos;
+        }
+        // Match the projected surface pass by material and texture bindings,
+        // independent of the archive, model name and order of the passes.
+        if (passes.size() > 1 &&
+            (vertex.Attributes & W3DVERTMAT_STAGE0_MAPPING_MASK) == W3DVERTMAT_STAGE0_MAPPING_BUMPENV &&
+            (vertex.Attributes & W3DVERTMAT_STAGE1_MAPPING_MASK) == W3DVERTMAT_STAGE1_MAPPING_SCREEN &&
+            isTexture(texture[0],"waterreflection2") && isTexture(texture[1],"watersurfacebubbles02"))
+            overlay.streaks |= static_cast<unsigned char>(1u << i);
+    }
+    if (!overlay.streaks && !(reflection && water)) return {};
+    overlay.layers = info.PassCount;
+    overlay.replaceModern = overlay.streaks != 0 || isReduxWaterOverlay(name.c_str());
+    return overlay;
+}
+} // namespace
+
+void Mount::indexWaterModel(const std::string &name, const std::vector<unsigned char> &bytes)
+{
+    // An overriding loose file may no longer be a water model.
+    waterModels.erase(name);
+    if (bytes.empty()) return;
+    const auto model = identify(name,{reinterpret_cast<const char *>(bytes.data()),bytes.size()});
+    if (model.layers) waterModels.emplace(name,model);
+}
+
+WaterOverlay Mount::waterModel(const char *model) const
+{
+    if (waterModels.empty() || !model) return {};
+    char name[W3D_NAME_LEN];
+    size_t n = 0;
+    while (model[n]) {
+        if (n == sizeof(name)-1) return {};
+        const char c = model[n];
+        name[n++] = c >= 'A' && c <= 'Z' ? char(c + ('a'-'A')) : c;
+    }
+    const auto found = waterModels.find(View(name,n));
+    return found == waterModels.end() ? WaterOverlay{} : found->second;
+}
+
+WaterOverlay Mount::waterSummary() const
+{
+    WaterOverlay summary;
+    for (const auto &item : waterModels) {
+        summary.layers = (std::max)(summary.layers,item.second.layers);
+        summary.streaks |= item.second.streaks;
+        summary.replaceModern |= item.second.replaceModern;
+    }
+    return summary;
+}
+} // namespace Mods

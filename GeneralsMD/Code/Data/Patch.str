@@ -2725,12 +2725,56 @@ GUI:ModsWaterKeep
 "Preserve mod effects"
 END
 
+GUI:ModsWaterDisable
+"Disable custom reflections"
+END
+
+GUI:ModsWaterBeforeImport
+"Water compatibility checked on import"
+END
+
+GUI:ModsWaterChecking
+"Checking water compatibility..."
+END
+
+GUI:ModsWaterUnavailable
+"Water compatibility unavailable"
+END
+
+GUI:ModsWaterNone
+"No custom reflections detected"
+END
+
+GUI:ModsWaterLayer
+"1 reflection layer detected"
+END
+
+GUI:ModsWaterLayers
+"%d reflection layers detected"
+END
+
 GUI:ModsWaterAutoHelp
-"Modern water replaces the extra reflections in RA and TD Redux. Original keeps them."
+"Automatically fix known conflicts for the selected water style."
+END
+
+GUI:ModsWaterStreakHelp
+"Classic removes white streaks and keeps ship wakes. Modern replaces the overlay."
+END
+
+GUI:ModsWaterModernHelp
+"Classic keeps the mod's reflections. Modern replaces the extra layers."
+END
+
+GUI:ModsWaterUnchanged
+"No known conflicts. Both water styles keep the mod's effects."
 END
 
 GUI:ModsWaterKeepHelp
-"Keep the mod's water effects with either water style, including the Redux reflection layers."
+"Keep the mod's reflection layers on both Classic and Modern water."
+END
+
+GUI:ModsWaterDisableHelp
+"Hide detected reflection layers on both water styles. Classic keeps ship effects."
 END
 
 GUI:ModsClouds
