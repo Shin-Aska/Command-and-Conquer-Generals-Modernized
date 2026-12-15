@@ -1994,9 +1994,9 @@ TEST(water_protected_sampling_source_hashes)
         add(WaterFftSampling::VertexSource(lift,shoulder,array,heading));
         for(unsigned resolution:{128u,256u})add(WaterFftSampling::PixelSource(lift,shoulder,array,WaterFftSpectrum::ForResolution(resolution),heading));
     }
-    // Shared material wind attenuation is present in every sampling variant.
-    const uint64_t expected=WaterFftSampling::SharedEnabled()?0x302f1da6d3b4a4e1ull:
-        WaterFftSampling::WindRequested()?0x23e1d0c178301de7ull:0xf48d81dab3f5728bull;
+    // Every sampling variant includes the speed-dependent near wake.
+    const uint64_t expected=WaterFftSampling::SharedEnabled()?0x391916837f5323a1ull:
+        WaterFftSampling::WindRequested()?0xc0d8d2ebc7e6093full:0x55ed1cab4bb2d6c3ull;
     CHECK(hash==expected);
 }
 
@@ -2016,7 +2016,7 @@ TEST(water_clean_high_sampling_source_hash)
         for(unsigned resolution:{128u,256u})
             add(WaterFftSampling::PixelSource(lift,shoulder,array,WaterFftSpectrum::ForResolution(resolution),true,false,main));
     }
-    const uint64_t expected = 0x628e0502c4e4dfd9ull;
+    const uint64_t expected = 0xfae0064b0a46b389ull;
     if (hash != expected) printf("Clean FFT sampling source hash: 0x%016llx\n", (unsigned long long)hash);
     CHECK(hash == expected);
 }
@@ -2128,7 +2128,9 @@ TEST(fft_heading_opt_out_preserves_original_shared_shader_text)
                     CHECK(headed.find(pixel.substr(begin, end - begin)) != std::string::npos);
                 }
             }
-    CHECK(hash == 0xca25bb9327594139ull);
+    const uint64_t expected = 0xc940f44089ce7d55ull;
+    if (hash != expected) printf("Unheaded FFT sampling source hash: 0x%016llx\n", (unsigned long long)hash);
+    CHECK(hash == expected);
 }
 
 TEST(fft_heading_keeps_coastal_incident_decoder_unrotated_and_compilable)
@@ -2466,13 +2468,14 @@ TEST(fft_local_water_preserves_original_swell_medium_and_compiles_numerical_fixt
 
 TEST(direct3d11_modern_water_source_matches_the_material_controls_baseline)
 {
-	// The fork's water material receives mapped sun and smoke shadows. These
-	// snapshots include the area-weighted narrow filter and its zero-radius point sample.
-	const uint64_t expected[] = {14499037885240111532ull, 12338235662731885422ull};
+	// Both variants include hull wash and the recorded direction of the far wake.
+	const uint64_t expected[] = {6807751449347713852ull, 17169032064041526462ull};
 	unsigned index = 0;
 	for (auto program : {ENGINE_SHADER_WATER_TRAPEZOID, ENGINE_SHADER_WATER_RIVER}) {
 		PixelPipelineDescription pipeline = {}; std::string source;
 		CHECK(EngineShader_Pixel_Program(program, pipeline, source, COMBINER_SHADER_TARGET_D3D11));
+		CHECK(source.find("waterHullBowWash(local-bow,")!=std::string::npos);
+		CHECK(source.find("direction=waterFoamRecordedDirection(")!=std::string::npos);
 		CHECK(source.find("physicalRotor")==std::string::npos);
 		CHECK(source.find("waterRotorPhysical")==std::string::npos);
 		uint64_t hash = 14695981039346656037ull;
