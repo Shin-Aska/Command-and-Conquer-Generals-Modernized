@@ -80,6 +80,7 @@
 #include "GameClient/GameClient.h"
 #include "GameClient/GameText.h"
 #include "GameClient/GUICallbacks.h"
+#include "GameClient/Image.h"
 #include "GameClient/InGameUI.h"
 #include "GameClient/LoadScreen.h"
 #include "GameClient/MapUtil.h"
@@ -144,6 +145,7 @@
 #include "GameNetwork/Online/OnlineQueues.h"
 
 #include <rts/profile.h>
+#include <set>
 
 /* A hint that a cache line is about to be read, as PM_PREFETCH in PartitionManager.cpp. It decides
 	 nothing, so the sleepy heap's walk and the order the modules run in cannot depend on it. */
@@ -1388,11 +1390,37 @@ void GameLogic::finishLoadProgress()
 	}
 }
 
+// Saved scripts can replace shortcut slots after the map's preload pass. Resolve
+// the restored buttons without showing the bar or advancing the simulation.
+static void preloadRestoredShortcutImages()
+{
+	const Player *player = ThePlayerList ? ThePlayerList->getLocalPlayer() : NULL;
+	const PlayerTemplate *pt = player ? player->getPlayerTemplate() : NULL;
+	if (!pt || !TheCommandStore || pt->getSpecialPowerShortcutCommandSet().isEmpty()) return;
+	const CommandSet *shortcuts = TheCommandStore->findCommandSet(pt->getSpecialPowerShortcutCommandSet());
+	if (!shortcuts) return;
+
+	std::set<AsciiString> loaded;
+	const Int count = MIN(pt->getSpecialPowerShortcutButtonCount(), MAX_COMMANDS_PER_SET);
+	for (Int i = 0; i < count; ++i)
+	{
+		const CommandButton *button = shortcuts->getCommandButton(i);
+		const Image *image = button ? button->getButtonImage() : NULL;
+		if (!image || BitTest(image->getStatus(), IMAGE_STATUS_RAW_TEXTURE)) continue;
+		const AsciiString filename = image->getFilename();
+		if (filename.isNotEmpty() && loaded.insert(filename).second)
+			TheDisplay->preloadImageTexture(filename);
+	}
+}
+
 void GameLogic::finishSaveLoadScreen()
 {
 	if (m_loadingWithoutScreen || (TheNetwork && TheNetwork->isRejoining())) return;
 	if (TheGlobalData->m_assetPreloading)
+	{
+		preloadRestoredShortcutImages();
 		TheDisplay->preloadRenderPipelines(RenderWarmupPhase::FinishMapLoad);
+	}
 	if (!m_loadScreen) return;
 	finishLoadProgress();
 	TheMouse->setVisibility(TRUE);

@@ -32419,6 +32419,54 @@ TEST(world_crc_includes_recorded_rules_before_their_first_use)
 
 #include "test_classic_gameplay.inc"
 
+TEST(save_load_preloads_the_restored_shortcut_images_once_before_play)
+{
+	CHECK(bootOnce());
+	ClassicGameplayWorld world;
+	struct ShortcutDisplay : CinematicCameraDisplay
+	{
+		std::vector<AsciiString> images;
+		void preloadImageTexture(AsciiString name) override { images.push_back(name); }
+	} display;
+	RankInfoStore ranks;
+	PlayerTemplateStore templates;
+	ImageCollection images;
+	CommandStore commands;
+	LatchRestore<Display *> displayBinding(TheDisplay, &display);
+	LatchRestore<RankInfoStore *> rankBinding(TheRankInfoStore, &ranks);
+	LatchRestore<PlayerTemplateStore *> templateBinding(ThePlayerTemplateStore, &templates);
+	LatchRestore<ImageCollection *> imageBinding(TheMappedImageCollection, &images);
+	LatchRestore<CommandStore *> commandBinding(TheCommandStore, &commands);
+	PlayerList players;
+	LatchRestore<PlayerList *> playerBinding(ThePlayerList, &players);
+
+	writeFile(TEST_INI,
+		"PlayerTemplate Local\n  Side = America\n  SpecialPowerShortcutCommandSet = Shortcuts\n"
+		"  SpecialPowerShortcutButtonCount = 5\nEnd\n"
+		"MappedImage SAcarrier\n  Texture = SAUserInterface512_005.tga\nEnd\n"
+		"MappedImage SABattleship\n  Texture = SAUserInterface512_004.tga\nEnd\n"
+		"MappedImage Other\n  Texture = Unused.tga\nEnd\n"
+		"CommandButton Carrier\n  ButtonImage = SAcarrier\nEnd\n"
+		"CommandButton Ship\n  ButtonImage = SABattleship\nEnd\n"
+		"CommandButton Old\n  ButtonImage = Other\nEnd\n"
+		"CommandButton Blank\nEnd\n"
+		"CommandSet Shortcuts\n  1 = Carrier\n  2 = Old\n  3 = Carrier\n  5 = Blank\n  6 = Old\nEnd\n");
+	CHECK(loadIni(TEST_INI));
+	remove(TEST_INI);
+	ControlBar bar;
+	bar.postProcessCommands();
+	players.getLocalPlayer()->init(templates.getNthPlayerTemplate(0));
+	// A saved script can replace a slot after the map's ordinary preload pass.
+	TheGameLogic->setControlBarOverride("Shortcuts", 1, commands.findCommandButton("Ship"));
+	TheWritableGlobalData->m_assetPreloading = FALSE;
+	TheGameLogic->finishSaveLoadScreen();
+	CHECK(display.images.empty());
+	TheWritableGlobalData->m_assetPreloading = TRUE;
+	TheGameLogic->finishSaveLoadScreen();
+	CHECK_EQ(display.images.size(), 2u);
+	CHECK_EQ(std::count(display.images.begin(), display.images.end(), AsciiString("SAUserInterface512_005.tga")), 1);
+	CHECK_EQ(std::count(display.images.begin(), display.images.end(), AsciiString("SAUserInterface512_004.tga")), 1);
+}
 
 namespace {
 class PortraitTestArchive : public ServingArchive
