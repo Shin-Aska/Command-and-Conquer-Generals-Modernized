@@ -173,3 +173,56 @@ TEST( room_layout_a_team_change_moves_the_seat_to_its_group )
 	CHECK_EQ( order[ 5 ], 5 );
 	CHECK_EQ( group[ 5 ], 0 );
 }
+
+TEST(advanced_lobby_tabs_work_after_returning_from_the_score_screen)
+{
+	CHECK(bootOnce());
+	CameraInputFixture engine;
+	ProductionInputWindows windows;
+	TheWindowManager = &windows;
+	const char *layout = "SkirmishGameOptionsMenu.wnd";
+	const auto add = [&](GameWindow *parent, const char *name) {
+		AsciiString id;
+		id.format("%s:%s", layout, name);
+		GameWindow *window = windows.winCreate(parent, WIN_STATUS_ENABLED, 0, 0, 100, 100, NULL);
+		window->winSetWindowId(NAMEKEY(id));
+		return window;
+	};
+	const auto click = [](GameWindow *button) {
+		return LobbyTabClicked((NameKeyType)button->winGetWindowId());
+	};
+
+	// Entering a match shuts down the room, but its dialog stays on the shell stack.
+	GameWindow *room = add(NULL, "SkirmishGameOptionsMenuParent");
+	GameWindow *open = add(room, "TabAdvancedRules");
+	GameWindow *page = add(room, "PageAdvancedRules");
+	GameWindow *dialog = add(page, "AdvancedDialog");
+	GameWindow *close = add(dialog, "ButtonAdvancedClose");
+	GameWindow *tabs[] = {
+		add(dialog, "AdvancedTabMatch"), add(dialog, "AdvancedTabGameplay"), add(dialog, "AdvancedTabPlayers")
+	};
+	GameWindow *bodies[] = {
+		add(dialog, "AdvancedPageMatch"), add(dialog, "AdvancedPageGameplay"), add(dialog, "AdvancedPagePlayers")
+	};
+	page->winHide(TRUE);
+	bodies[0]->winHide(TRUE);
+	bodies[1]->winHide(TRUE); // Players was open when the match started.
+	for (int match = 0; match < 2; ++match)
+	{
+		CreateClassicLobbyControls(room, layout);
+		InitLobbyTabs(room, layout, "TabInfo", "ListboxInfo");
+		CHECK(click(open));
+		CHECK(!page->winIsHidden());
+		for (int selected = 0; selected < 3; ++selected)
+		{
+			CHECK(click(tabs[selected]));
+			for (int i = 0; i < 3; ++i)
+				CHECK(bodies[i]->winIsHidden() == (i != selected));
+		}
+		CHECK(click(close));
+		CHECK(page->winIsHidden());
+		ShutdownLobbyTabs();
+		CHECK(!click(tabs[0]));
+	}
+	windows.winDestroyAll();
+}

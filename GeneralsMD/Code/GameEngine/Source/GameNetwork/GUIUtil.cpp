@@ -980,16 +980,17 @@ static GameWindow *theLobbyChatSend = NULL;
 enum ClassicRuleSection { RULES_MATCH, RULES_GAMEPLAY, RULES_PLAYERS, RULES_SECTION_COUNT };
 struct ClassicRulePage
 {
-  const char *name;
+  const char *bodyName;
+  const char *tabName;
   const char *caption;
   GameWindow *body;
   GameWindow *tab;
 };
 
 static ClassicRulePage classicRulePages[] = {
-  { "Match", "GUI:AdvancedMatchTab", NULL, NULL },
-  { "Gameplay", "GUI:AdvancedGameplayTab", NULL, NULL },
-  { "Players", "GUI:Players", NULL, NULL }
+  { "AdvancedPageMatch", "AdvancedTabMatch", "GUI:AdvancedMatchTab", NULL, NULL },
+  { "AdvancedPageGameplay", "AdvancedTabGameplay", "GUI:AdvancedGameplayTab", NULL, NULL },
+  { "AdvancedPagePlayers", "AdvancedTabPlayers", "GUI:Players", NULL, NULL }
 };
 static ClassicRuleSection classicRuleSection = RULES_MATCH;
 static Int classicMatchRows = 5;
@@ -1029,7 +1030,8 @@ static void selectClassicRuleSection(ClassicRuleSection section)
   TheWindowManager->winSetLoneWindow(NULL);
   classicRuleSection = section;
   for (Int i = 0; i < RULES_SECTION_COUNT; ++i)
-    classicRulePages[i].body->winHide(i != section);
+    if (classicRulePages[i].body)
+      classicRulePages[i].body->winHide(i != section);
 }
 
 static void showClassicAdvanced(Bool show)
@@ -1177,6 +1179,8 @@ void CreateClassicLobbyControls(GameWindow *parent, const char *layoutFilename)
   const auto find = [&](const char *name) {
     return TheWindowManager->winGetWindowFromId(parent, NAMEKEY(windowID(name)));
   };
+  const Bool peaceTime = strcmp(layoutFilename, "SkirmishGameOptionsMenu.wnd") != 0;
+  classicMatchRows = peaceTime ? 6 : 5;
   if (find("PageAdvancedRules")) return;
   Int width, height;
   parent->winGetSize(&width, &height);
@@ -1276,30 +1280,28 @@ void CreateClassicLobbyControls(GameWindow *parent, const char *layoutFilename)
       GWS_PUSH_BUTTON, ADV_WIDTH-ADV_INSET-74, 11, 74, 23);
   UIStyle::setMenuKey(close, FALSE);
   close->winSetFont(classicRuleFont(UIStyle::MENU_TEXT_KEY, TRUE));
+  GameWindow *bodies[RULES_SECTION_COUNT];
   for (Int i = 0; i < RULES_SECTION_COUNT; ++i)
   {
-    ClassicRulePage &section = classicRulePages[i];
-    AsciiString name("AdvancedPage");
-    name.concat(section.name);
-    section.body = container(dialog, name.str(), ADV_INSET*scale, ADV_BODY_Y*scale, ADV_BODY_WIDTH*scale, ADV_BODY_HEIGHT*scale);
-    section.body->winSetDrawFunc(drawClassicRuleBody);
-    name = "AdvancedTab";
-    name.concat(section.name);
-    section.tab = makeControl(dialog, name.str(), TheGameText->fetch(section.caption), GWS_PUSH_BUTTON,
+    const ClassicRulePage &section = classicRulePages[i];
+    bodies[i] = container(dialog, section.bodyName, ADV_INSET*scale, ADV_BODY_Y*scale,
+                          ADV_BODY_WIDTH*scale, ADV_BODY_HEIGHT*scale);
+    bodies[i]->winSetDrawFunc(drawClassicRuleBody);
+    GameWindow *tab = makeControl(dialog, section.tabName, TheGameText->fetch(section.caption), GWS_PUSH_BUTTON,
         ADV_INSET+i*(ADV_TAB_WIDTH+ADV_TAB_GAP), ADV_TAB_Y, ADV_TAB_WIDTH, 26);
-    section.tab->winSetDrawFunc(drawClassicRuleTab);
-    section.tab->winSetFont(classicRuleFont(UIStyle::MENU_TEXT_BODY, TRUE));
+    tab->winSetDrawFunc(drawClassicRuleTab);
+    tab->winSetFont(classicRuleFont(UIStyle::MENU_TEXT_BODY, TRUE));
   }
 
   const auto check = [&](ClassicRuleSection section, const char *rule, Int x, Int y, Int w) {
     AsciiString name("CheckBox"), caption("GUI:"), tip("TOOLTIP:");
     name.concat(rule); caption.concat(rule); tip.concat(rule);
-    GameWindow *control = makeControl(classicRulePages[section].body, name.str(), TheGameText->fetch(caption),
+    GameWindow *control = makeControl(bodies[section], name.str(), TheGameText->fetch(caption),
                                        GWS_CHECK_BOX, x, y, w, ADV_FIELD_H);
     control->winSetTooltip(TheGameText->fetch(tip));
   };
   const auto choice = [&](const char *rule, const char *caption, Int x, Int y) {
-    GameWindow *body = classicRulePages[RULES_MATCH].body;
+    GameWindow *body = bodies[RULES_MATCH];
     AsciiString name("Label");
     name.concat(rule);
     label(body, name.str(), caption, x, y, 108, ADV_FIELD_H, UIStyle::MENU_TEXT_BODY, UIStyle::INK, FALSE);
@@ -1308,13 +1310,11 @@ void CreateClassicLobbyControls(GameWindow *parent, const char *layoutFilename)
     makeControl(body, name.str(), UnicodeString::TheEmptyString, GWS_COMBO_BOX, x+114, y, ADV_COLUMN-142, ADV_FIELD_H);
   };
   const auto heading = [&](ClassicRuleSection section, const char *name, const char *key, Int x) {
-    label(classicRulePages[section].body, name, key, x, 4, ADV_COLUMN-28, 28,
+    label(bodies[section], name, key, x, 4, ADV_COLUMN-28, 28,
           UIStyle::MENU_TEXT_ROW_FIGURE, accent, TRUE);
   };
 
   const Int left = 14, right = ADV_SECOND+14, inner = ADV_COLUMN-28;
-  const Bool peaceTime = strcmp(layoutFilename, "SkirmishGameOptionsMenu.wnd") != 0;
-  classicMatchRows = peaceTime ? 6 : 5;
   const auto rowY = [](Int row, Int count) {
     return (classicRuleRowEdge(row, count) + classicRuleRowEdge(row+1, count) - ADV_FIELD_H) / 2;
   };
@@ -1344,7 +1344,7 @@ void CreateClassicLobbyControls(GameWindow *parent, const char *layoutFilename)
   for (Int i = 0; i < (Int)ARRAY_SIZE(support); ++i)
     check(RULES_GAMEPLAY, support[i], right, rowY(i, ARRAY_SIZE(support)), inner);
 
-  GameWindow *players = classicRulePages[RULES_PLAYERS].body;
+  GameWindow *players = bodies[RULES_PLAYERS];
   check(RULES_PLAYERS, "EnhancedStrategicAI", left, 3, 238);
   check(RULES_PLAYERS, "EnhancedAIEarnings", 256, 3, 268);
   label(players, "LabelAdvancedPersonalityHelp", "GUI:AdvancedPersonalityHelp", left, 30, ADV_BODY_WIDTH-28, 18,
@@ -1358,14 +1358,13 @@ void CreateClassicLobbyControls(GameWindow *parent, const char *layoutFilename)
     const Int y = ADV_SEAT_Y+seat*ADV_SEAT_PITCH+3;
     AsciiString name;
     name.format("LabelAIPersona%d", seat);
-    classicSeatLabels[seat] = makeControl(players, name.str(), UnicodeString::TheEmptyString,
-                                           GWS_STATIC_TEXT, left, y, 228, 21);
+    makeControl(players, name.str(), UnicodeString::TheEmptyString, GWS_STATIC_TEXT, left, y, 228, 21);
     name.format("ComboBoxAIPersona%d", seat);
     makeControl(players, name.str(), UnicodeString::TheEmptyString, GWS_COMBO_BOX, personalityX, y, 204, 21);
     name.format("ComboBoxHandicap%d", seat);
     makeControl(players, name.str(), UnicodeString::TheEmptyString, GWS_COMBO_BOX, handicapX, y, 126, 21);
   }
-  selectClassicRuleSection(RULES_MATCH);
+  bodies[RULES_MATCH]->winHide(FALSE);
 }
 
 // The stock two-state checkbox edits the same recorded restriction as Advanced's three-state list.
@@ -1441,6 +1440,29 @@ void InitLobbyTabs(GameWindow *parent, const char *layoutFilename,
                layoutFilename));
     name.format("%s:ButtonAdvancedClose", layoutFilename);
     theLobbyAdvancedCloseID = NAMEKEY(name);
+
+    // The shell keeps the room's windows through a match, but ShutdownLobbyTabs releases
+    // their pointers. Bind the dialog on every init, including a return from the score screen.
+    if (theLobbyAdvancedPage)
+    {
+      const auto find = [&](const char *control) {
+        name.format("%s:%s", layoutFilename, control);
+        return TheWindowManager->winGetWindowFromId(theLobbyAdvancedPage, NAMEKEY(name));
+      };
+      for (Int i = 0; i < RULES_SECTION_COUNT; ++i)
+      {
+        ClassicRulePage &section = classicRulePages[i];
+        section.body = find(section.bodyName);
+        section.tab = find(section.tabName);
+        if (section.body && !section.body->winIsHidden())
+          classicRuleSection = (ClassicRuleSection)i;
+      }
+      for (Int seat = 0; seat < CLASSIC_MAX_PLAYERS; ++seat)
+      {
+        name.format("%s:LabelAIPersona%d", layoutFilename, seat);
+        classicSeatLabels[seat] = TheWindowManager->winGetWindowFromId(theLobbyAdvancedPage, NAMEKEY(name));
+      }
+    }
     return;
   }
 
@@ -1459,7 +1481,7 @@ Bool LobbyTabClicked(NameKeyType controlID)
     for (Int i = 0; i < RULES_SECTION_COUNT; ++i)
     {
       GameWindow *tab = classicRulePages[i].tab;
-      if (tab && controlID == tab->winGetWindowId())
+      if (tab && classicRulePages[i].body && controlID == tab->winGetWindowId())
       {
         selectClassicRuleSection((ClassicRuleSection)i);
         TheWindowManager->winSetFocus(theLobbyAdvancedPage);
@@ -1654,11 +1676,11 @@ void UpdateAIPersonaComboBoxes(GameInfo *myGame, GameWindow *comboPersona[])
 		// the personality goes with the seat's army box, which ShowUnderlyingGUIElements hides while a
 		// map list lies over the seats, so a network update then cannot bring it back through the list
 		GameWindow *army = personaArmyBox(comboPersona[i]);
-    const Bool classic = classicRulePages[RULES_PLAYERS].body && comboPersona[i]->winGetParent() == classicRulePages[RULES_PLAYERS].body;
+    GameWindow *label = i < CLASSIC_MAX_PLAYERS && comboPersona[i]->winGetParent() == classicRulePages[RULES_PLAYERS].body
+                        ? classicSeatLabels[i] : NULL;
     const Bool advanced = comboPersona[i]->winGetParent() == theLobbyAdvancedPage;
-    if (classic)
+    if (label)
     {
-      GameWindow *label = classicSeatLabels[i];
       UnicodeString seat;
       seat.format(u"%d   ", i+1);
       seat.concat(slot->isHuman() ? slot->getName() : SlotStateName(slot->getState(), slot->getAIRating()));
