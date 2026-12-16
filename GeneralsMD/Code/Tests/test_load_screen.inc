@@ -4,9 +4,29 @@
 // clocks at the match's speed, the transfer's rows; and the team numbers the load board and the score
 // screen share.  Included into test_gameengine.cpp.
 
+#include "GameClient/LoadScreen.h"
 #include "GameClient/LoadScreenLayout.h"
 #include "GameClient/ScoreScreenLayout.h"
 #include "GameClient/UIStyle.h"
+
+TEST(load_screen_waits_for_save_snapshots_even_without_render_preloading)
+{
+	// BeginMapLoad can be skipped by the user or return false on the active renderer.
+	for (Bool warmingMap : {FALSE, TRUE})
+	{
+		const LoadScreenTransition load = {TRUE, FALSE, warmingMap};
+		CHECK(load.deferForSave(TRUE, FALSE));
+		CHECK(!load.deferForSave(FALSE, FALSE)); // fresh map
+		CHECK(!load.deferForSave(TRUE, TRUE));   // a rejoin owns its progress screen
+		CHECK_EQ(load.refreshDuringFade(TRUE, FALSE), warmingMap);
+		CHECK(!load.refreshDuringFade(TRUE, TRUE));
+		CHECK(!load.refreshDuringFade(FALSE, FALSE));
+	}
+	const LoadScreenTransition screenless = {FALSE, FALSE, FALSE};
+	const LoadScreenTransition shell = {TRUE, TRUE, FALSE};
+	CHECK(!screenless.deferForSave(TRUE, FALSE));
+	CHECK(!shell.deferForSave(TRUE, FALSE));
+}
 
 TEST(load_screen_and_score_screen_call_teams_by_one_number)
 {

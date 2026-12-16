@@ -53,6 +53,24 @@ class LoadScreenBoard;
 class AudioManager;
 class LoadingSpeechQueue;
 
+/// A disk save still has snapshots to restore even when the renderer skips warmup.
+struct LoadScreenTransition
+{
+	Bool hasScreen;
+	Bool shellGame;
+	Bool warmingMap;
+
+	Bool deferForSave(Bool loadingSaveGame, Bool rejoining) const
+	{
+		return loadingSaveGame && hasScreen && !shellGame && !rejoining;
+	}
+
+	Bool refreshDuringFade(Bool singlePlayer, Bool classicGraphics) const
+	{
+		return warmingMap && hasScreen && singlePlayer && !classicGraphics;
+	}
+};
+
 /// UI-only narration timing. A movie may end before its separately configured briefing voice.
 class CampaignBriefingPlayback
 {

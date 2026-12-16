@@ -2893,9 +2893,8 @@ void GameLogic::startNewGame( Bool loadingSaveGame )
 	if (!loadingSaveGame && !isInShellGame())
 		PosixGpuTimingLoadMarker("load-ready", m_frame);
 #endif
-	// A disk save still has snapshots to restore and its final pipeline set to compile.
-	const Bool deferSaveScreen = loadingSaveGame && m_loadScreen && warmingMap &&
-		!(TheNetwork && TheNetwork->isRejoining());
+	const LoadScreenTransition transition = {m_loadScreen != NULL && !m_loadingWithoutScreen, isInShellGame(), warmingMap};
+	const Bool deferSaveScreen = transition.deferForSave(loadingSaveGame, TheNetwork && TheNetwork->isRejoining());
 	if (!deferSaveScreen)
 		finishLoadProgress();
 
@@ -2908,7 +2907,7 @@ void GameLogic::startNewGame( Bool loadingSaveGame )
 		const UnsignedInt fadeTick = MSEC_PER_SECOND / RETAIL_LOGICFRAMES_PER_SECOND;
 #if defined(__linux__) && defined(ZH_RENDERER_SDL_VULKAN)
 		const UnsignedInt fadeStart = Clock_Milliseconds();
-		Bool refreshView = warmingMap && m_loadScreen && isInSinglePlayerGame() && !TheGlobalData->m_classicGraphics;
+		Bool refreshView = transition.refreshDuringFade(isInSinglePlayerGame(), TheGlobalData->m_classicGraphics);
 		UnsignedInt nextRefresh = MSEC_PER_SECOND / 3;
 #endif
 		while(!TheTransitionHandler->isFinished())
