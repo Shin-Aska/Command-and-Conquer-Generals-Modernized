@@ -2,10 +2,12 @@
 // The simulation, collision geometry and the drawable's transform never use this field.
 #pragma once
 #include "Platform/WaterFftSpectrum.h"
+#include "Platform/WaterHullContact.h"
 #include "Platform/WaterSurfaceModel.h"
 
 namespace WaterVesselBuoyancy {
 struct Pose {float heave=0,pitch=0,roll=0;};
+constexpr float MaxHeave=1.25f;
 inline float Sinc(float x) {return std::abs(x)<.001f ? 1-x*x/6 : std::sin(x)/x;}
 
 // The boat locomotors can hold a floating model three or four units above
@@ -15,6 +17,15 @@ inline float DraftCorrection(float abovePlane) {
     if(!(abovePlane>0) || abovePlane>=7) return 0;
     const float t=(std::max)(0.f,(abovePlane-4)/3);
     return (std::min)(abovePlane,3.f)*(1-t*t*(3-2*t));
+}
+
+// Water-only hover locomotors lift the origin, but a model can already
+// extend down through the water. Seat only a raised keel, allowing for
+// upward heave without burying a small gap or reaching the bed in shallows.
+inline float HoverDraftCorrection(float keelAboveWater,float depth) {
+    if(!std::isfinite(keelAboveWater) || !std::isfinite(depth) ||
+        keelAboveWater<=0 || keelAboveWater>WaterHullContact::MaxHoverHeight || depth<=0) return 0;
+    return keelAboveWater+(std::min)({keelAboveWater,MaxHeave,depth*.5f});
 }
 
 // Integrating a sinusoid over the length and beam multiplies it by two sinc
@@ -88,7 +99,7 @@ inline Pose Response(WaterSurfaceModel::Sample wave,float cx,float cy,float half
     const float gain=(std::max)(0.f,(std::min)(1.f,damping));
     const float pitchLimit=(std::min)(.042f,1.5f/halfLength);
     const float rollLimit=(std::min)(.065f,1.f/halfBeam);
-    return {gain*1.25f*std::tanh(.48f*wave.height),
+    return {gain*MaxHeave*std::tanh(.48f*wave.height),
         -gain*pitchLimit*std::tanh(.8f*(wave.dx*cx+wave.dy*cy)/pitchLimit),
         gain*rollLimit*std::tanh(.88f*(wave.dy*cx-wave.dx*cy)/rollLimit)};
 }

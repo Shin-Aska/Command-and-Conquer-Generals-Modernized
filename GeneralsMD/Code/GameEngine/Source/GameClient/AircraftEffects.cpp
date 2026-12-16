@@ -650,10 +650,17 @@ unsigned AircraftEffects_copyWaterRipples( AircraftWaterRipple *out, unsigned ca
 	return s_water.copy(out, capacity);
 }
 
+void AircraftEffects_queueWaterTurns(unsigned frame,const AircraftWaterSurface::TurnBatch &turns)
+{
+	s_waterSurface.QueueTurns(frame,turns);
+}
+
 const AircraftWaterSurface::Snapshot &AircraftEffects_waterSurface()
 {
 	static const AircraftWaterSurface::Snapshot empty;
-	if( !AircraftEffects_surfaceEffectsEnabled() ) return empty;
+	// Air Wash/Crash only gates aircraft. Its old field is cleared at the
+	// setting change, and boats can keep using the pool with air effects off.
+	if( !AircraftEffects_surfaceEffectsEnabled() && (s_waterEnabled || !s_waterSurface.Published().turnTileMask) ) return empty;
 	return s_waterSurface.Published();
 }
 
@@ -912,9 +919,8 @@ void AircraftEffects_update( void )
 		else
 			++it;
 	}
-	if( enabled )
+	if( enabled || s_waterSurface.HasTurnWork() )
 	{
-
         // A system already born at a fixed patch survives its owner leaving.
         for(unsigned i=0;i<s_rotorSprayCount;++i) if(accepted[i]) s_waterSurface.AddRotorSpray(s_rotorSprays[i],now,true);
 
@@ -923,6 +929,12 @@ void AircraftEffects_update( void )
 			if(!TheTerrainLogic->isUnderwater(x,y,&waterLevel,&ground) || fabs(waterLevel-level)>=.25f) return 0.0f;
 			return max(0.0f,waterLevel-ground);
 		});
+        if(std::getenv("ZH_WATER_SLOT_TRACE")) {
+            const auto &surface=s_waterSurface.Published();
+            std::fprintf(stderr,"water-slots: frame=%u total=%u air=%u boats=%u wet=%u tiles=%u\n",now,
+                surface.physicalSourceCount,surface.physicalSourceCount-surface.turnSourceCount,
+                surface.turnSourceCount,surface.admittedPhysicalSourceCount,surface.count);
+        }
         if(std::getenv("ZH_AIRCRAFT_ROTOR_FOAM_TRACE")) {
             const auto &surface=s_waterSurface.Published();
             std::fprintf(stderr,"aircraft-rotor-foam: frame=%u births=[",now);

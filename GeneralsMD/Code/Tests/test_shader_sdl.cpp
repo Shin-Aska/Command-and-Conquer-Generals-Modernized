@@ -2521,6 +2521,36 @@ TEST(aircraft_ripple_screen_bounds_reject_unprojectable_inputs)
     CHECK(!WaterAircraftScissor::Project(packet, m, viewport, clip, out));
 }
 
+TEST(water_fft_turn_current_advects_incident_samples_in_both_stages)
+{
+    using namespace WaterFftSampling;
+    CHECK(EncodeTurnDrift(0xffa13421u,0,0)==0x80a13480u);
+    CHECK(EncodeTurnDrift(0x00a13400u,-1.5f,2.25f)==0xc8a13450u);
+    if(!Enabled())return;
+    for(bool main:{false,true}) {
+        if(main && !WaterCleanSpectrum::Enabled())continue;
+        PixelPipelineDescription pipeline={};
+        std::string pixel;
+        CHECK(EngineShader_Pixel_Program(ENGINE_SHADER_WATER_TRAPEZOID,pipeline,pixel,COMBINER_SHADER_TARGET_SDL3_GPU,false,main));
+        CHECK(pixel.find("fftSurface(turn,wavePosition,")!=std::string::npos);
+        CHECK(pixel.find("p-turn.drift,context.depth,shadingLod")!=std::string::npos ||
+            pixel.find("fftRawAndShadingSurface(p-turn.drift,shadingLod,value,shading)")!=std::string::npos);
+        CHECK(pixel.find("fftApplyTurn(value,turn)")!=std::string::npos);
+        CHECK(pixel.find("fftApplyTurn(shading,turn)")!=std::string::npos);
+        CHECK(pixel.find("input.Diffuse.a=SunColour.w-2.0")!=std::string::npos);
+        for(bool lift:{false,true}) {
+            VertexPipelineDescription desc=shader_cases_detail::plain_vertex();
+            desc.FVF=0x252;desc.StageCount=4;
+            std::string vertex;
+            CHECK(VertexShader_Generate(desc,VERTEX_SHADER_TARGET_D3D11,vertex));
+            CHECK(WrapVertex(vertex,lift,false,true,true,main));
+            CHECK(vertex.find("fftTurnGain(drift)*fftRawDisplacement(p-drift")!=std::string::npos);
+            CHECK(vertex.find("drift,parameter,input.TexCoord1.y")!=std::string::npos);
+            CHECK(vertex.find("vesselGeneratedWave(p,level,WaterParameters.x")!=std::string::npos);
+        }
+    }
+}
+
 TEST(aircraft_ripple_debug_compiles_only_when_selected)
 {
     SavedShaderOption debug("ZH_WATER_DEBUG");

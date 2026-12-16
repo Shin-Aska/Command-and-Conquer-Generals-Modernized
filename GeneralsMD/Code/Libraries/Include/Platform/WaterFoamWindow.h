@@ -73,7 +73,12 @@ inline WaterFoamHistory::Mapping Choose(Point camera,const Point rays[5],double 
     result.originX=std::floor((centerX-width*0.5)/(width/64))*(width/64);
     result.originY=std::floor((centerY-height*0.5)/(height/64))*(height/64);
     result.widthWorld=width;result.heightWorld=height;
-    result.widthPixels=result.heightPixels=MaxAtlasSide;
+    // Keep the world-space path and the same snapped window when zooming.
+    // Two units per texel still resolve the narrow wakes. Quantize the size
+    // so small camera movements don't repeatedly replace the packed atlas.
+    const double span=(std::max)(width,height);
+    const unsigned side=span<=640 ? 256u : span<=896 ? 384u : MaxAtlasSide;
+    result.widthPixels=result.heightPixels=side;
     return result;
 }
 }

@@ -15,9 +15,12 @@ struct Mapping {
     double originX=0,originY=0,widthWorld=0,heightWorld=0;
     unsigned widthPixels=0,heightPixels=0;
 };
+// Stern and midship wash follow translation. Each end also has a pair of
+// waterline sources for the lateral motion of a turning hull.
+constexpr unsigned FirstTurnLane=3,LaneCount=FirstTurnLane+4;
 struct Sample {
-    Point center,axis,lanes[3]; // stern, port and starboard waterline
-    double width[3]={},rate[3]={};
+    Point center,axis,lanes[LaneCount];
+    double width[LaneCount]={},rate[LaneCount]={};
     double level=0,time=0,halfLength=0,halfWidth=0;
 };
 struct Segment { Sample begin,end; std::uint64_t id=0; };
@@ -27,6 +30,18 @@ inline bool Finite(Point p) { return std::isfinite(p.x)&&std::isfinite(p.y); }
 inline Point Mix(Point a,Point b,double t) { return {a.x+(b.x-a.x)*t,a.y+(b.y-a.y)*t}; }
 inline double Length(Point p) { return std::sqrt(p.x*p.x+p.y*p.y); }
 inline double Distance(Point a,Point b) { return Length({a.x-b.x,a.y-b.y}); }
+inline double Dot(Point a,Point b) { return a.x*b.x+a.y*b.y; }
+inline double Cross(Point a,Point b) { return a.x*b.y-a.y*b.x; }
+inline double YawRate(const Sample &a,const Sample &b) {
+    const double cross=Cross(a.axis,b.axis);
+    if(b.time<=a.time || std::abs(cross)<=1.0e-6) return 0;
+    return std::atan2(cross,Dot(a.axis,b.axis))/(b.time-a.time);
+}
+// Distance along the hull from its displayed pivot, which need not be at
+// the centre of the waterline. Rotation sweeps the two ends in opposite directions.
+inline double Arm(const Sample &s,unsigned lane) {
+    return (s.lanes[lane].x-s.center.x)*s.axis.x+(s.lanes[lane].y-s.center.y)*s.axis.y;
+}
 struct KernelIntegral { double mass=0,mean=0.5; };
 // Average compact radial quartic over a uniformly deposited line, plus its weighted
 // deposition coordinate. Multiplying mass by duration makes adjacent time sections
@@ -57,9 +72,23 @@ inline KernelIntegral IntegrateKernel(double along,double perpendicularSquared,d
 inline Sample Interpolate(const Sample &a,const Sample &b,double time) {
     const double t=Clamp((time-a.time)/(b.time-a.time),0,1);Sample s=a;
     s.center=Mix(a.center,b.center,t);s.axis=Mix(a.axis,b.axis,t);s.time=time;
-    for(unsigned i=0;i<3;++i) { s.lanes[i]=Mix(a.lanes[i],b.lanes[i],t);
+    const double length=Length(s.axis);
+    if(length>0) {s.axis.x/=length;s.axis.y/=length;}
+    for(unsigned i=0;i<LaneCount;++i) { s.lanes[i]=Mix(a.lanes[i],b.lanes[i],t);
         s.width[i]=a.width[i]+(b.width[i]-a.width[i])*t;s.rate[i]=a.rate[i]+(b.rate[i]-a.rate[i])*t; }
     return s;
+}
+inline bool WaterlineSection(const WaterHullModel::Polygon &polygon,double x,double &low,double &high) {
+    low=1.0e30;high=-1.0e30;
+    for(unsigned i=0;i<polygon.count;++i) {
+        const auto a=polygon.points[i],b=polygon.points[(i+1)%polygon.count];
+        if(a.x==x) {low=(std::min)(low,double(a.y));high=(std::max)(high,double(a.y));}
+        if((a.x<x && b.x>x)||(a.x>x && b.x<x)) {
+            const double y=a.y+(b.y-a.y)*((x-a.x)/(double(b.x)-a.x));
+            low=(std::min)(low,y);high=(std::max)(high,y);
+        }
+    }
+    return low<=high;
 }
 inline bool MakeSample(const WaterHullModel::Hull &h,double time,Sample &s) {
     if(!std::isfinite(time)) return false;
@@ -75,25 +104,24 @@ inline bool MakeSample(const WaterHullModel::Hull &h,double time,Sample &s) {
     const double forward=Smooth(-0.25,0.25,(velocity.x*s.axis.x+velocity.y*s.axis.y)/(std::max)(speed,0.001));
     const Point stern=Mix({h.data[3][2],h.data[3][3]},{h.data[3][0],h.data[3][1]},forward);
     auto world=[&](Point p) { return Point{s.center.x+s.axis.x*p.x-s.axis.y*p.y,s.center.y+s.axis.y*p.x+s.axis.x*p.y}; };
-    // Intersect the actual convex contour with its central cross-section. This keeps side
-    // emission on the sliced waterline instead of the gameplay collision box.
+    // Intersect the actual convex contour so even a tapered or asymmetric end
+    // emits from the sliced waterline.
     const WaterHullModel::Polygon polygon=WaterHullModel::Unpack(h);
-    double low=1.0e30,high=-1.0e30;
-    for(unsigned i=0;i<polygon.count;++i) {
-        const auto a=polygon.points[i],b=polygon.points[(i+1)%polygon.count];
-        if(a.x==0) {low=(std::min)(low,double(a.y));high=(std::max)(high,double(a.y));}
-        if((a.x<0 && b.x>0)||(a.x>0 && b.x<0)) {
-            const double y=a.y+(b.y-a.y)*(-double(a.x)/(double(b.x)-a.x));
-            low=(std::min)(low,y);high=(std::max)(high,y);
-        }
-    }
-    if(low>high) return false;
+    double low,high;
+    if(!WaterlineSection(polygon,0,low,high)) return false;
     // The extremal aft vertex can jump between transom corners as the hull pitches.
     // Retained propulsion wash follows the transverse centre of the actual midship
     // section, projected to the same velocity-selected aft X; contact foam still uses
     // the exact contour. Keep the recorded path, rates and aging independent of that corner.
     s.lanes[0]=world({stern.x,(low+high)*0.5});
     s.lanes[1]=world({0,low});s.lanes[2]=world({0,high});
+    for(unsigned end=0;end<2;++end) {
+        const unsigned lane=FirstTurnLane+2*end;
+        const double x=(end?0.8:-0.8)*s.halfLength;
+        if(!WaterlineSection(polygon,x,low,high)) continue;
+        s.lanes[lane]=world({x,low});s.lanes[lane+1]=world({x,high});
+        s.width[lane]=s.width[lane+1]=Clamp(0.065*(s.halfLength+s.halfWidth),1.3,12.0);
+    }
     // Propeller churn spreads beyond a narrow hull. The sublinear term gives small
     // boats a readable stern trail without scaling large-ship support without bound.
     s.width[0]=Clamp(s.halfWidth*0.30+std::sqrt(s.halfWidth)*0.8,2.5,30.0);
@@ -109,22 +137,47 @@ inline bool MakeSample(const WaterHullModel::Hull &h,double time,Sample &s) {
 }
 
 class History {
-    struct Emitter { std::uint64_t id=0,seen=0;Sample observed,anchor,moving;double next=0; };
+    struct Emitter { std::uint64_t id=0,seen=0;Sample observed,anchor,moving,surface;double next=0; };
     std::vector<Emitter> emitters;
     std::vector<Segment> segments;
     double now=0;std::uint64_t serial=0;bool initialized=false;
     void Anchor(Emitter &e,const Sample &s) {
-        e.observed=e.anchor=e.moving=s;e.next=(std::floor(s.time/SampleInterval)+1)*SampleInterval;e.seen=serial;
+        e.observed=e.anchor=e.moving=e.surface=s;e.next=(std::floor(s.time/SampleInterval)+1)*SampleInterval;e.seen=serial;
     }
-    static bool Active(const Sample &a,const Sample &b) {
-        if(b.time<=a.time || Distance(a.center,b.center)<=1.0e-6) return false;
-        for(unsigned i=0;i<3;++i) if(a.rate[i]+b.rate[i]>1.0e-6) return true;
-        return false;
+    // Resolve both the live tail and committed sections from the same two poses.
+    // Never feed angular speed into propulsion or change an already recorded path.
+    static bool PrepareSegment(const Sample &a,const Sample &b,std::uint64_t id,Segment &segment) {
+        if(b.time<=a.time) return false;
+        const bool translating=Distance(a.center,b.center)>1.0e-6;
+        const double yaw=YawRate(a,b);
+        if(!translating && !yaw) return false;
+        segment={a,b,id};
+        bool active=false;
+        for(unsigned i=0;i<FirstTurnLane;++i) {
+            if(!translating) segment.begin.rate[i]=segment.end.rate[i]=0;
+            else if(a.rate[i]+b.rate[i]>1.0e-6) active=true;
+        }
+        if(!yaw) return active;
+        for(unsigned i=FirstTurnLane;i<LaneCount;i+=2) {
+            if(a.width[i]<=0 || b.width[i]<=0) continue;
+            const double lateral=yaw*(Arm(a,i)+Arm(b,i))*0.5;
+            const double speed=(std::min)(250.0,std::abs(lateral));
+            if(speed<=0.5) continue;
+            // Deposit per swept distance, with a smaller crest on the pushing
+            // edge and more broken water left behind on the retreating edge.
+            const double rate=Smooth(0.5,10.0,speed)*speed/((a.width[i]+b.width[i])*0.5);
+            const unsigned leading=i+(lateral>0),trailing=i+(lateral<0);
+            segment.begin.rate[leading]=segment.end.rate[leading]=rate*0.20;
+            segment.begin.rate[trailing]=segment.end.rate[trailing]=rate*0.29;
+            active=true;
+        }
+        return active;
     }
     bool Record(const Sample &a,const Sample &b,std::uint64_t id) {
-        if(!Active(a,b) || now-b.time>=Lifetime) return false;
+        Segment segment;
+        if(now-b.time>=Lifetime || !PrepareSegment(a,b,id,segment)) return false;
         if(segments.size()==MaxSegments) segments.erase(segments.begin());
-        segments.push_back({a,b,id});return true;
+        segments.push_back(segment);return true;
     }
     void RememberTail(const Emitter &e) {Record(e.anchor,e.moving,e.id);}
 public:
@@ -133,6 +186,29 @@ public:
     size_t SegmentCount() const { return segments.size(); }
     size_t TrackedCount() const { return emitters.size(); }
     const std::vector<Segment> &Segments() const { return segments; }
+    // The surface solver samples motion more often than the foam atlas. Only
+    // a newly swept section can push water, never a fading or replayed segment.
+    template<class Push> void ConsumeTurns(Push push) {
+        for(auto &e:emitters) {
+            const Sample &a=e.surface,&b=e.observed;
+            if(e.seen!=serial || b.time<=a.time) continue;
+            const double yaw=YawRate(a,b);
+            if(yaw && b.time-a.time<=0.2 && Dot(a.axis,b.axis)>0) {
+                const Point axis=Mix(a.axis,b.axis,0.5);
+                const double length=Length(axis);
+                const Point normal={-axis.y/length,axis.x/length};
+                for(unsigned i=FirstTurnLane;i<LaneCount;i+=2) {
+                    if(a.width[i]<=0 || b.width[i]<=0) continue;
+                    const double lateral=yaw*(Arm(a,i)+Arm(b,i))*0.5;
+                    if(std::abs(lateral)<=0.5) continue;
+                    const Point left=Mix(a.lanes[i],b.lanes[i],0.5);
+                    const Point right=Mix(a.lanes[i+1],b.lanes[i+1],0.5);
+                    push(e.id,Mix(left,right,0.5),normal,b.level,b.halfLength,Distance(left,right)*0.5,lateral);
+                }
+            }
+            e.surface=b;
+        }
+    }
     // The model can leave the water just before its wet particle system is
     // retired. Cover that handoff only while there is a fresh path. A dying
     // system can never emit again, so its old particles follow the full tail.
@@ -141,16 +217,18 @@ public:
             const double age=now-end.time;
             return end.level==level && age>=0 && age<Lifetime && (retiring || age<=MaxObservationGap);
         };
+        Segment tail;
         for(const Emitter& e:emitters)
-            if(e.id==id && Active(e.anchor,e.moving) && matches(e.moving)) return true;
+            if(e.id==id && matches(e.moving) && PrepareSegment(e.anchor,e.moving,e.id,tail)) return true;
         for(auto s=segments.rbegin();s!=segments.rend();++s)
             if(s->id==id && matches(s->end)) return true;
         return false;
     }
     bool HasFoam() const {
         if(!segments.empty()) return true;
+        Segment tail;
         for(const Emitter &e:emitters)
-            if(Active(e.anchor,e.moving) && now-(e.anchor.time+e.moving.time)*0.5<Lifetime) return true;
+            if(now-(e.anchor.time+e.moving.time)*0.5<Lifetime && PrepareSegment(e.anchor,e.moving,e.id,tail)) return true;
         return false;
     }
     bool Advance(double time) {
@@ -171,7 +249,7 @@ public:
             if(found!=emitters.end()) {RememberTail(*found);emitters.erase(found);}return false;
         }
         // A slab's geometric center can shift as a stationary vessel pitches/rolls. Keep
-        // the actual waterline lanes, but gate new deposition on displayed translation.
+        // the actual waterline lanes, but measure motion from the displayed pivot and heading.
         if(trueMotionPosition) sample.center=*trueMotionPosition;
         if(found==emitters.end()) {
             if(emitters.size()==MaxEmitters) {
@@ -192,18 +270,27 @@ public:
         // a cross-map connection after a spawn/teleport or an unseen interval.
         const double reach=(std::max)((std::max)(64.0,2*(sample.halfLength+sample.halfWidth)),
             8*(std::max)(250.0,declaredSpeed)*dt);
-        const double heading=sample.axis.x*e.observed.axis.x+sample.axis.y*e.observed.axis.y;
+        const double heading=Dot(sample.axis,e.observed.axis);
         const double sternTravel=Distance(sample.lanes[0],e.observed.lanes[0]);
         const double turnAllowance=2*sample.halfLength*std::sqrt((std::max)(0.0,2*(1-heading)));
         if(dt>MaxObservationGap || e.seen+1<serial || travel>reach || heading<0 ||
             sternTravel>travel+turnAllowance+(std::max)(16.0,sample.halfWidth*2)) {RememberTail(e);Anchor(e,sample);return false;}
-        if(travel>1.0e-6) e.moving=sample;
         bool emitted=false;
+        // Keep the fixed sampling clock, but preserve a bend before its chord
+        // would span over 30 degrees or a turn reverses within one interval.
+        const double turn=Cross(e.observed.axis,sample.axis);
+        const double previousTurn=Cross(e.anchor.axis,e.observed.axis);
+        const bool reversed=previousTurn*turn<0 && std::abs(previousTurn)>1.0e-4 && std::abs(turn)>1.0e-4;
+        if(e.moving.time>e.anchor.time && (Dot(e.anchor.axis,sample.axis)<0.8660254 || reversed)) {
+            emitted=Record(e.anchor,e.moving,id);
+            e.anchor=e.observed;
+        }
+        if(travel>1.0e-6 || std::abs(turn)>1.0e-6) e.moving=sample;
         while(e.next<=time+1.0e-9) {
             const Sample next=Interpolate(e.observed,sample,e.next);
             // Judge motion over the fixed deposition interval, not a render-to-render delta.
             // Uninterpolated30Hz models are stationary on most120Hz render samples, while a
-            // genuinely stopped vessel has no travel over the complete section even if its
+            // genuinely stopped vessel has no travel or turn over the section even if its
             // filtered physics velocity has not decayed yet.
             // Do not extend dose duration after motion stops, including the final incomplete
             // section. Its already-visible tail is committed unchanged at the next boundary.
@@ -239,7 +326,7 @@ public:
         auto rasterize=[&](const Segment &segment) {
             if(segment.begin.level!=level || now-segment.end.time>=Lifetime) return;
             const double duration=segment.end.time-segment.begin.time;
-            for(unsigned lane=0;lane<3;++lane) {
+            for(unsigned lane=0;lane<LaneCount;++lane) {
                 if(segment.begin.rate[lane]+segment.end.rate[lane]<=0) continue;
                 const Point a=segment.begin.lanes[lane],b=segment.end.lanes[lane],line={b.x-a.x,b.y-a.y};
                 const double length=Length(line);
@@ -299,8 +386,9 @@ public:
         // Preview only the uncommitted time interval. This closes the newest stern gap even
         // at high speed, without adding render-rate-dependent stamps or overlapping history.
         // Unobserved tails remain fixed and age normally until removal/eviction commits them.
+        Segment tail;
         for(const Emitter &e:emitters)
-            if(Active(e.anchor,e.moving)) rasterize({e.anchor,e.moving,e.id});
+            if(PrepareSegment(e.anchor,e.moving,e.id,tail)) rasterize(tail);
         for(size_t slot=0;slot<cells.size();++slot) {
             const Cell &cell=cells[slot];
             const auto i=cell.pixel;

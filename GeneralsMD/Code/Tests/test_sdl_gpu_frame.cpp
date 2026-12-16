@@ -5846,15 +5846,23 @@ Result main(CageProbe input) {
 		floorFilterBound=(std::max)(floorFilterBound,100*(std::abs(texels[(y*side+x+1)*4]-h)+std::abs(texels[((y+1)*side+x)*4]-h))/16);}
 	floorFilterBound+=.00001;
 	double maxVertex=0,maxValue=0,maxDerivative=0,maxFloor=0,maxProjection=0,maxStage=0,armed=0;unsigned checks=0;
-	for(unsigned mode=0;mode<18;++mode){
+	for(unsigned mode=0;mode<21;++mode){
 		Fixture f={{35,45,0,.4f},{1,.04f,0,.7f},{}};f.point[2]=float(sample(0,35,45)*100+(mode==2||mode==10?0:mode==0?2:12));
 		if(mode==1){f.control[0]=.45f;f.control[1]=.6f;f.control[2]=.65f;}if(mode>=9)f.control[3]=0;
 		for(unsigned c=0;c<3;++c)f.eta[c]=mode==3?0:float(incident[c]);
 		water.TerrainParameters[3]=mode==5?0:1;water.OpticalParameters[3]=mode==6?0:1;water.WaterParameters[1]=mode==7?1:0;
-		const double rotorHeight=mode==11||mode==13?.35:mode==12?-.25:mode==16?-200:mode==17?200:0;
+		const double rotorHeight=mode==11||mode==13?.35:mode==12?-.25:mode==16?-200:mode==17?200:mode==19?-1:0;
 		if(mode>=11){f.eta[3]=rotorHeight?float(rotorHeight):500;f.point[3]+=float(rotorHeight);}
-		if(mode==11||mode==12||mode==13||mode==15||mode>=16)water.OpticalParameters[3]=2;
+		if(mode==11||mode==12||mode==13||mode==15||mode==16||mode==17||mode==19)water.OpticalParameters[3]=2;
 		if(mode==12){f.control[0]=.45f;f.control[1]=.6f;f.control[2]=.65f;}
+		// A 1.5-unit trough on a shallow shelf, on the same shelf with a
+		// second local depression, and in deep water. Use a partial blend so
+		// the chosen negative displacement is independent of spectrum samples.
+		if(mode>=18) {
+			f.control[0]=.5f;
+			f.point[2]=float(sample(0,35,45)*100+(mode==20?12:2));
+			f.point[3]=-3.f+float(rotorHeight);
+		}
 		if(mode==13)f.control[0]=0;
 		if(mode==15)water.WaterParameters[1]=1;
 		const unsigned field=mode==4?1:mode==8?2:0;const bool active=mode!=4&&mode!=5&&mode!=6&&mode!=7&&mode!=15;
@@ -5873,9 +5881,15 @@ Result main(CageProbe input) {
 			const double legacy=c==2?original*(1-f.control[0])+f.eta[c]*f.control[1]*f.control[0]:f.eta[c]*f.control[0]*f.control[2]*f.control[1];
 			expected[c]=legacy*(1-support)+(c==2?original*(1-f.control[0])+expected[c]*f.control[0]:expected[c]*f.control[0])*support;
 			if(mode==0)armed=(std::max)(armed,std::abs(expected[c]-legacy));}
+		const double depth=f.point[2]-sample(0,f.point[0]+expected[0],f.point[1]+expected[1])*100;
+		double low=(std::max)(-bound,.035-depth);
+		if(f.control[0]>0 && water.TerrainParameters[3]>0 && depth>0) {
+			const double room=std::clamp(depth-.6,0.,depth*.5);
+			low=(std::max)(low,-room);
+			if(expected[2]<-room*.5) expected[2]=-room-room*room/(4*expected[2]);
+		}
 		double appliedRotor=rotorHeight;
 		if(rotorHeight!=0) {
-			const double low=(std::max)(-bound,sample(0,f.point[0]+expected[0],f.point[1]+expected[1])*100+.035-f.point[2]);
 			appliedRotor=(std::max)((std::min)(0.0,low-expected[2]),(std::min)(rotorHeight,(std::max)(0.0,bound-expected[2])));
 		}
 		expected[2]+=appliedRotor;
@@ -5905,6 +5919,9 @@ Result main(CageProbe input) {
 		}
 		if(f.control[0]==1)for(unsigned c=0;c<3;++c)maxStage=(std::max)(maxStage,std::abs(value(0,4,4,c)-value(1,4,4,c)*support-f.eta[c]*f.control[1]*(1-support)*(c==2?1:f.control[2])-(c==2?appliedRotor:0)));
 		if(rotorHeight!=0) CHECK(std::abs(value(0,4,4,3)-appliedRotor)<.0001);
+		if(mode==18) CHECK(std::abs(value(0,4,4,2)+5.0/6.0)<.0001);
+		if(mode==19) CHECK(std::abs(value(0,4,4,2)+1.0)<.0001);
+		if(mode==20) CHECK(std::abs(value(0,4,4,2)+1.5)<.0001);
 		if(mode==2)CHECK(value(1,4,4,2)-value(2,4,4,3)>.02); // Armed: removing floor projection fails despite its sampling bound.
 		if(caseVertex>=.0001||caseValue>=.0001||caseDerivative>=.003)printf("wave cage case%u: vertex %.9f, value %.9f, derivative %.9f, center vertex/pixel z %.9f/%.9f, before-floor %.9f\n",mode,caseVertex,caseValue,caseDerivative,value(0,4,4,2),value(1,4,4,2),value(2,4,4,3));
 		maxVertex=(std::max)(maxVertex,caseVertex);maxValue=(std::max)(maxValue,caseValue);maxDerivative=(std::max)(maxDerivative,caseDerivative);

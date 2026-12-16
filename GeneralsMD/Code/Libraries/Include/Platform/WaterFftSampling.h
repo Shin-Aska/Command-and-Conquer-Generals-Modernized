@@ -2,6 +2,8 @@
 // The reference uses Y-up; the game uses Z-up. The field stays entirely on the GPU.
 #pragma once
 #include "Platform/ModernWaterBuild.h"
+#include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <string>
 #include <cstdio>
@@ -22,6 +24,42 @@
 #include "Platform/WaterAircraftRippleShader.h"
 
 namespace WaterFftSampling {
+// Projected turn patches use diffuse BA as two signed 1/32 world-unit
+// offsets. Red (obstacles), green (foam) and both UV sets stay independent.
+inline std::uint32_t EncodeTurnDrift(std::uint32_t colour,float x,float y) {
+    auto encode=[](float v){return std::uint32_t(128+std::lround((std::clamp)(v,-3.96875f,3.96875f)*32));};
+    return (colour&0x00ffff00u)|encode(x)|(encode(y)<<24);
+}
+inline const char *TroughSource() {
+    return R"HLSL(
+// The propagation field smooths out shallow shelves. At the final displaced
+// position reserve half the local column, including the soft intersection
+// band where possible. The same curve drives the mesh and the optical ray.
+float waterTroughRoom(float depth) {
+    return max(0.0,min(depth*0.5,depth-0.6));
+}
+float waterTroughHeight(float height,float level,float depth) {
+    float knee=0.5*waterTroughRoom(depth);
+    float excess=level-height-knee;
+    if(excess<=0.0 || depth<=0.0) return height;
+    // Match the incident slope at the knee, then approach the floor smoothly.
+    return level-knee-knee*excess/max(knee+excess,1e-6);
+}
+)HLSL";
+}
+inline const char *TurnSource() {
+    return R"HLSL(
+// The signed offset is interpolated on the same triangles in both stages.
+// Only the incident spectrum is advected. Hull, bed and shore coordinates
+// remain in the original parameter space.
+float2 fftTurnDrift(float2 encoded) {
+    float2 d=(encoded*255.0-128.0)/32.0;
+    return d*step(0.00001,abs(d));
+}
+// Limit the energy of coherent wave trains inside the disturbed water.
+float fftTurnGain(float2 drift) {return rcp(1.0+0.04*dot(drift,drift));}
+)HLSL";
+}
 inline void CleanReplace(std::string &s,const std::string &from,const std::string &to) {
     for(size_t at=s.find(from);at!=std::string::npos;at=s.find(from,at+to.size()))s.replace(at,from.size(),to);
 }
@@ -1213,13 +1251,34 @@ inline bool WrapVertex(std::string & hlsl, bool bowLift = WaterBowLift::Enabled(
         || hlsl.find("float2 TexCoord1")==std::string::npos) return false;
     hlsl.replace(at,entry.size(),"Output waterFixedVertex(Input input)");
     hlsl+=UniformSource("WaterVertexParameters",1);
-    hlsl += VertexSource(bowLift, bowShoulder, textureArray, waveHeading, cleanMain, inactiveLevel);
+    hlsl += TurnSource();
+    std::string sampling=VertexSource(bowLift, bowShoulder, textureArray, waveHeading, cleanMain, inactiveLevel);
+    // Retain the standalone overloads for callers without a projected mesh.
+    const bool clean=waveHeading && WaterCleanSpectrum::Enabled();
+    const std::string function=bowLift?"fftVertexBowDisplacement":"fftVertexDisplacement";
+    const std::string args=std::string("float2 p,float level,float horizontalScale")+
+        (bowLift?",out float bowHeight":"")+(clean?",FftCleanContext context":"");
+    const std::string call=std::string("p,level,horizontalScale")+(bowLift?",bowHeight":"")+(clean?",context":"");
+    const std::string signature="float3 "+function+"("+args+")";
+    const size_t start=sampling.find(signature+" {");
+    if(start==std::string::npos)return false;
+    const size_t end=sampling.find("\n}",start);
+    if(end==std::string::npos)return false;
+    sampling.insert(end+2,"\n"+signature+" {return "+function+"(float2(0,0),"+call+");}");
+    sampling.replace(start,signature.size(),"float3 "+function+"(float2 drift,"+args+")");
+    CleanReplace(sampling,"float3 displacement=fftRawDisplacement(p",
+        "float3 displacement=fftTurnGain(drift)*fftRawDisplacement(p-drift");
+    hlsl+=sampling;
     hlsl+=WaterWaveCageShader::Source(true);
+#if ZH_VULKAN_WATER
+    hlsl+=TroughSource();
+#endif
     hlsl+=WaterAircraftRipple::PhysicalSource();
     hlsl+=std::string(R"HLSL(
 Output main(Input input)
 {
     float2 parameter=input.Position.xy;
+    float2 drift=SunColour.w>=2.0 ? fftTurnDrift(input.Diffuse.ba) : float2(0,0);
     float weight=saturate(input.Normal.x), freeDamping=saturate(input.Normal.y);
     float offshore=saturate(input.Normal.z);
     // Carry the same vertical phases through the shallows, while retaining the
@@ -1249,13 +1308,28 @@ Output main(Input input)
         input.Position.z=input.TexCoord1.y+)HLSL"+(bowLift?R"HLSL(lerp(originalHeight,displacement.z*damping+lifted,weight))HLSL":R"HLSL(lerp(originalHeight,displacement.z*damping,weight))HLSL")+R"HLSL(;
         input.Position.z=lerp(input.Position.z,input.TexCoord1.y+lerp(originalHeight,cageDisplacement.z,weight),cageAmount);
     }
+)HLSL"
+#if ZH_VULKAN_WATER
+    R"HLSL(    float rotorFloor=input.TexCoord1.y-fftVerticalBound;
+    if(TerrainParameters.w>0.5 && (rotorHeight!=0.0 || (weight>0.0 && input.Position.z<input.TexCoord1.y))) {
+        float bed=waveCageHeight(input.Position.xy);
+        float depth=input.TexCoord1.y-bed;
+        rotorFloor=max(rotorFloor,bed+0.035);
+        if(weight>0.0 && depth>0.0) {
+            input.Position.z=waterTroughHeight(input.Position.z,input.TexCoord1.y,depth);
+            rotorFloor=max(rotorFloor,input.TexCoord1.y-waterTroughRoom(depth));
+        }
+    }
     [branch] if(rotorHeight!=0.0) {
-        // Reserve the existing total FFT/culling bound and the cage's final
-        // floor clearance at the actual horizontally displaced receiver.
+)HLSL"
+#else
+    R"HLSL(    [branch] if(rotorHeight!=0.0) {
         float rotorFloor=input.TexCoord1.y-fftVerticalBound;
         if(TerrainParameters.w>0.5)
             rotorFloor=max(rotorFloor,waveCageHeight(input.Position.xy)+0.035);
-        rotorHeight=waterRotorBoundedOffset(rotorHeight,input.Position.z,
+)HLSL"
+#endif
+    R"HLSL(        rotorHeight=waterRotorBoundedOffset(rotorHeight,input.Position.z,
             rotorFloor,input.TexCoord1.y+fftVerticalBound);
         input.Position.z+=rotorHeight;
         // Pixel optics and normals use this exact applied offset, including a
@@ -1283,6 +1357,7 @@ Output main(Input input)
         CleanReplace(hlsl,"fftVertexDisplacement(parameter,input.TexCoord1.y,horizontalWeight*damping)","fftVertexDisplacement(parameter,input.TexCoord1.y,horizontalWeight*damping,cleanContext)");
     }
     if(cleanMain)CleanReplace(hlsl,"if(cleanContext.depth.w>0.5)originalHeight=0;","originalHeight=0;");
+    CleanReplace(hlsl,function+"(parameter,",function+"(drift,parameter,");
     if(waveHeading && WaterCleanSpectrum::Enabled() && WaterCleanProfile::Get().nodepth)
         CleanReplace(hlsl,"sincos(FftParameters.w,","sincos((FftParameters.w-16*step(8,FftParameters.w)),");
     if(waveHeading && WaterCleanSpectrum::Enabled() && WaterCleanProfile::Get().nolong)
@@ -1290,10 +1365,51 @@ Output main(Input input)
     return true;
 }
 
+// Sample D(p - drift(p)) before reflection, bow registration and the displacement
+// limiter. Transform both filtered and physical slopes by the same chain rule.
+inline void AddTurnSampling(std::string &source,bool clean,bool cleanMain) {
+    const std::string args=std::string("float2 p,float level,float footprint,float3 horizontalScale")+
+        (clean?",FftCleanContext context":"");
+    const std::string signature="FftSurface fftSurface("+args+")";
+    const auto start=source.find(signature+" {");
+    const auto end=source.find("\n}",start);
+    const std::string wrapper="\n"+signature+" {return fftSurface((FftTurn)0,p,level,footprint,horizontalScale"+
+        (clean?",context":"")+");}";
+    source.insert(end+2,wrapper);
+    std::string flow=std::string(TurnSource())+R"HLSL(
+struct FftTurn {float2 drift,dx,dy;};
+void fftApplyTurn(inout FftSurface s,FftTurn turn) {
+    float gain=fftTurnGain(turn.drift);
+    float3 x=s.derivativeX,y=s.derivativeY;
+    float3 dg=-0.08*gain*gain*s.displacement;
+    s.derivativeX=gain*(x-x*turn.dx.x-y*turn.dx.y)+dg*dot(turn.drift,turn.dx);
+    s.derivativeY=gain*(y-x*turn.dy.x-y*turn.dy.y)+dg*dot(turn.drift,turn.dy);
+    s.displacement*=gain;
+)HLSL";
+    flow+=cleanMain ? "    fftCleanIncident(s);\n" : R"HLSL(
+    s.contactIncident=float3(s.displacement.z,s.derivativeX.z,s.derivativeY.z);
+    s.incidentCompression=(1+s.derivativeX.x)*(1+s.derivativeY.y)-s.derivativeX.y*s.derivativeY.x;
+)HLSL";
+    source.replace(start,signature.size(),flow+"}\nFftSurface fftSurface(FftTurn turn,"+args+")");
+    CleanReplace(source,"fftRawAndShadingSurface(p,shadingLod,value,shading)",
+        "fftRawAndShadingSurface(p-turn.drift,shadingLod,value,shading)");
+    for(const char *name:{"fftCleanPreparedAndShadingSurface","fftCleanAndShadingSurface"})
+        CleanReplace(source,std::string(name)+"(p,context.depth,shadingLod",std::string(name)+"(p-turn.drift,context.depth,shadingLod");
+    CleanReplace(source,"    float windGain=modernWaterWindGain(MaterialSurface.w);",R"HLSL(
+    if(any(turn.drift!=0) || any(turn.dx!=0) || any(turn.dy!=0)) {
+        fftApplyTurn(value,turn);
+        if(filtered)fftApplyTurn(shading,turn);
+    }
+    float windGain=modernWaterWindGain(MaterialSurface.w);)HLSL");
+    CleanReplace(source,"float reflectionVariance=1.0;",
+        "float turnGain=fftTurnGain(turn.drift);float reflectionVariance=turnGain*turnGain;");
+}
+
 inline std::string PixelSource(bool bowLift = false, bool bowShoulder = WaterBowShoulder::Enabled(),
     bool textureArray = false,
     WaterFftSpectrum::Configuration configuration = WaterFftSpectrum::ForResolution(WaterFftSpectrum::Resolution),
-    bool waveHeading = false, bool openSea = false, bool cleanMain = false, bool inactiveLevel = false)
+    bool waveHeading = false, bool openSea = false, bool cleanMain = false, bool inactiveLevel = false,
+    bool turnFlow = false)
 {
     std::string source=CommonSource()+(bowLift?WaterBowLift::Source():std::string())+WaterVesselWaves::Source(true,bowShoulder)+WaterFftFiltering::Source(configuration,waveHeading && WaterCleanSpectrum::Enabled())+R"HLSL(
 )HLSL"+(bowLift?R"HLSL(struct FftSurface {
@@ -1613,6 +1729,7 @@ void fftResistWind(inout FftSurface surface,float gain) {
     // Missing slope power is variance, so it follows the square of the amplitude gain.
     CleanReplace(source,"reflectionVariance*shadingLimit.z*shadingLimit.z;",
         "reflectionVariance*shadingLimit.z*shadingLimit.z*windGain*windGain;");
+    if(turnFlow)AddTurnSampling(source,waveHeading && WaterCleanSpectrum::Enabled(),cleanMain);
     if(textureArray) {
         // Preserve the independent-map source contract used by the coastal decoder and
         // numerical fixtures; only the material's native binding changes.

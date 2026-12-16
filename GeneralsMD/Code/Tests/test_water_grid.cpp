@@ -811,6 +811,21 @@ double projectedMeshArea(const WaterProjectedMesh::Mesh &mesh,const WaterProject
 }
 }
 
+TEST(water_projected_lattice_limits_close_views_without_increasing_the_patch_budget)
+{
+	using namespace WaterProjectedMesh;
+	const Resolution full=ChooseResolution(1920,1080,1,60000);
+	const auto near=LimitCloseView(full,120,.8,1,.5625);
+	CHECK(near.columns==96 && near.rows==64);
+	const auto middle=LimitCloseView(full,330,.8,1,.5625);
+	CHECK(middle.columns>near.columns && middle.rows>near.rows);
+	for(auto r:{LimitCloseView(full,1000,.8,1,.5625),LimitCloseView(full,100,.2,1,.5625),
+	            LimitCloseView(full,100,NAN,1,.5625),LimitCloseView(full,-10,.8,1,.5625)})
+		CHECK(r.columns==full.columns && r.rows==full.rows);
+	const auto limited=LimitCloseView({40,24},20,.8,1,.5625);
+	CHECK(limited.columns==40 && limited.rows==24);
+}
+
 TEST(water_projected_lattice_covers_visible_plane_once_with_bounded_shared_vertices)
 {
 	using namespace WaterProjectedMesh;
@@ -1689,6 +1704,7 @@ TEST(water_redux_diving_submarine_retires_surface_wake_only_while_submerged)
 	using namespace WaterFoamParticlePolicy;
 	for(const char *name:{"SovietVehicleAttackSub","SovietVehicleMissileSub","NODVehicleMissileSub","BlkHndVehicleMissileSub"}) {
 		CHECK(VesselFor(true,true,true,name)==Vessel::Submerged);
+		CHECK(VesselFor(true,true,true,name,true)==Vessel::Submerged);
 		CHECK(VesselFor(true,true,false,name)==Vessel::Surface);
 		CHECK(VesselFor(false,true,true,name)==Vessel::Surface);
 		CHECK(VesselFor(true,false,true,name)==Vessel::Surface);
@@ -1729,6 +1745,81 @@ TEST(water_stock_vessels_replace_only_matching_legacy_surface_effects)
 	}
 }
 
+TEST(water_hover_boats_require_matching_movement_and_surface_effects)
+{
+	using namespace WaterFoamParticlePolicy;
+	const auto ship=HoverRole(true,false,true,false,0);
+	CHECK(ship==Vessel::Battleship);
+	CHECK(MatchesHull(ship,"BattleShipWaterRipples","EXShockWav.tga"));
+	CHECK(!MatchesHull(ship,"AmphibWaveRest","EXShockWav.tga"));
+	CHECK(!MatchesHull(ship,"AirCarrierWaterRipples","EXShockWav.tga"));
+	CHECK(!MatchesHull(ship,"BattleShipWaterRipples","custom.tga"));
+	CHECK(!MatchesHull(ship,nullptr,nullptr));
+	CHECK(!MatchesHull(Vessel::Surface,"AmphibWaveRest","EXShockWav.tga"));
+	CHECK(MatchesHull(Vessel::SurfaceShip,"BattleShipWaterRipples","EXShockWav.tga"));
+	CHECK(!MatchesHull(Vessel::SurfaceShip,"BattleShipWaterRipples","custom.tga"));
+	for(bool mirror:{false,true}) for(bool admitted:{false,true})
+		CHECK(SuppressShipRipple("BattleShipWaterRipples","EXShockWav.tga",false,true,true,
+			admitted,mirror,admitted,ship)==admitted);
+}
+
+TEST(water_hover_transport_accepts_complementary_boat_and_passenger_declarations)
+{
+	using namespace WaterFoamParticlePolicy;
+	// Boat and transport, transport only, and a boat with passenger slots.
+	for(const auto role:{HoverRole(false,true,true,true,8),HoverRole(false,true,false,true,8),
+		HoverRole(false,true,true,false,10)}) {
+		CHECK(role==Vessel::LandingCraft);
+		CHECK(MatchesHull(role,"AmphibWaveRest","EXShockWav.tga"));
+		CHECK(MatchesHull(role,"amphibwave","EXWAVE01.tga"));
+		CHECK(!MatchesHull(role,"BattleShipWaterRipples","EXShockWav.tga"));
+		CHECK(!MatchesHull(role,"AmphibMist","EXWave01.tga"));
+		CHECK(!MatchesHull(role,"AmphibWave","custom.tga"));
+	}
+	CHECK(HoverRole(false,true,false,false,8)==Vessel::Surface);
+	CHECK(HoverRole(false,true,true,false,0)==Vessel::Surface);
+	CHECK(HoverRole(false,false,true,true,8)==Vessel::Surface);
+	CHECK(HoverRole(true,false,false,true,8)==Vessel::Surface);
+}
+
+TEST(water_hover_draft_seats_a_raised_keel_before_crest_rejection)
+{
+	using namespace WaterVesselBuoyancy;
+	// Bombardment Beach has two units of depth under the ship. Even the
+	// bottom of its scaled model is above the reach of the highest crest.
+	const float depth=2,crest=WaterHullContact::ReachableCrest(depth);
+	for(float origin:{3.85f,4.f,4.15f}) {
+		const float keel=origin+.1322f*.9f;
+		CHECK(keel>crest && keel>WaterHullContact::ContactCrestCap);
+		const float seated=keel-HoverDraftCorrection(keel,depth);
+		CHECK(seated<0 && seated>-depth);
+		CHECK_NEAR(seated,-1.f,.00001f);
+	}
+	CHECK(HoverDraftCorrection(4,20)==4+MaxHeave);
+	CHECK(HoverDraftCorrection(0,2)==0 && HoverDraftCorrection(-1,2)==0);
+	CHECK(HoverDraftCorrection(8,2)==0 && HoverDraftCorrection(4,0)==0);
+	CHECK(HoverDraftCorrection(NAN,2)==0 && HoverDraftCorrection(4,INFINITY)==0);
+}
+
+TEST(water_hover_ship_keeps_its_draft_as_the_centre_crosses_the_beach)
+{
+	using namespace WaterVesselBuoyancy;
+	for(float centreDepth:{2.f,1.f,.01f,0.f}) {
+		WaterHullContact::HullSupport hull{centreDepth>0 ? 12.f : 0.f,centreDepth};
+		hull.consider(16,12,2);
+		hull.consider(16,12,-1);
+		hull.consider(16,14,5); // a separate, higher water plane
+		CHECK(hull.level==12 && hull.depth==2);
+		CHECK_NEAR(HoverDraftCorrection(16-hull.level,hull.depth),5.f,.00001f);
+	}
+	WaterHullContact::HullSupport dry{0,0};
+	dry.consider(16,12,0);
+	dry.consider(16,9,3);
+	dry.consider(16,17,3);
+	dry.consider(16,12,NAN);
+	CHECK(dry.depth==0);
+}
+
 TEST(water_landing_craft_projects_its_skirt_only_near_the_surface)
 {
 	float plane=0;
@@ -1741,12 +1832,15 @@ TEST(water_landing_craft_projects_its_skirt_only_near_the_surface)
 	CHECK(!WaterHullContact::SkirtPlane(11,std::numeric_limits<float>::quiet_NaN(),plane));
 }
 
-TEST(water_redux_gunboat_replaces_oversized_battleship_ring_only_with_modern_contact)
+TEST(water_floating_boat_replaces_attached_ship_ring_only_with_modern_contact)
 {
 	using namespace WaterFoamParticlePolicy;
-	for(const char *name:{"GDIVehicleGunBoat","TalonVehicleGunBoat"}) {
-		const auto boat=VesselFor(true,true,false,name);
-		CHECK(boat==Vessel::ReduxGunboat);
+	for(const char *name:{"GDIVehicleGunBoat","TalonVehicleGunBoat","RenamedFerry"}) {
+		const auto boat=VesselFor(true,true,false,name,true);
+		CHECK(boat==Vessel::SurfaceShip);
+		CHECK(VesselFor(false,true,false,name,true)==boat);
+		CHECK(VesselFor(true,false,false,name,true)==Vessel::Surface);
+		CHECK(VesselFor(true,true,false,name)==Vessel::Surface);
 		CHECK(VesselFor(false,true,false,name)==Vessel::Surface);
 		CHECK(VesselFor(true,false,false,name)==Vessel::Surface);
 		CHECK(SuppressShipRipple("BattleShipWaterRipples","EXShockWav.tga",false,true,true,true,false,false,boat));
@@ -2109,6 +2203,11 @@ TEST(water_foam_window_covers_rts_frustum_and_has_bounded_resize_fallback)
 	// Freeze the pre-horizon-fix RTS mapping, including the non-power-of-two texel pitch.
 	CHECK(map.originX==-957 && map.originY==-38 && map.widthWorld==2112 && map.heightWorld==1216);
 	CHECK(map.widthPixels==512 && map.heightPixels==512);
+	const auto close=Choose({camera.x,camera.y,80},rays,level);
+	CHECK(close.widthPixels==256 && close.heightPixels==256);
+	const auto intermediate=Choose({camera.x,camera.y,138},rays,level);
+	CHECK(intermediate.widthPixels==384 && intermediate.heightPixels==384);
+	CHECK(close.widthWorld/close.widthPixels<=2.5 && intermediate.widthWorld/intermediate.widthPixels<=2.5);
 	CHECK(map.widthWorld>=256 && map.widthWorld<=4096 && map.heightWorld>=256 && map.heightWorld<=4096);
 	for(unsigned i=0;i<5;++i) {
 		const double time=(level-camera.z)/rays[i].z;
@@ -2244,7 +2343,7 @@ TEST(water_foam_history_fixed_time_sampling_is_frame_rate_invariant)
 		for(size_t i=0;i<reference.size();++i) {
 			const auto &a=reference[i],&b=history.Segments()[i];
 			CHECK(a.begin.time==b.begin.time && a.end.time==b.end.time);
-			for(int lane=0;lane<3;++lane) {
+			for(unsigned lane=0;lane<LaneCount;++lane) {
 				CHECK(Distance(a.begin.lanes[lane],b.begin.lanes[lane])<0.00001);
 				CHECK(Distance(a.end.lanes[lane],b.end.lanes[lane])<0.00001);
 			}
@@ -2289,6 +2388,129 @@ TEST(water_foam_history_turns_preserve_old_world_paths_and_stops_leave_fading_re
 	CHECK(oldDensity>0 && oldDensity<freshDensity && oldChurn<freshChurn);
 	history.Advance(30);CHECK(history.SegmentCount()==0);CHECK(history.BuildAtlas(mapping,7,old));
 	for(auto pixel:old) CHECK(pixel==0);
+}
+
+TEST(water_foam_pivot_sweeps_opposite_ends_without_a_propulsion_trail)
+{
+	using namespace WaterFoamHistory;
+	const Mapping map={-16.5,-16.5,33,33,33,33};
+	for(float sign:{-1.f,1.f}) for(float speed:{0.f,30.f}) {
+		// A pivot must work both from rest and with residual filtered speed after braking.
+		History history;
+		history.Observe(7,foamTestHull(0,0,speed,0,-sign*.125f),0);
+		const auto last=foamTestHull(0,0,speed,0,sign*.125f);
+		history.Observe(7,last,.2);
+		CHECK(history.SegmentCount()==0 && history.HasFoam() && history.HasTrail(7,7,false));
+		std::vector<std::uint32_t> live,paused,committed,aged;
+		CHECK(history.BuildAtlas(map,7,live));
+		auto opacity=[&](int x,int y){return (live[(16+y)*33+16+x]>>16)&255;};
+		for(int end:{-1,1}) {
+			const int leading=int(sign)*end*4;
+			CHECK(opacity(end*10,-leading)>opacity(end*10,leading) && opacity(end*10,leading)>0);
+			CHECK(opacity(0,leading)==0 && opacity(end*12,0)==0);
+		}
+		CHECK(opacity(0,0)==0);
+		history.Observe(7,last,.2);
+		CHECK(history.BuildAtlas(map,7,paused) && paused==live);
+		history.Advance(.25);
+		CHECK(history.BuildAtlas(map,7,live));
+		history.Observe(7,last,.25);
+		CHECK(history.BuildAtlas(map,7,committed) && committed==live);
+		CHECK(history.SegmentCount()==1 && history.Segments().front().end.time==.2);
+		for(unsigned i=2;i<=16;++i) history.Observe(7,last,i*.25);
+		CHECK(history.SegmentCount()==1 && history.BuildAtlas(map,7,aged));
+		unsigned freshSum=0,agedSum=0;
+		for(size_t i=0;i<live.size();++i) {freshSum+=(live[i]>>16)&255;agedSum+=(aged[i]>>16)&255;}
+		CHECK(agedSum>0 && agedSum<freshSum);
+		history.Advance(25);CHECK(!history.HasFoam());
+	}
+}
+
+TEST(water_foam_pivot_wraps_heading_and_ignores_jitter_and_pose_resets)
+{
+	using namespace WaterFoamHistory;
+	std::vector<std::uint32_t> reference;
+	for(unsigned fps:{20u,30u,60u,120u}) {
+		History history;
+		for(unsigned frame=0;frame<=fps;++frame) {
+			const double t=double(frame)/fps;
+			// Cross the negative X axis while rotating with no linear velocity.
+			history.Observe(1,foamTestHull(0,0,0,0,float(2.8+1.2*t)),t);
+		}
+		CHECK(history.SegmentCount()==4);
+		std::vector<std::uint32_t> atlas;
+		CHECK(history.BuildAtlas({-16,-16,32,32,64,64},7,atlas));
+		if(reference.empty()) reference=atlas;
+		for(size_t i=0;i<atlas.size();++i)
+			CHECK(std::abs(int((atlas[i]>>16)&255)-int((reference[i]>>16)&255))<=1);
+	}
+	History idle;
+	const Point pivot={0,0};
+	idle.Observe(1,foamTestHull(0,0,0,0),0,true,false,&pivot);
+	idle.Observe(1,foamTestHull(2,1,0,0,.00001f),.25,true,false,&pivot);
+	idle.Observe(1,foamTestHull(0,0,0,0,1.f),.5,true,true,&pivot);
+	idle.Observe(1,foamTestHull(0,0,0,0,-2.f),.75,true,false,&pivot);
+	idle.Observe(1,foamTestHull(0,0,0,0,-1.f),1.5,true,false,&pivot);
+	CHECK(!idle.HasFoam() && idle.SegmentCount()==0);
+}
+
+TEST(water_turn_waves_follow_signed_motion_once_per_observation)
+{
+	using namespace WaterFoamHistory;
+	for(float sign:{-1.f,1.f}) {
+		History history;
+		history.Observe(7,foamTestHull(0,0,0,0,-sign*.05f),0);
+		history.Observe(7,foamTestHull(0,0,0,0, sign*.05f),.1);
+		unsigned ends=0;
+		auto push=[&](std::uint64_t owner,Point p,Point normal,double level,double halfLength,double halfBeam,double speed) {
+			CHECK(owner==7);
+			CHECK(level==7 && halfLength==12 && std::abs(halfBeam-4*std::cos(.05))<.001);
+			CHECK(std::abs(p.y)<.001 && std::abs(std::abs(p.x)-9.6*std::cos(.05))<.001);
+			CHECK(std::abs(normal.x)<.001 && std::abs(normal.y-1)<.001);
+			CHECK(std::abs(speed-sign*(p.x>0?9.6:-9.6))<.001);
+			ends|=p.x>0?1:2;
+		};
+		history.ConsumeTurns(push);
+		CHECK(ends==3);
+		ends=0;
+		history.ConsumeTurns(push);
+		history.Observe(7,foamTestHull(2,0,30,0,sign*.05f),.15);
+		history.ConsumeTurns(push);
+		history.Observe(7,foamTestHull(2,0,0,0,sign*.20f),.2,true,true);
+		history.ConsumeTurns(push);
+		history.Observe(7,foamTestHull(2000,0,0,0,0),.25);
+		history.ConsumeTurns(push);
+		CHECK(ends==0);
+	}
+}
+
+TEST(water_foam_fast_pivot_and_reversal_keep_the_swept_arc)
+{
+	using namespace WaterFoamHistory;
+	// A fast transport can rotate a quarter turn inside one deposition interval.
+	History fast;
+	for(unsigned i=0;i<=6;++i) fast.Observe(1,foamTestHull(0,0,0,0,float(i*.26179939)),i/24.0);
+	CHECK(fast.SegmentCount()>=3 && fast.SegmentCount()<=6);
+	double duration=0;
+	for(const Segment &s:fast.Segments()) {
+		CHECK(Dot(s.begin.axis,s.end.axis)>.86);
+		duration+=s.end.time-s.begin.time;
+	}
+	CHECK_NEAR(duration,.25,1.0e-9);
+	History reverse;
+	const auto start=foamTestHull(0,0,0,0);
+	reverse.Observe(1,start,0);
+	reverse.Observe(1,foamTestHull(0,0,0,0,.3f),.1);
+	reverse.Observe(1,start,.2);
+	reverse.Observe(1,start,.25);
+	CHECK(reverse.SegmentCount()==2);
+	if(reverse.SegmentCount()==2) {
+		const auto &out=reverse.Segments()[0],&back=reverse.Segments()[1];
+		CHECK(out.end.time==.1 && back.begin.time==.1 && back.end.time==.2);
+		CHECK(out.begin.rate[FirstTurnLane]<out.begin.rate[FirstTurnLane+1]);
+		CHECK(back.begin.rate[FirstTurnLane]>back.begin.rate[FirstTurnLane+1]);
+		CHECK(out.begin.rate[FirstTurnLane]==back.begin.rate[FirstTurnLane+1]);
+	}
 }
 
 TEST(water_foam_history_held_logic_transforms_do_not_reduce_emission_at_high_render_fps)
@@ -2552,7 +2774,8 @@ static FoamDirectionOracle foamDirectionOracle(const WaterFoamHistory::History &
     using namespace WaterFoamHistory;
     FoamDirectionOracle out;
     auto clip=[](double x,double a,double b){return (std::max)(a,(std::min)(b,x));};
-    for(const Segment &s:history.Segments()) for(unsigned lane=0;lane<3;++lane) {
+    for(const Segment &s:history.Segments()) for(unsigned lane=0;lane<LaneCount;++lane) {
+        if(s.begin.rate[lane]+s.end.rate[lane]==0) continue;
         const double dx=s.end.lanes[lane].x-s.begin.lanes[lane].x;
         const double dy=s.end.lanes[lane].y-s.begin.lanes[lane].y;
         const double lengthSquared=dx*dx+dy*dy;
@@ -2686,7 +2909,17 @@ TEST(water_foam_direction_curves_and_changing_width_match_independent_deposition
     std::vector<std::uint32_t> a,b,da,db;
     const Mapping map={-32,-32,160,160,80,80};
     CHECK(foamDirectionAtlas(history,map,7,a,da) && foamDirectionAtlas(turned,map,7,b,db));
-    CHECK(a==b && da==db); // Rotating the stopped hull cannot rotate its retained path.
+    // Turning on the spot adds local wash. The earlier, distant course must
+    // retain its original opacity and direction as it ages.
+    unsigned changed=0,retained=0;
+    for(size_t i=0;i<a.size();++i) {
+        const Point p={map.originX+2*(i%80)+1,map.originY+2*(i/80)+1};
+        if(Distance(p,last.center)>20) {
+            CHECK(a[i]==b[i] && da[i]==db[i]);
+            if(a[i]) ++retained;
+        } else if(a[i]!=b[i]) ++changed;
+    }
+    CHECK(changed>0 && retained>0);
 }
 
 TEST(water_foam_direction_zero_length_lane_has_no_invented_axis)

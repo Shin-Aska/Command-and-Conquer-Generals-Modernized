@@ -365,6 +365,9 @@ protected:
 		Bool boat=FALSE;
 		Bool floating=FALSE;
 		WaterFoamParticlePolicy::Vessel effect=WaterFoamParticlePolicy::Vessel::Surface;
+		const RenderObjClass *declaredHull=nullptr;
+		Real hoverDepth=0;
+		bool contactPlane(RenderObjClass *model,Real &plane) const;
 	};
 	std::unordered_map<UnsignedInt,ModernWaterObject> m_modernObjectsForDraw;
 	struct VesselTransform { RenderObjClass *model; Matrix3D transform; };
@@ -436,6 +439,10 @@ protected:
 	UnsignedInt m_modernVisualHullTraceLines=0;
 	UnsignedInt m_modernVesselStateTraceFrame=~0u, m_modernVesselStateTraceLines=0;
 	WaterFoamHistory::History m_modernFoamHistory;
+#if ZH_VULKAN_WATER
+	UnsignedInt m_turnWaveTick=~0u;
+	void updateTurnWaves();
+#endif
 	WaterShoreHistory::History m_modernShoreHistory;
 	WaterShoreSource::Batch m_modernShoreSource;
 	struct ModernShorePreparation {
@@ -575,7 +582,7 @@ protected:
 	///bounding box of frustum clipped polygon plane
 	Bool getClippedWaterPlane(CameraClass *cam, AABoxClass *box);
 
-	void setupFlatWaterShader(Bool heightCorrection=FALSE,Bool waveCage=FALSE,Bool rotorHeight=FALSE);
+	void setupFlatWaterShader(Bool heightCorrection=FALSE,Bool waveCage=FALSE,Bool rotorHeight=FALSE,Bool turnFlow=FALSE);
 	void setupJbaWaterShader(Bool aircraftHeight = FALSE);
 	void synchronizeWaterStyle(void);
 	Int mapReflectionTargetSize() const;
@@ -587,7 +594,7 @@ protected:
 	Bool updatePathTracedReflection(CameraClass *cam, uint64_t nowMs, Bool paceCapture);
 #endif
 	void registerWaterStyleShaders(void);
-	void setupModernWaterShader(Bool river,Bool heightCorrection=FALSE,Bool waveCage=FALSE,Bool rotorHeight=FALSE);
+	void setupModernWaterShader(Bool river,Bool heightCorrection=FALSE,Bool waveCage=FALSE,Bool rotorHeight=FALSE,Bool turnFlow=FALSE);
 	void updateModernWaterTextures(void);
 	void updateModernWaterHulls(void);
 	void markModernFoamDrawn(Real level);

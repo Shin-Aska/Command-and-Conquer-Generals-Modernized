@@ -1035,10 +1035,13 @@ WaterRefractionSample waterRefractedScene(float2 originalPixel, float2 offset,
 	hlsl += ModernWaterMaterial::OpticalSource();
 	hlsl += ModernWaterMaterial::BubbleSource();
 	hlsl += WaterHullModel::GetHlslSource();
+	const bool turnFlow=physicalRotor && waveHeading && !river;
 	hlsl += WaterFftSampling::PixelSource(bowLift, WaterBowShoulder::Enabled(), true,
 		WaterFftSpectrum::ForResolution(quality.activeFftResolution), waveHeading && !river, waterOpenSea && !river,
-		cleanMain, inactiveWaterLevel && waveHeading && !river && !cleanMain);
+		cleanMain, inactiveWaterLevel && waveHeading && !river && !cleanMain, turnFlow);
 	hlsl += WaterWaveCageShader::Source(false, optimizeMaterial);
+	const bool projectedFft=waveHeading && !river;
+	if (projectedFft) hlsl += WaterFftSampling::TroughSource();
 	char oceanBound[96];
 	snprintf(oceanBound, sizeof(oceanBound), "static const float oceanDisplacementBound = %.9g;\n",
 		(double)WaterSurfaceModel::OceanMaxDisplacement);
@@ -1231,6 +1234,19 @@ float4 main(Input input) : SV_Target
     float2 wavePosition=FftParameters.x>0.5?input.TexCoord2:world.xy;
     float2 parameterDx=ddx(wavePosition),parameterDy=ddy(wavePosition);
 )HLSL";
+    if(turnFlow) hlsl+=R"HLSL(
+    FftTurn turn=(FftTurn)0;
+    // Uniform per draw. Projected turn patches moved opacity into the
+    // unused fourth sun component, leaving fog and shroud inputs intact.
+    [branch] if(SunColour.w>=2.0) {
+        turn.drift=fftTurnDrift(input.Diffuse.ba);
+        input.Diffuse.a=SunColour.w-2.0;
+        float2 gx=fftParameterGradient(turn.drift.x,parameterDx,parameterDy);
+        float2 gy=fftParameterGradient(turn.drift.y,parameterDx,parameterDy);
+        turn.dx=float2(gx.x,gy.x);
+        turn.dy=float2(gx.y,gy.y);
+    }
+)HLSL";
     if(physicalRotor) hlsl+=R"HLSL(    // Versioned projected vertices carry the final physical solver height.
     // Differentiate its interpolation before any event-dependent branches.
     bool physicalRotorSurface=waterRotorPhysicalSurface();
@@ -1318,8 +1334,12 @@ float4 main(Input input) : SV_Target
     hlsl+=R"HLSL(
     }
     float footprint=max(length(dx),length(dy));
-    float foamFootprint=max(length(parameterDx),length(parameterDy));
-    float hullWave=lerp(wave.x,spectral.contactIncident.x,fftWeight);
+)HLSL";
+	// Filter the finest pores in close-up FFT water. Keep the existing
+	// material for river strips and the independent Direct3D 11 path.
+	hlsl += projectedFft ? "    float foamFootprint=max(0.65,max(length(parameterDx),length(parameterDy)));\n"
+		: "    float foamFootprint=max(length(parameterDx),length(parameterDy));\n";
+	hlsl += R"HLSL(    float hullWave=lerp(wave.x,spectral.contactIncident.x,fftWeight);
     float waveImpact=lerp(length(wave.yz),length(spectral.contactIncident.yz),fftWeight);
     float3 hullEffects=oceanHullEffects(wavePosition,baseLevel,time,offshore,hullWave,foamFootprint,waveImpact);
     hullEffects.x=waterFoamContactPatches(wavePosition,hullEffects.x,foamFootprint,time);
@@ -1673,6 +1693,9 @@ float4 main(Input input) : SV_Target
 		: "        continuousHeight=baseLevel+lerp(oldHeight,lerp(newHeight,cagePhysical.displacement.z,cageAmount),fftWeight);\n";
 	hlsl += R"HLSL(        fftCompression=lerp(1.0,spectral.incidentCompression,saturate(input.Specular.w));
     }
+)HLSL";
+    if(projectedFft) hlsl+=R"HLSL(    if(fftWeight>0.0 && TerrainParameters.w>0.5)
+        continuousHeight=waterTroughHeight(continuousHeight,baseLevel,baseLevel-surfaceTerrainHeight);
 )HLSL";
     if(physicalRotor) hlsl+="    continuousHeight+=physicalRotorHeight;\n";
     hlsl+=R"HLSL(    // Reconstruct the same continuous wave between mesh vertices for optical integration. The
@@ -2725,6 +2748,7 @@ current.rgb=auditReasons;
             size_t p=hlsl.find("mediumBandGains=float3(smoothstep(");if(p!=std::string::npos) {size_t e=hlsl.find(';',p);hlsl.replace(p,e-p,"mediumBandGains=1");}
         }
     }
+    if(turnFlow) WaterFftSampling::CleanReplace(hlsl,"fftSurface(wavePosition,","fftSurface(turn,wavePosition,");
 
 }
 

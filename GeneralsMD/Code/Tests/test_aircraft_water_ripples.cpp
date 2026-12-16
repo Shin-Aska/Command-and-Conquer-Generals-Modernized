@@ -911,9 +911,135 @@ static void checkPhysicalWaterAdmission()
 		"released lake wakes expire while the rotor remains over the river");
 }
 
+static void checkSurfacePushes()
+{
+    using namespace AircraftWaterSurface;
+    static Field field;
+    const auto lake=[](float,float,float){return 11.f;};
+    // Center the sweep on a tile boundary to exercise both sides of a wet face.
+    SurfacePush push{64,128,12,0,1,22,12,30};
+    auto sweep=[&](unsigned tick,auto depth) {
+        TurnBatch batch;
+        batch.Add(17,push);
+        field.QueueTurns(tick,batch);
+        field.Advance(tick+1,60,depth);
+    };
+    for(int direction:{1,-1}) {
+        field.Reset();
+        push.speed=direction*30.f;
+        for(unsigned i=0;i<12;++i) sweep(i,lake);
+        const auto &water=field.Published();
+        const float high=water.SampleHeight(64,140,12),low=water.SampleHeight(64,116,12);
+        expect(direction*high>.02f && std::fabs(high+low)<.0001f,
+            "a signed lateral push transfers water across a seam and reverses with the hull");
+        const auto centre=water.SampleSurface(64,128,12);
+        expect(std::fabs(centre.height)<.0001f && std::fabs(centre.driftX)<.0001f
+            && direction*centre.driftY>.05f && !centre.foam,
+            "a crest and trough can cancel in height while the current still advects FFT waves");
+        field.Advance(12,60,lake);
+        expect(water.SampleHeight(64,140,12)==high && water.SampleHeight(64,140,24)==0
+            && water.SampleSurface(64,128,12).driftY==centre.driftY && !water.SampleSurface(64,128,24).driftY,
+            "repeat renders cannot add a second push or disturb another water level");
+        for(unsigned i=12;i<=120;++i) field.Advance(i+1,60,lake);
+        expect(direction*water.SampleHeight(64,164,12)>.05f && std::fabs(water.SampleHeight(64,140,12))<.05f,
+            "the wave travels away from the hull after the turn stops");
+        expect(direction*water.SampleSurface(64,164,12).driftY>.1f,
+            "FFT advection follows the free wave after its source stops");
+        field.Advance(401,60,lake);
+        expect(!water.count && !water.SampleSurface(64,128,12).driftY,"an idle turn field releases its tiles");
+    }
+
+    field.Reset();
+    const auto bank=[](float,float y,float){return y>=100 && y<=115 ? 0.f : 11.f;};
+    push.y=64;
+    for(unsigned i=0;i<12;++i) sweep(i,bank);
+    for(unsigned i=12;i<=120;++i) field.Advance(i+1,60,bank);
+    expect(field.Published().SampleHeight(64,124,12)==0 && field.Published().SampleHeight(64,108,12)==0,
+        "a dry bank blocks the traveling wave and remains dry");
+    expect(!field.Published().SampleSurface(64,124,12).driftY && !field.Published().SampleSurface(64,108,12).driftY,
+        "turn currents do not travel through a bank");
+    field.Advance(0,60,lake);
+    expect(!field.Published().count,"a time rewind clears the surface");
+}
+
+static void checkSharedWaterSlots()
+{
+    using namespace AircraftWaterSurface;
+    static Field field;
+    const auto &water=field.Published();
+    unsigned reads=0;
+    const auto lake=[&](float,float,float){++reads;return 14.f;};
+    TurnBatch fleet;
+    for(unsigned id=1;id<=100;++id) {
+        const float x=64.f+(id-1)*512;
+        const SurfacePush bow{x,64,12,0,1,22,12,35},stern{x+112,64,12,0,1,22,12,-35};
+        expect(fleet.Add(id,bow)==(id<=MaxSources) && fleet.Add(id,stern)==(id<=MaxSources),
+            "each admitted hull gets both ends, including the last free slot");
+        expect(!fleet.Add(id,bow),"duplicate endpoints cannot use more pressure slots");
+    }
+    expect(fleet.count==MaxSources,"overflow turns are discarded before simulation");
+    auto advance=[&](unsigned frame) {
+        reads=0;
+        field.Advance(frame,30,lake);
+        expect(reads<=TerrainTilesPerFrame*TileSamples && water.count<=MaxTiles,
+            "aircraft and boats share the terrain read and tile limits");
+    };
+    const auto jet=[&](unsigned id,unsigned frame) {
+        field.AddSource(id,64,900,12,14,.7f,frame,{1,0,180,0,6});
+    };
+    for(unsigned frame=1;frame<=6;++frame) {
+        field.QueueTurns(frame-1,fleet);
+        for(unsigned id=1;id<MaxSources;++id) jet(id,frame);
+        advance(frame);
+        expect(water.physicalSourceCount==MaxSources && water.turnSourceCount==1,
+            "fifteen aircraft leave one slot for a turning boat even with overlapping ID ranges");
+    }
+    expect(water.turnTileMask && water.SampleSurface(64,64,12).driftY>0
+        && water.SampleSurface(176,64,12).driftY<0 && !water.SampleSurface(576,64,12).driftY,
+        "one slot drives opposing bow and stern currents without driving the overflow boat");
+    field.StopSource(1);
+    field.QueueTurns(6,fleet);
+    for(unsigned id=2;id<MaxSources;++id) jet(id,7);
+    advance(7);
+    expect(water.physicalSourceCount==MaxSources && water.turnSourceCount==2,
+        "a boat claims an aircraft vacancy on the same sync");
+    for(unsigned frame=8;frame<=19;++frame) {
+        field.QueueTurns(frame-1,fleet);
+        advance(frame);
+    }
+    expect(water.turnSourceCount==MaxSources && water.admittedPhysicalSourceCount==MaxSources,
+        "sixteen boats can use all the slots when no aircraft are present");
+    field.QueueTurns(19,fleet);
+    jet(1,20);
+    advance(20);
+    expect(water.turnSourceCount==MaxSources && water.physicalSourceCount==MaxSources,
+        "arriving aircraft cannot displace a continuing hull with the same ID");
+    for(unsigned id=1;id<=MaxSources;++id) jet(id,21);
+    advance(21);
+    expect(water.physicalSourceCount==MaxSources && !water.turnSourceCount && water.turnTileMask,
+        "stopped boats release all slots for aircraft while their wakes settle");
+    field.Reset();
+    for(unsigned frame=1;frame<=6;++frame) {
+        field.QueueTurns(frame-1,fleet);
+        for(unsigned id=1;id<=6;++id) sprayingSource(field,id,64,900,12,58,.6f,frame);
+        for(unsigned id=7;id<=12;++id) jet(id,frame);
+        advance(frame);
+    }
+    expect(water.physicalSourceCount==MaxSources && water.turnSourceCount==4
+        && water.drivingCount==6 && water.IsDriving(1) && water.SampleSurface(64,64,12).driftY>0,
+        "six rotors, six jets and four boats share the pool without confusing drawable and object IDs");
+    field.Reset();
+    field.QueueTurns(21,fleet);
+    advance(30);
+    expect(!water.physicalSourceCount && !water.count && !field.HasTurnWork(),
+        "a stale render cannot restart a turn after a gap");
+}
+
 int main()
 {
     using namespace AircraftSurfacePolicy;
+    checkSurfacePushes();
+    checkSharedWaterSlots();
     expect(!ViableRotorSprayParticle(0,4,1) && !ViableRotorSprayParticle(1,4,1)
         && !ViableRotorSprayParticle(28,0,0) && ViableRotorSprayParticle(28,4,1),
         "only admitted particles that can survive and have visible scaled size authorize wet foam");

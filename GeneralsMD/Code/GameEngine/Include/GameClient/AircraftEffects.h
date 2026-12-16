@@ -30,12 +30,14 @@ struct AircraftWaterRipple
 /// Copies at most 16 entries without advancing or otherwise changing the simulation.
 extern unsigned AircraftEffects_copyWaterRipples( AircraftWaterRipple *out, unsigned capacity );
 
-namespace AircraftWaterSurface { struct Snapshot; }
+namespace AircraftWaterSurface { struct Snapshot; struct TurnBatch; }
 namespace AircraftSurfacePolicy { struct RotorSpray; }
 /// One explicitly tagged wet rotor system admitted a positive CPU/GPU particle.
 /// Deferred render-side notification; only the next client sync consumes it.
 extern void AircraftEffects_rotorSprayBorn(const AircraftSurfacePolicy::RotorSpray &spray);
-/// Latest client-published physical rotor displacement, read-only during rendering.
+/// Render-side waterline measurements, applied once by the next client sync.
+extern void AircraftEffects_queueWaterTurns(unsigned frame,const AircraftWaterSurface::TurnBatch &turns);
+/// Latest client-published aircraft and vessel water surface, read-only during rendering.
 extern const AircraftWaterSurface::Snapshot &AircraftEffects_waterSurface();
 
 class Drawable;

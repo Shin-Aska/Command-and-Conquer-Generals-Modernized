@@ -20,7 +20,7 @@ inline bool KnownSurfaceFoam(const char *name,const char *texture)
     return (SameResource(name,"AmphibWave") && SameResource(texture,"EXWave01.tga")) ||
         (SameResource(name,"AmphibWaveRest") && SameResource(texture,"EXShockWav.tga"));
 }
-enum class Vessel { Surface, Submerged, ReduxGunboat, Carrier, Battleship, LandingCraft };
+enum class Vessel { Surface, Submerged, SurfaceShip, Carrier, Battleship, LandingCraft };
 // The stock battleships and landing craft are ordinary VEHICLE objects.
 // Do not promote other transports, arbitrary structures or mod replacements.
 inline Vessel StockVessel(const char *objectTemplate)
@@ -32,29 +32,45 @@ inline Vessel StockVessel(const char *objectTemplate)
         SameResource(objectTemplate,"AmericaVehicleBattleShipUSSBender")) return Vessel::Battleship;
     return Vessel::Surface;
 }
-inline Vessel VesselFor(bool redux,bool boat,bool stealthed,const char *objectTemplate)
+inline Vessel VesselFor(bool redux,bool boat,bool stealthed,const char *objectTemplate,bool floatingVehicle=false)
 {
-    if(!redux || !boat) return Vessel::Surface;
+    if(!boat) return Vessel::Surface;
     // Redux represents a dive with stealth while keeping the model at the surface.
     // Ordinary boats can also gain temporary stealth from other units.
-    if(stealthed && (SameResource(objectTemplate,"SovietVehicleAttackSub") ||
+    if(redux && stealthed && (SameResource(objectTemplate,"SovietVehicleAttackSub") ||
         SameResource(objectTemplate,"SovietVehicleMissileSub") ||
         SameResource(objectTemplate,"NODVehicleMissileSub") ||
         SameResource(objectTemplate,"BlkHndVehicleMissileSub"))) return Vessel::Submerged;
-    // Tiberian Redux also attaches a full battleship's ring emitter to its gunboats.
-    if(SameResource(objectTemplate,"GDIVehicleGunBoat") ||
-        SameResource(objectTemplate,"TalonVehicleGunBoat")) return Vessel::ReduxGunboat;
-    return Vessel::Surface;
+    // FloatUpdate already establishes a hull independently of its particles.
+    // The draw pass still requires a matching, attached ripple and water contact.
+    return floatingVehicle ? Vessel::SurfaceShip : Vessel::Surface;
 }
 // Optional attribution captures can also isolate the stock rings on other owners.
 inline bool RippleDiagnosticEnabled(const char *value)
 {
     return SameResource(value,"ripples");
 }
+inline bool BattleshipRipple(const char *name,const char *texture)
+{
+    return SameResource(name,"BattleShipWaterRipples") && SameResource(texture,"EXShockWav.tga");
+}
 inline bool ShipRipple(const char *name,const char *texture)
 {
-    return SameResource(texture,"EXShockWav.tga") &&
-        (SameResource(name,"AirCarrierWaterRipples") || SameResource(name,"BattleShipWaterRipples"));
+    return BattleshipRipple(name,texture) ||
+        (SameResource(name,"AirCarrierWaterRipples") && SameResource(texture,"EXShockWav.tga"));
+}
+// Mods may describe a landing craft as a transport, or as a boat with
+// passenger slots. A land vehicle that merely carries passengers isn't one.
+inline Vessel HoverRole(bool waterOnly,bool amphibious,bool boat,bool transport,int passengerSlots)
+{
+    if(waterOnly && boat) return Vessel::Battleship;
+    if(amphibious && (transport || (boat && passengerSlots>0))) return Vessel::LandingCraft;
+    return Vessel::Surface;
+}
+inline bool MatchesHull(Vessel role,const char *name,const char *texture)
+{
+    if(role==Vessel::LandingCraft) return KnownSurfaceFoam(name,texture);
+    return (role==Vessel::Battleship || role==Vessel::SurfaceShip) && BattleshipRipple(name,texture);
 }
 inline bool CarrierSurfaceWake(const char *name,const char *texture)
 {
@@ -71,7 +87,7 @@ inline bool SuppressShipRipple(const char *name,const char *texture,bool diagnos
     if(!ShipRipple(name,texture)) return false;
     if(diagnostic) return true;
     if(vessel==Vessel::Carrier) return SameResource(name,"AirCarrierWaterRipples");
-    return (vessel==Vessel::ReduxGunboat || vessel==Vessel::Battleship) && SameResource(name,"BattleShipWaterRipples");
+    return MatchesHull(vessel,name,texture);
 }
 inline bool Replace(const char *name,const char *texture,bool ordinaryGroundParticle,
     bool attachedOwner,bool currentModernHull,bool mirrorPass)

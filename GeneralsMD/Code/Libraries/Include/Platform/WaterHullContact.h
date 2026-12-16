@@ -7,11 +7,26 @@ namespace WaterHullContact {
 // Foam need not use the whole theoretical crest envelope. Keep its contour close to the
 // visible lower hull while respecting the same floor clearance and displacement bound.
 constexpr float ContactCrestCap=3.0f;
-// The stock landing craft rides on an air cushion, four units above water.
+constexpr float MaxHoverHeight=6.f;
+
+// Keep the water plane fixed while any part of a long hull is afloat.
+// The deepest wet sample limits draft independently of shore wave damping.
+struct HullSupport {
+    float level,depth;
+    void consider(float origin,float water,float sampleDepth) {
+        if(!(sampleDepth>depth) || !std::isfinite(sampleDepth) ||
+            !(origin>=water && origin-water<=MaxHoverHeight)) return;
+        if(depth>0 && water!=level) return;
+        level=water;
+        depth=sampleDepth;
+    }
+};
+
+// A landing craft rides on an air cushion above water.
 // Project the rendered skirt down onto the surface while it is in hover
 // range. Never move the model, open ramp or passengers to make contact.
 inline bool SkirtPlane(float origin,float level,float &plane) {
-    if(!std::isfinite(origin) || !std::isfinite(level) || origin-level>6.0f || origin<level-1.0f) return false;
+    if(!std::isfinite(origin) || !std::isfinite(level) || origin-level>MaxHoverHeight || origin<level-1.0f) return false;
     plane=(std::max)(level,origin);
     return true;
 }

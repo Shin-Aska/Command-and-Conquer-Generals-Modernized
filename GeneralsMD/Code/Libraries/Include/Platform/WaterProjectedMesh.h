@@ -82,6 +82,24 @@ inline Resolution ChooseResolution(int width,int height,int flatPatches,size_t a
     }
     return r;
 }
+// Stop subdividing a small patch of water as if the entire map were visible.
+// Use world units at the view centre, allowing for foreshortening. Leave
+// oblique views and budget-limited meshes alone. Authored edges and local
+// refinement still use their own knots and screen-space error checks.
+inline Resolution LimitCloseView(Resolution full,double height,double down,double planeWidth,double planeHeight) {
+    if(!(height>0 && down>.45 && down<=1.001 && planeWidth>0 && planeHeight>0)) return full;
+    const double distance=height/down;
+    const double spanX=planeWidth*distance, spanY=planeHeight*distance/down;
+    const auto limit=[](int cells,double span,int minimum) {
+        // Resolve an eight-unit surface cell with at least two intervals
+        // at the centre. Quantization reduces topology changes on zoom.
+        constexpr double spacing=3.5;
+        if(cells<=minimum || !(span<cells*spacing)) return cells;
+        const int needed=8*int(std::ceil(span/(8*spacing)));
+        return (std::min)(cells,(std::max)(needed,minimum));
+    };
+    return {limit(full.columns,spanX,96),limit(full.rows,spanY,64)};
+}
 constexpr double CollarWidth=12.0;
 struct BoundaryCollar {
     int count=0,edge[4];double parameter[4],weight[4],fade=0;

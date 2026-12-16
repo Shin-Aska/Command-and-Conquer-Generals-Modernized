@@ -480,6 +480,10 @@ public:
 
 	///@todo: I had to make this public because W3DDevice needs access for casting shadows -MW 
 	inline RenderObjClass *getRenderObject() { return m_renderObject; }
+	const ParticleSysBoneInfoVector *getCurrentParticleSysBones() const
+	{
+		return m_curState ? &m_curState->m_particleSysBones : nullptr;
+	}
 	virtual Bool updateBonesForClientParticleSystems( void );///< this will reposition particle systems on the fly ML
 
 	virtual void onDrawableBoundToObject();

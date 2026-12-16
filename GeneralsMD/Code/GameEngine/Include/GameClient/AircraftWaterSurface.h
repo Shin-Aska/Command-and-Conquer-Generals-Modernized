@@ -7,9 +7,10 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <vector>
 
-// Client-only shallow surface response. World-space blocks are shared by all
-// aircraft: overlapping pressure and returning waves evolve in the same field.
+// One client-side pool for wet rotor spray, jet passes and turning vessels.
+// The same sixteen owners compete for pressure, terrain reads and wet tiles.
 namespace AircraftWaterSurface {
 constexpr unsigned TileCells = 16, TileSamples = TileCells * TileCells;
 constexpr unsigned MaxTiles = 64, MaxSources = 16, HashSize = 256;
@@ -31,6 +32,45 @@ inline float TailFade(double now, double driven)
 
 struct Sample {
     float height=0,foam=0;
+    float driftX=0,driftY=0;
+};
+
+struct Drift { float x=0,y=0; };
+
+// A moving waterline transfers momentum along its normal. The two radii are
+// measured parallel and perpendicular to the hull, in world units.
+struct SurfacePush {
+    float x,y,level,nx,ny,along,across,speed;
+    bool Valid() const {
+        return std::isfinite(x) && std::isfinite(y) && std::isfinite(level)
+            && std::fabs(x)<=1000000 && std::fabs(y)<=1000000
+            && along>=CellSpacing && along<=64 && across>=CellSpacing && across<=64
+            && std::fabs(nx*nx+ny*ny-1)<.001f && std::fabs(speed)>.5f && std::fabs(speed)<=250;
+    }
+};
+
+// A pair of opposite pushes is one turning hull, even when it straddles tiles.
+// Object IDs and aircraft drawable IDs occupy different namespaces.
+struct VesselTurn {
+    unsigned owner=0,count=0;
+    SurfacePush ends[2]={};
+};
+struct TurnBatch {
+    VesselTurn hulls[MaxSources];
+    unsigned count=0;
+    bool Add(unsigned owner,const SurfacePush &p) {
+        if(!p.Valid()) return false;
+        unsigned i=0;
+        while(i<count && hulls[i].owner!=owner) ++i;
+        if(i==count) {
+            if(count==MaxSources) return false;
+            hulls[count++]={owner,0,{}};
+        }
+        auto &h=hulls[i];
+        if(h.count==2 || (h.count && h.ends[0].level!=p.level)) return false;
+        h.ends[h.count++]=p;
+        return true;
+    }
 };
 
 struct Tile {
@@ -59,6 +99,11 @@ struct Snapshot {
     unsigned foamDepositCount=0,foamDepositOwners[MaxFoamSources+MaxSources]={};
     FoamField foamSurface;
     Tile tiles[MaxTiles];
+    unsigned turnSourceCount=0;
+    static_assert(MaxTiles<=64,"turnTileMask must cover the published tile pool");
+    std::uint64_t turnTileMask=0;
+    // Only tiles reached by turning hulls carry horizontal drift.
+    std::vector<Drift> drift;
     Bounds bounds[MaxTiles];
     // Entries are tile index+1; zero terminates a probe. Published once per
     // client sync, then read without object, terrain or simulation access.
@@ -108,12 +153,16 @@ struct Snapshot {
         }
         return -1;
     }
+    Sample Cell(unsigned i,unsigned j) const {
+        const Drift d=(turnTileMask&(std::uint64_t(1)<<i)) ? drift[i*TileSamples+j] : Drift{};
+        return {tiles[i].heights[j],tiles[i].foam[j],d.x,d.y};
+    }
     Sample NodeSurface(int x, int y, unsigned levelIndex) const {
         const int tx=int(std::floor(float(x)/TileCells)), ty=int(std::floor(float(y)/TileCells));
         const int i=Find(tx,ty,levelIndex);
         if(i<0) return {};
         const unsigned cell=unsigned(y-ty*int(TileCells))*TileCells+unsigned(x-tx*int(TileCells));
-        return {tiles[i].heights[cell],tiles[i].foam[cell]};
+        return Cell(i,cell);
     }
     Sample SampleSurface(float x, float y, float level) const {
         return SampleSurfaceAtLevel(x,y,Level(level));
@@ -136,12 +185,11 @@ struct Snapshot {
         if(localX+1<TileCells && localY+1<TileCells) {
             const int tileIndex=Find(tx,ty,unsigned(li));
             if(tileIndex<0) return {};
-            const Tile &tile=tiles[tileIndex];
             const unsigned cell=localY*TileCells+localX;
-            a={tile.heights[cell],tile.foam[cell]};
-            b={tile.heights[cell+1],tile.foam[cell+1]};
-            c={tile.heights[cell+TileCells],tile.foam[cell+TileCells]};
-            d={tile.heights[cell+TileCells+1],tile.foam[cell+TileCells+1]};
+            a=Cell(tileIndex,cell);
+            b=Cell(tileIndex,cell+1);
+            c=Cell(tileIndex,cell+TileCells);
+            d=Cell(tileIndex,cell+TileCells+1);
         } else {
             a=NodeSurface(ix,iy,unsigned(li));
             b=NodeSurface(ix+1,iy,unsigned(li));
@@ -150,8 +198,9 @@ struct Snapshot {
         }
         // Both paths share identical interpolation arithmetic and signed results.
         // Foam never contributes to height, slope, pressure, or propagation.
-        return {(a.height+(b.height-a.height)*fx)*(1-fy)+(c.height+(d.height-c.height)*fx)*fy,
-            std::clamp((a.foam+(b.foam-a.foam)*fx)*(1-fy)+(c.foam+(d.foam-c.foam)*fx)*fy,0.0f,1.0f)};
+        auto mix=[&](float a,float b,float c,float d){return (a+(b-a)*fx)*(1-fy)+(c+(d-c)*fx)*fy;};
+        return {mix(a.height,b.height,c.height,d.height),std::clamp(mix(a.foam,b.foam,c.foam,d.foam),0.0f,1.0f),
+            mix(a.driftX,b.driftX,c.driftX,d.driftX),mix(a.driftY,b.driftY,c.driftY,d.driftY)};
     }
     float SampleJetFoamAtLevel(float x,float y,int li) const {
         if(!count || !std::isfinite(x) || !std::isfinite(y) || li<0 || unsigned(li)>=levelCount) return 0;
@@ -171,6 +220,7 @@ struct Snapshot {
         return SampleSurface(x,y,level).height;
     }
     void Clear() {
+        turnSourceCount=0;turnTileMask=0;
         count=levelCount=drivingCount=foamDepositCount=physicalSourceCount=physicalJetDepositCount=admittedPhysicalSourceCount=0;
         std::fill(lookup,lookup+HashSize,0u);
     }
@@ -185,15 +235,27 @@ public:
         for(auto &empty:m_dryTiles) empty.valid=false;
         m_nextDryTile=m_nextDepthTile=0;
         m_snapshot.Clear();
+        m_snapshot.drift.clear();
+        m_current.clear();
+        m_pendingTurns.count=0;
         m_snapshot.foamSurface.Reset();
         m_hasTime=m_hasFrame=m_hadSources=false;
         m_neighboursDirty=true;
         m_time=m_observed=0;
         m_nextSource=m_firstWake=m_wakeCount=m_rotorDriveCount=0;
     }
+    // Render reports the most recent measured waterline once per picture.
+    // Only the next client sync may consume it. Repeated draws cannot stack
+    // impulses or mutate the surface currently being read by the renderer.
+    void QueueTurns(unsigned frame,const TurnBatch &batch) {
+        if(!batch.count) return;
+        m_pendingTurns=batch;
+        m_turnFrame=frame;
+    }
+    bool HasTurnWork() const {return m_pendingTurns.count || !m_current.empty();}
     void StopSource(unsigned owner) {
         m_snapshot.foamSurface.StopSource(owner);
-        for(auto &s:m_sources) if(s.active && s.owner==owner) s.active=false;
+        for(auto &s:m_sources) if(s.active && !s.turn.count && s.owner==owner) s.active=false;
     }
     // Ordinary submissions are fixed-wing passes only. Rotor pressure and foam
     // both originate from an admitted wet spray event.
@@ -206,7 +268,7 @@ public:
     void BeginRotorSprays(const AircraftSurfacePolicy::RotorSpray *sprays,unsigned count,unsigned frame,const bool *valid=nullptr) {
         BeginFrame(frame);
         m_snapshot.foamSurface.BeginRotorFrame(frame,sprays,count,valid);
-        for(auto &source:m_sources) if(source.active && source.jet.speed==0 && source.frame!=frame) {
+        for(auto &source:m_sources) if(source.active && source.Rotor() && source.frame!=frame) {
             bool present=false;
             for(unsigned i=0;i<count;++i) present|=(!valid || valid[i]) && sprays[i].owner==source.owner && sprays[i].frame<frame
                 && AircraftSurfacePolicy::ValidRotorSpray(sprays[i]);
@@ -222,32 +284,10 @@ private:
         if(jet.speed!=0 && (!(jet.speed>0) || !std::isfinite(jet.speed) || !std::isfinite(jet.boom)
             || !std::isfinite(jet.forwardX) || !std::isfinite(jet.forwardY)
             || !(jet.length>0 && jet.length<=TileWidth))) return;
-        Source *slot=nullptr;
-        for(auto &source:m_sources) {
-            if(source.active && source.owner==owner) {
-                slot=&source;
-                break;
-            }
-        }
-        if(!slot) {
-            for(auto &source:m_sources) {
-                if(!source.active) {
-                    slot=&source;
-                    break;
-                }
-            }
-        }
+        Source *slot=Claim(owner,false);
         if(jet.speed>0 && !slot) m_snapshot.foamSurface.AddSource(owner,x,y,level,radius,strength,frame,jet);
         if(!slot) return; // Existing sources retain fair ownership under overload.
-        if(!slot->active) {
-            *slot=Source{};
-            slot->birth=m_hasTime?m_observed:0;
-            slot->restorePhase=jet.speed==0;
-            slot->wavePhase=std::fmod(float(owner%997)*.371f,6.283185307f);
-        }
-        slot->active=true;
-        slot->owner=owner;
-        slot->frame=frame;
+        if(jet.speed>0) slot->restorePhase=false;
         slot->x=x;
         slot->y=y;
         slot->level=level;
@@ -265,7 +305,7 @@ public:
 private:
     void RegisterRotorSpray(const AircraftSurfacePolicy::RotorSpray &spray,unsigned frame,bool confirmedWet) {
         SubmitSource(spray.owner,spray.x,spray.y,spray.level,spray.radius,spray.strength,frame);
-        for(auto &source:m_sources) if(source.active && source.frame==frame && source.owner==spray.owner && source.jet.speed==0) {
+        for(auto &source:m_sources) if(source.active && source.frame==frame && source.owner==spray.owner && source.Rotor()) {
             if(source.firstFrame!=spray.firstFrame) {
                 source.restorePhase=true;
                 source.wavePhase=std::fmod(float(source.owner%997)*.371f,6.283185307f);
@@ -313,7 +353,7 @@ public:
         m_snapshot.foamSurface.PrepareRotorSprays(frame,depth);
         for(auto &source:m_sources) {
             if(source.active && source.frame!=frame) source.active=false;
-            if(source.active && source.jet.speed==0 && !source.confirmedWet) {
+            if(source.active && source.Rotor() && !source.confirmedWet) {
                 const float wet=depth(source.x,source.y,source.level);
                 if(!(wet>0) || !std::isfinite(wet)) {
                     source.active=false;
@@ -325,6 +365,13 @@ public:
         bool freeSlot=false;
         for(const auto &source:m_sources) freeSlot|=!source.active;
         if(freeSlot) m_snapshot.foamSurface.ForEachRotorSpray(frame,[&](const auto &spray) {RegisterRotorSpray(spray,frame,true);});
+        // Refill slots released during aircraft validation, without taking
+        // a continuing owner's slot. Overflow boats already have path foam.
+        for(unsigned i=0;i<m_pendingTurns.count;++i) {
+            const auto &h=m_pendingTurns.hulls[i];
+            if(auto *slot=Claim(h.owner,true)) slot->turn=h;
+        }
+        m_pendingTurns.count=0;
         bool anySource=false;
         for(const auto &source:m_sources) anySource|=source.active;
         while(m_wakeCount && now-m_wakes[m_firstWake].end>=JetWave::Lifetime) {
@@ -333,6 +380,8 @@ public:
         }
         if(!anySource && !m_snapshot.count && !m_wakeCount && !m_rotorDriveCount) {
             m_snapshot.Clear();
+            m_current.clear();
+            m_snapshot.drift.clear();
             m_snapshot.foamSurface.Advance(frame,fps,depth,[](unsigned) {return false;});
             m_snapshot.foamDepositCount=m_snapshot.foamSurface.depositCount;
             std::copy(m_snapshot.foamSurface.depositOwners,
@@ -347,64 +396,24 @@ public:
             return;
         }
         m_hadSources=true;
-        unsigned terrainTiles=0;
-        // Refresh at most one wet tile per frame, before new admissions. A
-        // rotating cursor prevents starvation when a full field's refresh cycle
-        // takes longer than the minimum age; no periodic 64-tile terrain spike.
-        for(unsigned n=0;n<MaxTiles;++n) {
-            const unsigned i=(m_nextDepthTile+n)%MaxTiles;
-            Block &t=m_tiles[i];
-            if(!t.active || now-t.checked<TerrainRecheckSeconds) continue;
-            ++terrainTiles;
-            RefreshDepth(t,now,depth);
-            m_nextDepthTile=(i+1)%MaxTiles;
-            break;
-        }
         for(auto &source:m_sources) {
             source.admitted=source.deposited=false;
+            source.wetEnds=0;
             // A receipt-reserved physical owner keeps the original startup
             // terrain budget instead of also allocating sparse depth tiles.
-            source.sprayPhysical=source.active && source.jet.speed==0;
+            source.sprayPhysical=source.active && source.Rotor();
         }
-        // Protect every rotor's centre before spending the sparse tile budget on
-        // surrounding wave support. Otherwise the first few stationary rotors
-        // renew all 64 tiles forever and later sources can never enter the field.
-        for(unsigned pass=0;pass<2;++pass) {
-            const int ring=int(pass);
-            for(int dy=-ring;dy<=ring;++dy) {
-                for(int dx=-ring;dx<=ring;++dx) {
-                    if(ring && !dx && !dy) continue;
-                    // Give each source one neighbour before the next offset.
-                    // Sixteen separated rotors share support rather than a few
-                    // sources retaining every surrounding tile indefinitely.
-                    for(unsigned n=0;n<MaxSources;++n) {
-                        Source &s=m_sources[(m_nextSource+n)%MaxSources];
-                        if(!s.active) continue;
-                        const int tx=int(std::floor(s.x/TileWidth)), ty=int(std::floor(s.y/TileWidth));
-                        int i=Find(tx+dx,ty+dy,s.level);
-                        if(i<0 && terrainTiles<TerrainTilesPerFrame && !KnownDry(tx+dx,ty+dy,s.level,now)) {
-                            ++terrainTiles;
-                            i=Admit(tx+dx,ty+dy,s.level,now,depth,!pass);
-                        }
-                        if(i>=0) {
-                            Renew(m_tiles[i],now);
-                            if(s.jet.speed==0) m_tiles[i].rotorWaves=true;
-                            const float width=s.jet.speed>0 ? 1.2f*CellSpacing : .55f*s.radius;
-                            m_tiles[i].featureWidth=std::min(m_tiles[i].featureWidth,width);
-                            if(!pass) {
-                                const unsigned ix=unsigned(std::clamp(int((s.x-tx*TileWidth)/CellSpacing),0,int(TileCells)-1));
-                                const unsigned iy=unsigned(std::clamp(int((s.y-ty*TileWidth)/CellSpacing),0,int(TileCells)-1));
-                                const float sourceDepth=m_tiles[i].depth[iy*TileCells+ix];
-                                s.admitted=sourceDepth>.15f;
-                                if(s.admitted) s.waveSpeed=std::sqrt(std::min(28.0f*28.0f,40.0f*sourceDepth));
-                            }
-                        }
-                    }
-                }
-            }
+        PrepareTiles(now,depth);
+        bool turns=false;
+        for(const auto &t:m_tiles) turns|=t.active && now-t.turnDriven<Lifetime;
+        if(turns && m_current.empty()) {
+            m_current.resize(MaxTiles*TileSamples);
+            m_snapshot.drift.resize(MaxTiles*TileSamples);
+        } else if(!turns && !m_current.empty()) {
+            m_current.clear();
+            m_snapshot.drift.clear();
         }
-        m_nextSource=(m_nextSource+1)%MaxSources;
-        for(auto &source:m_sources) if(source.active && source.jet.speed==0) {
+        for(auto &source:m_sources) if(source.active && source.Rotor()) {
             if(source.firstFrame) source.birth=double(source.firstFrame-1)/fps;
             if(source.restorePhase) {
                 float phase=0,speed=0,radius=0;double at=0,birth=0;
@@ -422,7 +431,7 @@ public:
             auto &drive=m_rotorDrives[i];
             if(drive.prepared) continue;
             drive.prepared=true;
-            for(auto &source:m_sources) if(source.active && source.owner==drive.spray.owner && source.admitted && source.jet.speed==0) {
+            for(auto &source:m_sources) if(source.active && source.owner==drive.spray.owner && source.admitted && source.Rotor()) {
                 drive.admitted=true;drive.birth=source.birth;drive.phase=source.wavePhase;drive.speed=source.waveSpeed;
                 source.sprayPhysical=true;
                 break;
@@ -439,15 +448,15 @@ public:
                     tile.height[j]*=decay;
                     tile.velocity[j]*=decay;
                     tile.foam[j]*=foamDecay;
+                    if(!m_current.empty()) CurrentAt(tile,j).Fade(decay);
                 }
             }
             m_time=now-Tick;
         }
         for(Source &s:m_sources) if(s.admitted && s.jet.speed>0) RecordJetPass(s,now);
-        // A jet's travelling pulse has a closed form. Only the rotor pressure
-        // solver needs substeps; a plane-only pass goes straight to publication.
+        // Jet fronts are analytic. Rotor and hull pressure share one set of substeps.
         bool solve=false;
-        for(const Block &t:m_tiles) solve|=t.active && t.rotorWaves;
+        for(const Block &t:m_tiles) solve|=t.active && t.pressureWaves;
         if(solve) {
             // Depth values may refresh without changing tile adjacency. Rebuild
             // only after admissions, reclamation, or removal changes the pool.
@@ -467,9 +476,9 @@ public:
             if(drive.admitted && (double(drive.spray.frame)+1)/fps>m_time+1e-9) m_rotorDrives[keep++]=drive;
         }
         m_rotorDriveCount=keep;
-        for(const auto &source:m_sources) if(source.active && source.admitted && source.jet.speed==0)
+        for(const auto &source:m_sources) if(source.active && source.admitted && source.Rotor())
             m_snapshot.foamSurface.RememberRotorPhase(source.owner,source.wavePhase,source.waveSpeed,source.radius,m_time);
-        for(auto &t:m_tiles) if(t.active && now-t.driven>=(t.rotorWaves?Lifetime:JetWave::Lifetime+.25f)) {
+        for(auto &t:m_tiles) if(t.active && now-t.driven>=(t.pressureWaves?Lifetime:JetWave::Lifetime+.25f)) {
             t.active=false;
             m_neighboursDirty=true;
         }
@@ -479,7 +488,7 @@ public:
         for(const auto &source:m_sources) if(source.active && source.jet.speed>0 && !source.admitted)
             m_snapshot.foamSurface.AddSource(source.owner,source.x,source.y,source.level,source.radius,source.strength,frame,source.jet);
         m_snapshot.foamSurface.Advance(frame,fps,depth,[&](unsigned owner) {
-            for(const auto &source:m_sources) if(source.active && source.owner==owner) return source.jet.speed==0?source.sprayPhysical:source.admitted;
+            for(const auto &source:m_sources) if(source.active && !source.turn.count && source.owner==owner) return source.Rotor()?source.sprayPhysical:source.admitted;
             return false;
         });
         for(unsigned i=0;i<m_snapshot.foamSurface.depositCount;++i)
@@ -501,6 +510,9 @@ private:
     unsigned m_rotorDriveCount=0;
     struct Source {
         bool active=false,admitted=false,deposited=false;
+        VesselTurn turn;
+        unsigned wetEnds=0;
+        bool Rotor() const {return !turn.count && jet.speed==0;}
         bool sprayPhysical=false;
         bool restorePhase=false,confirmedWet=false;
         unsigned firstFrame=0;
@@ -511,11 +523,30 @@ private:
         unsigned lastWake=MaxWakes;
         double birth=0;
     };
+    Source *Claim(unsigned owner,bool vessel) {
+        Source *empty=nullptr;
+        for(auto &s:m_sources) {
+            if(s.active && s.owner==owner && bool(s.turn.count)==vessel) {
+                s.frame=m_frame;
+                return &s;
+            }
+            if(!s.active && !empty) empty=&s;
+        }
+        if(!empty) return nullptr;
+        *empty=Source{};
+        empty->active=true;
+        empty->owner=owner;
+        empty->frame=m_frame;
+        empty->birth=m_hasTime?m_observed:0;
+        empty->restorePhase=!vessel;
+        empty->wavePhase=std::fmod(float(owner%997)*.371f,6.283185307f);
+        return empty;
+    }
     struct Block {
-        bool active=false,rotorWaves=false,allWet=false;
+        bool active=false,pressureWaves=false,allWet=false;
         int x=0,y=0;
         float level=0,featureWidth=.55f*112.0f;
-        double driven=0,checked=0;
+        double driven=0,checked=0,turnDriven=-Lifetime;
         int neighbour[4]={-1,-1,-1,-1};
         float height[TileSamples]={},velocity[TileSamples]={},depth[TileSamples]={};
         float pressure[TileSamples]={},nextHeight[TileSamples]={},nextVelocity[TileSamples]={};
@@ -524,6 +555,14 @@ private:
         // its drag factor without changing the solver arithmetic.
         float shallowDrag[TileSamples]={};
     };
+    // The height solver tracks divergence. Retain the horizontal momentum
+    // as well, so incident wave crests follow the moving water after a turn.
+    struct Current {
+        Drift velocity,offset;
+        void Fade(float k) {velocity.x*=k;velocity.y*=k;offset.x*=k;offset.y*=k;}
+    };
+    std::vector<Current> m_current;
+    Current &CurrentAt(const Block &t,unsigned j) {return m_current[(&t-m_tiles)*TileSamples+j];}
     struct DryTile {
         bool valid=false;
         int x=0,y=0;
@@ -535,6 +574,8 @@ private:
     unsigned m_firstWake=0,m_wakeCount=0;
     Block m_tiles[MaxTiles];
     Source m_sources[MaxSources];
+    TurnBatch m_pendingTurns;
+    unsigned m_turnFrame=0;
     DryTile m_dryTiles[MaxDryTiles];
     unsigned m_nextDryTile=0,m_nextDepthTile=0;
     Snapshot m_snapshot;
@@ -543,7 +584,17 @@ private:
     double m_time=0,m_observed=0;
     float m_foamFps=30;
     void BeginFrame(unsigned frame) {
+        if(m_hasFrame && frame==m_frame) return;
         if(m_hasFrame && frame<m_frame) Reset();
+        // A missing picture or a time jump cannot replay the old sweep.
+        if(frame-m_turnFrame!=1) m_pendingTurns.count=0;
+        for(auto &s:m_sources) if(s.active && s.turn.count) {
+            s.active=false;
+            for(unsigned i=0;i<m_pendingTurns.count;++i) if(m_pendingTurns.hulls[i].owner==s.owner) {
+                s.active=true;s.frame=frame;
+                break;
+            }
+        }
         m_frame=frame;
         m_hasFrame=true;
     }
@@ -599,18 +650,24 @@ private:
         if(!wet) RememberDry(t.x,t.y,t.level,now);
     }
     bool SourceCentre(const Block &t) const {
-        for(const auto &s:m_sources) {
-            if(s.active && int(std::floor(s.x/TileWidth))==t.x && int(std::floor(s.y/TileWidth))==t.y
-                && std::fabs(s.level-t.level)<.25f) return true;
+        auto matches=[&](float x,float y,float level) {
+            return int(std::floor(x/TileWidth))==t.x && int(std::floor(y/TileWidth))==t.y
+                && std::fabs(level-t.level)<.25f;
+        };
+        for(const auto &s:m_sources) if(s.active) {
+            if(!s.turn.count && matches(s.x,s.y,s.level)) return true;
+            for(unsigned i=0;i<s.turn.count;++i) {
+                const auto &p=s.turn.ends[i];
+                if(matches(p.x,p.y,p.level)) return true;
+            }
         }
         return false;
     }
     template<class Depth> int Admit(int x,int y,float level,double now,Depth depth,bool centre) {
         int slot=-1;
         for(unsigned i=0;i<MaxTiles;++i) if(!m_tiles[i].active) {slot=int(i);break;}
-        // A moving or newly visible rotor must not wait six seconds for old
-        // support to expire. Reclaim old peripheral water only for a centre;
-        // current rotor centres remain protected, including unvisited sources.
+        // Reclaim peripheral water for a new centre without evicting another
+        // source's centre, including both ends of an unvisited hull.
         if(slot<0 && centre) {
             for(unsigned i=0;i<MaxTiles;++i)
                 if(!SourceCentre(m_tiles[i]) && (slot<0 || m_tiles[i].driven<m_tiles[slot].driven)) slot=int(i);
@@ -625,10 +682,11 @@ private:
         // Failed wet admissions must not erase the retained outgoing wake.
         if(!candidate.active) return -1;
         m_tiles[slot]=candidate;
+        if(!m_current.empty()) std::fill_n(&CurrentAt(m_tiles[slot],0),TileSamples,Current{});
         m_neighboursDirty=true;
         return slot;
     }
-    void Renew(Block &tile,double now) {
+    void Renew(Block &tile,double now,bool turning) {
         // Old published tails already include their finite-lifetime envelope.
         // Bake that envelope into both state variables before renewing support,
         // so a returning rotor cannot resurrect the hidden unfaded field.
@@ -641,6 +699,14 @@ private:
             }
         }
         tile.driven=now;
+        // An aircraft can keep this tile alive after its last turn has faded.
+        // Renew the current on its own clock so an old bend cannot reappear.
+        if(turning && tile.turnDriven!=now) {
+            const float currentFade=TailFade(now,tile.turnDriven);
+            if(currentFade<1 && !m_current.empty())
+                for(unsigned j=0;j<TileSamples;++j) CurrentAt(tile,j).Fade(currentFade);
+            tile.turnDriven=now;
+        }
     }
     void RebuildNeighbours() {
         for(auto &t:m_tiles) if(t.active) {
@@ -651,7 +717,7 @@ private:
         }
         m_neighboursDirty=false;
     }
-    const Block *Neighbour(const Block &tile,unsigned cell,unsigned direction,int &index) const {
+    Block *Neighbour(Block &tile,unsigned cell,unsigned direction,int &index) {
         const unsigned x=cell%TileCells;
         const unsigned y=cell/TileCells;
         index=int(cell);
@@ -718,11 +784,119 @@ private:
             else tile.foamDrive[cell]+=(1-tile.foamDrive[cell])*coverage;
             deposited|=coverage>1.0f/255;
         }
-        if(deposited) for(auto &source:m_sources) if(source.active && source.owner==spray.owner && source.jet.speed==0) {
+        if(deposited) for(auto &source:m_sources) if(source.active && source.owner==spray.owner && source.Rotor()) {
             source.deposited=true;break;
         }
     }
 
+    template<class Depth> void PrepareTiles(double now,Depth depth) {
+        unsigned terrainTiles=0;
+        // Refresh at most one wet tile per frame, before new admissions. A
+        // rotating cursor prevents starvation when a full field's refresh cycle
+        // takes longer than the minimum age; no periodic 64-tile terrain spike.
+        for(unsigned n=0;n<MaxTiles;++n) {
+            const unsigned i=(m_nextDepthTile+n)%MaxTiles;
+            Block &t=m_tiles[i];
+            if(!t.active || now-t.checked<TerrainRecheckSeconds) continue;
+            ++terrainTiles;
+            RefreshDepth(t,now,depth);
+            m_nextDepthTile=(i+1)%MaxTiles;
+            break;
+        }
+        // Admit source centres before spending the remaining tiles on neighbours.
+        for(unsigned pass=0;pass<2;++pass) {
+            const int ring=int(pass);
+            for(int dy=-ring;dy<=ring;++dy) {
+                for(int dx=-ring;dx<=ring;++dx) {
+                    if(ring && !dx && !dy) continue;
+                    // Give each source one neighbour before the next offset.
+                    // Sixteen separated rotors share support rather than a few
+                    // sources retaining every surrounding tile indefinitely.
+                    for(unsigned n=0;n<MaxSources;++n) {
+                        const unsigned index=(m_nextSource+n)%MaxSources;
+                        Source &s=m_sources[index];
+                        if(!s.active) continue;
+                        for(unsigned end=0;end<std::max(1u,s.turn.count);++end) {
+                            const auto *p=s.turn.count?&s.turn.ends[end]:nullptr;
+                            const float x=p?p->x:s.x,y=p?p->y:s.y,level=p?p->level:s.level;
+                            const int tx=int(std::floor(x/TileWidth)),ty=int(std::floor(y/TileWidth));
+                            int i=Find(tx+dx,ty+dy,level);
+                            if(i<0 && terrainTiles<TerrainTilesPerFrame && !KnownDry(tx+dx,ty+dy,level,now)) {
+                                ++terrainTiles;
+                                i=Admit(tx+dx,ty+dy,level,now,depth,!pass);
+                            }
+                            if(i<0) continue;
+                            auto &tile=m_tiles[i];
+                            Renew(tile,now,p!=nullptr);
+                            if(s.jet.speed==0) tile.pressureWaves=true;
+                            const float width=p ? std::min(p->along,p->across)
+                                : (s.jet.speed>0 ? 1.2f*CellSpacing : .55f*s.radius);
+                            tile.featureWidth=std::min(tile.featureWidth,width);
+                            if(pass) continue;
+                            const unsigned ix=unsigned(std::clamp(int((x-tx*TileWidth)/CellSpacing),0,int(TileCells)-1));
+                            const unsigned iy=unsigned(std::clamp(int((y-ty*TileWidth)/CellSpacing),0,int(TileCells)-1));
+                            const float sourceDepth=tile.depth[iy*TileCells+ix];
+                            if(sourceDepth<=.15f) continue;
+                            s.admitted=true;
+                            if(p) s.wetEnds|=1u<<end;
+                            else s.waveSpeed=std::sqrt(std::min(28.0f*28.0f,40.0f*sourceDepth));
+                        }
+                    }
+                }
+            }
+        }
+        m_nextSource=(m_nextSource+1)%MaxSources;
+    }
+    // Apply the divergence of the sideways push once per shared wet face. A
+    // rising shoulder has an equal drawdown behind it, even across tile seams.
+    // Banks block the transfer. Once the hull stops only the free waves remain.
+    void PushWater(const SurfacePush &p) {
+        // Project the three-sigma ellipse onto each grid axis, with a cell of
+        // padding for the two staggered faces. Skip the rest of each tile.
+        const auto reach=[](float a,float b) {
+            return 3*std::sqrt(a*a+b*b)+CellSpacing;
+        };
+        const float rx=reach(p.ny*p.along,p.nx*p.across),ry=reach(p.nx*p.along,p.ny*p.across);
+        // Quadratic at low speed, then proportional to the distance swept.
+        // Fast pivots should not pin a wave to the height limiter.
+        const float force=p.speed*std::min(2.0f,.10f*std::fabs(p.speed))/CellSpacing;
+        for(auto &t:m_tiles) {
+            if(!t.active || std::fabs(t.level-p.level)>=.25f) continue;
+            const float x0=t.x*TileWidth-p.x,y0=t.y*TileWidth-p.y;
+            if(x0>rx || x0+TileWidth< -rx || y0>ry || y0+TileWidth< -ry) continue;
+            const int left=std::max(0,int(std::floor((-rx-x0)/CellSpacing)));
+            const int right=std::min(int(TileCells),int(std::ceil((rx-x0)/CellSpacing)));
+            const int bottom=std::max(0,int(std::floor((-ry-y0)/CellSpacing)));
+            const int top=std::min(int(TileCells),int(std::ceil((ry-y0)/CellSpacing)));
+            for(int iy=bottom;iy<top;++iy) for(int ix=left;ix<right;++ix) {
+                const unsigned j=iy*TileCells+ix;
+                if(t.depth[j]<=0) continue;
+                const float x=x0+(ix+.5f)*CellSpacing;
+                const float y=y0+(iy+.5f)*CellSpacing;
+                for(unsigned dir:{1u,3u}) {
+                    const float normal=dir==1?p.nx:p.ny;
+                    if(normal==0) continue;
+                    const float dx=x+(dir==1?.5f*CellSpacing:0),dy=y+(dir==3?.5f*CellSpacing:0);
+                    const float along=(dx*p.ny-dy*p.nx)/p.along,across=(dx*p.nx+dy*p.ny)/p.across;
+                    const float r2=along*along+across*across;
+                    if(r2>=9) continue;
+                    int k;
+                    Block *other=Neighbour(t,j,dir,k);
+                    if(!other || other->depth[k]<=0) continue;
+                    const float wet=Smooth(std::min(t.depth[j],other->depth[k])*.25f);
+                    const float flux=force*normal*std::exp(-.5f*r2)*wet;
+                    t.nextVelocity[j]-=flux;
+                    other->nextVelocity[k]+=flux;
+                    // Same wet-face transport as the height source. Each
+                    // adjacent cell averages this face with its opposite.
+                    const float impulse=.5f*float(Tick)*flux*CellSpacing/std::max(1.f,std::min(t.depth[j],other->depth[k]));
+                    auto &a=CurrentAt(t,j).velocity,&b=CurrentAt(*other,k).velocity;
+                    if(dir==1) {a.x+=impulse;b.x+=impulse;}
+                    else {a.y+=impulse;b.y+=impulse;}
+                }
+            }
+        }
+    }
     void Step(float time) {
         // c*dt/dx = .0584, well inside the 2-D explicit stability limit.
         constexpr float speed2=28.0f*28.0f, invCell2=1.0f/(CellSpacing*CellSpacing);
@@ -735,7 +909,7 @@ private:
         // Integrate its phase rather than multiplying absolute time by speed:
         // crossing a depth boundary must change period without a phase jump.
         for(auto &source:m_sources) {
-            if(!source.active || !source.admitted || source.jet.speed>0) continue;
+            if(!source.active || !source.admitted || !source.Rotor()) continue;
             source.wavePhase+=float(Tick)*6.2142857f*source.waveSpeed/source.radius;
             if(source.wavePhase>=6.283185307f) source.wavePhase-=6.283185307f;
         }
@@ -767,8 +941,15 @@ private:
                 first=last;
             }
         }
+        if(!m_current.empty()) {
+            // nextVelocity is scratch until the integration pass below.
+            for(auto &t:m_tiles) if(t.active) std::fill_n(t.nextVelocity,TileSamples,0.0f);
+            for(const auto &s:m_sources) if(s.active && s.wetEnds)
+                for(unsigned i=0;i<s.turn.count;++i) if(s.wetEnds&(1u<<i)) PushWater(s.turn.ends[i]);
+        }
         for(auto &t:m_tiles) {
             if(!t.active) continue;
+            const bool drift=!m_current.empty() && time-t.turnDriven<Lifetime;
             // Boundary damping depends only on this tile's neighbours and row
             // or column, not on the cell state. Reuse its 16 edge distances.
             float spongeX[TileCells]={},spongeY[TileCells]={};
@@ -782,6 +963,7 @@ private:
                 if(t.depth[j]<=0) {
                     t.nextHeight[j]=t.nextVelocity[j]=0;
                     t.foam[j]=0;
+                    if(!m_current.empty()) CurrentAt(t,j)={};
                     continue;
                 }
                 constexpr float foamBuildDenominator=.25f+float(Tick);
@@ -789,7 +971,8 @@ private:
                 const float foamDenominator=t.foamDrive[j]>t.foam[j]?foamBuildDenominator:foamDecayDenominator;
                 t.foam[j]+=(t.foamDrive[j]-t.foam[j])*float(Tick)/foamDenominator;
                 const unsigned x=j%TileCells,y=j/TileCells;
-                float acceleration=0;
+                float acceleration=m_current.empty()?0:t.nextVelocity[j];
+                Drift downhill;
                 unsigned banks=0;
                 for(unsigned dir=0;dir<4;++dir) {
                     int ni=0;
@@ -803,6 +986,10 @@ private:
                     }
                     const float c2=std::min(speed2,40.0f*std::min(t.depth[j],n->depth[ni]));
                     acceleration+=(c2*(n->height[ni]-t.height[j])+n->pressure[ni]-t.pressure[j])*invCell2;
+                    if(drift) {
+                        const float delta=(dir&1?1.f:-1.f)*(t.height[j]-n->height[ni]);
+                        (dir<2?downhill.x:downhill.y)+=delta;
+                    }
                 }
                 // An unallocated outer boundary absorbs outgoing energy. Spread the
                 // sponge over four cells so sparse-budget edges do not act as banks.
@@ -812,12 +999,24 @@ private:
                 // retain their separate energy losses.
                 const float shallowDrag=t.shallowDrag[j];
                 const float damping=.18f+shallowDrag+1.4f*banks+8.0f*sponge;
+                if(drift) {
+                    Current &c=CurrentAt(t,j);
+                    // Shallow-water acceleration -g grad(height), with the
+                    // same depth cap as c^2 above. Mix away residual drift
+                    // instead of leaving the wave texture permanently bent.
+                    const float g=std::min(40.f,speed2/t.depth[j])/(2*CellSpacing);
+                    const float dt=float(Tick),drag=1/(1+dt*(damping+.75f));
+                    c.velocity.x=(c.velocity.x+dt*g*downhill.x)*drag;
+                    c.velocity.y=(c.velocity.y+dt*g*downhill.y)*drag;
+                    c.offset.x=(c.offset.x+dt*c.velocity.x)/(1+dt*.65f);
+                    c.offset.y=(c.offset.y+dt*c.velocity.y)/(1+dt*.65f);
+                }
                 float velocity=(t.velocity[j]+float(Tick)*acceleration)/(1+float(Tick)*damping);
                 const float limit=std::min(MaxDisplacement,.45f*t.depth[j]);
                 const float proposed=t.height[j]+float(Tick)*velocity;
                 const float height=std::clamp(proposed,-limit,MaxDisplacement);
                 if(height!=proposed) velocity=0;
-                if(height!=0) t.rotorWaves=true;
+                if(height!=0) t.pressureWaves=true;
                 t.nextHeight[j]=height;
                 t.nextVelocity[j]=velocity;
             }
@@ -925,9 +1124,10 @@ private:
             m_wakeBounds[i]=m_wakes[i].Extent(float(now-m_wakes[i].end));
         }
         for(const auto &source:m_sources) {
+            if(source.active && source.turn.count) ++m_snapshot.turnSourceCount;
             if(source.active) m_snapshot.physicalSourceOwners[m_snapshot.physicalSourceCount++]=source.owner;
             if(source.active && source.admitted) ++m_snapshot.admittedPhysicalSourceCount;
-            if(source.active && source.admitted && source.jet.speed==0)
+            if(source.active && source.admitted && source.Rotor())
                 m_snapshot.drivingOwners[m_snapshot.drivingCount++]=source.owner;
             if(source.active && source.deposited)
                 m_snapshot.foamDepositOwners[m_snapshot.foamDepositCount++]=source.owner;
@@ -943,7 +1143,7 @@ private:
                 std::fill(out.foam,out.foam+TileSamples,0.0f);
                 AddJetWaves(t,out,now);
             }
-            if(!out.jetWake && !t.rotorWaves) continue;
+            if(!out.jetWake && !t.pressureWaves) continue;
             int li=m_snapshot.Level(t.level);
             if(li<0) {
                 if(m_snapshot.levelCount==MaxTiles)continue;
@@ -963,8 +1163,18 @@ private:
             out.peakMagnitude=0;
             out.peakCell=0;
             out.featureWidth=t.featureWidth;
+            const float driftFade=m_current.empty()?0:TailFade(now,t.turnDriven);
+            if(driftFade>0) m_snapshot.turnTileMask|=std::uint64_t(1)<<m_snapshot.count;
             for(unsigned j=0;j<TileSamples;++j) {
                 const float height=t.height[j]*fade,foam=t.foam[j]*fade;
+                if(driftFade>0) {
+                    const Drift d=CurrentAt(t,j).offset;
+                    // Smoothly bound phase travel to less than half a grid
+                    // cell. Opposite pushes cannot invert a shared edge.
+                    constexpr float limit=.45f*CellSpacing;
+                    const float k=driftFade/std::sqrt(1+(d.x*d.x+d.y*d.y)/(limit*limit));
+                    m_snapshot.drift[m_snapshot.count*TileSamples+j]={d.x*k,d.y*k};
+                }
                 if(out.jetWake) out.jetFoam[j]=std::clamp(out.foam[j],0.0f,1.0f);
                 out.heights[j]=out.jetWake ? std::clamp(height+out.heights[j],-std::min(MaxDisplacement,.45f*t.depth[j]),MaxDisplacement) : height;
                 out.foam[j]=std::clamp(foam+(out.jetWake?out.foam[j]:0.0f),0.0f,1.0f);

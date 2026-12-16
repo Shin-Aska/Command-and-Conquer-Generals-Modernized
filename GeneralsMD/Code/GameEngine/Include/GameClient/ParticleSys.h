@@ -700,6 +700,7 @@ public:
 	/// each test is there); the manager still has to accept GPU particles at all.
 	Bool isGpuEligible( void ) const;
 	const AsciiString &getParticleTypeName( void ) const { return m_particleTypeName; }
+	Bool isGroundParticle() const { return m_particleType == PARTICLE && m_isGroundAligned; }
 	Bool isFlipbookRandomStart( void ) const { return m_flipbookRandomStart; }
 	UnsignedInt getFlipbookVariants( void ) const { return m_flipbookVariants; }
 	Bool isFlipbookMirror( void ) const { return m_flipbookMirror; }
