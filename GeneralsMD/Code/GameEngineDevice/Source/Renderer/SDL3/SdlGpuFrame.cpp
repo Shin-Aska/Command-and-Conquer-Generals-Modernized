@@ -2805,6 +2805,9 @@ bool SdlGpuFrame::Prepare_Clean_Water(const WaterCleanPrecompute::Image &depth,c
     if(CleanWaterRevisions[0]==depth.revision && CleanWaterRevisions[1]==rotation.revision
         && CleanWaterTextures[0] && CleanWaterTextures[1])return true;
     if(CleanWaterFailed[0]==depth.revision && CleanWaterFailed[1]==rotation.revision)return false;
+    // A replay jump can replace the water maps hundreds of times without a draw
+    // to flush the batch. Retire old uploads before growing the staging buffer again.
+    if(Batch_Is_Full() && !Flush())return false;
     SDL_GPUTexture *next[2]={nullptr,nullptr};
     auto fail=[&]() {
         for(auto *texture:next)if(texture)SDL_ReleaseGPUTexture(GpuDevice,texture);

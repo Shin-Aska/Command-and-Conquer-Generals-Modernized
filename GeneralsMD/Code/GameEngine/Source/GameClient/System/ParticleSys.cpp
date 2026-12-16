@@ -4233,38 +4233,42 @@ void ParticleSystemTemplate::forceSmokeBoost( const SmokeBoost &boost )
 	// alone - AREA_EFFECT carries its own field-particle ceiling and CRITICAL is the superweapons.
 	const ParticlePriorityType PRIORITY_FLOOR = SEMI_CONSTANT;
 
-	// scaled as frames at the speed the templates load at and kept as the retail numbers that give them
-	GameClientRandomVariable lifetime = m_lifetime.get();
-	lifetime.setRange( lifetime.getMinimumValue() * boost.m_lifetimeScale,
-										 lifetime.getMaximumValue() * boost.m_lifetimeScale,
-										 lifetime.getDistributionType() );
-	m_lifetime.setConverted( lifetime );
+	// The last puff can live a full lifetime after emission stops. Limit the boost to
+	// 20 game seconds for both together, without shortening an authored effect.
+	// Redux's 20-second smoke otherwise fires four bursts per blast particle and
+	// the overlapping puffs linger for 80 seconds on Very Thick.
+	// Work in the INI's frame units so the limit is independent of game speed.
+	const Real maxBoostedFrames = 20.0f * RETAIL_LOGICFRAMES_PER_SECOND;
+	GameClientRandomVariable &lifetime = m_lifetime.raw();
+	const Real duration = m_systemLifetime.raw() + lifetime.getMaximumValue();
+	if (duration < maxBoostedFrames)
+	{
+		Real timeScale = boost.m_lifetimeScale;
+		if (duration * timeScale > maxBoostedFrames)
+			timeScale = maxBoostedFrames / duration;
 
-	// zero means the emitter never stops on its own, and scaling that is still never
-	m_systemLifetime.setConverted( (UnsignedInt)(m_systemLifetime * boost.m_lifetimeScale) );
+		lifetime.setRange( lifetime.getMinimumValue() * timeScale, lifetime.getMaximumValue() * timeScale,
+											 lifetime.getDistributionType() );
+		// A continuous emitter keeps its zero lifetime.
+		m_systemLifetime.setRaw( (UnsignedInt)(m_systemLifetime.raw() * timeScale) );
+
+		// Keep growth, colour and the fade in step with the longer particle life.
+		GameClientRandomVariable &sizeRate = m_sizeRate.raw();
+		sizeRate.setRange( sizeRate.getMinimumValue() / timeScale, sizeRate.getMaximumValue() / timeScale,
+											 sizeRate.getDistributionType() );
+		for (Int i = 0; i < MAX_KEYFRAMES; ++i)
+		{
+			m_alphaKey[i].frame.setRaw( (UnsignedInt)(m_alphaKey[i].frame.raw() * timeScale) );
+			m_colorKey[i].frame.setRaw( (UnsignedInt)(m_colorKey[i].frame.raw() * timeScale) );
+		}
+	}
 
 	m_startSize.setRange( m_startSize.getMinimumValue() * boost.m_sizeScale,
 												m_startSize.getMaximumValue() * boost.m_sizeScale,
 												m_startSize.getDistributionType() );
 
-	// Growth is per frame.  Left alone against a longer life the cloud would swell far past the
-	// width the art asked for; slowed by the same factor it reaches the same width, later.
-	GameClientRandomVariable sizeRate = m_sizeRate.get();
-	sizeRate.setRange( sizeRate.getMinimumValue() / boost.m_lifetimeScale,
-										 sizeRate.getMaximumValue() / boost.m_lifetimeScale,
-										 sizeRate.getDistributionType() );
-	m_sizeRate.setConverted( sizeRate );
-
 	for( Int keyframe = 0; keyframe < MAX_KEYFRAMES; ++keyframe )
 	{
-		// Keyframe times are frame numbers counted from the particle's birth, so a particle that
-		// lives twice as long against the shipped times spends the extra life at its last key -
-		// which for smoke is fully transparent.  The extra life would be invisible.
-		m_alphaKey[ keyframe ].frame.setConverted(
-			(UnsignedInt)(m_alphaKey[ keyframe ].frame * boost.m_lifetimeScale) );
-		m_colorKey[ keyframe ].frame.setConverted(
-			(UnsignedInt)(m_colorKey[ keyframe ].frame * boost.m_lifetimeScale) );
-
 		Real low = m_alphaKey[ keyframe ].var.getMinimumValue() * boost.m_alphaScale;
 		Real high = m_alphaKey[ keyframe ].var.getMaximumValue() * boost.m_alphaScale;
 		if (low > 1.0f) low = 1.0f;
@@ -4410,7 +4414,7 @@ void ParticleSystemManager::init( void )
 		// The particle ceiling is not reported here on purpose: at this point in startup it is
 		// still the built-in default and the player's own slider has not been applied yet.  It is
 		// read, and scaled, per particle in createParticle.
-		DEBUG_LOG(("-smoke %.2f: %d of %d particle systems boosted, lifetime x%.2f alpha x%.2f "
+		DEBUG_LOG(("-smoke %.2f: %d of %d particle systems boosted, lifetime up to x%.2f alpha x%.2f "
 							 "size x%.2f\n", TheGlobalData->m_smokeThickness, boosted,
 							 (Int)m_templateMap.size(), smokeBoost.m_lifetimeScale, smokeBoost.m_alphaScale,
 							 smokeBoost.m_sizeScale));

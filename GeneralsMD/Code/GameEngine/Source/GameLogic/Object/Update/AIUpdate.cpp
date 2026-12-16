@@ -4802,46 +4802,41 @@ Real AIUpdateInterface::getLocomotorDistanceToGoal()
 }
  
 
+// A dying member stays on the team during its death animation. Copying AI_DEAD
+// would mark the reinforcement dead without ever running its death behaviors.
+Bool AIUpdate_canCopyTeamState( StateID state, Bool effectivelyDead, Bool aiDead )
+{
+	return !effectivelyDead && !aiDead && state != AI_DEAD;
+}
+
 /**
  * Catch up with the rest of the team.
  */
 void AIUpdateInterface::joinTeam( void )
 {
-	// the dead don't listen very well
-	if (isAiInDeadState())
-		return;
-
-	if (getObject()->isMobile() == FALSE)
-		return;
-
-	chooseLocomotorSet(LOCOMOTORSET_NORMAL);
-	getStateMachine()->clear();
-	getStateMachine()->setGoalWaypoint(NULL);
 	Object *obj = getObject();
+	if (isAiInDeadState() || obj->isEffectivelyDead() || obj->isDestroyed() || !obj->isMobile())
+		return;
+
 	Object *other = NULL;
 	Team *team = obj->getTeam();
 	for (DLINK_ITERATOR<Object> iter = team->iterate_TeamMemberList(); !iter.done(); iter.advance())
 	{
 		Object *anObj = iter.cur();
-		if (!anObj) 
-		{
+		if (!anObj || anObj == obj || anObj->isDestroyed() || anObj->isDisabledByType(DISABLED_HELD))
 			continue;
-		}
-		if (obj == anObj) 
+
+		AIUpdateInterface *ai = anObj->getAI();
+		if (ai && AIUpdate_canCopyTeamState(ai->getCurrentStateID(), anObj->isEffectivelyDead(), ai->isAiInDeadState()))
 		{
-			// it's us.
-			continue;
-		}	
-		else if (anObj->getAI()) 
-		{
-			if( !anObj->isDisabledByType( DISABLED_HELD ) ) 
-			{
-				other = anObj;
-				break;
-			}
+			other = anObj;
+			break;
 		}
 	}
+	// Keep our current orders if no living teammate can give us new ones.
 	if (other) {
+		chooseLocomotorSet(LOCOMOTORSET_NORMAL);
+		getStateMachine()->clear();
 		AIUpdateInterface* ai = other->getAI();
 		if (ai->isIdle()) {
 			aiMoveToPosition(other->getPosition(), CMD_FROM_AI);

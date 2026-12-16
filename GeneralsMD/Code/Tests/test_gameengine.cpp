@@ -3754,6 +3754,19 @@ TEST(attack_move_turns_on_whoever_is_shooting_it)
 	CHECK( !AIAttackMove_shouldRetaliate( 0xffffffff, 0xfffffff0, WINDOW, false, true ) );
 }
 
+extern Bool AIUpdate_canCopyTeamState( StateID state, Bool effectivelyDead, Bool aiDead );
+
+TEST(a_reinforcement_skips_a_dying_teammate_when_copying_orders)
+{
+	CHECK( AIUpdate_canCopyTeamState( AI_IDLE, FALSE, FALSE ) );
+	CHECK( AIUpdate_canCopyTeamState( AI_FOLLOW_WAYPOINT_PATH_AS_TEAM, FALSE, FALSE ) );
+	// The death flags and the state transition can happen on different updates.
+	CHECK( !AIUpdate_canCopyTeamState( AI_MOVE_TO, TRUE, FALSE ) );
+	CHECK( !AIUpdate_canCopyTeamState( AI_MOVE_TO, FALSE, TRUE ) );
+	CHECK( !AIUpdate_canCopyTeamState( AI_DEAD, FALSE, FALSE ) );
+	CHECK( !AIUpdate_canCopyTeamState( AI_DEAD, TRUE, TRUE ) );
+}
+
 /* AIStates.cpp: joinTeam clears a reinforcement's own waypoint before copying the state of a unit
    already in its team.  If that state follows a waypoint path as a group, the reinforcement has to
    pick up the team's current waypoint before the state reads its location.  Found by T0T0W. */
@@ -4968,6 +4981,59 @@ TEST(smoke_boost_clamps_an_absurd_thickness)
 
 	CHECK(particleSmokeBoostResolve(1000.0f, &boost));
 	CHECK_NEAR(boost.m_lifetimeScale, 8.0f, 1e-4f);
+}
+
+class TestSmokeTemplate : public ParticleSystemTemplate
+{
+public:
+	TestSmokeTemplate( UnsignedInt emitter, UnsignedInt life ) : ParticleSystemTemplate( AsciiString("TestSmoke") )
+	{
+		m_systemLifetime.setRaw(emitter);
+		m_lifetime.raw().setRange((Real)life, (Real)life);
+		m_startSize.setRange(10.0f, 10.0f);
+		m_sizeRate.raw().setRange(2.0f, 2.0f);
+		for (Int i = 0; i < MAX_KEYFRAMES; ++i)
+		{
+			m_alphaKey[i].frame.setRaw(i == 1 ? life : 0);
+			m_alphaKey[i].var.setRange(0.0f, 0.0f);
+			m_colorKey[i].frame.setRaw(i == 1 ? life / 2 : 0);
+		}
+	}
+	const ParticleSystemInfo &info() const { return *this; }
+};
+
+TEST(smoke_boost_keeps_long_mod_effects_on_their_authored_schedule)
+{
+	SmokeBoost boost;
+	CHECK(particleSmokeBoostResolve(4.0f, &boost));
+	// Tiberian Redux spawns one of these per blast particle. A 40-frame emitter
+	// repeats the burst, and 2,400-frame puffs hide the base long after the blast.
+	TestSmokeTemplate cloud(10, 600);
+	cloud.forceSmokeBoost(boost);
+	CHECK_EQ(cloud.info().m_systemLifetime.raw(), 10u);
+	CHECK_EQ(cloud.info().m_lifetime.raw().getMaximumValue(), 600.0f);
+	CHECK_EQ(cloud.info().m_alphaKey[1].frame.raw(), 600u);
+	CHECK_EQ(cloud.info().m_colorKey[1].frame.raw(), 300u);
+	CHECK_EQ(cloud.info().m_sizeRate.raw().getMaximumValue(), 2.0f);
+	CHECK(cloud.info().m_startSize.getMaximumValue() > 10.0f);
+}
+
+TEST(smoke_boost_scales_the_last_burst_and_its_fade_together)
+{
+	SmokeBoost boost;
+	CHECK(particleSmokeBoostResolve(4.0f, &boost));
+	TestSmokeTemplate capped(60, 240);
+	capped.forceSmokeBoost(boost);
+	CHECK_EQ(capped.info().m_systemLifetime.raw(), 120u);
+	CHECK_EQ(capped.info().m_lifetime.raw().getMaximumValue(), 480.0f);
+	CHECK_EQ(capped.info().m_alphaKey[1].frame.raw(), 480u);
+	CHECK_EQ(capped.info().m_colorKey[1].frame.raw(), 240u);
+	CHECK_EQ(capped.info().m_sizeRate.raw().getMaximumValue(), 1.0f);
+
+	TestSmokeTemplate continuous(0, 60);
+	continuous.forceSmokeBoost(boost);
+	CHECK_EQ(continuous.info().m_systemLifetime.raw(), 0u);
+	CHECK_EQ(continuous.info().m_lifetime.raw().getMaximumValue(), 240.0f);
 }
 
 TEST(smoke_name_match_is_case_insensitive_and_anywhere_in_the_name)
