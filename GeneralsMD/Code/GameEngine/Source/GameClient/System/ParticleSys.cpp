@@ -5004,10 +5004,14 @@ void ParticleSystemManager::preloadAssets( TimeOfDay timeOfDay )
 	TemplateMap::iterator begin(m_templateMap.begin());
 	TemplateMap::iterator end(m_templateMap.end());
 
+	// Streaks use the same texture cache. Otherwise their first draw reads the
+	// archive on the render thread, as the opening trails in USA ZH2 did.
+	const Bool preloadStreaks = TheGlobalData->m_assetPreloading;
 	for (; begin != end; ++begin) {
 		const ParticleSystemTemplate *tmplate = (*begin).second;
-		if (tmplate->m_particleType == ParticleSystemInfo::PARTICLE &&
-			 	(! tmplate->m_particleTypeName.isEmpty()))
+		const ParticleSystemInfo::ParticleType type = tmplate->m_particleType;
+		if ((type == ParticleSystemInfo::PARTICLE || (preloadStreaks && type == ParticleSystemInfo::STREAK)) &&
+			!tmplate->m_particleTypeName.isEmpty())
 		{
 			TheDisplay->preloadTextureAssets(tmplate->m_particleTypeName);
 		}

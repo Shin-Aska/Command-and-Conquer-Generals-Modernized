@@ -28434,6 +28434,47 @@ TEST(chroma_money_bar_is_a_thousand_credits_a_lamp)
 #include "test_hotkey_scheme_map.inc"
 #include "test_key_grid.inc"
 
+// USA ZH2 first draws its smoke and contrail streaks together during the opening.
+TEST(particlesys_preloads_streak_textures_before_first_draw)
+{
+	CHECK(bootOnce());
+	struct TextureDisplay : CinematicCameraDisplay
+	{
+		std::vector<AsciiString> textures;
+		void preloadTextureAssets(AsciiString name) override { textures.push_back(name); }
+	} display;
+	TestParticleSystemManager manager;
+	Display *savedDisplay = TheDisplay;
+	ParticleSystemManager *savedManager = TheParticleSystemManager;
+	GlobalData *savedData = TheWritableGlobalData;
+	TheDisplay = &display;
+	TheParticleSystemManager = &manager;
+	TheWritableGlobalData = NEW GlobalData;
+	writeFile(TEST_INI,
+		"ParticleSystem Smoke\n  Type = STREAK\n  ParticleName = EXJetSmoke.tga\nEnd\n"
+		"ParticleSystem Trail\n  Type = STREAK\n  ParticleName = EXContrail.tga\nEnd\n"
+		"ParticleSystem Blank\n  Type = STREAK\nEnd\n"
+		"ParticleSystem Dust\n  Type = PARTICLE\n  ParticleName = Dust.tga\nEnd\n"
+		"ParticleSystem Debris\n  Type = DRAWABLE\n  ParticleName = DebrisModel\nEnd\n");
+	CHECK(loadIni(TEST_INI));
+	remove(TEST_INI);
+	for (int enabled = 0; enabled <= 1; ++enabled)
+	{
+		TheWritableGlobalData->m_assetPreloading = enabled;
+		display.textures.clear();
+		manager.ParticleSystemManager::preloadAssets(TIME_OF_DAY_AFTERNOON);
+		const auto &names = display.textures;
+		CHECK_EQ(names.size(), enabled ? 3u : 1u);
+		CHECK_EQ(std::count(names.begin(), names.end(), AsciiString("Dust.tga")), 1);
+		CHECK_EQ(std::count(names.begin(), names.end(), AsciiString("EXJetSmoke.tga")), enabled);
+		CHECK_EQ(std::count(names.begin(), names.end(), AsciiString("EXContrail.tga")), enabled);
+	}
+	delete TheWritableGlobalData;
+	TheWritableGlobalData = savedData;
+	TheParticleSystemManager = savedManager;
+	TheDisplay = savedDisplay;
+}
+
 // The two cursor indexes a float decides.  Mouse.ini's FPS or GameData.ini's scroll speed of inf or NaN
 // made them INT_MIN on Windows and indexed a table with that; a negative FPS made a negative frame on
 // every platform.  Anything outside the table is its first entry now, and every in-range index is the one
