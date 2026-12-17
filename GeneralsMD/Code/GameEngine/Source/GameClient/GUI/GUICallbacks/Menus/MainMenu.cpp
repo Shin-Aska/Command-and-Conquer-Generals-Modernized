@@ -972,7 +972,8 @@ void MainMenuInit( WindowLayout *layout, void *userData )
 	{
 		const Bool canGoOnline = CanGoOnline();
 		buttonOnline->winEnable( canGoOnline && !Mods::active() );
-		buttonOnline->winSetTooltip( canGoOnline ? UnicodeString::TheEmptyString : TheGameText->fetch( "TOOLTIP:OnlineNeedsLauncher" ) );
+		buttonOnline->winSetTooltip( Mods::active() ? TheGameText->fetch( "GUI:ModsBlocked" ) :
+			canGoOnline ? UnicodeString::TheEmptyString : TheGameText->fetch( "TOOLTIP:OnlineNeedsLauncher" ) );
 	}
 	buttonNetwork = TheWindowManager->winGetWindowFromId( parentMainMenu, networkID );
 	buttonOptions = TheWindowManager->winGetWindowFromId( parentMainMenu, optionsID );

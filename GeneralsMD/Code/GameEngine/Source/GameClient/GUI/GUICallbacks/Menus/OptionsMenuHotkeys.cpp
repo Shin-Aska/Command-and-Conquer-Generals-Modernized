@@ -237,12 +237,11 @@ UnicodeString commandName( const HotkeyCommandRow& row )
 			return name;
 		}
 	}
-	// a command the game's text has no name for has one of the fork's
+	// A custom caption overrides the game's command label only when supplied.
 	AsciiString own;
 	own.format( "GUI:HotkeysCommand%s", row.id.c_str() );
-	Bool exists = FALSE;
-	const UnicodeString named = TheGameText->fetch( own, &exists );
-	if( exists )
+	UnicodeString named;
+	if( TheGameText->tryFetch( own.str(), named ) )
 		return named;
 	if( !row.label.empty() )
 		return TheGameText->fetch( row.label.c_str() );

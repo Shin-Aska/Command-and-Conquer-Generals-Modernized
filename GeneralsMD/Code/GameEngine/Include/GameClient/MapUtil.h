@@ -76,6 +76,7 @@ typedef std::list <Coord3D> Coord3DList;
 class MapMetaData
 {
 public:
+	void setNameLookupTag( const AsciiString &path, const AsciiString &tag );
 	UnicodeString m_displayName;
 	AsciiString m_nameLookupTag;
 	Region3D m_extent;

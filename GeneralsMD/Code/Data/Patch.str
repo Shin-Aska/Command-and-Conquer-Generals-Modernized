@@ -213,6 +213,10 @@ GUI:OptionsTabWater
 "Water"
 END
 
+GUI:LanguageFilter
+"Language Filter"
+END
+
 GUI:Ultra
 "Ultra"
 END
@@ -5408,6 +5412,10 @@ END
 
 GUI:JoinerLeftDropped
 "%hs left: your seat list stopped listing them."
+END
+
+TOOLTIP:OnlineNeedsLauncher
+"Start online play from the launcher's Online page."
 END
 
 // the online login screen's one account field: the service takes the email or the nick

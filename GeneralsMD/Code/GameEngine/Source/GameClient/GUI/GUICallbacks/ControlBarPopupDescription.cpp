@@ -603,7 +603,8 @@ static void putUpgradeTargets( BuildTooltipCard &card, const UpgradeTemplate *up
 //-------------------------------------------------------------------------------------------------
 /** The class of `thing`'s unconditioned armour: TOOLTIP:Armor and the Armor block's name with its first
 	* "Armor" taken out (TankArmor reads TOOLTIP:ArmorTank, StructureArmorTough TOOLTIP:ArmorStructureTough).
-	* An armour the string table does not know shows that name itself.  Empty when the set wears none. */
+	* Mods define their own armour sets. Prefer their exact text, then the translated category of
+	* the object, then the set's name. Empty when the set wears none. */
 //-------------------------------------------------------------------------------------------------
 static UnicodeString armorClass( const ThingTemplate *thing )
 {
@@ -614,10 +615,24 @@ static UnicodeString armorClass( const ThingTemplate *thing )
 	const size_t armor = name.find( "Armor" );
 	if( armor != std::string::npos )
 		name.erase( armor, 5 );
-	Bool exists = FALSE;
-	UnicodeString text = TheGameText->fetch( ( "TOOLTIP:Armor" + name ).c_str(), &exists );
-	if( !exists )
-		text.translate( AsciiString( name.c_str() ) );
+	UnicodeString text;
+	if( TheGameText->tryFetch( ( "TOOLTIP:Armor" + name ).c_str(), text ) )
+		return text;
+
+	// The stock labels describe classes. For example, ArmorTruck and ArmorDozer both say Vehicle.
+	static const struct { KindOfType kind; const char *label; } categories[] = {
+		{ KINDOF_MINE, "TOOLTIP:ArmorMine" },
+		{ KINDOF_FS_BASE_DEFENSE, "TOOLTIP:ArmorBaseDefense" },
+		{ KINDOF_STRUCTURE, "TOOLTIP:ArmorStructure" },
+		{ KINDOF_INFANTRY, "TOOLTIP:ArmorHuman" },
+		{ KINDOF_DRONE, "TOOLTIP:ArmorSentryDrone" },
+		{ KINDOF_AIRCRAFT, "TOOLTIP:ArmorAirplane" },
+		{ KINDOF_VEHICLE, "TOOLTIP:ArmorTruck" }
+	};
+	for( const auto &category : categories )
+		if( thing->isKindOf( category.kind ) && TheGameText->tryFetch( category.label, text ) )
+			return text;
+	text.translate( AsciiString( name.c_str() ) );
 	return text;
 }
 

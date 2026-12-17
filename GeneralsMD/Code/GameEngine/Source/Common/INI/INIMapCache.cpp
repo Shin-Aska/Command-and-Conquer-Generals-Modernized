@@ -122,6 +122,13 @@ const FieldParse MapMetaDataReader::m_mapFieldParseTable[] =
 
 };
 
+// MapCache writes literal labels. An encoded label also encodes its colon (_3A).
+// Decoding a raw suffix such as _OFS as a byte corrupts the lookup key.
+AsciiString MapCache_decodeLookupTag(const AsciiString &tag)
+{
+	return tag.find(':') ? tag : QuotedPrintableToAsciiString(tag);
+}
+
 void INI::parseMapCacheDefinition( INI* ini )
 {
 	const char *c;
@@ -149,7 +156,7 @@ void INI::parseMapCacheDefinition( INI* ini )
 
 //	md.m_displayName = QuotedPrintableToUnicodeString(mdr.m_asciiDisplayName);
 // this string is never to be used, but we'll leave it in to allow people with an old mapcache.ini to parse it
-	md.m_nameLookupTag = QuotedPrintableToAsciiString(mdr.m_asciiNameLookupTag);
+	md.setNameLookupTag(name, MapCache_decodeLookupTag(mdr.m_asciiNameLookupTag));
 
 	if (md.m_nameLookupTag.isEmpty())
 	{

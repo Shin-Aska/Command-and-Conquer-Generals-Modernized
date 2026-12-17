@@ -825,6 +825,20 @@ static const char *mapFileNamePart( const AsciiString& fname )
 	return sep ? sep + 1 : fname.str();
 }
 
+void MapMetaData::setNameLookupTag( const AsciiString &path, const AsciiString &tag )
+{
+	m_nameLookupTag = tag;
+	// Three shipped maps share a placeholder in the retail cache. Their actual
+	// labels are distinct, and mods can translate each one differently.
+	if (m_isOfficial && tag.compareNoCase("MAP:NoTest") == 0)
+	{
+		const char *file = mapFileNamePart(path);
+		if (!strcasecmp(file, "bridge busters.map")) m_nameLookupTag = "MAP:BridgeBusters";
+		else if (!strcasecmp(file, "swissmp.map")) m_nameLookupTag = "MAP:SwissMP";
+		else if (!strcasecmp(file, "woodcrest circle.map")) m_nameLookupTag = "MAP:WoodcrestCircle";
+	}
+}
+
 // A generated map's name in the list: "<template> (Random) (N)", or "Random (N)" with no template,
 // where its file name would say "rmg_v17_..." to the player.  FALSE for any other map.
 static Bool generatedMapDisplayName( const MapCache& cache, const AsciiString& fname, Int numPlayers, UnicodeString& displayName )
@@ -1000,7 +1014,7 @@ Bool MapCache::addMap( AsciiString dirName, AsciiString fname, FileInfo *fileInf
 	md.m_techPositions = m_techPositions;
 	md.m_CRC = calcCRC(dirName, fname);
 
-	md.m_nameLookupTag = steamTitle ? AsciiString::TheEmptyString : worldDict.getAsciiString(TheKey_mapName);
+	md.setNameLookupTag(fname, steamTitle ? AsciiString::TheEmptyString : worldDict.getAsciiString(TheKey_mapName));
 	setMapDisplayName(*this, fname, md, steamTitle);
 	TheGameText->reset();
 

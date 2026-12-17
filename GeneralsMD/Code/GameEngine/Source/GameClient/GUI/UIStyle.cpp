@@ -744,17 +744,8 @@ UnicodeString fitText( const UnicodeString &text, GameFont *font, Int widest, co
 
 Bool hasText( const char *key )
 {
-	if( TheGameText == NULL || key == NULL )
-		return FALSE;
-	// GameText has no quiet lookup: the labels that start with key as the string files spell it, then
-	// the one that is key, as fetch compares them
-	const AsciiStringVec &labels = TheGameText->getStringsWithLabelPrefix( AsciiString( key ) );
-	for( size_t each = 0; each < labels.size(); each++ )
-	{
-		if( labels[ each ].compareNoCase( key ) == 0 )
-			return TRUE;
-	}
-	return FALSE;
+	UnicodeString text;
+	return TheGameText && TheGameText->tryFetch( key, text );
 }
 
 UnicodeString fitKey( const char *key, GameFont *font, Int widest )
