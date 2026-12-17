@@ -49,7 +49,8 @@ class FractureRenderObjClass;
 class W3DFractureDrawModuleData : public ModuleData
 {
 public:
-	AsciiString m_fractureFile;						///< Art/W3D/<name>.lwfrag, its .lwcollapse and the <name>.w3d it was cut from
+	AsciiString m_fractureFile;						///< base name of the building model
+	AsciiString m_fragmentSet;						///< selected .lwfrag and .lwcollapse stem, empty for an absent optional set
 	std::vector<AsciiString> m_gunBones;	///< fragments on these bones are never knocked out by a hit
 
 	W3DFractureDrawModuleData() { }

@@ -99,6 +99,25 @@ std::vector<unsigned char> smallLwfrag()
 
 }	// namespace
 
+TEST(fracture_optional_sets_follow_the_active_building_model)
+{
+	const auto absent = []( const std::string & ) { return false; };
+	const auto retail = []( const std::string &name ) { return name == "Office"; };
+	const auto detailed = []( const std::string &name ) { return name == "Office_Detailed"; };
+	const auto both = []( const std::string & ) { return true; };
+
+	CHECK( selectSet( "Office", false, true, absent ).empty() );
+	CHECK( selectSet( "Office", true, true, absent ).empty() );
+	CHECK( selectSet( "Office", false, true, detailed ).empty() );
+	CHECK( selectSet( "Office", true, true, retail ) == "Office" );
+	CHECK( selectSet( "Office", false, true, both ) == "Office" );
+	CHECK( selectSet( "Office", true, true, both ) == "Office_Detailed" );
+	CHECK( selectSet( "Office", true, true, detailed ) == "Office_Detailed" );
+	// Explicit map or mod references must still reach the loader's diagnostics.
+	CHECK( selectSet( "Office", false, false, absent ) == "Office" );
+	CHECK( selectSet( "Office", true, false, absent ) == "Office" );
+}
+
 /** A file lwfrag.py writes reads back: the counts, the neighbours, a fragment's box from its vertices,
 	and which stand on the ground. */
 TEST(fracture_lwfrag_reads_back_what_lwfrag_py_writes)

@@ -483,24 +483,28 @@ void modelLook( RenderObjClass *model, std::vector<Fracture::MeshLook> &out, std
 	}
 }
 
-/** The fragments cut from the model the file system serves.  A Reforged batch's rebuilt model (Detailed
-	Models on) has its own set, <name>_Detailed.lwfrag, so its first hit does not swap it for retail's
-	pieces; without one, or with the retail model, <name>.lwfrag. */
-AsciiString fractureFile( const AsciiString &name )
+// ClassicVisuals retains the draw modules for save and INI CRC compatibility.
+// Its upstream fracture pack is not shipped. Resolve these optional sets once,
+// after the art archives are mounted, before scheduling any hits or preloads.
+void parseFractureFile( INI *ini, void *instance, void *, const void * )
 {
-	AsciiString model, detailed, path;
-	model.format( "Art\\W3D\\%s.w3d", name.str() );
-	detailed.format( "%s_Detailed", name.str() );
-	path.format( "Art/W3D/%s.lwfrag", detailed.str() );
+	auto *data = static_cast<W3DFractureDrawModuleData *>(instance);
+	data->m_fractureFile = ini->getNextAsciiString();
+	AsciiString model;
+	model.format( "Art\\W3D\\%s.w3d", data->m_fractureFile.str() );
 	const Bool rebuilt = TheArchiveFileSystem != NULL
 		&& TheArchiveFileSystem->getArchiveFilenameForFile( model ) != TheArchiveFileSystem->getRetailArchiveFilenameForFile( model );
-	return rebuilt && TheFileSystem->doesFileExist( path.str() ) ? detailed : name;
+	const Bool optional = ini->getFilename().compareNoCase( "Data\\INI\\ClassicVisuals.ini" ) == 0;
+	data->m_fragmentSet = Fracture::selectSet( data->m_fractureFile.str(), rebuilt, optional, []( const std::string &stem ) {
+		// A metadata probe avoids allocating gameplay name keys for client art.
+		FileInfo info;
+		return TheFileSystem->getFileInfo( AsciiString( ("Art/W3D/" + stem + ".lwfrag").c_str() ), &info );
+	} ).c_str();
 }
 
-Bool load( Shared &s )
+Bool load( Shared &s, const AsciiString &file )
 {
 	std::vector<unsigned char> bytes;
-	const AsciiString file = fractureFile( s.name );
 	if( !readFile( file, ".lwfrag", bytes ) || !Fracture::parse( &bytes[0], bytes.size(), s.asset ) )
 	{
 		DEBUG_LOG( ( "FRACTURE: Art/W3D/%s.lwfrag missing or unreadable\n", file.str() ) );
@@ -639,8 +643,11 @@ Bool load( Shared &s )
 	return TRUE;
 }
 
-Shared *sharedFor( const AsciiString &name )
+Shared *sharedFor( const W3DFractureDrawModuleData *data )
 {
+	if( data->m_fragmentSet.isEmpty() )
+		return NULL;
+	const AsciiString &name = data->m_fractureFile;
 	for( size_t i = 0; i < s_shared.size(); ++i )
 		if( s_shared[i]->name.compareNoCase( name ) == 0 )
 			return s_shared[i]->ok ? s_shared[i] : NULL;
@@ -649,7 +656,7 @@ Shared *sharedFor( const AsciiString &name )
 	s->material = NULL;
 	s->users = 0;
 	s->pinned = FALSE;
-	s->ok = load( *s );
+	s->ok = load( *s, data->m_fragmentSet );
 	s_shared.push_back( s );
 	return s->ok ? s : NULL;
 }
@@ -2473,7 +2480,7 @@ void W3DFractureDrawModuleData::buildFieldParse( MultiIniFieldParse &p )
 	ModuleData::buildFieldParse( p );
 	static const FieldParse dataFieldParse[] =
 	{
-		{ "FractureFile", INI::parseAsciiString, NULL, offsetof( W3DFractureDrawModuleData, m_fractureFile ) },
+		{ "FractureFile", parseFractureFile, NULL, 0 },
 		{ "GunBones", INI::parseAsciiStringVector, NULL, offsetof( W3DFractureDrawModuleData, m_gunBones ) },
 		{ 0, 0, 0, 0 }
 	};
@@ -2484,7 +2491,7 @@ void W3DFractureDrawModuleData::buildFieldParse( MultiIniFieldParse &p )
 W3DFractureDraw::W3DFractureDraw( Thing *thing, const ModuleData *moduleData ) : DrawModule( thing, moduleData ),
 	m_fracture( NULL ), m_loadedWay( -1 ), m_loaded( FALSE )
 {
-	if( !TheGlobalData->m_headless )		// nothing is drawn: no hit needs to reach it
+	if( !TheGlobalData->m_headless && !getW3DFractureDrawModuleData()->m_fragmentSet.isEmpty() )
 		getDrawable()->setTakesImpacts();
 }
 
@@ -2571,7 +2578,7 @@ Bool W3DFractureDraw::makeFracture( void )
 		return TRUE;
 	if( TheGlobalData->m_headless || W3DDisplay::m_3DScene == NULL || W3DDisplay::m_assetManager == NULL || underConstruction( getDrawable() ) )
 		return FALSE;
-	Shared *shared = sharedFor( getW3DFractureDrawModuleData()->m_fractureFile );
+	Shared *shared = sharedFor( getW3DFractureDrawModuleData() );
 	W3DModelDraw *modelDraw = shared ? pickModelDraw( getDrawable(), *shared ) : NULL;
 	RenderObjClass *model = modelDraw ? modelDraw->getRenderObject() : NULL;
 	if( model == NULL )
@@ -2602,24 +2609,27 @@ void W3DFractureDraw::preloadAssets( TimeOfDay timeOfDay )
 		return;
 	s_preloadWalked = TRUE;
 	const std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
-	std::vector<AsciiString> wanted;
+	std::vector<const W3DFractureDrawModuleData *> wanted;
+	auto collect = [&wanted]( const ModuleInfo &info ) {
+		for( Int i = 0; i < info.getCount(); ++i )
+		{
+			if( info.getNthName( i ).compareNoCase( "W3DFractureDraw" ) != 0 )
+				continue;
+			const auto *data = static_cast<const W3DFractureDrawModuleData *>(info.getNthData( i ));
+			if( !data->m_fragmentSet.isEmpty() )
+				wanted.push_back( data );
+		}
+	};
 	for( const ThingTemplate *t = TheThingFactory->firstTemplate(); t; t = t->friend_getNextTemplate() )
 	{
 		Bool seated = FALSE;
 		for( Int p = 0; p < ThePlayerList->getPlayerCount() && !seated; ++p )
 			seated = ThePlayerList->getNthPlayer( p )->getSide().compareNoCase( t->getDefaultOwningSide() ) == 0;
-		const ModuleInfo &info = t->getDrawModuleInfo();
-		for( Int i = 0; i < info.getCount(); ++i )
-			if( info.getNthName( i ).compareNoCase( "W3DFractureDraw" ) == 0 && seated )
-				wanted.push_back( ( (const W3DFractureDrawModuleData *)info.getNthData( i ) )->m_fractureFile );
+		if( seated )
+			collect( t->getDrawModuleInfo() );
 	}
 	for( Drawable *draw = TheGameClient->firstDrawable(); draw; draw = draw->getNextDrawable() )
-	{
-		const ModuleInfo &info = draw->getTemplate()->getDrawModuleInfo();
-		for( Int i = 0; i < info.getCount(); ++i )
-			if( info.getNthName( i ).compareNoCase( "W3DFractureDraw" ) == 0 )
-				wanted.push_back( ( (const W3DFractureDrawModuleData *)info.getNthData( i ) )->m_fractureFile );
-	}
+		collect( draw->getTemplate()->getDrawModuleInfo() );
 	Int pinned = 0;
 	for( size_t i = 0; i < wanted.size(); ++i )
 	{
@@ -2638,7 +2648,7 @@ void W3DFractureDraw::preloadAssets( TimeOfDay timeOfDay )
 			continue;
 		Bool keep = FALSE;
 		for( size_t w = 0; w < wanted.size() && !keep; ++w )
-			keep = s->name.compareNoCase( wanted[w] ) == 0;
+			keep = s->name.compareNoCase( wanted[w]->m_fractureFile ) == 0;
 		if( keep )
 			++pinned;
 		else
@@ -2669,7 +2679,7 @@ void W3DFractureDraw::reactToImpact( const Coord3D &pos, Real radius, const Coor
 	const Object *hitObj = getDrawable()->getObject();
 	if( m_fracture == NULL && m_loadedStanding.empty() && radius >= 0.0f && hitObj != NULL && !hitObj->isEffectivelyDead() )
 	{
-		Shared *shared = sharedFor( getW3DFractureDrawModuleData()->m_fractureFile );
+		Shared *shared = sharedFor( getW3DFractureDrawModuleData() );
 		// a set the load did not pin (a structure off a captured builder of another side) is held from here,
 		// or the next hand-back anywhere would free it and every early hit read it again
 		if( shared != NULL && !shared->pinned )
@@ -2806,7 +2816,7 @@ Bool W3DFractureDraw::stagesCollapse( const Drawable *draw )
 		if( fracture->m_fracture )
 			return TRUE;
 		// unfinished, no fragments will be made for it: the Collapse option takes it down as before
-		return !underConstruction( draw ) && sharedFor( fracture->getW3DFractureDrawModuleData()->m_fractureFile ) != NULL;
+		return !underConstruction( draw ) && sharedFor( fracture->getW3DFractureDrawModuleData() ) != NULL;
 	}
 	return FALSE;
 }

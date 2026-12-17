@@ -42,6 +42,18 @@
 
 namespace Fracture {
 
+// A rebuilt model can have its own cut. Otherwise it uses the retail cut.
+// Keep explicit requests intact so the loader can diagnose missing files.
+template<typename Exists>
+inline std::string selectSet( const std::string &model, bool rebuilt, bool optional, Exists exists )
+{
+	if( rebuilt && exists( model + "_Detailed" ) )
+		return model + "_Detailed";
+	if( optional && !exists( model ) )
+		return {};
+	return model;
+}
+
 /// MATERIAL_HOUSE: cut from a retail HOUSECOLOR mesh, drawn in the colour the model's own house mesh wears.
 enum { MATERIAL_INNER = 1, MATERIAL_ALPHA_TEST = 2, MATERIAL_DECAL = 4, MATERIAL_HOUSE = 8 };
 /// FRAGMENT_SINKS: a flag, a tarp or a sliver with no wall behind it, which would lie on the ruin as a
