@@ -32,6 +32,8 @@
 #include "zhio.h"
 #if defined(_WIN32)
 #include "winsteam.h"
+#else
+#include "posixpath.h"
 #endif
 
 #include <algorithm>
@@ -325,7 +327,11 @@ void InstallFiles_start()
 #if defined(_WIN32)
 		const std::string physical = WinSteam::readPath(name.c_str());
 #else
-		const std::string &physical = name;
+		// Resolving after prepending the install root would bypass every overlay.
+		// Use the selected file for both the cache key and the worker's read.
+		std::string physical;
+		if (!PosixPath_Resolve(name.c_str(), POSIX_PATH_EXISTING, physical))
+			continue;
 #endif
 		job.full = isAbsolute( physical ) ? physical : cwd + separator + physical;
 		if (!TheLocalFileSystem->getFileInfo( names[i], &job.info ))
