@@ -521,6 +521,18 @@ static int check_gpu()
         CHECK(PosixGpuParticles_Context(device, particles));
         CHECK(particles.Pass == SdlGpuParticlesPass::MainScene && particles.MainViewKey == mainKey && !particles.SoftAllowed && particles.AdditiveGain == 1);
         SdlMainViewSnapshot terrain;
+        // A defence range must not resolve the MSAA terrain before the shroud draws.
+        frame->Set_Scene_Samples(8);
+        if (frame->Scene_Samples()) {
+            frame->Set_Target(mainView.Target);
+            frame->Clear_Back_Buffer(false, true, false, 0, 0.5f, 0);
+            CHECK(frame->Has_Pending_Work());
+            CHECK(!PosixRenderer_Capture_Main_View(device, SdlSceneCapturePhase::TerrainOverlay, terrain));
+            CHECK(!terrain.SampledDepth && frame->Has_Pending_Work());
+            CHECK(PosixRenderer_Capture_Main_View(device, SdlSceneCapturePhase::OpaqueScene, terrain));
+            CHECK(terrain.SampledDepth);
+        }
+        frame->Set_Scene_Samples(0);
         CHECK(PosixRenderer_Capture_Main_View(device, SdlSceneCapturePhase::TerrainOverlay, terrain));
         CHECK(terrain.SampledDepth && terrain.Capture.Phase == SdlSceneCapturePhase::TerrainOverlay);
         CHECK(terrain.DepthFormat == SDL_GPU_TEXTUREFORMAT_R32_FLOAT && terrain.Capture.ViewKey == mainKey);

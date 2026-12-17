@@ -377,6 +377,9 @@ bool PosixDevice9::Read_Main_View(SdlMainViewSnapshot &snapshot, bool capture, S
 {
     snapshot = {};
     if (!Gpu || !Post || !Post->InView || SunActive || Post->CurrentView.Pass != SdlSceneView::Main) return false;
+    // Capturing here resolves the MSAA terrain before the shroud's depth-equal pass.
+    // Keep the per-sample depths intact and let the range guide draw on the terrain mesh.
+    if (capture && phase == SdlSceneCapturePhase::TerrainOverlay && Gpu->Scene_Samples()) return false;
     SdlMainViewSnapshot view = Post->CurrentView;
     SdlTarget actual = {}; std::string error;
     if (!Resolve_Target(actual, error)) return false;
