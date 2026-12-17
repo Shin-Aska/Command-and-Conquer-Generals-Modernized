@@ -788,10 +788,11 @@ public:
 					movePath->appendNode( &ppinfo.runwayPrep, LAYER_GROUND );
 				}
 			}
-			else
+			else if (pos.x != ppinfo.parkingSpace.x || pos.y != ppinfo.parkingSpace.y)
 			{
-				//Airfield
- 				movePath->appendNode( &ppinfo.parkingSpace, LAYER_GROUND );
+				// Some airfields create the jet in its parking space. The route
+				// already starts at pos, so only add a distinct ground waypoint.
+				movePath->appendNode( &ppinfo.parkingSpace, LAYER_GROUND );
 			}
 		}
 
@@ -2323,7 +2324,7 @@ AIStateMachine* JetAIUpdate::makeStateMachine()
 JetAIUpdate::JetAIUpdate( Thing *thing, const ModuleData* moduleData ) : AIUpdateInterface( thing, moduleData )
 {
 	m_flags = 0;
-	m_afterburnerSound = *(getObject()->getTemplate()->getPerUnitSound("Afterburner"));
+	m_afterburnerSound = *(getObject()->getTemplate()->getOptionalPerUnitSound("Afterburner"));
 	m_afterburnerSound.setObjectID(getObject()->getID());
 	m_attackLocoExpireFrame = 0;
 	m_attackersMissExpireFrame = 0;

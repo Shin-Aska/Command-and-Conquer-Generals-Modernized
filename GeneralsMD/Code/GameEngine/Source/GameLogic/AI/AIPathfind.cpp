@@ -1710,12 +1710,13 @@ PathfindCell::PathfindCell( void ) :m_info(NULL)
  */
 PathfindCell::~PathfindCell( void ) 
 { 	
-	if (m_info) PathfindCellInfo::releaseACellInfo(m_info);
+	if (!m_info) return;
+	PathfindCellInfo::releaseACellInfo(m_info);
 	m_info = NULL;
 	static bool warn = true;
 	if (warn) {
 		warn = false;
-		DEBUG_LOG( ("PathfindCell::~PathfindCell m_info Allocated."));
+		DEBUG_LOG(("PathfindCell::~PathfindCell released remaining cell information.\n"));
 	}
 }
 

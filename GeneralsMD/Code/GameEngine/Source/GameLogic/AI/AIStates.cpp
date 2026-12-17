@@ -1834,7 +1834,9 @@ void AIInternalMoveToState::onExit( StateExitType status )
 	// (This is why destructors should not do game logic)
 	if (ai) {
 		ai->friend_endingMove();
-		DEBUG_ASSERTLOG(obj->getTeam(), ("AIInternalMoveToState::onExit obj has NULL team.\n"));
+		// Object destruction can detach a dozer from its team before onDelete
+		// cancels the last move. A live, moving object still needs its team.
+		DEBUG_ASSERTLOG(obj->getTeam() || obj->isDestroyed(), ("AIInternalMoveToState::onExit obj has NULL team.\n"));
 		if (obj->getTeam() && ai->isDoingGroundMovement() && ai->getCurLocomotor() && 
 								ai->getCurLocomotor()->isUltraAccurate()) {
 			Real dx = m_goalPosition.x-obj->getPosition()->x;
