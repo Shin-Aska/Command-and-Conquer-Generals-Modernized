@@ -336,6 +336,7 @@ struct Entry {
     std::string name;
     uint64_t size = 0, packed = 0, offset = 0;
     unsigned method = 0, checksum = 0;
+    std::string sourceName = {}; // Original path when the staged archive has a different name.
 };
 
 // Strip one enclosing mod directory, but never flatten unrelated packages.
@@ -515,6 +516,43 @@ void installer(const fs::path &file, Writer &dest)
 }
 
 
+// Zero Hour Enhanced 1.0.0 ships several versions of the same assets in Build.
+// Use the standard textures, Full HD UI, HD portraits, full-size infantry icons
+// and high water reflections. Install_Final.zhe is a bitmap, not a BIG.
+void selectZeroHourEnhanced(std::vector<Entry> &files)
+{
+    static const auto enabled = [] {
+        std::set<std::string> names = {
+            "!zhe8audio_98", "!zhe8audio_99", "!zhe8cameohd_99", "!zhe8ini_99", "!zhe8iui_99",
+            "!zhe8language_99", "!zhe8maps_99", "!zhe8music_99", "!zhe8terrain_99", "!zhe8uifhd_99",
+            "!zhe8vm_99", "!zhe8windows_99", "!zhe8wtr_97"
+        };
+        for (int i=88; i<=99; ++i) names.insert("!zhe8w3d_"+std::to_string(i));
+        for (int i=89; i<=99; ++i) names.insert("!zhe9textures_"+std::to_string(i));
+        return names;
+    }();
+    std::set<std::string> found;
+    bool enhanced = false, scripts = false;
+    for (auto &file : files) {
+        auto name = key(file.name);
+        auto leaf = name.substr(name.rfind('/')+1);
+        if (leaf == "scriptszh.big") scripts = true;
+        auto extension = ext(leaf);
+        if (extension != ".zhe" && extension != ".big") continue;
+        auto stem = leaf.substr(0,leaf.size()-4);
+        if (!enabled.count(stem)) continue;
+        found.insert(stem);
+        if (extension == ".zhe") {
+            enhanced = true;
+            file.sourceName = file.name;
+            file.name.replace(file.name.size()-4,4,".big");
+        }
+    }
+    if (enhanced)
+        require(scripts && found.size() == enabled.size(),
+                "Incomplete Zero Hour Enhanced data. Choose the full Build folder.");
+}
+
 // The launcher normally chooses one set of mutually exclusive options and
 // renames these BIGs. Do that in staging only. Never allow .ctr generally:
 // generals.ctr, in particular, contains a Windows executable.
@@ -602,6 +640,7 @@ void zip(const fs::path &file, Writer &dest)
     }
     require(pos == directory + le32(end+12));
     bool contraX=selectContraX(files);
+    selectZeroHourEnhanced(files);
     std::string root = prefix(files);
     bool gameData = false;
     for (const auto &f : files)
@@ -654,7 +693,7 @@ std::vector<Entry> listing(const fs::path &root, Progress *progress)
 void copyEntry(Writer &dest, const fs::path &source, const Entry &file, const std::string &name)
 {
     dest.put(name,file.size,[&](const ByteSink &sink) {
-        std::ifstream in(source / fs::u8path(file.name),std::ios::binary);
+        std::ifstream in(source / fs::u8path(file.sourceName.empty() ? file.name : file.sourceName),std::ios::binary);
         require(bool(in), "Cannot read mod content.");
         copy(in,file.size,sink);
     });
@@ -834,6 +873,7 @@ void extract(const fs::path &file, const fs::path &staging, Progress &progress)
     regular(file);
     if (fs::is_directory(file)) {
         auto files = listing(file,&progress);
+        selectZeroHourEnhanced(files);
         auto root = prefix(files);
         for (const auto &f : files) {
             if (key(f.name).compare(0,root.size(),root)) continue;
@@ -882,6 +922,7 @@ static Mount inspectFiles(const fs::path &root, Progress *progress, bool forLaun
         {"!contraxbeta2_ini.big", ModFamily::Contra, "Contra X Beta 2"},
         {"!!!!contra009final_patch3.big", ModFamily::Contra, "Contra 009 Final Patch 3"},
         {"!00_ra3_datafile_z0.big", ModFamily::RA3, "RA3 v1.0 Full"},
+        {"!zhe8ini_99.big", ModFamily::ZeroHourEnhanced, "Zero Hour Enhanced 1.0.0"},
         {"00_ccrardxart.gib", ModFamily::RedAlertRedux, ""},
         {"00_cctdrdxart.tdr", ModFamily::TiberianDawnRedux, ""},
         {"!ofs_alpha_ini.big", ModFamily::OperationFirestorm, ""},

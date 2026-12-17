@@ -529,6 +529,66 @@ void directImports(const fs::path &root)
     reject(installer,"MZSmart Install Maker v. 5.04"+std::string(36,'\xff'));
 }
 
+void zeroHourEnhanced(const fs::path &root)
+{
+    Manager manager(root/"enhanced-library",root/"base");
+    const auto build = root/"Enhanced"/"Build";
+    Progress p;
+    std::vector<ZipFile> converted, original;
+    auto add = [&](const std::string &name, const std::string &target, const std::string &data) {
+        put(build/name,data);
+        original.push_back({"Build/"+name,data,{}});
+        converted.push_back({target,data,{}});
+    };
+    auto archive = [&](const std::string &stem) {
+        add(stem+".ZhE",stem+".big",big("Data\\INI\\"+stem+".ini",stem));
+    };
+    for (auto part : {"Audio_98","Audio_99","CameoHD_99","INI_99","IUI_99","Language_99","Maps_99",
+                      "Music_99","Terrain_99","UIFHD_99","VM_99","Windows_99","WTR_97"})
+        archive(std::string("!ZHE8")+part);
+    for (int i=88; i<=99; ++i) archive("!ZHE8W3D_"+std::to_string(i));
+    for (int i=89; i<=99; ++i) archive("!ZHE9Textures_"+std::to_string(i));
+    add("ScriptsZH.big","ScriptsZH.big",big("Data\\Scripts\\Example.scb","AI"));
+    add("Data/Scripts/SkirmishScripts.scb","Data/Scripts/SkirmishScripts.scb","loose");
+    for (auto unused : {"!ZHE8CameoSD_99.zhe","!ZHE8IUI_97.zhe","!ZHE8IUI_98.zhe","!ZHE8UIHD_99.zhe",
+                        "!ZHE8UIQHD_99.zhe","!ZHE8TexturesBaseHD_95.zhe","!ZHE8TexturesCivilianHD_99.zhe",
+                        "!ZHE8Windows_98.zhe","!ZHE8WTR_98.zhe","!ZHE8WTR_99.zhe","Install_Final.zhe",
+                        "ZHELauncher.exe","d3d9.dll","unknown.zhe"}) {
+        put(build/unused,"unused");
+        original.push_back({std::string("Build/")+unused,"unused",{}});
+    }
+    const auto mod = manager.importMod(build,p);
+    const auto data = inspect(manager.content(mod.id));
+    expect(mod.name=="Zero Hour Enhanced 1.0.0" && data.family==ModFamily::ZeroHourEnhanced &&
+           data.archives.size()==37 && data.loose.size()==1 &&
+           data.contains("Data/INI/!ZHE8INI_99.ini") && data.contains("Data/Scripts/SkirmishScripts.scb"),
+           "Incomplete Zero Hour Enhanced folder import.");
+    expect(get(build/"!ZHE8INI_99.ZhE")==get(manager.content(mod.id)/"!ZHE8INI_99.big") &&
+           !fs::exists(build/"!ZHE8INI_99.big"),"Changed a Zero Hour Enhanced source archive.");
+    put(root/"converted.zip",makeZip(converted));
+    put(root/"wrapped.zip",makeZip(original));
+    expect(manager.importMod(root/"converted.zip",p).digest==mod.digest &&
+           manager.importMod(root/"wrapped.zip",p).digest==mod.digest &&
+           manager.importMod(root/"Enhanced",p).digest==mod.digest && manager.read().mods.size()==1,
+           "Zero Hour Enhanced packages did not share a profile.");
+
+    // An archive already activated by the launcher should keep the same name and content.
+    fs::rename(build/"!ZHE8Audio_98.ZhE",build/"!ZHE8Audio_98.big");
+    expect(manager.importMod(build,p).digest==mod.digest,"Lost a preselected Enhanced archive.");
+    const auto catalog = get(manager.root()/"Mods.ini");
+    fs::rename(build/"ScriptsZH.big",build/"ScriptsZH.bak");
+    rejected([&]{ manager.importMod(build,p); });
+    fs::rename(build/"ScriptsZH.bak",build/"ScriptsZH.big");
+    put(build/"!ZHE8INI_99.ZhE","MZ invalid archive");
+    rejected([&]{ manager.importMod(build,p); });
+    fs::remove(build/"!ZHE8INI_99.ZhE");
+    rejected([&]{ manager.importMod(build,p); });
+    original.push_back(original.front());
+    put(root/"duplicate.zip",makeZip(original));
+    rejected([&]{ manager.importMod(root/"duplicate.zip",p); });
+    expect(get(manager.root()/"Mods.ini")==catalog,"Failed Enhanced import changed the catalog.");
+}
+
 void modArtwork(const fs::path &root)
 {
     Manager manager(root/"artwork",root/"base");
@@ -988,6 +1048,7 @@ int main(int argc, char **argv)
             patching(temp.path);
             rotrPatch(temp.path);
             directImports(temp.path);
+            zeroHourEnhanced(temp.path);
             modArtwork(temp.path);
             modelCompatibility(temp.path);
             extendedCommands(temp.path);
