@@ -33,6 +33,7 @@
 #include "Platform/WaterHullVisual.h"
 #include "Platform/WaterFftSampling.h"
 #include "Platform/WaterRiverFft.h"
+#include "Platform/WaterRiverWakeShader.h"
 #include "Platform/WaterFoamShading.h"
 #include "Platform/WaterFoamEnvironment.h"
 #include "Platform/WaterShoreFoam.h"
@@ -1094,7 +1095,7 @@ WaterRefractionSample waterRefractedScene(float2 originalPixel, float2 offset,
 		WaterFftSpectrum::ForResolution(quality.activeFftResolution), waveHeading && !river, waterOpenSea && !river,
 		cleanMain, inactiveWaterLevel && waveHeading && !river && !cleanMain, turnFlow);
 	if (riverFft) hlsl += WaterRiverFft::FlowSource();
-	if (riverFft) hlsl += WaterRiverFft::PixelSource();
+	if (riverFft) hlsl += WaterRiverFft::PixelSource()+WaterRiverWake::PixelSource();
 	hlsl += WaterWaveCageShader::Source(false, optimizeMaterial);
 	const bool projectedFft=waveHeading && !river;
 	if (projectedFft) hlsl += WaterFftSampling::TroughSource();
@@ -1590,10 +1591,12 @@ float4 main(Input input) : SV_Target
     float2 correctionSlope=float2(cu*parameterDy.y-cv*parameterDx.y,cv*parameterDx.x-cu*parameterDy.x)*invDet;
     float2 slope = baseSlope + wave.yz * attenuation + wave.x * attenuationSlope + correctionSlope;
 )HLSL";
-	if (riverFft) hlsl += R"HLSL(    float4 riverField=0;
+	if (riverFft) hlsl += R"HLSL(    float4 riverField=0,unitWake=0;
     [branch] if(MaterialOptics.w>0.5) {
         riverField=riverSurface(input.TexCoord0,attenuation,dx,dy);
-        slope=baseSlope+riverField.yz;
+        unitWake=riverUnitWake(world.xy,baseLevel,input.TexCoord0,dx,dy,footprint);
+        unitWake*=smoothstep(0.0,0.8,baseLevel-surfaceTerrainHeight);
+        slope=baseSlope+riverField.yz+unitWake.xy;
         wave.x=0;
         meshCorrection=riverField.x;
     }
@@ -2177,6 +2180,7 @@ float4 main(Input input) : SV_Target
         freshFoam=max(freshFoam,rotorFoam);
     }
 )HLSL";
+    if (riverFft) hlsl+="    freshFoam=max(freshFoam,unitWake.z);\n";
     hlsl+=R"HLSL(    float vesselFoam=max(freshFoam,historyFoam.x);
     // Fresh hull wash can cover an old trail. Blend its age continuously as that source
     // becomes dominant instead of imprinting old holes into newly generated foam.
@@ -2234,7 +2238,8 @@ float4 main(Input input) : SV_Target
 )HLSL";
     if (riverFft) hlsl+=R"HLSL(    if(MaterialOptics.w>0.5) {
         float crest=smoothstep(0.025,0.14,riverField.w);
-        body=lerp(body,float3(0.51,0.74,0.78)*(0.12+0.88*daylight*sunVisible),0.10*crest);
+        body*=1.0+min(0.0,unitWake.w);
+        body=lerp(body,float3(0.51,0.74,0.78)*(0.12+0.88*daylight*sunVisible),0.10*crest+max(0.0,unitWake.w));
     }
 )HLSL";
     hlsl+=R"HLSL(    // Authored presentation strength makes scene reflections legible from an RTS camera.

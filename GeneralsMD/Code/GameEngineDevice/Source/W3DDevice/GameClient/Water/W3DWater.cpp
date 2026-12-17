@@ -1256,13 +1256,23 @@ void WaterRenderObjClass::takeReadsForRender(void)
 		TheTerrainRenderObject && TheTerrainRenderObject->getMap();
 
 if (WaterScreenReflection::Supported() && m_waterTrackSystem) m_waterTrackSystem->takeReadsForRender();
-	if (!m_modernReadsReady) return;
+	if (!m_modernReadsReady) {
+#if ZH_VULKAN_WATER
+		m_riverWakes.Clear();
+#endif
+		return;
+	}
 	const auto &mod = Mods::current();
 	const bool modernWater = usesModernMapWater();
 	const bool replaceWater = mod.replaceWaterOverlays(modernWater);
 	const bool skipPlanes = replaceWater || mod.waterSummary().hide(mod.water,modernWater);
 	const bool stockWater = !Mods::active() && modernWater;
 	const bool enhancedWater = modernWater && mod.family == Mods::ModFamily::ZeroHourEnhanced;
+#if ZH_VULKAN_WATER
+	const bool sampleWakes=m_riverWakes.Begin(m_modernMotionFrame,m_modernWaveTime,
+		enhancedWater && m_modernGameplayForDraw && !m_modernFords.empty() && WaterFftSampling::Enabled(),
+		m_modernMotionFrozen);
+#endif
 	const bool detectDeclaredHulls = modernWater && mod.water!=Mods::WaterRendering::Preserve;
 	for (const Object *object=TheGameLogic->getFirstObject();object;object=object->getNextObject()) {
 		if (object->isDestroyed() || object->getTemplate()->isMapEffectPlane()) continue;
@@ -1315,6 +1325,17 @@ if (WaterScreenReflection::Supported() && m_waterTrackSystem) m_waterTrackSystem
 			read.hoverDepth=support.depth;
 		}
 		if(!wet && !(read.hoverDepth>0)) continue;
+#if ZH_VULKAN_WATER
+		if (sampleWakes && wet && !read.boat && !read.floating && !read.declaredHull &&
+			(read.vessel || object->isKindOf(KINDOF_INFANTRY)) && !object->isKindOf(KINDOF_AIRCRAFT) &&
+			!object->getContainedBy() && !object->isEffectivelyDead() && drawable->getStealthLook()!=STEALTHLOOK_INVISIBLE &&
+			WaterRiverWake::AtCrossing(m_modernFords,position.x,position.y,position.z,level)) {
+			const auto &geometry=object->getGeometryInfo();
+			const float width=read.vessel?std::clamp(geometry.getMinorRadius(),4.f,9.f):0.f;
+			const float front=read.vessel?std::clamp(geometry.getMajorRadius()-.65f*width,0.f,14.f):0.f;
+			m_riverWakes.Observe(unsigned(object->getID()),position.x,position.y,level,width,front);
+		}
+#endif
 		const PhysicsBehavior *physics=read.vessel?object->getPhysics():NULL;
 		if (physics) {
 			const Coord3D &velocity=*physics->getVelocity();
@@ -4657,6 +4678,7 @@ void WaterRenderObjClass::updateMapOverrides(void)
 void WaterRenderObjClass::reset( void )
 {
 #if ZH_VULKAN_WATER
+	m_riverWakes.Clear();
 	invalidateWaterPathCapture();
 	m_waterPathCadence = {};
 	WaterPathTracing::Clear(DX8Wrapper::_Get_D3D_Device());
@@ -8447,8 +8469,19 @@ void WaterRenderObjClass::drawModernWaterPatch(const Vector3 points[4], Bool riv
 		DX8Wrapper::Set_Transform(D3DTS_WORLD, transform);
 		DX8Wrapper::Set_Vertex_Buffer(vertices);
 		DX8Wrapper::Set_Texture(0, m_riverTexture);
-		if (river) setupJbaWaterShader(surfacePatch);
-		else setupFlatWaterShader(TRUE, waveCage,surfacePatch,turnFlow);
+		if (river) {
+			setupJbaWaterShader(surfacePatch);
+#if ZH_VULKAN_WATER
+			if (Mods::current().family==Mods::ModFamily::ZeroHourEnhanced && WaterFftSampling::Enabled()) {
+				static_assert(WaterRiverWake::Packet::Capacity+1==WaterHullModel::MaxHulls*WaterHullModel::RegistersPerHull);
+				WaterRiverWake::Packet wakes;
+				const unsigned count=m_riverWakes.Pack(m_modernWaveTime,boundsMin.X,boundsMin.Y,boundsMax.X,boundsMax.Y,wakes);
+				// Always clear the count on an empty river after an ocean draw.
+				setModernWaterConstants(8,&wakes.source[0][0],count+1);
+				setModernWaterConstants(96,&wakes.motion[0][0],count+1);
+			}
+#endif
+		} else setupFlatWaterShader(TRUE, waveCage,surfacePatch,turnFlow);
 	}
 	RenderUInt32 cull;
 	DX8Wrapper::_Get_D3D_Device()->GetRenderState(D3DRS_CULLMODE, &cull);

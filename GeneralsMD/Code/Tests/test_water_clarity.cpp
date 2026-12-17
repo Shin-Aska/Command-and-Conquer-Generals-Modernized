@@ -1,6 +1,7 @@
 #include "test_harness.h"
 #include "Platform/WaterFord.h"
 #include "Platform/WaterRiverFlow.h"
+#include "Platform/WaterRiverWake.h"
 #include "Platform/WaterOpticalModel.h"
 #include <limits>
 #include <initializer_list>
@@ -49,6 +50,98 @@ TEST(connected_river_phases_follow_the_authored_banks_through_bends)
     strips[2].river=false;
     WaterRiverFlow::Link(strips);
     CHECK_EQ(strips[1].riverAlong,0.f);
+}
+
+TEST(river_wakes_start_only_on_a_submerged_crossing_at_unit_height)
+{
+    using WaterRiverWake::AtCrossing;
+    const std::vector<WaterFord::Deck> decks={{50,10,4,14,0,1,100,20}};
+    CHECK(AtCrossing(decks,62,60,9,9));
+    CHECK(!AtCrossing(decks,49,60,9,9)); // beside the deck
+    CHECK(!AtCrossing(decks,62,111,9,9));
+    CHECK(!AtCrossing(decks,62,60,18,9)); // air
+    CHECK(!AtCrossing(decks,62,108,8,8)); // elevated end
+    CHECK(!AtCrossing({},62,60,9,9));
+}
+
+TEST(river_wakes_emit_by_distance_and_age_without_their_source)
+{
+    using namespace WaterRiverWake;
+    History h;
+    Packet p;
+    auto pack=[&](float time) { return h.Pack(time,0,0,200,200,p); };
+    CHECK(h.Begin(30,1.f,true,false));
+    h.Observe(1,20,20,5,0);
+    h.Observe(2,60,20,5,7);
+    CHECK(!h.Begin(30,1.01f,true,false)); // another draw of this tick
+    CHECK_EQ(pack(1.01f),0u);
+    CHECK(h.Begin(31,1.1f,true,false));
+    h.Observe(1,28,20,5,0);
+    h.Observe(2,60,25,5,7);
+    CHECK_EQ(pack(1.1f),3u);
+    CHECK_NEAR(p.source[1][3],7.f,1e-5f);
+    CHECK_NEAR(p.motion[1][1],50.f,1e-3f);
+    CHECK_NEAR(p.motion[1][3],5.f,1e-5f);
+    CHECK_NEAR(p.source[2][0],27.f,1e-5f);
+    CHECK_NEAR(p.source[3][0],21.f,1e-5f);
+    CHECK(p.source[2][1]<20 && p.source[3][1]>20);
+    CHECK_NEAR(p.source[2][2],.0125f,1e-5f);
+    CHECK_EQ(h.Pack(1.1f,300,300,400,400,p),0u);
+    CHECK_EQ(p.source[0][0],0.f); // clear previous draw's packet
+    CHECK(h.Begin(32,1.2f,true,false));
+    h.Observe(1,28,20,5,0); // stationary
+    CHECK_EQ(pack(1.2f),3u);
+    CHECK_EQ(pack(2.5f),1u);
+    CHECK_EQ(pack(3.2f),0u);
+}
+
+TEST(river_vehicle_bow_follows_the_front_and_detached_wash_keeps_aging)
+{
+    using namespace WaterRiverWake;
+    History h;
+    Packet p;
+    h.Begin(1,0.f,true,false);
+    h.Observe(1,100,90,42,7,10);
+    h.Begin(2,.1f,true,false);
+    h.Observe(1,100,85,42,7,10);
+    CHECK_EQ(h.Pack(.1f,50,50,150,150,p),2u);
+    CHECK_EQ(p.source[1][1],75.f);
+    CHECK_EQ(p.source[1][3],-7.f);
+    CHECK_EQ(p.source[2][1],79.f);
+    CHECK_EQ(p.source[2][3],7.f);
+    CHECK_NEAR(p.motion[2][1],-50.f,1e-4f);
+    h.Begin(3,.2f,true,false);
+    h.Observe(1,100,85,42,7,10);
+    CHECK_EQ(h.Pack(.2f,50,50,150,150,p),1u);
+    CHECK_EQ(p.source[1][1],79.f);
+    CHECK_NEAR(p.source[1][2],.18f,1e-4f);
+}
+
+TEST(river_wakes_break_paths_on_missing_units_teleports_and_resets)
+{
+    using namespace WaterRiverWake;
+    History h;
+    Packet p;
+    h.Begin(10,1.f,true,false);
+    h.Observe(7,0,0,0,0);
+    h.Begin(11,1.05f,true,false);
+    h.Begin(12,1.1f,true,false);
+    h.Observe(7,8,0,0,0);
+    h.Begin(13,1.15f,true,false);
+    h.Observe(7,100,0,0,0);
+    CHECK_EQ(h.Pack(1.15f,0,0,200,200,p),0u);
+    CHECK(!h.Begin(14,1.15f,true,true));
+    h.Begin(14,1.2f,true,false);
+    h.Observe(7,103,0,0,0);
+    CHECK_EQ(h.Pack(1.2f,0,0,200,200,p),1u);
+    CHECK(h.Begin(1,1.25f,true,false));
+    CHECK_EQ(h.Pack(1.25f,0,0,200,200,p),0u);
+    for (unsigned i=0; i<100; ++i) h.Observe(i,0,0,0,5);
+    h.Begin(2,1.3f,true,false);
+    for (unsigned i=0; i<100; ++i) h.Observe(i,3,0,0,5);
+    CHECK_EQ(h.Pack(1.3f,0,0,200,200,p),Packet::Capacity);
+    CHECK(!h.Begin(3,1.35f,false,false));
+    CHECK_EQ(h.Pack(1.35f,0,0,200,200,p),0u);
 }
 
 TEST(water_fords_follow_the_bridge_corners_and_sloping_deck_with_a_map_border)

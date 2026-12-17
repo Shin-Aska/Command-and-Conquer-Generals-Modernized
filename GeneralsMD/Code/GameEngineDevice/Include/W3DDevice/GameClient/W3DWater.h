@@ -72,6 +72,7 @@
 #include "Platform/WaterShoreSource.h"
 #include "Platform/WaterCoastalRender.h"
 #if ZH_VULKAN_WATER
+#include "Platform/WaterRiverWake.h"
 #include "Platform/WaterProjectedMeshCache.h"
 #include "Platform/WaterMovementBehavior.h"
 #include "Platform/WaterOpenSeaSplit.h"
@@ -399,6 +400,9 @@ protected:
 	};
 	std::vector<WaterPolygonForDraw> m_waterPolygonsForDraw;
 	std::vector<WaterFord::Deck> m_modernFords;
+#if ZH_VULKAN_WATER
+	WaterRiverWake::History m_riverWakes;
+#endif
 	std::vector<uint32_t> m_modernFordField;
 	Bool uploadFordField(TextureClass *texture) const;
 	Bool m_modernFordsReady = FALSE;

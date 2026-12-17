@@ -327,7 +327,9 @@ TEST(fft_river_uses_the_same_scrolling_coordinates_for_mesh_and_shading)
 		CHECK(pixel.find(WaterRiverFft::CommonSource())!=std::string::npos);
 		CHECK(vertex.find(WaterRiverFft::CommonSource())!=std::string::npos);
 		CHECK(pixel.find("riverSurface(input.TexCoord0,attenuation,dx,dy)")!=std::string::npos);
-		CHECK(pixel.find("slope=baseSlope+riverField.yz")!=std::string::npos);
+		CHECK(pixel.find("riverUnitWake(world.xy,baseLevel,input.TexCoord0,dx,dy,footprint)")!=std::string::npos);
+		CHECK(pixel.find("delta=p-source.xy-flow*age")!=std::string::npos);
+		CHECK(pixel.find("slope=baseSlope+riverField.yz+unitWake.xy")!=std::string::npos);
 		CHECK(pixel.find("if(MaterialOptics.w>0.5) return float4(0,0,0,mask)")!=std::string::npos);
 	}
 	CHECK(SDL3_Shader_Retarget(vertex,true));
