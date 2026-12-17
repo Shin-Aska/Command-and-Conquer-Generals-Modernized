@@ -35,6 +35,12 @@
 #include "Common/INI.h"
 #include "Common/ArchiveFile.h"
 #include "Common/ArchiveFileSystem.h"
+#if !defined(_WIN32)
+#include "Common/InstallFiles.h"
+#include "Common/ModProfile.h"
+#include "PosixDevice/Common/PosixLocalFileSystem.h"
+#include "posixpath.h"
+#endif
 #include "Common/INIException.h"
 #include "Common/STLTypedefs.h"
 #include "Common/DataChunk.h"
@@ -1769,6 +1775,9 @@ TEST(unit_voice_preload_follows_template_inheritance_map_overrides_and_reset)
 	const ThingTemplate *base = factory.findTemplate("VoicePreloadProbe");
 	const ThingTemplate *future = factory.findTemplate("FutureVoicePreloadProbe");
 	CHECK( base && future );
+	CHECK( base->getOptionalPerUnitSound("VoiceEnter") == base->getPerUnitSound("VoiceEnter") );
+	CHECK( base->getOptionalPerUnitSound("TruckLandingSound") == base->getPerUnitSound("") );
+	CHECK( base->getOptionalPerUnitSound("VoiceEmpty")->getEventName().compareNoCase("NoSound") == 0 );
 	const UnsignedInt seed = GetGameLogicRandomSeedCRC();
 	std::vector<AsciiString> original, inherited;
 	base->collectVoiceEvents(original);
@@ -3865,11 +3874,25 @@ TEST(no_upgrade_research_on_unfinished_or_sold_buildings)
 	CHECK( canResearchWithStatus( status ) );
 }
 
-/* GameWindowManager.cpp: destroying a modal window that is not the top of the modal stack
-   used to leave its entry behind, holding a pointer to freed memory. */
 #include "GameClient/GameWindow.h"
 #include "GameClient/Mouse.h"
 
+extern Bool WindowScript_parseBitFlag( const char *flag, UnsignedInt *bits, const char **flagList );
+
+TEST(window_status_disabled_clears_input_without_changing_other_flags)
+{
+	UnsignedInt bits = WIN_STATUS_IMAGE | WIN_STATUS_ENABLED;
+	CHECK( WindowScript_parseBitFlag("Disabled", &bits, WindowStatusNames) );
+	CHECK_EQ( (UnsignedInt)WIN_STATUS_IMAGE, bits );
+	CHECK( WindowScript_parseBitFlag("ENABLED", &bits, WindowStatusNames) );
+	CHECK( WindowScript_parseBitFlag("DRAW_DISABLED", &bits, WindowStatusNames) );
+	CHECK( !WindowScript_parseBitFlag("DISABLED", &bits, WindowStyleNames) );
+	CHECK( !WindowScript_parseBitFlag("DISABLD", &bits, WindowStatusNames) );
+	CHECK_EQ( (UnsignedInt)(WIN_STATUS_ENABLED | WIN_STATUS_DRAW_DISABLED | WIN_STATUS_IMAGE), bits );
+}
+
+/* GameWindowManager.cpp: destroying a modal window that is not the top of the modal stack
+   used to leave its entry behind, holding a pointer to freed memory. */
 TEST(destroying_a_modal_window_takes_it_out_of_the_stack_wherever_it_sits)
 {
 	/* the window pointers are never dereferenced, only compared - which is the whole point:
@@ -7959,6 +7982,90 @@ TEST(logicrandom_unchanged_honours_its_bounds)
 	// degenerate ranges answer the way the ordinary versions do
 	CHECK_EQ( GetGameLogicRandomValueUnchanged( 5, 5 ), 5 );
 	CHECK_EQ( GetGameLogicRandomValueRealUnchanged( 3.0f, 3.0f ), 3.0f );
+}
+
+extern Int SidesList_removeUnusedCombatZoneHooks(TeamsInfoRec &teams, ScriptList *const *lists, Int count);
+
+TEST(rotr_combat_zone_keeps_supplied_routines_and_unrelated_team_orders)
+{
+	CHECK( bootOnce() );
+	const NameKeyType create = NAMEKEY("teamOnCreateScript");
+	const NameKeyType resume = NAMEKEY("teamGenericScriptHook1");
+	const NameKeyType priority = NAMEKEY("teamGenericScriptHook2");
+	TeamsInfoRec teams;
+	Dict d;
+	d.setAsciiString(create, "GLA Guard Combat Zone");
+	d.setAsciiString(resume, "GLA Guard Combat Zone Resume");
+	d.setAsciiString(priority, "GLA Apply Anti-Air Priority");
+	teams.addTeam(&d);
+	d.setAsciiString(create, "GLA Guard Combat Zone Sequence");
+	teams.addTeam(&d);
+	d.setAsciiString(create, "Unrelated missing script");
+	teams.addTeam(&d);
+	ScriptList *scripts = newInstance(ScriptList);
+	ScriptGroup *group = newInstance(ScriptGroup);
+	group->setName("GLA Guard Combat Zone Sequence");
+	scripts->addGroup(group, 0);
+	Script *supplied = newInstance(Script);
+	supplied->setName("GLA Guard Combat Zone Resume");
+	group->addScript(supplied, 0);
+	CHECK_EQ( 1, SidesList_removeUnusedCombatZoneHooks(teams, &scripts, 1) );
+	Bool exists;
+	CHECK( teams.getTeamInfo(0)->getDict()->getAsciiString(create, &exists).isEmpty() && !exists );
+	CHECK( teams.getTeamInfo(0)->getDict()->getAsciiString(resume) == supplied->getName() );
+	CHECK( teams.getTeamInfo(0)->getDict()->getAsciiString(priority) == "GLA Apply Anti-Air Priority" );
+	CHECK( teams.getTeamInfo(1)->getDict()->getAsciiString(create) == group->getName() );
+	CHECK( teams.getTeamInfo(2)->getDict()->getAsciiString(create) == "Unrelated missing script" );
+	scripts->deleteInstance();
+	CHECK_EQ( 4, SidesList_removeUnusedCombatZoneHooks(teams, NULL, 0) );
+}
+
+extern Bool SidesList_takeColdWarScripts(SidesList &source, std::vector<SidesInfo> &players, TeamsInfoRec &teams);
+
+TEST(cold_war_skirmish_keeps_both_ai_programs_without_importing_map_players)
+{
+	CHECK( bootOnce() );
+	std::vector<SidesInfo> players;
+	TeamsInfoRec teams;
+	{
+		SidesList source;
+		auto addPlayer = [&](const char *name, const char *faction) {
+			Dict player;
+			player.setAsciiString(NAMEKEY("playerName"), name);
+			player.setAsciiString(NAMEKEY("playerFaction"), faction);
+			source.addSide(&player);
+			ScriptList *list = newInstance(ScriptList);
+			list->addScript(newInstance(Script), 0);
+			source.findSideInfo(name)->setScriptList(list);
+		};
+		auto addTeam = [&](const char *owner, const char *name) {
+			Dict team;
+			team.setAsciiString(NAMEKEY("teamOwner"), owner);
+			team.setAsciiString(NAMEKEY("teamName"), name);
+			source.addTeam(&team);
+		};
+		addPlayer("PlyrResources", "FactionCivilian");
+		addTeam("PlyrResources", "teamPlyrResources");
+		addPlayer("SkirmishUSA", "FactionUSA");
+		addTeam("SkirmishUSA", "teamSkirmishUSA");
+		addTeam("SkirmishUSA", "USA builders");
+		CHECK( !SidesList_takeColdWarScripts(source, players, teams) );
+		addPlayer("SkirmishRussia", "FactionRussia");
+		addTeam("SkirmishRussia", "teamSkirmishRussia");
+		CHECK( !SidesList_takeColdWarScripts(source, players, teams) );
+		CHECK( players.empty() && teams.getNumTeams() == 0 );
+		addTeam("SkirmishRussia", "Russia builders");
+		CHECK( SidesList_takeColdWarScripts(source, players, teams) );
+		CHECK( !source.findSideInfo("SkirmishUSA")->getScriptList() );
+		CHECK( !source.findSideInfo("SkirmishRussia")->getScriptList() );
+		CHECK( source.findSideInfo("PlyrResources")->getScriptList() );
+	}
+	CHECK_EQ( 2, (Int)players.size() );
+	for (auto &player : players)
+		CHECK( player.getScriptList() && player.getScriptList()->getScript() );
+	CHECK_EQ( 4, teams.getNumTeams() );
+	CHECK( teams.findTeamInfo("USA builders", NULL) && teams.findTeamInfo("Russia builders", NULL) );
+	CHECK( !teams.findTeamInfo("teamPlyrResources", NULL) );
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -15255,6 +15362,36 @@ TEST(the_cell_cap_grows_only_past_eight_players)
 }
 
 #include "test_steam_maps.inc"
+
+extern AsciiString MapCache_decodeLookupTag(const AsciiString &tag);
+
+TEST(map_cache_keeps_literal_underscores_and_reads_encoded_labels)
+{
+	CHECK( bootOnce() );
+	const AsciiString tag("MAP:HazardousEnvironment_OFS");
+	CHECK( MapCache_decodeLookupTag(tag) == tag );
+	CHECK( MapCache_decodeLookupTag("MAP:Zone_AB") == "MAP:Zone_AB" );
+	CHECK( MapCache_decodeLookupTag(AsciiStringToQuotedPrintable(tag)) == tag );
+	CHECK( MapCache_decodeLookupTag("").isEmpty() );
+}
+
+TEST(retail_map_cache_placeholder_resolves_each_original_map_name)
+{
+	CHECK( bootOnce() );
+	MapMetaData md;
+	md.m_isOfficial = TRUE;
+	md.setNameLookupTag("maps\\bridge busters\\bridge busters.map", "MAP:NoTest");
+	CHECK( md.m_nameLookupTag == "MAP:BridgeBusters" );
+	md.setNameLookupTag("Maps/SwissMP/SwissMP.map", "MAP:NOTEST");
+	CHECK( md.m_nameLookupTag == "MAP:SwissMP" );
+	md.setNameLookupTag("maps/woodcrest circle/woodcrest circle.map", "MAP:NoTest");
+	CHECK( md.m_nameLookupTag == "MAP:WoodcrestCircle" );
+	md.setNameLookupTag("maps/swissmp/swissmp.map", "MAP:CustomName");
+	CHECK( md.m_nameLookupTag == "MAP:CustomName" );
+	md.m_isOfficial = FALSE;
+	md.setNameLookupTag("user/maps/swissmp/swissmp.map", "MAP:NoTest");
+	CHECK( md.m_nameLookupTag == "MAP:NoTest" );
+}
 
 /* A map cache entry names one Player_N_Start line per start spot.  The reader knew eight, so a
 	 twelve-player map threw on Player_9_Start and the whole cache file failed to load. */
@@ -22581,6 +22718,32 @@ TEST(a_door_closes_on_a_unit_still_far_off)
 	CHECK( !Production_isNextUnitDue( 1080, 90, 90 ) );
 }
 
+TEST(ai_team_order_expects_only_its_own_first_factory_exit)
+{
+	WorkOrder *order = newInstance(WorkOrder);
+	struct UnitPair : ProductionEntry
+	{
+		UnitPair() { m_type = PRODUCTION_UNIT; m_productionQuantityTotal = 2; }
+	} batch;
+	const ObjectID factory = (ObjectID)12;
+	order->m_factoryID = factory;
+	CHECK( !order->expectsProduction(factory, &batch) );
+	order->m_productionID = batch.getProductionID();
+	CHECK( order->expectsProduction(factory, &batch) );
+	CHECK( !order->expectsProduction(factory, NULL) ); // automatic spawn
+	CHECK( !order->expectsProduction((ObjectID)13, &batch) );
+	order->m_numCompleted = order->m_numRequired;
+	CHECK( !order->expectsProduction(factory, &batch) );
+	order->m_numCompleted = 0;
+	order->m_productionID = (ProductionID)(batch.getProductionID() + 1);
+	CHECK( !order->expectsProduction(factory, &batch) );
+	order->m_productionID = batch.getProductionID();
+	batch.oneProductionSuccessful();
+	CHECK( !order->expectsProduction(factory, &batch) ); // second unit from the same purchase
+	CHECK( batch.getProductionQuantityRemaining() == 1 );
+	order->deleteInstance();
+}
+
 /* ProductionUpdate.h: production repeat.  A factory keeps one unit on repeat.  Turning a second
 	 on takes the first off.  Turning the same one on again is a no-op, and off takes it out. */
 TEST(production_repeat_is_one_unit_at_a_time)
@@ -22755,6 +22918,71 @@ TEST(split_classic_hud_moves_the_side_panels_at_the_centered_scale)
 	const Layout tall( 1280, 1024, HUD_PLACEMENT_SPLIT, HUD_WIDTH_FULL );
 	CHECK( !tall.isSplit() );
 	CHECK_EQ( tall.viewport.y, 64 );
+}
+
+TEST(classic_sidebar_docks_as_one_panel_inside_the_hud_area)
+{
+	for( Int width : { 1920, 3440 } )
+	{
+		ClassicHudLayout centered( width, 1080, HUD_PLACEMENT_CENTERED, HUD_WIDTH_FULL );
+		centered.dockSidebar();
+		CHECK_EQ( centered.viewport.x, ( width - 1440 ) / 2 );
+		for( Int area : { HUD_WIDTH_FULL, HUD_WIDTH_16_9 } )
+		{
+			ClassicHudLayout sidebar( width, 1080, HUD_PLACEMENT_SPLIT, area );
+			const Int edge = sidebar.area.hi.x;
+			sidebar.dockSidebar();
+			CHECK( !sidebar.isSplit() );
+			CHECK_EQ( sidebar.viewport.w, centered.viewport.w );
+			CHECK_EQ( sidebar.viewport.x + sidebar.viewport.w, edge );
+			CHECK_EQ( sidebar.area.lo.x, sidebar.viewport.x );
+			CHECK_EQ( sidebar.shift( ClassicHudLayout::SELECTION ), 0 );
+		}
+	}
+	ClassicHudLayout narrow( 1440, 1080, HUD_PLACEMENT_SPLIT, HUD_WIDTH_FULL );
+	narrow.dockSidebar();
+	CHECK_EQ( narrow.viewport.x, 0 );
+}
+
+TEST(widescreen_classic_hud_fits_the_authored_bar_and_keeps_the_clock_inside_the_grid)
+{
+	using Layout = ClassicHudLayout;
+	// Operation Firestorm's ControlBar.wnd and ControlBarScheme.ini add 266 pixels
+	// between the radar and the selection panel. Its clock occupies x=752..856.
+	const ICoord2D design = { 1066, 600 };
+	const Layout centered( 1920, 1080, HUD_PLACEMENT_CENTERED, HUD_WIDTH_FULL, design );
+	CHECK( !centered.isSplit() );
+	CHECK( centered.viewport.w >= 1919 && centered.viewport.w <= 1920 );
+	CHECK_EQ( centered.viewport.h, 1080 );
+	const Layout narrow( 1280, 960, HUD_PLACEMENT_SPLIT, HUD_WIDTH_FULL, design );
+	CHECK( !narrow.isSplit() );
+	CHECK_EQ( narrow.viewport.w, 1280 );
+	CHECK_EQ( narrow.viewport.h, 720 );
+	CHECK_EQ( narrow.viewport.y, 240 );
+
+	for( const Layout &layout : { Layout( 1920, 1080, HUD_PLACEMENT_SPLIT, HUD_WIDTH_FULL, design ),
+		Layout( 3440, 1440, HUD_PLACEMENT_SPLIT, HUD_WIDTH_FULL, design ),
+		Layout( 3440, 1440, HUD_PLACEMENT_SPLIT, HUD_WIDTH_16_9, design ) } )
+	{
+		CHECK( layout.isSplit() );
+		const UIRect &view = layout.viewport;
+		CHECK( abs( view.w * design.y - view.h * design.x ) <= design.x );
+		CHECK_EQ( view.y + view.h, layout.area.hi.y );
+		const IRegion2D left = layout.frameAtRest( Layout::RADAR );
+		const IRegion2D grid = layout.frameAtRest( Layout::COMMANDS );
+		const IRegion2D right = layout.frameAtRest( Layout::SELECTION );
+		CHECK_EQ( left.lo.x, layout.area.lo.x );
+		CHECK_EQ( right.hi.x, layout.area.hi.x );
+		CHECK( grid.lo.x - left.hi.x >= layout.scaleX( Layout::MIN_PANEL_GAP ) );
+		CHECK( right.lo.x - grid.hi.x >= layout.scaleX( Layout::MIN_PANEL_GAP ) );
+		const IRegion2D middle = layout.panelAtRest( Layout::COMMANDS );
+		CHECK_EQ( middle.lo.x, view.x + layout.scaleX( 182 ) );
+		CHECK_EQ( middle.hi.x, view.x + layout.scaleX( 880 ) );
+		CHECK_EQ( layout.panelForX( view.x + layout.scaleX( 174 ) ), Layout::RADAR );
+		CHECK_EQ( layout.panelForX( view.x + layout.scaleX( 188 ) ), Layout::COMMANDS );
+		CHECK_EQ( layout.panelForX( view.x + layout.scaleX( 856 ) ), Layout::COMMANDS );
+		CHECK_EQ( layout.panelForX( view.x + layout.scaleX( 887 ) ), Layout::SELECTION );
+	}
 }
 
 TEST(control_bar_pro_is_three_pieces_at_the_screens_height)
@@ -30441,6 +30669,62 @@ namespace {
 		void detachPortraits() { m_hdPortraitArchive = NULL; }
 	};
 }
+
+#if !defined(_WIN32)
+TEST(install_file_hashes_follow_the_overlay_without_exposing_its_path)
+{
+	CHECK(bootOnce());
+	namespace fs = std::filesystem;
+	std::string pattern = (fs::temp_directory_path() / "zh-install-hashes-XXXXXX").string();
+	const char *created = mkdtemp(pattern.data());
+	CHECK(created != NULL);
+	if (!created) return;
+	const fs::path base = fs::absolute(created), cwd = fs::current_path();
+	fs::create_directories(base / "root/Data");
+	fs::create_directories(base / "overlay/data");
+	fs::current_path(base / "root");
+	writeFile("Data/Shared.ini", "retail");
+	writeFile("Data/Local.ini", "abc");
+	writeFile("../overlay/data/SHARED.ini", "abcd");
+	writeFile("../overlay/data/Extra.ini", "abc");
+
+	const auto overlays = PosixPath_Overlays();
+	PosixPath_Set_Overlays({(base / "overlay").string()});
+	PosixLocalFileSystem local;
+	MountOrderFileSystem archives;
+	auto *oldLocal = TheLocalFileSystem;
+	auto *oldArchives = TheArchiveFileSystem;
+	auto *oldData = TheWritableGlobalData;
+	TheLocalFileSystem = &local;
+	TheArchiveFileSystem = &archives;
+	const std::string profile = Mods::profileOverride();
+	snprintf(Mods::profileOverride(), 4096, "%s/", base.c_str());
+	TheWritableGlobalData = NEW GlobalData;
+	strcpy(Mods::profileOverride(), profile.c_str());
+	InstallFiles_start();
+	const auto limit = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+	while (!InstallFiles_ready() && std::chrono::steady_clock::now() < limit)
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	CHECK(InstallFiles_ready());
+	const auto &files = InstallFiles_list();
+	CHECK_EQ(files.size(), 3u);
+	if (files.size() == 3) {
+		CHECK_STR(files[0].path.c_str(), "data/extra.ini");
+		CHECK_STR(files[1].path.c_str(), "data/local.ini");
+		CHECK_STR(files[2].path.c_str(), "data/shared.ini");
+		CHECK_STR(files[0].sha256.c_str(), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+		CHECK(files[1].sha256 == files[0].sha256);
+		CHECK_STR(files[2].sha256.c_str(), "88d4266fd4e6338d13b845fcf289579d209c897823b9217da3e161936f031589");
+	}
+	delete TheWritableGlobalData;
+	TheWritableGlobalData = oldData;
+	TheArchiveFileSystem = oldArchives;
+	TheLocalFileSystem = oldLocal;
+	PosixPath_Set_Overlays(overlays);
+	fs::current_path(cwd);
+	fs::remove_all(base);
+}
+#endif
 
 TEST(optional_art_archives_never_supply_gameplay_and_retired_art_never_mounts)
 {
