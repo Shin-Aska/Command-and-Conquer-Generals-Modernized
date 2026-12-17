@@ -2155,9 +2155,14 @@ static Bool fillShadowInfoFromTemplate(const ThingTemplate *tmplate, RenderObjCl
 		const Bool prop = TheGlobalData->m_shadowsForProps && tmplate->isKindOf(KINDOF_IMMOBILE) &&
 												!tmplate->isKindOf(KINDOF_PROJECTILE);
 
-		// The fallback decal takes its size from the mesh. For a Redux effect
-		// plane it fills the projected shadow's entire clipped terrain grid.
-		if (prop && Mods::current().suppressPropShadow(model->Get_Name()))
+		if (!prop && (!TheGlobalData->m_shadowsForProjectiles || !tmplate->isKindOf(KINDOF_PROJECTILE)))
+			return FALSE;
+
+		// Use the same object-space bounds as the projected decal, before
+		// attempting either a volume or its fallback. Authored shadows bypass this.
+		AABoxClass box;
+		model->Get_Obj_Space_Bounding_Box(box);
+		if (tmplate->suppressAutomaticShadow(2 * box.Extent.X, 2 * box.Extent.Y, 2 * box.Extent.Z))
 			return FALSE;
 
 		if (prop && allowPropVolume && TheGlobalData->m_useShadowVolumes)
@@ -2173,10 +2178,7 @@ static Bool fillShadowInfoFromTemplate(const ThingTemplate *tmplate, RenderObjCl
 			return TRUE;
 		}
 
-		if (!prop && (!TheGlobalData->m_shadowsForProjectiles || !tmplate->isKindOf(KINDOF_PROJECTILE)))
-			return FALSE;
-
-		//most of these name no texture of their own, so ask for the round blob a sphere gets
+		// The template supplies the default round or square shadow texture.
 		strcpy(shadowInfo->m_ShadowName, tmplate->getShadowTextureName().isEmpty() ? "shadow" : tmplate->getShadowTextureName().str());
 		shadowInfo->allowUpdates		= FALSE;
 		shadowInfo->allowWorldAlign	= TRUE;
@@ -2267,9 +2269,9 @@ void W3DModelDraw::allocateShadows(void)
 
   		m_shadow = TheW3DShadowManager->addShadow(m_renderObject, &shadowInfo);
 
-		if (m_shadow == NULL && promotedToVolume)
-		{	//no usable shadow geometry in this model - fall back to the decal the template asked for
-			fillShadowInfoFromTemplate(tmplate, m_renderObject, &shadowInfo, FALSE);
+		if (m_shadow == NULL && promotedToVolume &&
+				fillShadowInfoFromTemplate(tmplate, m_renderObject, &shadowInfo, FALSE))
+		{
 			m_shadow = TheW3DShadowManager->addShadow(m_renderObject, &shadowInfo);
 		}
 
@@ -4566,9 +4568,9 @@ void W3DModelDraw::setModelState(const ModelConditionInfo* newState)
 
   			m_shadow = TheW3DShadowManager->addShadow(m_renderObject, &shadowInfo, draw);
 
-			if (m_shadow == NULL && promotedToVolume)
-			{	//no usable shadow geometry in this model - fall back to the decal the template asked for
-				fillShadowInfoFromTemplate(tmplate, m_renderObject, &shadowInfo, FALSE);
+			if (m_shadow == NULL && promotedToVolume &&
+					fillShadowInfoFromTemplate(tmplate, m_renderObject, &shadowInfo, FALSE))
+			{
 				m_shadow = TheW3DShadowManager->addShadow(m_renderObject, &shadowInfo, draw);
 			}
 

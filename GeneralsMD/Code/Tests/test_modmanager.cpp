@@ -711,9 +711,7 @@ void reduxEffects(const fs::path &root)
     const auto td = library.importMod(root/"TD",p,{},FilePriority::Mod,WaterRendering::Preserve);
     const auto other = library.importMod(root/"Other",p);
     const auto unrelated = inspect(library.content(other.id));
-    expect(!unrelated.replaceWaterOverlays(true) && !unrelated.replaceCloudOverlays(true) &&
-           !unrelated.suppressPropShadow("OCNWATRREF_H") &&
-           !unrelated.suppressPropShadow("BloomBox") && !Mount{}.suppressPropShadow("BloomBox"),
+    expect(!unrelated.replaceWaterOverlays(true) && !unrelated.replaceCloudOverlays(true),
            "Affected an unrelated archive or Vanilla.");
     expect(library.read().find(ra.id)->water == WaterRendering::Automatic &&
            library.importMod(root/"TD",p).water == WaterRendering::Preserve,"Water options leaked or reset.");
@@ -721,8 +719,7 @@ void reduxEffects(const fs::path &root)
     std::string id;
     const auto kept = library.launch(false,id);
     library.ready();
-    expect(kept.suppressPropShadow("BloomBox") && kept.suppressPropShadow("WATERREFLECT_H") &&
-           !kept.replaceWaterOverlays(true) && kept.digest == td.digest,
+    expect(!kept.replaceWaterOverlays(true) && kept.digest == td.digest,
            "Preserve changed the image policy or save identity.");
     expect(kept.replaceCloudOverlays(true) && !kept.replaceCloudOverlays(false),
            "A water-only catalog entry must default to automatic clouds.");
@@ -746,11 +743,7 @@ void reduxEffects(const fs::path &root)
            "Automatic must follow the active water renderer.");
     expect(current().replaceCloudOverlays(true) && !current().replaceCloudOverlays(false),
            "Automatic clouds must follow Modern graphics.");
-    expect(current().suppressPropShadow("BLOOMBOX") && current().suppressPropShadow("OCNWATRREF_HN") &&
-           !isReduxWaterOverlay("BLOOMBOX"),"Redux effect shadows must be independent of water visibility.");
-    for (auto model : {"BloomBoxCrate","BLOOMBOX_D","WATERREFLECT_HULL","PMCnvsShd",""})
-        expect(!current().suppressPropShadow(model),"Suppressed the shadow of an unrelated prop.");
-    expect(!current().suppressPropShadow(nullptr),"Matched an unnamed model.");
+    expect(!isReduxWaterOverlay("BLOOMBOX"),"Mistook a cloud for a water overlay.");
     manager().select(ra.id,{},{},CloudRendering::Preserve);
     expect(current().replaceWaterOverlays(true) && !current().replaceCloudOverlays(true) &&
            current().digest == ra.digest && library.read().find(ra.id)->clouds == CloudRendering::Preserve &&

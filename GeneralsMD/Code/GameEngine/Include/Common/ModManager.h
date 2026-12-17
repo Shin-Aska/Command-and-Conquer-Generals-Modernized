@@ -67,7 +67,6 @@ struct Mount {
     bool contains(const std::string &path) const;
     std::string modelAlias(const char *lowerName) const;
     bool hasTexture(const std::string &filename, const std::string &language) const;
-    bool suppressPropShadow(const char *model) const;
     void indexWaterModel(const std::string &name, const std::vector<unsigned char> &bytes);
     WaterOverlay waterModel(const char *model) const;
     WaterOverlay waterSummary() const;

@@ -45,6 +45,7 @@
 #include "Common/GameCommon.h"
 #include "Common/GlobalData.h"
 #include "Common/INI.h"
+#include "Common/MapObject.h"
 #include "Common/MessageStream.h"
 #include "Common/Module.h"
 #include "Common/ModuleFactory.h"
@@ -1344,6 +1345,46 @@ void ThingTemplate::validateAudio()
 		}
 	}
 #endif
+}
+
+// A map layer spans at least 100 terrain cells in both directions. A long,
+// narrow bridge or wall can have an equally large bounding circle.
+static const Real MAP_LAYER_SPAN = 100.0f * MAP_XY_FACTOR;
+
+Bool ThingTemplate::isMapEffectPlane() const
+{
+	// Mod authors sometimes give a visual layer a footprint covering the map.
+	// Only ignore non-interactive layers. A hazard can have the same flags.
+	if (!isKindOf(KINDOF_INERT) || !isKindOf(KINDOF_IMMOBILE) || !isKindOf(KINDOF_NO_COLLIDE) ||
+			isKindOf(KINDOF_STRUCTURE) || isKindOf(KINDOF_BRIDGE) || isKindOf(KINDOF_CLEANUP_HAZARD) ||
+			isKindOf(KINDOF_MINE) || isKindOf(KINDOF_CAN_ATTACK))
+		return FALSE;
+
+	const GeometryType shape = m_geometryInfo.getGeomType();
+	const Real height = m_geometryInfo.getMaxHeightAbovePosition();
+	return height >= 0.0f && height <= 1.0f && m_geometryInfo.getMajorRadius() * 2 >= MAP_LAYER_SPAN &&
+		(shape == GEOMETRY_CYLINDER || (shape == GEOMETRY_BOX && m_geometryInfo.getMinorRadius() * 2 >= MAP_LAYER_SPAN));
+}
+
+Bool ThingTemplate::suppressAutomaticShadow(Real modelWidth, Real modelDepth, Real modelHeight) const
+{
+	if (getShadowType() != SHADOW_NONE || isKindOf(KINDOF_STRUCTURE) || isKindOf(KINDOF_BRIDGE))
+		return FALSE;
+	if (isMapEffectPlane())
+		return TRUE;
+
+	// Both square and round decals stretch to the model bounds. Flat radius
+	// indicators opt out of collision, while some sky planes omit that flag.
+	const Real span = modelWidth < modelDepth ? modelWidth : modelDepth;
+	const Real minSpan = isKindOf(KINDOF_NO_COLLIDE) ? 8.0f * MAP_XY_FACTOR : MAP_LAYER_SPAN;
+	if (span >= minSpan && modelHeight >= 0.0f && modelHeight <= 1.0f)
+		return TRUE;
+
+	// Light beams and weather effects can include raised geometry. Only skip
+	// these if even the shorter axis covers at least twice the declared diameter.
+	const Real diameter = 2.0f * m_geometryInfo.getBoundingCircleRadius();
+	return span >= MAP_LAYER_SPAN && span >= 2.0f * diameter &&
+		(isKindOf(KINDOF_PROJECTILE) || (isKindOf(KINDOF_INERT) && isKindOf(KINDOF_NO_COLLIDE)));
 }
 
 //-------------------------------------------------------------------------------------------------

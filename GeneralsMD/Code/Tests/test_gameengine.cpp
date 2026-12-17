@@ -1746,6 +1746,62 @@ TEST(fxlist_reforged_ini_parses_and_keeps_its_light)
 	CHECK_EQ( lit, blocks );
 }
 
+TEST(map_effects_use_declared_bounds_for_placement_and_model_bounds_for_generated_shadows)
+{
+	CHECK( bootOnce() );
+	GlobalData *savedGlobals = TheWritableGlobalData;
+	if (!savedGlobals) TheWritableGlobalData = NEW GlobalData;
+	ThingFactory *savedFactory = TheThingFactory;
+	ThingFactory factory;
+	TheThingFactory = &factory;
+
+	struct Geometry { int major, minor, height; };
+	struct Model { Real width, depth, height; };
+	auto check = [&](const char *name, const char *kind, const char *shape, Geometry geo, Model model,
+			bool mapLayer, bool skipShadow, const char *shadow = "") {
+		std::string ini = std::string("Object ") + name + "\n  KindOf = " + kind +
+			"\n  Geometry = " + shape + "\n  GeometryMajorRadius = " + std::to_string(geo.major) +
+			"\n  GeometryMinorRadius = " + std::to_string(geo.minor) + "\n  GeometryHeight = " +
+			std::to_string(geo.height) + "\n" + shadow + "End\n";
+		writeFile(TEST_INI, ini.c_str());
+		CHECK( loadIni(TEST_INI) );
+		const ThingTemplate *type = factory.findTemplate(name);
+		CHECK( type && type->isMapEffectPlane() == mapLayer );
+		CHECK( type && type->suppressAutomaticShadow(model.width, model.depth, model.height) == skipShadow );
+	};
+	const char *effect = "INERT IMMOBILE NO_COLLIDE";
+	// Continue tiles and Redux water share oversized geometry. Redux clouds do the reverse.
+	check("WTR_3200C", effect, "BOX", {4000, 4000, 1}, {3200, 3200, 0}, true, true);
+	check("WaterReflectionPlane", effect, "BOX", {4000, 4000, 0}, {532, 497, 0}, true, true);
+	check("CloudBloomEffect01", effect, "BOX", {1, 1, 0}, {50000, 50000, 0}, false, true);
+	check("OtherIce", effect, "BOX", {2500, 1200, 1}, {50, 50, 1}, true, true);
+	check("RoundPlane", effect, "CYLINDER", {750, 0, 1}, {1500, 1500, 0}, true, true);
+	check("Jammer", effect, "CYLINDER", {150, 0, 1}, {999, 999, 0}, false, true);
+	check("RangeMarker", "IMMOBILE NO_COLLIDE", "SPHERE", {1, 0, 0}, {166, 166, 0}, false, true);
+	check("Sky", "IMMOBILE", "SPHERE", {1, 0, 0}, {1024, 1024, 0}, false, true);
+	check("LightRay", effect, "CYLINDER", {0, 0, -15}, {1786, 1096, 271}, false, true);
+	check("Storm", "IMMOBILE PROJECTILE", "SPHERE", {1, 0, 0}, {2189970, 2248615, 743}, false, true);
+	check("Missile", "PROJECTILE", "SPHERE", {3, 0, 0}, {10, 3, 3}, false, false);
+	check("Crater", effect, "CYLINDER", {400, 0, 1}, {800, 800, 0}, false, false, "  Shadow = SHADOW_DECAL\n");
+	check("Authored", effect, "BOX", {1, 1, 0}, {50000, 50000, 0}, false, false, "  Shadow = SHADOW_VOLUME\n");
+
+	check("ShortStrip", effect, "BOX", {4000, 10, 1}, {8000, 20, 1}, false, false);
+	check("RockFace", "INERT IMMOBILE", "BOX", {5, 5, 8}, {1786, 1096, 271}, false, false);
+	check("TallProp", effect, "BOX", {4000, 4000, 50}, {8000, 8000, 50}, false, false);
+	check("SmallProp", effect, "BOX", {10, 10, 1}, {20, 20, 1}, false, false);
+	check("SolidSurface", "INERT IMMOBILE", "BOX", {4000, 4000, 1}, {250, 250, 1}, false, false);
+	check("Structure", "INERT IMMOBILE NO_COLLIDE STRUCTURE", "BOX", {4000, 4000, 1}, {2000, 2000, 0}, false, false);
+	check("Bridge", "INERT IMMOBILE NO_COLLIDE BRIDGE", "BOX", {1200, 700, 1}, {2400, 1400, 1}, false, false);
+	check("Hazard", "INERT IMMOBILE NO_COLLIDE CLEANUP_HAZARD", "CYLINDER", {1000, 0, 1}, {300, 300, 0}, false, true);
+	check("Ball", effect, "SPHERE", {1000, 0, 1}, {2000, 2000, 2000}, false, false);
+	check("Mobile", "INERT NO_COLLIDE", "BOX", {4000, 4000, 1}, {30, 40, 20}, false, false);
+	check("Active", "IMMOBILE NO_COLLIDE", "BOX", {4000, 4000, 1}, {100, 100, 30}, false, false);
+
+	TheThingFactory = savedFactory;
+	if (!savedGlobals) { delete TheWritableGlobalData; TheWritableGlobalData = NULL; }
+	remove(TEST_INI);
+}
+
 TEST(unit_voice_preload_follows_template_inheritance_map_overrides_and_reset)
 {
 	CHECK( bootOnce() );

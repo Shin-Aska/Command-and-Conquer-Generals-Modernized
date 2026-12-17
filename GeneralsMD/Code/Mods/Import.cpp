@@ -158,13 +158,6 @@ bool isReduxWaterOverlay(const char *model)
     }
 }
 
-// These planes cover the map. They never need a generated ground shadow,
-// even when the player keeps the mod's original cloud and water effects.
-bool Mount::suppressPropShadow(const char *model) const
-{
-    return reduxArt && (isReduxCloudOverlay(model) || isReduxWaterOverlay(model));
-}
-
 // The water obstacle pass reads template names on the logic side, before
 // the renderer has selected a day/night model for each plane.
 bool isReduxWaterPlane(const char *objectTemplate)

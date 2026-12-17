@@ -598,6 +598,9 @@ public:
 	*/
 	const GeometryInfo& getTemplateGeometryInfo() const { return m_geometryInfo; }
 
+	Bool isMapEffectPlane() const;  ///< Uses only simulation data, including in headless games.
+	Bool suppressAutomaticShadow(Real modelWidth, Real modelDepth, Real modelHeight) const;
+
 	//
 	// these are intended ONLY for the private use of ThingFactory and do not use
 	// the m_override pointer, it deals only with templates at the "top" level

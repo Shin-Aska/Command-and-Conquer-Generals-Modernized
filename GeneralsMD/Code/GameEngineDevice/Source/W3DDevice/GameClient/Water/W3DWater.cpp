@@ -1211,7 +1211,7 @@ if (WaterScreenReflection::Supported() && m_waterTrackSystem) m_waterTrackSystem
 	const bool stockWater = !Mods::active() && modernWater;
 	const bool detectDeclaredHulls = modernWater && mod.water!=Mods::WaterRendering::Preserve;
 	for (const Object *object=TheGameLogic->getFirstObject();object;object=object->getNextObject()) {
-		if (object->isDestroyed()) continue;
+		if (object->isDestroyed() || object->getTemplate()->isMapEffectPlane()) continue;
 		// Reused reflection planes can flatten the waves even after being hidden.
 		// Recognizing one does not opt another mod into Redux ship effects.
 		if (skipPlanes && object->isKindOf(KINDOF_INERT) && object->isKindOf(KINDOF_IMMOBILE) &&
