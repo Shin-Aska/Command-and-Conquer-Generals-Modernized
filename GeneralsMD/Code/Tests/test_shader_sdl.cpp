@@ -273,6 +273,7 @@ TEST(classic_water_uses_the_original_program_and_separate_cache_identity)
         CHECK(expected.find("OceanMaps")==std::string::npos);
         CHECK(expected.find("MaterialOptics")==std::string::npos);
         CHECK(expected.find("waterFord(")==std::string::npos);
+        CHECK(expected.find("riverCausticFocus(")==std::string::npos);
         CHECK(SDL3_Shader_Retarget(expected,false));
         CHECK(EngineShader_Pixel_Program(classic,pipeline,actual,COMBINER_SHADER_TARGET_SDL3_GPU));
         CHECK(actual==expected);
@@ -571,6 +572,35 @@ void checkCompiledWaterUniformLayout(const std::string &source, bool vertex,
 }
 
 } // namespace
+
+TEST(river_caustics_follow_the_scrolling_banks_with_or_without_fft)
+{
+    SavedShaderOption fft("ZH_WATER_FFT");
+    PixelPipelineDescription pipeline={};
+    for(const char *enabled:{"0","1"}) {
+        CHECK(setenv(fft.name,enabled,1)==0);
+        std::string river,flat,log;
+        CHECK(EngineShader_Pixel_Program(ENGINE_SHADER_WATER_RIVER,pipeline,river,COMBINER_SHADER_TARGET_SDL3_GPU));
+        CHECK(EngineShader_Pixel_Program(ENGINE_SHADER_WATER_TRAPEZOID,pipeline,flat,COMBINER_SHADER_TARGET_SDL3_GPU));
+        CHECK(river.find(WaterRiverFft::FlowSource())!=std::string::npos);
+        CHECK(flat.find("riverCausticFocus(")==std::string::npos);
+        CHECK((river.find("riverSurface(input.TexCoord0,")!=std::string::npos)==(*enabled=='1'));
+        // The crossing mask and the mod's optional FFT must never enable or disable the light.
+        const auto start=river.find("    // Caustics use ");
+        const auto end=river.find("    // Absorption follows",start);
+        CHECK(start!=std::string::npos && end!=std::string::npos);
+        if(start==std::string::npos || end==std::string::npos) continue;
+        const auto light=river.substr(start,end-start);
+        CHECK(light.find("riverCurrent(input.TexCoord0,MaterialOptics.w)")!=std::string::npos);
+        CHECK(light.find("riverCausticFocus(")!=std::string::npos);
+        CHECK(light.find("ford.")==std::string::npos && light.find("MaterialOptics.z")==std::string::npos);
+        CHECK(light.find("sunVisible*daylight*materialWindGain")!=std::string::npos);
+        std::vector<unsigned char> spirv;
+        const bool compiled=SDL3_Compile_HLSL_To_SPIRV(river,false,spirv,log);
+        if(!compiled) printf("River caustics FFT %s: %s\n",enabled,log.c_str());
+        CHECK(compiled);
+    }
+}
 
 TEST(modern_water_compiled_uniform_layout_matches_every_cpu_upload_field)
 {
@@ -1991,6 +2021,9 @@ TEST(water_material_profiles_compile_preserve_coverage_and_shared_defaults)
                 const bool compiled=SDL3_Compile_HLSL_To_SPIRV(source,false,spirv,error);
                 if(!compiled) printf("material profile %s coastal%d program%d: %s\n",Name(Applied()),coastal,program,error.c_str());
                 CHECK(compiled);
+                if(program==ENGINE_SHADER_WATER_RIVER)
+                    CHECK((source.find("float focused=riverCausticFocus(")!=std::string::npos)
+                        ==(Applied()!=NoCaustics && Applied()!=ConstantSurface));
                 const size_t tail=source.find("    float4 current;");
                 CHECK(tail!=std::string::npos);
                 if(tail!=std::string::npos && coverage!=std::string::npos)
@@ -2513,8 +2546,8 @@ TEST(fft_local_water_preserves_original_swell_medium_and_compiles_numerical_fixt
 
 TEST(direct3d11_modern_water_source_matches_the_material_controls_baseline)
 {
-	// Both variants include the optional ford field.
-	const uint64_t expected[] = {10623814707734006306ull, 8922421538191610380ull};
+	// Both retain the optional ford field. Only rivers carry the caustics downstream.
+	const uint64_t expected[] = {10623814707734006306ull, 15246008059756572271ull};
 	unsigned index = 0;
 	for (auto program : {ENGINE_SHADER_WATER_TRAPEZOID, ENGINE_SHADER_WATER_RIVER}) {
 		PixelPipelineDescription pipeline = {}; std::string source;
@@ -2522,6 +2555,7 @@ TEST(direct3d11_modern_water_source_matches_the_material_controls_baseline)
 		CHECK(source.find("waterHullBowWash(local-bow,")!=std::string::npos);
 		CHECK(source.find("direction=waterFoamRecordedDirection(")!=std::string::npos);
 		CHECK(source.find("waterFord(world.xy,baseLevel,surfaceTerrainHeight,")!=std::string::npos);
+		CHECK((source.find("riverCausticFocus(")!=std::string::npos)==(program==ENGINE_SHADER_WATER_RIVER));
 		CHECK(source.find("physicalRotor")==std::string::npos);
 		CHECK(source.find("waterRotorPhysical")==std::string::npos);
 		uint64_t hash = 14695981039346656037ull;

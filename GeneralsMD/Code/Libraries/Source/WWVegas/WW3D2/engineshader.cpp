@@ -1094,8 +1094,39 @@ WaterRefractionSample waterRefractedScene(float2 originalPixel, float2 offset,
 	hlsl += WaterFftSampling::PixelSource(bowLift, WaterBowShoulder::Enabled(), true,
 		WaterFftSpectrum::ForResolution(quality.activeFftResolution), waveHeading && !river, waterOpenSea && !river,
 		cleanMain, inactiveWaterLevel && waveHeading && !river && !cleanMain, turnFlow);
-	if (riverFft) hlsl += WaterRiverFft::FlowSource();
+	if (river) hlsl += WaterRiverFft::FlowSource();
 	if (riverFft) hlsl += WaterRiverFft::PixelSource()+WaterRiverWake::PixelSource();
+	if (river) hlsl += R"HLSL(
+// Approximate narrow bands of focused sunlight where neighbouring wave
+// facets meet. Deform their boundaries in the moving river frame. The
+// riverbed itself stays in world space, even through a change of direction.
+float riverCausticFocus(float2 p,float seconds)
+{
+    // Move the foci within their cells, so the ridges split and merge
+    // without sliding a second texture against the current.
+    float sn,cs;
+    sincos(seconds*0.47,sn,cs);
+    p+=0.23*sin(p.yx*2.4+sin(p*1.84)+seconds*float2(-0.81,0.52))
+      +0.067*sin(p.yx*6.8+p*3.1+seconds*float2(-1.15,0.83));
+    float2 cell=floor(p),f=frac(p);
+    float2 nearest=4.0;
+    [unroll] for(int y=-1;y<=1;++y) {
+        [unroll] for(int x=-1;x<=1;++x) {
+            float2 offset=float2(x,y);
+            float2 seed=cell+offset;
+            float2 jitter=0.62*(float2(oceanHash(seed),oceanHash(seed+37.2))-0.5);
+            float2 centre=0.5+cs*jitter+sn*float2(-jitter.y,jitter.x);
+            float2 delta=offset+centre-f;
+            float d=dot(delta,delta);
+            nearest=float2(min(nearest.x,d),min(nearest.y,max(nearest.x,d)));
+        }
+    }
+    float gap=sqrt(nearest.y)-sqrt(nearest.x);
+    float band=1.0-smoothstep(0.0,0.27,gap);
+    float strength=0.55+0.45*oceanNoise(p*1.6);
+    return 1.0+strength*(band-0.26);
+}
+)HLSL";
 	hlsl += WaterWaveCageShader::Source(false, optimizeMaterial);
 	const bool projectedFft=waveHeading && !river;
 	if (projectedFft) hlsl += WaterFftSampling::TroughSource();
@@ -1981,11 +2012,33 @@ float4 main(Input input) : SV_Target
     // Keep the bed fixed to the refracted terrain. Submerged vehicles and
     // soldiers retain their own materials and the normal water depth test.
     if(ford.w>0.0) {
-        float gravelLight=clamp((material.g+1.35*broadMaterial.g)*bedLight*rockVariation-0.12,0.45,1.55);
-        float3 gravelBed=lerp(scene,bedLuminance*float3(0.66,1.08,1.0),0.62);
+)HLSL";
+    if (river) hlsl+=R"HLSL(        // Keep the fine gravel, leaving the broad pattern to the light.
+        float gravelLight=clamp((material.g+0.56)*bedLight*rockVariation-0.12,0.45,1.55);
+        // Dampen bright markings baked into shallow gravel without lifting dark terrain.
+        gravelLight*=clamp(0.51+0.49*sqrt(0.15/max(bedLuminance,0.001)),0.65,1.6);
+)HLSL";
+    else hlsl+=R"HLSL(        float gravelLight=clamp((material.g+1.35*broadMaterial.g)*bedLight*rockVariation-0.12,0.45,1.55);
+)HLSL";
+    hlsl+=R"HLSL(        float3 gravelBed=lerp(scene,bedLuminance*float3(0.66,1.08,1.0),0.62);
         scene=lerp(scene,gravelBed*gravelLight*0.79,ford.w*terrainMask);
     }
-    // Caustics use the evolving surface curvature at the light's entry point. Keep the modulation
+)HLSL";
+    if (river) hlsl+=R"HLSL(    // Caustics use the same scrolling bank coordinates on every river.
+    // Estimate the pixel footprint before distorting the light. Refraction
+    // and the steep sides of a channel can make adjacent bed hits diverge.
+    float2 flow=riverCurrent(input.TexCoord0,MaterialOptics.w);
+    const float cellsPerWidth=16.0;
+    float2 cells=cellsPerWidth*flow;
+    float causticFootprint=max(length(ddx(cells)),length(ddy(cells)));
+    float2 across=fftParameterGradient(2.0*input.TexCoord0.x,dx,dy);
+    float3 sunRay=refract(-light,resolvedNormal,0.75);
+    float2 bend=sunRay.xy/min(sunRay.z,-0.1)*min(bedDepth,2.0);
+    float focused=riverCausticFocus(cells+cellsPerWidth*float2(dot(across,bend),dot(downstream,bend)),time);
+    float visibility=smoothstep(0.0,1.2,bedDepth)*(1.0-smoothstep(0.06,0.24,causticFootprint));
+    float caustic=lerp(1.0,focused,visibility*exp(-bedDepth*0.042)*sunVisible*daylight*materialWindGain);
+)HLSL";
+    else hlsl+=R"HLSL(    // Caustics use the evolving surface curvature at the light's entry point. Keep the modulation
     // restrained and attenuate it by depth/footprint to avoid a painted luminous network at RTS zoom.
     float3 causticWave = waterWave(bottom.xy-light.xy/max(light.z,0.2)*bedDepth, time);
     float causticFootprint = max(length(ddx(bottom.xy)), length(ddy(bottom.xy)));
@@ -1998,7 +2051,8 @@ float4 main(Input input) : SV_Target
     float caustic = lerp(1.0, clamp(focused, 0.82, 1.55), exp(-bedDepth*0.055)
         * sunVisible * daylight / (1.0 + causticFootprint*0.45));
     caustic=lerp(1.0,caustic,materialWindGain);
-    // Absorption follows the underwater view-ray distance, including submerged object geometry.
+)HLSL";
+    hlsl+=R"HLSL(    // Absorption follows the underwater view-ray distance, including submerged object geometry.
     // Material clarity relaxes authored opacity only on shallow terrain shelves. Keep
     // the terrain classification separate from the actual scene ray's absorption.
     // A wide ford can extend beyond the shore search radius. Its mapped
@@ -2900,9 +2954,9 @@ static bool water_material_profile(std::string &hlsl)
             "    float3 highlight =", "    float sunVisible=light_reaching(input.Position);\n");
     case NoSeabedDetail:
         return replace("    float bedHeight = terrainHeight(bottom.xy);",
-            "    // Caustics use the evolving surface curvature","");
+            "    // Caustics use ","");
     case NoCaustics:
-        return replace("    float3 causticWave = waterWave(bottom.xy",
+        return replace("    // Caustics use ",
             "    // Absorption follows the underwater view-ray distance",
             "    float caustic=1.0;\n");
     default: return false;
