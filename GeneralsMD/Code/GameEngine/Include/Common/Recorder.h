@@ -164,6 +164,7 @@ public:
 	};
 	PlaybackCursor getPlaybackCursor( void );
 	Bool hasPlaybackLeft( void ) { return m_mode == RECORDERMODETYPE_PLAYBACK && m_file != NULL; }	///< FALSE once the last command is read
+	Bool usesLegacyEffectPlanePlacement() const { return m_mode == RECORDERMODETYPE_PLAYBACK && m_legacyEffectPlanePlacement; }
 	Bool resumePlayback( AsciiString filename, const PlaybackCursor &cursor );	///< FALSE when the replay will not open again
 	Int getPlaybackFramesPerSecond( void );						///< the logic rate the game was played at, 0 when it was not recorded
 	void stopPlayback();															///< Stops playback.  Its fine to call this even if not playing back a file.
@@ -288,6 +289,7 @@ protected:
 	UnsignedInt m_playbackFrameDuration;							///< valid during playback only
 	Int m_playbackFramesPerSecond;										///< valid during playback only
 
+	Bool m_legacyEffectPlanePlacement = FALSE;
 	ReplayGameInfo m_gameInfo;
 	Bool m_wasDesync;
 

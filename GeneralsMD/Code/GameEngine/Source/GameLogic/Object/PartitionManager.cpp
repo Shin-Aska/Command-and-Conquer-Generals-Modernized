@@ -63,6 +63,7 @@
 #include "Common/Player.h"
 #include "Common/PlayerList.h"
 #include "Common/Radar.h"
+#include "Common/Recorder.h"
 #include "Common/ThingFactory.h"	// for bullet type hack
 #include "Common/ThingTemplate.h"
 #include "Common/Xfer.h"
@@ -5176,9 +5177,14 @@ Bool PartitionManager::tryPosition( const Coord3D *center,
 		for( Object *them = iter->first(); them; them = iter->next() )
 		{
 
-			// if this is the ignore object, ignore it
 			if( them == options->ignoreObject )
-				continue;  // continue in the object iterator for loop
+				continue;
+
+			// A reflection plane can overlap every candidate for a starting builder.
+			// Old mod replays must reproduce the original object list.
+			if( them->getTemplate()->isMapEffectPlane() &&
+					(!TheRecorder || !TheRecorder->usesLegacyEffectPlanePlacement()) )
+				continue;
 
 			// relationship checks
 			if( options->relationshipObject )

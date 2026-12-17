@@ -761,7 +761,9 @@ void RecorderClass::startRecording(GameDifficulty diff, Int originalGameMode, In
 	m_recordedOptions = theSlotList;
 	theSlotList.concat(replayLogicRateField(gameSpeedPercent));
 	if (Mods::active()) {
-		theSlotList.concat("MOD=");
+		// Older mod recordings counted visual planes as obstacles. Changing where
+		// builders spawn changes the object IDs of every subsequent order.
+		theSlotList.concat("FXP=1;MOD=");
 		theSlotList.concat(Mods::current().digest.c_str());
 		theSlotList.concat(";");
 	}
@@ -1043,6 +1045,8 @@ Bool RecorderClass::readReplayHeader(ReplayHeader& header)
 		m_file = NULL;
 		return FALSE;
 	}
+	const Bool legacyEffectPlanePlacement = stamp != std::string::npos &&
+		takeReplayHeaderField(header.gameOptions, "FXP=", 0) == 0;
 	if (takeReplayHeaderField(header.gameOptions, "AR=", 0) != 0)
 	{
 		DEBUG_LOG(("UNSUPPORTED CONTENT: Art of Defense reference-defence replays require their original Reforged build.\n"));
@@ -1090,7 +1094,11 @@ Bool RecorderClass::readReplayHeader(ReplayHeader& header)
 		m_gameInfo.setLocalIP(localIP);
 	}
 
-	if (!header.forPlayback)
+	if (header.forPlayback)
+	{
+		m_legacyEffectPlanePlacement = legacyEffectPlanePlacement;
+	}
+	else
 	{
 		m_gameInfo.endGame();
 		m_gameInfo.reset();
