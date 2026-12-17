@@ -48,6 +48,8 @@ class TeamPrototype;
 class TeamTemplateInfo;
 struct StampShape;
 class ProductionUpdateInterface;
+class ProductionEntry;
+enum ProductionID : Int;
 class AIPlayer;
 
 /** The buttons of a unit's own the skirmish AI presses (AIPlayer::doAbilities), sorted by what rule weighs
@@ -126,6 +128,7 @@ public:
 
 	WorkOrder():m_thing(NULL), m_factoryID(INVALID_ID), m_isResourceGatherer(false), m_isScout(false), m_numCompleted(0), m_numRequired(1), m_next(NULL) {};
 
+	Bool expectsProduction( ObjectID factory, const ProductionEntry *production ) const;
 	Bool isWaitingToBuild( void );		///< return true if nothing is yet building this unit
 	void validateFactory( Player *thisPlayer );			///< verify factoryID still refers to an active object
 
@@ -133,6 +136,8 @@ public:
 
 	const ThingTemplate *m_thing;			///< thing to build
 	ObjectID m_factoryID;							///< ID of object that is building this, or zero if no-one is
+	// Diagnostic only. A saved game still matches work by factory and equivalent template.
+	ProductionID m_productionID{};
 	WorkOrder *m_next;
 	Int			m_numCompleted;					  ///< Number built.
 	Int			m_numRequired;					  ///< Number needed.
@@ -334,7 +339,7 @@ public: // AIPlayer interface, may be overridden by AISkirmishPlayer.  jba.
 	virtual void newMap();											///< New map loaded call.
 
 	/// Invoked when a unit I am training comes into existence
-	virtual void onUnitProduced( Object *factory, Object *unit );
+	virtual void onUnitProduced( Object *factory, Object *unit, const ProductionEntry *production );
 
 	/// Invoked when a structure I am building comes into existence
 	virtual void onStructureProduced( Object *factory, Object *structure );
@@ -589,7 +594,7 @@ protected:
 	void stageDozer(Object *dozer, const Coord3D *site);		///< an idle dozer walks ahead to a site waiting on money
 	Bool purchaseAllowed(Int key, Int cost, AIPurchaseKind kind, Bool startable, const AsciiString &what, Int scoreOffset = 0);
 	void purchased(Int key, Int cost, AIPurchaseKind kind, const AsciiString &what);
-	Bool buyUnit(ProductionUpdateInterface *pu, const ThingTemplate *unit, AIPurchaseKind kind, Int scoreOffset = 0);	///< queueCreateUnit through the queue
+	Bool buyUnit(ProductionUpdateInterface *pu, const ThingTemplate *unit, AIPurchaseKind kind, Int scoreOffset = 0, WorkOrder *order = NULL );	///< queueCreateUnit through the queue
 	Bool buyUpgrade(ProductionUpdateInterface *pu, const UpgradeTemplate *upgrade, Int scoreOffset = 0);	///< queueUpgrade through the queue
 	AIPurchaseKind purchaseKindOf(const ThingTemplate *tmpl) const;
 	AIPurchaseQueue	m_purchases;

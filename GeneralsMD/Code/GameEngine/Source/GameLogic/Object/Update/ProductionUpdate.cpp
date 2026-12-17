@@ -991,7 +991,7 @@ UpdateSleepTime ProductionUpdate::update( void )
 							TheAudio->addAudioEvent(&voiceCreate);
 
 							// call the onUnitCreated for the player
-							creationBuilding->getControllingPlayer()->onUnitCreated( creationBuilding, newObj );
+							creationBuilding->getControllingPlayer()->onUnitCreated( creationBuilding, newObj, production );
 
 							// onCreates have been called on newObj, and after that the owner was set,
 							// so now is the time to call the game side of CreateModules
@@ -1011,7 +1011,7 @@ UpdateSleepTime ProductionUpdate::update( void )
 							if( production->getProductionQuantity() == production->getProductionQuantityRemaining() )
 							{
 								//Call the voice created for the 1st object -- because it's possible to create multiple objects like redguards!
-								AudioEventRTS sound = *newObj->getTemplate()->getPerUnitSound( "VoiceCreate" );
+								AudioEventRTS sound = *newObj->getTemplate()->getOptionalPerUnitSound( "VoiceCreate" );
 								sound.setObjectID( newObj->getID() );
 								TheAudio->addAudioEvent( &sound );
 							}

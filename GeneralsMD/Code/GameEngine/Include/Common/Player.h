@@ -105,6 +105,7 @@ class ResourceGatheringManager;
 class PlayerTemplate;
 class Squad;
 class Team;
+class ProductionEntry;
 class TeamPrototype;
 class TeamRelationMap;
 class TunnelTracker;
@@ -645,7 +646,7 @@ public:
 	Bool getListInScoreScreen();
 
 	/// A unit was just created and is ready to control
-	void onUnitCreated( Object *factory, Object *unit );
+	void onUnitCreated( Object *factory, Object *unit, const ProductionEntry *production = NULL );
 
 	/// A team is about to be destroyed.
 	void preTeamDestroy( const Team *team );

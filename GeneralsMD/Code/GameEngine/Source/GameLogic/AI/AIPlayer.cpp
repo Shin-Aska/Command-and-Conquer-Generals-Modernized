@@ -2649,11 +2649,21 @@ Bool AIPlayer::isLocationSafe(const Coord3D *pos, const ThingTemplate *tthing )
 }  // isSupplySourceSafe
 
 
+// Only the first exit of a factory order belongs to a team purchase. Automatic spawns,
+// extra units in a batch and paid units finishing after a team disbands are all normal.
+Bool WorkOrder::expectsProduction( ObjectID factory, const ProductionEntry *production ) const
+{
+	return production && factory == m_factoryID && m_numCompleted < m_numRequired &&
+		m_productionID != PRODUCTIONID_INVALID && m_productionID == production->getProductionID() &&
+		production->getProductionQuantityRemaining() == production->getProductionQuantity();
+}
+
 // ------------------------------------------------------------------------------------------------
 /** Invoked when a unit I am training comes into existence */
 // ------------------------------------------------------------------------------------------------
-void AIPlayer::onUnitProduced( Object *factory, Object *unit )
+void AIPlayer::onUnitProduced( Object *factory, Object *unit, const ProductionEntry *production )
 {
+	const ThingTemplate *expected = NULL;
 	Bool found = false;
 	// this was uninitialised and is only assigned for units that actually have a SupplyTruck AI
 	// (USA/China dozers do not), so stack garbage decided whether m_repairDozer got bound - and
@@ -2679,6 +2689,9 @@ void AIPlayer::onUnitProduced( Object *factory, Object *unit )
 		if (found) break;
 		for( order = team->m_workOrders; order; order = order->m_next )
 		{
+			// Preserve the original matching rules. Even an automatic spawn can fill a pending order.
+			if (order->expectsProduction(factory->getID(), production))
+				expected = order->m_thing;
 			if (order->m_factoryID == factory->getID() && order->m_numCompleted < order->m_numRequired && unit->getTemplate()->isEquivalentTo(order->m_thing))
 			{
 				// found associated order, mark it complete.
@@ -2812,8 +2825,10 @@ void AIPlayer::onUnitProduced( Object *factory, Object *unit )
 			m_structureTimer = 1;
 		}
 	}
-	if (!found) {
-		DEBUG_LOG(("***AI PLAYER-Unit not found in production queue.\n"));
+	if (!found && expected) {
+		DEBUG_LOG(("***AI PLAYER frame %d: %s #%d order %d expected %s, produced %s.\n",
+			TheGameLogic->getFrame(), factory->getTemplate()->getName().str(), factory->getID(),
+			production->getProductionID(), expected->getName().str(), unit->getTemplate()->getName().str()));
 	}
 
 	m_teamDelay = 0; // Cause the update queues & selection to happen immediately.
@@ -3354,7 +3369,7 @@ Bool AIPlayer::startTraining( WorkOrder *order, Bool busyOK, AsciiString teamNam
 	if( factory )
 	{
 		ProductionUpdateInterface *pu = factory->getProductionUpdateInterface();
-		if (pu && buyUnit( pu, order->m_thing, purchaseKindOf( order->m_thing ) )) {
+		if (pu && buyUnit( pu, order->m_thing, purchaseKindOf( order->m_thing ), 0, order )) {
 			order->m_factoryID = factory->getID();
 			if (TheGlobalData->m_debugAI) {
 				AsciiString teamStr = "Queuing ";
@@ -3414,8 +3429,9 @@ Object *AIPlayer::findFactoryOnList(const ThingTemplate *thing, Bool busyOK)
 			if (factory->testStatus(OBJECT_STATUS_SOLD))
 				continue;
 			ProductionUpdateInterface *pu = factory->getProductionUpdateInterface();
-			// If it doesn't produce, continue.
-			if (!pu) continue;
+			// A supply beacon can have ProductionUpdate for its free spawn
+			// without offering any commands for the player to purchase.
+			if (!pu || factory->getCommandSetString().isEmpty()) continue;
 			// if we can't create the unit do nothing
 			if( TheBuildAssistant->isPossibleToMakeUnit( factory, thing ) == FALSE )
 				continue;
@@ -10444,7 +10460,7 @@ void AIPlayer::purchased( Int key, Int cost, AIPurchaseKind kind, const AsciiStr
 	m_purchases.bought( key );
 }
 
-Bool AIPlayer::buyUnit( ProductionUpdateInterface *pu, const ThingTemplate *unit, AIPurchaseKind kind, Int scoreOffset )
+Bool AIPlayer::buyUnit( ProductionUpdateInterface *pu, const ThingTemplate *unit, AIPurchaseKind kind, Int scoreOffset, WorkOrder *order )
 {
 	// an airfield with every parking place taken refuses the aircraft (queueCreateUnit fails on it), so
 	// nothing is saved for one, and the refusal is what says the computer wants another airfield
@@ -10468,8 +10484,11 @@ Bool AIPlayer::buyUnit( ProductionUpdateInterface *pu, const ThingTemplate *unit
 		offset += PERSONA_LIKED_SCORE;
 	if( !purchaseAllowed( unit->getTemplateID(), cost, kind, pu->getProductionCount() == 0, unit->getName(), offset ) )
 		return FALSE;
-	if( !pu->queueCreateUnit( unit, pu->requestUniqueUnitID() ) )
+	const ProductionID productionID = pu->requestUniqueUnitID();
+	if( !pu->queueCreateUnit( unit, productionID ) )
 		return FALSE;
+	if( order )
+		order->m_productionID = productionID;
 	purchased( unit->getTemplateID(), cost, kind, unit->getName() );
 	return TRUE;
 }

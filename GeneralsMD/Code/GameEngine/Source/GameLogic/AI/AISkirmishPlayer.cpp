@@ -470,44 +470,6 @@ void AISkirmishPlayer::processBaseBuilding( void )
 }
 
 /**
- * Invoked when a unit I am training comes into existence
- */
-void AISkirmishPlayer::onUnitProduced( Object *factory, Object *unit )
-{
-	AIPlayer::onUnitProduced(factory, unit);
-}
-
-/**
- * Search the computer player's buildings for one that can build the given request
- * and start training the unit.
- * If busyOK is true, it will queue a unit even if one is building.  This lets 
- * script invoked teams "push" to the front of the queue.
- */
-Bool AISkirmishPlayer::startTraining( WorkOrder *order, Bool busyOK, AsciiString teamName)
-{
-	Object *factory = findFactory(order->m_thing, busyOK);
-	if( factory )
-	{
-		ProductionUpdateInterface *pu = factory->getProductionUpdateInterface();
-		if (pu && buyUnit( pu, order->m_thing, purchaseKindOf( order->m_thing ) )) {
-			order->m_factoryID = factory->getID(); 
-			if (TheGlobalData->m_debugAI) {
-				AsciiString teamStr = "Queuing ";
-				teamStr.concat(order->m_thing->getName());
-				teamStr.concat(" for ");
-				teamStr.concat(teamName);
-				TheScriptEngine->AppendDebugMessage(teamStr, false);
-			}
-			return true;
-		}
-	}  // end if
-
-	return FALSE;
-
-}
-
-
-/**
  * Check if this team is buildable, doesn't exceed maximum limits, meets conditions, and isn't under construction.
  */
 Bool AISkirmishPlayer::isAGoodIdeaToBuildTeam( TeamPrototype *proto )
