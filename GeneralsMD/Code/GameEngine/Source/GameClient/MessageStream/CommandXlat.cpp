@@ -649,7 +649,8 @@ void pickAndPlayUnitVoiceResponse( const DrawableList *list, GameMessage::Type m
 			case GameMessage::MSG_DOZER_CONSTRUCT:
 			case GameMessage::MSG_DOZER_CONSTRUCT_LINE:
 			{
-				soundToPlayPtr = templ->getPerUnitSound( "VoiceBuildResponse" );
+				// Some construction vehicles have no separate build acknowledgement.
+				soundToPlayPtr = templ->getOptionalPerUnitSound( "VoiceBuildResponse" );
 				objectWithSound = obj;
 				skip = true;
 

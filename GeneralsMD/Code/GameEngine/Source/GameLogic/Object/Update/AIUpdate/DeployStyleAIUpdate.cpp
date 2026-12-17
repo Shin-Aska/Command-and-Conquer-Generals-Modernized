@@ -361,7 +361,7 @@ void DeployStyleAIUpdate::setMyState( DeployStateTypes stateID, Bool reverseDepl
 
 			//Play deploy sound
 			const ThingTemplate *thing = self->getTemplate();
-			const AudioEventRTS* soundToPlayPtr = thing->getPerUnitSound( "Deploy" );
+			const AudioEventRTS* soundToPlayPtr = thing->getOptionalPerUnitSound( "Deploy" );
 			if( soundToPlayPtr )
 			{
 				AudioEventRTS soundToPlay = *soundToPlayPtr;
@@ -413,7 +413,7 @@ void DeployStyleAIUpdate::setMyState( DeployStateTypes stateID, Bool reverseDepl
 			
 			//Play undeploy sound
 			const ThingTemplate *thing = self->getTemplate();
-			const AudioEventRTS* soundToPlayPtr = thing->getPerUnitSound( "Undeploy" );
+			const AudioEventRTS* soundToPlayPtr = thing->getOptionalPerUnitSound( "Undeploy" );
 			if( soundToPlayPtr )
 			{
 				AudioEventRTS soundToPlay = *soundToPlayPtr;

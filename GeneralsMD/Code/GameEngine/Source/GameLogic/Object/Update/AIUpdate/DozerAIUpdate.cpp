@@ -570,7 +570,7 @@ StateReturnType DozerActionDoActionState::update( void )
 				if( dockLocation == NULL || dozerHasArrivedAt( dozer, dockLocation ) )
 				{
 					dozerAI->setBuildSubTask( DOZER_DO_BUILD_AT_DOCK );
-					dozerAI->startBuildingSound( goalObject->getTemplate()->getPerUnitSound( "UnderConstruction" ),
+					dozerAI->startBuildingSound( goalObject->getTemplate()->getOptionalPerUnitSound( "UnderConstruction" ),
 																			 goalObject->getID() );
 				}
 				else
@@ -591,7 +591,7 @@ StateReturnType DozerActionDoActionState::update( void )
 					dozerAI->setBuildSubTask( DOZER_DO_BUILD_AT_DOCK );
 					// Get the audio sound and start playing the construction sound (get the sound
 					// from the building itself)
-					dozerAI->startBuildingSound( goalObject->getTemplate()->getPerUnitSound( "UnderConstruction" ), goalObject->getID() );
+					dozerAI->startBuildingSound( goalObject->getTemplate()->getOptionalPerUnitSound( "UnderConstruction" ), goalObject->getID() );
 				}
 			}  // end if
 

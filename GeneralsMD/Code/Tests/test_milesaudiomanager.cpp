@@ -65,6 +65,7 @@
 #include "Common/GameMusic.h"
 #include "Common/GlobalData.h"
 #include "Common/MenuMusic.h"
+#include "Common/INI.h"
 #include "Common/LocalFileSystem.h"
 #include "Common/NameKeyGenerator.h"
 #include "Common/ScopedMutex.h"
@@ -119,7 +120,7 @@ void linkArchives( const std::string &from, const std::string &to )
 		symlink( (from + "/" + names[i]).c_str(), (to + "/" + names[i]).c_str() );
 }
 
-// Loose Reforged sounds accompany the voice and announcer INIs. Only links to files are placed in
+// Loose sounds accompany the test announcer INI. Only links to files are placed in
 // real private directories, so fixture setup and cleanup never traverse the source tree.
 void linkAudioFiles( const std::string &from, const std::string &to )
 {
@@ -175,6 +176,17 @@ void mountTheInstall( void )
 	// Preserve optional base-game campaign speech. Unit voices resolve from the installed archives.
 	symlink( (std::string(ZH_CODE_DIR) + "/Data/INI/SpeechReforged.ini").c_str(),
 		(farm + "/Data/INI/SpeechReforged.ini").c_str() );
+	// The old mode announcer INI is no longer shipped. Exercise the same seven
+	// loose sounds through a private mod INI without enabling any retired mode.
+	FILE *announcers = fopen( (farm + "/Data/INI/TestAnnouncers.ini").c_str(), "wb" );
+	CHECK( announcers != NULL );
+	if (announcers)
+	{
+		fputs( "AudioEvent TestModStartA\n  Sounds = zaposta zapostb\n  Type = ui everyone\nEnd\n"
+		       "AudioEvent TestModStartB\n  Sounds = zdststa zdststb zdststc\n  Type = ui everyone\nEnd\n"
+		       "AudioEvent TestModStartC\n  Sounds = zaodsta zaodstb\n  Type = ui everyone\nEnd\n", announcers );
+		fclose( announcers );
+	}
 	mkdir( (farm + "/Data/Audio").c_str(), 0777 );
 	linkAudioFiles( std::string(ZH_CODE_DIR) + "/Data/Audio/Sounds", farm + "/Data/Audio/Sounds" );
 	linkAudioFiles( std::string(ZH_CODE_DIR) + "/Data/Audio/Speech", farm + "/Data/Audio/Speech" );
@@ -477,12 +489,13 @@ TEST(the_manager_opens_the_device_and_is_silent_with_nothing_playing)
 	CHECK( rms( h.left ) + rms( h.right ) < 0.0005 );
 }
 
-TEST(mode_announcers_load_and_preload_their_loose_audio_from_the_private_install)
+TEST(mod_announcers_load_and_preload_their_loose_audio_from_the_private_install)
 {
 	TestAudio *audio = theAudio();
-	const std::vector<AsciiString> names = {
-		"ApocalypseAnnouncerStart", "DirectStrikeAnnouncerStart", "AodAnnouncerStart"
-	};
+	INI ini;
+	ini.load( AsciiString("Data\\INI\\TestAnnouncers.ini"), INI_LOAD_OVERWRITE, NULL );
+	const std::vector<AsciiString> names = { "TestModStartA", "TestModStartB", "TestModStartC" };
+	size_t variants = 0;
 	const Bool savedPreloading = TheWritableGlobalData->m_assetPreloading;
 	TheWritableGlobalData->m_assetPreloading = TRUE;
 	audio->preloadAudioEvents(names);
@@ -498,6 +511,7 @@ TEST(mode_announcers_load_and_preload_their_loose_audio_from_the_private_install
 		std::vector<AsciiString> files;
 		event.getPreloadFilenames(files);
 		CHECK( !files.empty() );
+		variants += files.size();
 		for (const AsciiString& filename : files)
 		{
 			File *cached = audio->openPreloadedAudioFile(filename.str());
@@ -509,6 +523,7 @@ TEST(mode_announcers_load_and_preload_their_loose_audio_from_the_private_install
 			cached->close();
 		}
 	}
+	CHECK_EQ( variants, size_t(7) );
 	TheWritableGlobalData->m_assetPreloading = savedPreloading;
 }
 

@@ -278,7 +278,8 @@ void FiringTracker::speedUp()
 	}
 	else if(self->testWeaponBonusCondition( WEAPONBONUSCONDITION_CONTINUOUS_FIRE_MEAN ) )
 	{
-		const AudioEventRTS *soundToPlayPtr = self->getTemplate()->getPerUnitSound( "VoiceRapidFire" );
+		// The menu scene also uses templates without a voice for this transition.
+		const AudioEventRTS *soundToPlayPtr = self->getTemplate()->getOptionalPerUnitSound( "VoiceRapidFire" );
 		AudioEventRTS soundToPlay = *soundToPlayPtr;
 		soundToPlay.setObjectID( self->getID() );
 		TheAudio->addAudioEvent( &soundToPlay );

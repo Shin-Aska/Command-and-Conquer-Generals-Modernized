@@ -106,8 +106,8 @@ m_frontRightTireBone(0), m_frontLeftTireBone(0), m_rearLeftTireBone(0),m_rearRig
 m_prevRenderObj(NULL)
 {	 
 	//Truck Data
-	m_landingSound = *(thing->getTemplate()->getPerUnitSound("TruckLandingSound"));
-	m_powerslideSound = *(thing->getTemplate()->getPerUnitSound("TruckPowerslideSound"));
+	m_landingSound = *(thing->getTemplate()->getOptionalPerUnitSound("TruckLandingSound"));
+	m_powerslideSound = *(thing->getTemplate()->getOptionalPerUnitSound("TruckPowerslideSound"));
 
 	//Tank data
 	m_treadDebrisLeft = NULL;

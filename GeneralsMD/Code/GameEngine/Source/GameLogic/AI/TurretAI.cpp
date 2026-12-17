@@ -330,7 +330,7 @@ TurretAI::TurretAI(Object* owner, const TurretAIData* data, WhichTurretType tur)
 	m_turretStateMachine = newInstance(TurretStateMachine)(this, m_owner, smname);
 	m_turretStateMachine->initDefaultState();
 
-	m_turretRotOrPitchSound = *(m_owner->getTemplate()->getPerUnitSound("TurretMoveLoop"));
+	m_turretRotOrPitchSound = *(m_owner->getTemplate()->getOptionalPerUnitSound("TurretMoveLoop"));
 }
 
 //----------------------------------------------------------------------------------------------------------

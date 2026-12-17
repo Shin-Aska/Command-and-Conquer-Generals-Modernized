@@ -147,7 +147,7 @@ SpectreGunshipUpdate::SpectreGunshipUpdate( Thing *thing, const ModuleData* modu
 	m_attackAreaDecal.clear();
 	m_targetingReticleDecal.clear();
   m_orbitEscapeFrame = 0;
-	m_afterburnerSound = *(getObject()->getTemplate()->getPerUnitSound("Afterburner"));
+	m_afterburnerSound = *(getObject()->getTemplate()->getOptionalPerUnitSound("Afterburner"));
 	m_howitzerFireSound = *(getObject()->getTemplate()->getPerUnitSound("HowitzerFire"));
 
   m_okToFireHowitzerCounter = 0;

@@ -1687,23 +1687,22 @@ void ThingTemplate::collectVoiceEvents(std::vector<AsciiString>& events) const
 }
 
 //-------------------------------------------------------------------------------------------------
+const AudioEventRTS *ThingTemplate::getOptionalPerUnitSound(const AsciiString& soundName) const
+{
+	if (soundName.isEmpty())
+		return &s_audioEventNoSound;
+	PerUnitSoundMap::const_iterator it = m_perUnitSounds.find(soundName);
+	return it == m_perUnitSounds.end() ? &s_audioEventNoSound : &it->second;
+}
+
 const AudioEventRTS *ThingTemplate::getPerUnitSound(const AsciiString& soundName) const
 {
-	if (soundName.isEmpty()) 
-	{
-		return &s_audioEventNoSound;
-	}
-	
-	PerUnitSoundMap::const_iterator it = m_perUnitSounds.find(soundName);
-	if (it == m_perUnitSounds.end()) 
-	{
+	const AudioEventRTS *event = getOptionalPerUnitSound(soundName);
 #ifndef DO_UNIT_TIMINGS
-    DEBUG_LOG(("Unknown Audio name (%s) asked for in ThingTemplate (%s).\n", soundName.str(), m_nameString.str()));
+	if (event == &s_audioEventNoSound && !soundName.isEmpty())
+		DEBUG_LOG(("Unknown Audio name (%s) asked for in ThingTemplate (%s).\n", soundName.str(), m_nameString.str()));
 #endif
-    return &s_audioEventNoSound;
-	}
-
-	return &(it->second);
+	return event;
 }
 
 //-------------------------------------------------------------------------------------------------

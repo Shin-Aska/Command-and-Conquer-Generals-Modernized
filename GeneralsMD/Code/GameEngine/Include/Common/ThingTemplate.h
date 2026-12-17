@@ -559,6 +559,8 @@ public:
   Bool hasSoundAmbient() const                              { return hasAudio(TTAUDIO_soundAmbient); }
 
   const AudioEventRTS *getPerUnitSound(const AsciiString& soundName) const;
+	/// Shared modules can probe optional UnitSpecificSounds slots. Omitted slots play NoSound.
+	const AudioEventRTS *getOptionalPerUnitSound(const AsciiString& soundName) const;
 	const FXList* getPerUnitFX(const AsciiString& fxName) const;
 
 	UnsignedInt getThreatValue() const								{ return m_threatValue; }

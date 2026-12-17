@@ -112,11 +112,11 @@ m_midFrontRightTireBone(0), m_midFrontLeftTireBone(0), m_midRearLeftTireBone(0),
 m_midMidRightTireBone(0), m_midMidLeftTireBone(0), m_prevRenderObj(NULL)
 {	 
 	const AudioEventRTS * event;
-	event = thing->getTemplate()->getPerUnitSound("TruckLandingSound");
+	event = thing->getTemplate()->getOptionalPerUnitSound("TruckLandingSound");
 	if (event) {
 		m_landingSound = *event; 
 	}
-	event = thing->getTemplate()->getPerUnitSound("TruckPowerslideSound");
+	event = thing->getTemplate()->getOptionalPerUnitSound("TruckPowerslideSound");
 	if (event) {
 		m_powerslideSound = *event; 
 	}
