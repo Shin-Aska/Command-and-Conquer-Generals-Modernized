@@ -158,6 +158,7 @@ public:
 
 	AsciiString m_name;												///< it's name
 	ICoord2D m_ScreenCreationRes;							///< Used to determine what screen res this will look the best on
+	IRegion2D m_clockBounds = {};						///< optional clock surround at the bar's default position
 	AsciiString m_side;												///< contain what faction type this command bar was made for (used when selecting command bar by template
 	Bool m_controlBarPro;											///< read from ControlBarProReforged.ini, the bar every side wears
 	Image *m_buttonQueueImage;								///< We'll probably want each one to have it's own image.

@@ -71,6 +71,7 @@
 #include "Common/NameKeyGenerator.h"
 #include "Common/FunctionLexicon.h"
 #include "Common/OptionsCatalog.h"
+#include "GameClient/ClassicHudLayout.h"
 #include "GameClient/Display.h"
 #include "GameClient/WindowLayout.h"
 #include "GameClient/Gadget.h"
@@ -218,14 +219,18 @@ static GameWindow *parseWindow( File *inFile, char *buffer );
 // PRIVATE FUNCTIONS //////////////////////////////////////////////////////////
 ///////////////////////////////////////////////////////////////////////////////
 
-// parseBitFlag ===============================================================
-/** Parse one of the "flags" referred to below in the header comment
-	* for ParseBitString().  Sets the appropriate bit in the 'bits' arg,
-	* if successful.  Returns TRUE on success, else FALSE. */
+// WindowScript_parseBitFlag ==================================================
+/** Apply one STATUS or STYLE token, returning FALSE for an unknown spelling. */
 //=============================================================================
-static Bool parseBitFlag( const char *flagString, UnsignedInt *bits, 
-													const char **flagList )
+Bool WindowScript_parseBitFlag( const char *flagString, UnsignedInt *bits, const char **flagList )
 {
+	// Legacy WND files can spell out the absence of ENABLED. DRAW_DISABLED
+	// controls only the appearance and has its own bit.
+	if( flagList == WindowStatusNames && !strcasecmp( flagString, "DISABLED" ) )
+	{
+		*bits &= ~WIN_STATUS_ENABLED;
+		return TRUE;
+	}
 	const char **c;
 	int i;
 
@@ -242,13 +247,12 @@ static Bool parseBitFlag( const char *flagString, UnsignedInt *bits,
 
 	return FALSE;
 
-}  // end parseBitFlag
+}
 
 // parseBitString =============================================================
 /** Given a character string of the form 'A+B+C+D', parse the
 	* flags separated by the '+' symbols into a bitfield stored in the 'bits'
-	* argument.
-	* Note that this routine does not clear any bits, only sets them. */
+	* argument in the order they appear. */
 //=============================================================================
 static void parseBitString( const char *inBuffer, UnsignedInt *bits, const char **flagList )
 {
@@ -262,7 +266,7 @@ static void parseBitString( const char *inBuffer, UnsignedInt *bits, const char 
 	{
 		for( tok = strtok( buffer, "+" ); tok; tok = strtok( NULL, "+" ) )
 		{
-			if ( !parseBitFlag( tok, bits, flagList ) )
+			if ( !WindowScript_parseBitFlag( tok, bits, flagList ) )
 			{
 				DEBUG_LOG(( "ParseBitString: Invalid flag '%s'.\n", tok ));
 			}
@@ -524,9 +528,97 @@ enum LayoutPlacement
 {
 	LAYOUT_STRETCH,		///< stretched to the whole screen, x and y apart, as EA shipped every layout
 	LAYOUT_FIT,				///< one scale, the smaller, its 800x600 standing at theLayoutAnchor
-	LAYOUT_RETAIL_HUD	///< stock battlefield layouts share the control bar's 4:3 viewport
+	LAYOUT_RETAIL_BAR,	///< ControlBar.wnd sets the viewport shared with the scheme
+	LAYOUT_RETAIL_HUD	///< promotions and power shortcuts use the bar's viewport
 };
 static LayoutPlacement theLayoutPlacement = LAYOUT_STRETCH;
+// The bar loads before a faction's scheme is selected. Keep the root's design
+// resolution across scheme changes, replacing it when the windows are rebuilt.
+static ICoord2D theControlBarCreationRes = { ClassicHudLayout::DESIGN_WIDTH, ClassicHudLayout::DESIGN_HEIGHT };
+static Bool theControlBarHasSidebar = FALSE;
+
+ClassicHudLayout ClassicHudLayoutForDisplay()
+{
+	const Int width = TheDisplay ? TheDisplay->getWidth() : 0;
+	const Int height = TheDisplay ? TheDisplay->getHeight() : 0;
+	const Bool retail = TheGlobalData && TheGlobalData->m_hudLayout == HUD_LAYOUT_RETAIL;
+	ClassicHudLayout layout( width, height, retail ? TheGlobalData->m_hudPlacement : HUD_PLACEMENT_CENTERED,
+		retail ? TheGlobalData->m_hudWidth : HUD_WIDTH_FULL, theControlBarCreationRes );
+	if( theControlBarHasSidebar )
+		layout.dockSidebar();
+	return layout;
+}
+
+// Contra's weather is a screen overlay. Keep its vertical overscan while
+// fitting both the clipping parent and the image to the display.
+static void fitWeatherOverlay( GameWindow *root )
+{
+	GameWindow *fog = TheWindowManager->winGetWindowFromId( root->winGetChild(), NAMEKEY( "ControlBar.wnd:EnvFogEffect" ) );
+	const Int viewHeight = ClassicHudLayoutForDisplay().viewport.h;
+	if( !fog || viewHeight <= 0 )
+		return;
+	const Int width = TheDisplay->getWidth(), height = TheDisplay->getHeight();
+	IRegion2D image;
+	fog->winGetRegion( &image );
+	root->winSetPosition( 0, 0 );
+	root->winSetSize( width, height );
+	fog->winSetPosition( 0, image.lo.y * height / viewHeight );
+	fog->winSetSize( width, image.height() * height / viewHeight );
+}
+
+// RA3 puts the command grid and radar in a separate root. Its stock bar
+// contains only empty size buttons. The scheme would otherwise give one
+// of them a hit area covering almost the entire battlefield.
+static void finishRetailBar( const WindowLayoutInfo &layout )
+{
+	GameWindow *frame = NULL, *sidebar = NULL;
+	for( GameWindow *root : layout.windows )
+	{
+		if( !root || !root->winGetChild() )
+			continue;
+		if( root->winGetWindowId() == (Int)NAMEKEY( "ControlBar.wnd:ControlBarParent" ) )
+			frame = root;
+		else if( root->winGetWindowId() == (Int)NAMEKEY( "ControlBar.wnd:EnvFogEffectParent" ) )
+			fitWeatherOverlay( root );
+		else if( TheWindowManager->winGetWindowFromId( root->winGetChild(), NAMEKEY( "ControlBar.wnd:LeftHUD" ) )
+			&& TheWindowManager->winGetWindowFromId( root->winGetChild(), NAMEKEY( "ControlBar.wnd:CommandWindow" ) ) )
+			sidebar = root;
+	}
+	if( !frame || !sidebar )
+		return;
+	GameWindow *large = TheWindowManager->winGetWindowFromId( frame->winGetChild(), NAMEKEY( "ControlBar.wnd:ButtonLarge" ) );
+	if( !large )
+		return;
+	for( GameWindow *child = frame->winGetChild(); child; child = child->winGetNext() )
+	{
+		ICoord2D size;
+		child->winGetSize( &size.x, &size.y );
+		if( size.x > 0 && size.y > 0 )
+			return;
+	}
+	// Hide/show, animation and F9 all address ControlBarParent by name. Give
+	// that role to the root that actually owns the controls.
+	WinInstanceData *bar = frame->winGetInstanceData();
+	WinInstanceData *panel = sidebar->winGetInstanceData();
+	std::swap( bar->m_id, panel->m_id );
+	std::swap( bar->m_decoratedNameString, panel->m_decoratedNameString );
+	frame->winEnable( FALSE );
+	frame->winHide( TRUE );
+	large->winHide( TRUE );
+
+	// The loader fitted the sidebar at the centre. Move it intact and use
+	// that same viewport for the scheme and any later layout changes.
+	const Int oldX = ClassicHudLayoutForDisplay().viewport.x;
+	theControlBarHasSidebar = TRUE;
+	const Int shift = ClassicHudLayoutForDisplay().viewport.x - oldX;
+	if( shift )
+	{
+		ICoord2D pos;
+		sidebar->winGetPosition( &pos.x, &pos.y );
+		sidebar->winSetPosition( pos.x + shift, pos.y );
+	}
+}
+
 static Bool theOriginalMenuLayout = FALSE;
 static Bool theLiveOriginalMainMenu = FALSE;
 static Bool theLiveMenuAppearanceKnown = FALSE;
@@ -643,7 +735,7 @@ static LayoutPlacement layoutPlacement( const char *filename )
 			return LAYOUT_STRETCH;
 		// The promotions panel is top-anchored. The bar and its power shortcuts sit at the bottom.
 		theLayoutAnchor.y = strcasecmp( filename, "GeneralsExpPoints.wnd" ) == 0 ? 0.0f : 1.0f;
-		return LAYOUT_RETAIL_HUD;
+		return strcasecmp( filename, "ControlBar.wnd" ) == 0 ? LAYOUT_RETAIL_BAR : LAYOUT_RETAIL_HUD;
 	}
 	theLayoutAnchor = classicLayoutAnchor( filename );
 	return LAYOUT_FIT;
@@ -683,9 +775,11 @@ static Bool parseScreenRect( char *token, char *buffer,
 	Real xScale = (Real)TheDisplay->getWidth() / (Real)createRes.x;
 	Real yScale = (Real)TheDisplay->getHeight() / (Real)createRes.y;
 	Int xOffset = 0, yOffset = 0;
-	if( theLayoutPlacement == LAYOUT_RETAIL_HUD )
+	if( theLayoutPlacement == LAYOUT_RETAIL_BAR || theLayoutPlacement == LAYOUT_RETAIL_HUD )
 	{
-		const UIRect viewport = UIRectForScreen( TheDisplay->getWidth(), TheDisplay->getHeight() );
+		if( theLayoutPlacement == LAYOUT_RETAIL_BAR && !parent )
+			theControlBarCreationRes = createRes;
+		const UIRect viewport = ClassicHudLayoutForDisplay().viewport;
 		xScale = (Real)viewport.w / createRes.x;
 		yScale = (Real)viewport.h / createRes.y;
 		xOffset = viewport.x;
@@ -1819,9 +1913,26 @@ static void setWindowText( GameWindow *window, AsciiString textLabel )
 	if (textLabel.isEmpty())
 		return;
 
-	UnicodeString theText, entryText;
-	//Translate the text
-	theText = TheGameText->fetch( (char *)textLabel.str());
+	// Edit fields carry literal initial contents, including the WND editor's "Entry".
+	if( BitTest( window->winGetStyle(), GWS_ENTRY_FIELD ) )
+	{
+		UnicodeString entryText;
+		entryText.translate(textLabel);
+		GadgetTextEntrySetText( window, entryText );
+		return;
+	}
+	// GUIEdit seeds static controls with "Static Text". The options menu also
+	// fills its version label at runtime. Clear these placeholders until the
+	// callbacks run, unless the layout supplies a translation.
+	const Bool placeholder = BitTest( window->winGetStyle(), GWS_STATIC_TEXT ) &&
+		( textLabel.compare( "Static Text" ) == 0 ||
+			( textLabel.compare( "Version" ) == 0 &&
+				window->winGetInstanceData()->m_decoratedNameString.compare( "OptionsMenu.wnd:LabelVersion" ) == 0 ) );
+	UnicodeString theText;
+	if( placeholder )
+		TheGameText->tryFetch( textLabel.str(), theText );
+	else
+		theText = TheGameText->fetch( textLabel );
 	// set the text in the window based on what it is
 	if( BitTest( window->winGetStyle(), GWS_PUSH_BUTTON ) )
 		GadgetButtonSetText( window, theText );
@@ -1831,11 +1942,6 @@ static void setWindowText( GameWindow *window, AsciiString textLabel )
 		GadgetCheckBoxSetText( window, theText );
 	else if( BitTest( window->winGetStyle(), GWS_STATIC_TEXT ) )
 		GadgetStaticTextSetText( window, theText );
-	else if( BitTest( window->winGetStyle(), GWS_ENTRY_FIELD ) )
-	{
-		entryText.translate(textLabel);
-		GadgetTextEntrySetText( window, entryText );
-	}
 	else
 		window->winSetText( theText );
 
@@ -3020,6 +3126,8 @@ GameWindow *GameWindowManager::winCreateFromScript( AsciiString filenameString,
   resetWindowStack();
 	resetWindowDefaults();
 	theLayoutPlacement = layoutPlacement( filename );
+	if( theLayoutPlacement == LAYOUT_RETAIL_BAR )
+		theControlBarHasSidebar = FALSE;
 
 	//
 	// get the filename from the parameter, if it doesn't contain a '\' it is
@@ -3194,6 +3302,9 @@ GameWindow *GameWindowManager::winCreateFromScript( AsciiString filenameString,
 	// close the file
 	inFile->close();
 	inFile = NULL;
+
+	if( theLayoutPlacement == LAYOUT_RETAIL_BAR )
+		finishRetailBar( scriptInfo );
 
 	// if info parameter is provided, copy info to the param
 	if( info )

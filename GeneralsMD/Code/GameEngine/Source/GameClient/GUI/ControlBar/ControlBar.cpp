@@ -2720,16 +2720,7 @@ void ControlBar::forEachPlacedWindow( Int *topOut, Int *moneyOut )
 	controlBarHighestTop( parent, topOut, moneyOut );
 }
 
-ClassicHudLayout ClassicHudLayoutForDisplay()
-{
-	const Int width = TheDisplay ? TheDisplay->getWidth() : 0;
-	const Int height = TheDisplay ? TheDisplay->getHeight() : 0;
-	const Bool retail = TheGlobalData && TheGlobalData->m_hudLayout == HUD_LAYOUT_RETAIL;
-	return ClassicHudLayout( width, height, retail ? TheGlobalData->m_hudPlacement : HUD_PLACEMENT_CENTERED,
-		retail ? TheGlobalData->m_hudWidth : HUD_WIDTH_FULL );
-}
-
-// The loader fits the stock .wnd at the center first. Move its new windows only once;
+// The loader fits the .wnd at the center first. Move its new windows only once;
 // scheme changes can then place their own controls directly in the destination panel.
 static void placeSplitClassicWindows( GameWindow *root )
 {

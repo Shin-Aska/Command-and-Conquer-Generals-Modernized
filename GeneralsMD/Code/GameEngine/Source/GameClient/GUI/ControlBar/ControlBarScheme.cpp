@@ -73,6 +73,7 @@
 #include "GameClient/GameWindowManager.h"
 #include "GameClient/GadgetPushButton.h"
 #include "GameClient/UiAnimClock.h"
+#include <climits>
 #ifdef _INTERNAL
 // for occasional debugging...
 //#pragma optimize("", off)
@@ -727,6 +728,21 @@ void ControlBarScheme::init(void)
 
 	const ControlBarSchemePlacement placement = schemePlacement( m_ScreenCreationRes );
 
+	// The bar is at its default position now. Its painting and its windows
+	// move together when minimised, so apply the animation offset only at draw time.
+	m_clockBounds = {};
+	if( placement.hud.isSplit() )
+	{
+		win = TheWindowManager->winGetWindowFromId( NULL, NAMEKEY( "ControlBar.wnd:Clock" ) );
+		if( win )
+		{
+			ICoord2D size;
+			win->winGetScreenPosition( &m_clockBounds.lo.x, &m_clockBounds.lo.y );
+			win->winGetSize( &size.x, &size.y );
+			m_clockBounds.hi = { m_clockBounds.lo.x + size.x, m_clockBounds.lo.y + size.y };
+		}
+	}
+
 	win= TheWindowManager->winGetWindowFromId( NULL, TheNameKeyGenerator->nameToKey( "ControlBar.wnd:PopupCommunicator" ) );
 	if(win)	
 	{
@@ -874,8 +890,11 @@ void ControlBarScheme::init(void)
 	if(win)
 	{
 		win->winSetEnabledImage(0,m_powerPurchaseImage);
-		// where it stands is ControlBar Pro's GeneralsExpPoints.wnd at its pieces' scale, centred at the
-		// top (ControlBarLayoutUniform in ControlBar::initWindows), so nothing here moves it
+		// Widescreen bars can keep the promotion buttons in 800x600 coordinates.
+		// As in Zero Hour, the frame itself is sized in the scheme's image pixels.
+		if( TheGlobalData->m_hudLayout == HUD_LAYOUT_RETAIL && placement.hud.isWide() && m_powerPurchaseImage )
+			win->winSetSize( m_powerPurchaseImage->getImageWidth() * placement.scale.x,
+				m_powerPurchaseImage->getImageHeight() * placement.scale.y );
 	}
 	// its close button stands in the window's close boss, the same rect for every side
 	win = TheWindowManager->winGetWindowFromId( NULL, TheNameKeyGenerator->nameToKey( "GeneralsExpPoints.wnd:ButtonExit" ) );
@@ -1021,14 +1040,20 @@ static const ClassicHudJoin *classicHudJoin( const Image *image )
 	};
 	const AsciiString name = image->getName();
 	for( const ClassicHudJoin &join : joins )
-		if( name.compareNoCase( join.image ) == 0 )
+	{
+		// Operation Firestorm extends the stock rail and keeps the same end pieces.
+		if( !name.startsWithNoCase( join.image ) )
+			continue;
+		const char *suffix = name.str() + strlen( join.image );
+		if( !*suffix || strcasecmp( suffix, "_wide" ) == 0 )
 			return &join;
+	}
 	return NULL;
 }
 
-static void drawClassicHudSlice( const Image *image, const IRegion2D &rect, Int left, Int right, Int top )
+static void drawClassicHudSlice( const Image *image, const IRegion2D &rect, Int left, Int right, Int top, Int bottom = INT_MAX )
 {
-	IRegion2D clip = { { MAX( rect.lo.x, left ), MAX( rect.lo.y, top ) }, { MIN( rect.hi.x, right ), rect.hi.y } };
+	IRegion2D clip = { { MAX( rect.lo.x, left ), MAX( rect.lo.y, top ) }, { MIN( rect.hi.x, right ), MIN( rect.hi.y, bottom ) } };
 	if( clip.width() > 0 && clip.height() > 0 )
 	{
 		TheDisplay->setClipRegion( &clip );
@@ -1057,7 +1082,7 @@ static void drawClassicHudCorner( const Image *image, const IRegion2D &rect, Int
 }
 
 static void drawSplitClassicHudPanel( const Image *image, const IRegion2D &source, const ClassicHudLayout &hud,
-	ICoord2D offset, Int panel, const ClassicHudJoin *join )
+	ICoord2D offset, Int panel, const ClassicHudJoin *join, const IRegion2D &clock )
 {
 	const Int shift = hud.shift( panel );
 	const IRegion2D bounds = hud.panelAtRest( panel );
@@ -1082,6 +1107,12 @@ static void drawSplitClassicHudPanel( const Image *image, const IRegion2D &sourc
 		drawClassicHudSlice( image, rect, left + width, right - width, rect.lo.y );
 		drawClassicHudCorner( image, rect, left, 1, width, leftTop, rail, scale, *join );
 		drawClassicHudCorner( image, rect, right, -1, width, rightTop, rail, scale, *join );
+
+		// Contra X paints the clock surround into the base above the left
+		// bevel. Restore only the piece that the stock bevel clipped off.
+		if( clock.width() > 0 )
+			drawClassicHudSlice( image, rect, MAX( left, clock.lo.x + offset.x ),
+				MIN( left + width, clock.hi.x + offset.x ), clock.lo.y + offset.y, MIN( rail, clock.hi.y + offset.y ) );
 	}
 	else if( panel == ClassicHudLayout::SELECTION )
 	{
@@ -1136,7 +1167,7 @@ void ControlBarScheme::drawRetail( ICoord2D offset, Bool foreground )
 
 			const ClassicHudJoin *join = classicHudJoin( part->m_image );
 			for( Int panel = 0; panel < ClassicHudLayout::PANEL_COUNT; ++panel )
-				drawSplitClassicHudPanel( part->m_image, rect, placement.hud, offset, panel, join );
+				drawSplitClassicHudPanel( part->m_image, rect, placement.hud, offset, panel, join, m_clockBounds );
 		}
 	}
 	if( split )
