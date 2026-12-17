@@ -50,6 +50,7 @@
 #include "Common/FileSystem.h"
 #include "Common/GameState.h"
 #include "Common/GlobalData.h"
+#include "Common/ModManager.h"
 #include "Common/PlayerTemplate.h"
 #include "Common/RandomMapGenerator.h"
 #include "Common/WellKnownKeys.h"
@@ -59,6 +60,8 @@
 #include "Common/Errors.h"
 #include "GameLogic/Scripts.h"
 #include "GameLogic/SidesList.h"
+#include "GameLogic/TerrainLogic.h"
+#include <set>
 
 static const Int K_SIDES_DATA_VERSION_1 = 1;
 static const Int K_SIDES_DATA_VERSION_2 = 2;	// includes Team list.
@@ -248,22 +251,21 @@ void SidesList::clear(void)
 *	Input: DataChunkInput 
 *		
 */
-Bool SidesList::ParseSidesDataChunk(DataChunkInput &file, DataChunkInfo *info, void *userData)
+static Bool parseSidesInto(DataChunkInput &file, DataChunkInfo *info, void *userData)
 {
-	DEBUG_ASSERTCRASH(TheSidesList, ("TheSidesList is null"));
-
-	if (TheSidesList==NULL) 
+	SidesList *sides = static_cast<SidesList *>(userData);
+	if (!sides)
 		return false;
 
-	TheSidesList->clear();
+	sides->clear();
 	Int count = file.readInt();
 	Int i, j;
-	TheSidesList->emptySides();
+	sides->emptySides();
 	for (i=0; i<count; i++) 
 	{
 		if (i >= MAX_PLAYER_COUNT) break;
 		Dict d =  file.readDict();
-		TheSidesList->addSide(&d);
+		sides->addSide(&d);
 		BuildListInfo* pBuildList;
 		Int count = file.readInt();
 		for (j=0; j<count; j++) 
@@ -288,17 +290,17 @@ Bool SidesList::ParseSidesDataChunk(DataChunkInput &file, DataChunkInfo *info, v
 				pBuildList->setUnsellable(file.readByte());
 				pBuildList->setRepairable(file.readByte());
 			}
-			TheSidesList->getSideInfo(i)->addToBuildList(pBuildList, j);
+			sides->getSideInfo(i)->addToBuildList(pBuildList, j);
 		}
 	}	
 	if (info->version >= K_SIDES_DATA_VERSION_2)
 	{
 		count = file.readInt();
-		TheSidesList->emptyTeams();
+		sides->emptyTeams();
 		for (i=0; i<count; i++) 
 		{
 			Dict d =  file.readDict();
-			TheSidesList->addTeam(&d);
+			sides->addTeam(&d);
 		}
 	}
 	
@@ -309,10 +311,10 @@ Bool SidesList::ParseSidesDataChunk(DataChunkInput &file, DataChunkInfo *info, v
 	ScriptList *scripts[MAX_PLAYER_COUNT];
 	count = ScriptList::getReadScripts(scripts);
 	for (i=0; i<count; i++) {
-		if (i<TheSidesList->getNumSides()) {
-			ScriptList *pSL = TheSidesList->getSideInfo(i)->getScriptList();
+		if (i<sides->getNumSides()) {
+			ScriptList *pSL = sides->getSideInfo(i)->getScriptList();
 			pSL->deleteInstance();
-			TheSidesList->getSideInfo(i)->setScriptList(scripts[i]);
+			sides->getSideInfo(i)->setScriptList(scripts[i]);
 			scripts[i] = NULL;
 		} else {
 			// Read in more players worth than we have.
@@ -320,12 +322,17 @@ Bool SidesList::ParseSidesDataChunk(DataChunkInput &file, DataChunkInfo *info, v
 			scripts[i] = NULL;
 		}
 	}
-	TheSidesList->validateSides();
+	sides->validateSides();
 
 	DEBUG_ASSERTCRASH(file.atEndOfChunk(), ("Incorrect data file length."));
 	return true;
 }
 
+
+Bool SidesList::ParseSidesDataChunk(DataChunkInput &file, DataChunkInfo *info, void *userData)
+{
+	return parseSidesInto(file, info, TheSidesList);
+}
 
 /**
 * SidesList::WriteSidesDataChunk - Writes a Sides chunk.
@@ -491,7 +498,7 @@ SidesInfo *SidesList::findSkirmishSideNamed(const AsciiString& side, TeamsInfoRe
 	for (size_t i = 0; i < m_standInSkirmishSides.size(); ++i)
 	{
 		const PlayerTemplate *spt = ThePlayerTemplateStore->findPlayerTemplate(NAMEKEY(m_standInSkirmishSides[i].getDict()->getAsciiString(TheKey_playerFaction)));
-		if (spt->getSide() == side)
+		if (spt && spt->getSide() == side)
 		{
 			if (teams)
 				*teams = &m_standInSkirmishTeamrec;
@@ -547,6 +554,116 @@ SidesInfo *SidesList::findSkirmishSideNamed(const AsciiString& side, TeamsInfoRe
 	return path.startsWithNoCase("maps\\") || path.startsWithNoCase("maps/");
 }
 
+// Cold War Crisis 469 ships the same USA and Russia skirmish programs inside its
+// multiplayer maps. MultiplayerScripts.scb contains the victory rules only. Read
+// the two programs together with their team definitions, never the donor's map
+// objects, civilian scripts, terrain, or player slots.
+Bool SidesList_takeColdWarScripts(SidesList &source, std::vector<SidesInfo> &players, TeamsInfoRec &teams)
+{
+	SidesInfo *usa = source.findSideInfo("SkirmishUSA");
+	SidesInfo *russia = source.findSideInfo("SkirmishRussia");
+	auto hasScripts = [](SidesInfo *side, const char *faction) {
+		return side && side->getDict()->getAsciiString(TheKey_playerFaction) == faction &&
+			side->getScriptList() && (side->getScriptList()->getScript() || side->getScriptList()->getScriptGroup());
+	};
+	if (!hasScripts(usa, "FactionUSA") || !hasScripts(russia, "FactionRussia"))
+		return false;
+
+	TeamsInfoRec selected;
+	Int usaTeams = 0, russiaTeams = 0;
+	for (Int i = 0; i < source.getNumTeams(); ++i) {
+		const Dict *team = source.getTeamInfo(i)->getDict();
+		const AsciiString owner = team->getAsciiString(TheKey_teamOwner);
+		if (owner == "SkirmishUSA") ++usaTeams;
+		else if (owner == "SkirmishRussia") ++russiaTeams;
+		else continue;
+		selected.addTeam(team);
+	}
+	// A default team alone cannot run either faction's production scripts.
+	if (usaTeams < 2 || russiaTeams < 2) return false;
+
+	players.reserve(2);
+	for (SidesInfo *side : {usa, russia}) {
+		players.emplace_back();
+		players.back().init(side->getDict());
+		players.back().setScriptList(side->getScriptList());
+		side->setScriptList(NULL);
+	}
+	teams = selected;
+	return true;
+}
+
+static Bool isGeneratedSkirmish()
+{
+	AsciiString map = TheGlobalData->m_mapName;
+	if (TheGameState && TheGameState->isInSaveDirectory(map))
+		map = TheGameState->getPristineMapName();
+	return isGeneratedMapPath(map);
+}
+
+// Rise of the Reds 1.85 retains team hooks for CombatZone on all five
+// factions. Generated maps have no such area. Leave only those optional
+// hooks unbound when the mod supplies neither a script nor a script group.
+// Keep the team's invasion alerts and targeting rules in their own slots.
+Int SidesList_removeUnusedCombatZoneHooks(TeamsInfoRec &teams, ScriptList *const *lists, Int count)
+{
+	std::set<AsciiString> defined;
+	auto remember = [&](Script *first) {
+		for (Script *s = first; s; s = s->getNext()) defined.insert(s->getName());
+	};
+	for (Int i = 0; i < count; ++i) {
+		if (!lists[i]) continue;
+		remember(lists[i]->getScript());
+		for (ScriptGroup *g = lists[i]->getScriptGroup(); g; g = g->getNext()) {
+			defined.insert(g->getName());
+			remember(g->getScript());
+		}
+	}
+	Int removed = 0;
+	const NameKeyType resumeKey = NAMEKEY("teamGenericScriptHook1");
+	for (Int i = 0; i < teams.getNumTeams(); ++i) {
+		Dict *team = teams.getTeamInfo(i)->getDict();
+		Bool exists;
+		const auto create = team->getAsciiString(TheKey_teamOnCreateScript, &exists);
+		if (exists && (create.endsWith(" Guard Combat Zone") || create.endsWith(" Guard Combat Zone Sequence")) &&
+			!defined.count(create)) {
+			team->remove(TheKey_teamOnCreateScript);
+			++removed;
+		}
+		const auto resume = team->getAsciiString(resumeKey, &exists);
+		if (exists && resume.endsWith(" Guard Combat Zone Resume") && !defined.count(resume)) {
+			team->remove(resumeKey);
+			++removed;
+		}
+	}
+	return removed;
+}
+
+static Bool loadColdWarScripts(std::vector<SidesInfo> &players, TeamsInfoRec &teams)
+{
+	// Both generated maps and ordinary skirmish maps such as Golden Oasis
+	// need these factions when the map has no AI scripts of its own.
+	const auto &mod = Mods::current();
+	if (mod.family != Mods::ModFamily::ColdWarCrisis || mod.priority != Mods::FilePriority::Mod ||
+		mod.contains("data/scripts/skirmishscripts.scb")) return false;
+
+	for (const char *path : {"maps/mp_cold_war_day/mp_cold_war_day.map", "maps/mp_coastline_day/mp_coastline_day.map"}) {
+		if (!mod.contains(path)) continue;
+		CachedFileInputStream input;
+		if (!input.open(path)) continue;
+		SidesList source;
+		DataChunkInput file(&input);
+		file.registerParser("SidesList", AsciiString::TheEmptyString, parseSidesInto);
+		if (file.parse(&source) && SidesList_takeColdWarScripts(source, players, teams)) {
+			DEBUG_LOG(("Skirmish: using Cold War Crisis USA and Russia scripts from %s (%d teams)\n",
+				path, teams.getNumTeams()));
+			return true;
+		}
+	}
+	DEBUG_LOG(("Cold War Crisis: no complete USA and Russia skirmish scripts found in the installed maps.\n"));
+	return false;
+}
+
 void SidesList::prepareForMP_or_Skirmish(void)
 {
 	m_forkAIMap = TheGameLogic->isMatchRuleEnabled(MATCH_RULE_ENHANCED_STRATEGIC_AI)
@@ -594,6 +711,11 @@ void SidesList::prepareForMP_or_Skirmish(void)
 		DEBUG_LOG(("Skirmish map brings its own scripts: fork AI off, map %s\n", TheGlobalData->m_mapName.str()));
 	m_standInSkirmishSides.clear();
 	m_standInSkirmishTeamrec.clear();
+	if (!gotScripts && loadColdWarScripts(m_standInSkirmishSides, m_standInSkirmishTeamrec)) {
+		m_skirmishScriptsFromMap = true;
+		m_forkAIMap = false;
+		return;
+	}
 	if (!gotScripts) {
 		AsciiString path = "data\\Scripts\\SkirmishScripts.scb";
 		// The standard scripts include focused corrections to the original build and paradrop orders.
@@ -622,6 +744,12 @@ void SidesList::prepareForMP_or_Skirmish(void)
 				}
 				ScriptList *scripts[MAX_PLAYER_COUNT];
 				Int count = ScriptList::getReadScripts(scripts);
+				const auto &mod = Mods::current();
+				if (mod.family == Mods::ModFamily::RiseOfTheReds && mod.priority == Mods::FilePriority::Mod &&
+					!m_forkAIMap && isGeneratedSkirmish() && !TheTerrainLogic->getTriggerAreaByName("CombatZone")) {
+					const Int unused = SidesList_removeUnusedCombatZoneHooks(static_readTeams, scripts, count);
+					DEBUG_LOG(("Skirmish: %d unused CombatZone hooks on generated Rise of the Reds map.\n", unused));
+				}
 				Int i;
 				for (i=0; i<count; i++) {
 					Int curSide = -1;
@@ -911,7 +1039,16 @@ Bool SidesList::validateSides()
 		}
 		else
 		{
-			DEBUG_LOG(("*** default team for player %s missing (should not be possible), adding it...\n",tname.str()));
+			// Skirmish setup moves every team to the templates. It keeps civilian
+			// sides or, on maps without civilians, the last side (removeSide
+			// cannot empty the list). Recreate their teams here in the original
+			// order after the lobby, observer and neutral teams.
+			Int templateIndex = -1;
+			const Bool retained = findSkirmishSideInfo(pname, &templateIndex) &&
+				(pdict->getAsciiString(TheKey_playerFaction) == "FactionCivilian" ||
+				 (i == 0 && templateIndex == m_numSkirmishSides - 1));
+			if (!retained)
+				DEBUG_LOG(("*** default team for player %s missing (should not be possible), adding it...\n",tname.str()));
 			Dict d;
 			d.setAsciiString(TheKey_teamName, tname);
 			d.setAsciiString(TheKey_teamOwner, pname);

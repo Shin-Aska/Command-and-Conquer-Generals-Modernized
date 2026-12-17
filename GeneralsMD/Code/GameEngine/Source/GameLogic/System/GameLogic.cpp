@@ -1712,7 +1712,7 @@ void GameLogic::startNewGame( Bool loadingSaveGame )
 	// Fill in the game color and Factions before we do the Load Screen
 	GameInfo *game = NULL;
 	TheGameInfo = NULL;
-	Int localSlot = 0;
+	const GameSlot *localPlayingSlot = NULL;
 	if (TheNetwork)
 	{
 		if (TheLAN)
@@ -1935,7 +1935,10 @@ void GameLogic::startNewGame( Bool loadingSaveGame )
 			TheSidesList->prepareForMP_or_Skirmish();
 		}
 
-		//DEBUG_LOG(("Starting LAN game with %d players\n", game->getNumPlayers()));
+		// Replays and automatic observers can have no local seat. Resolve it
+		// before observer slots are converted to their in-game faction.
+		const Int localIndex = game->getLocalSlotNum();
+		GameSlot *localGameSlot = localIndex >= 0 ? game->getSlot(localIndex) : NULL;
 		Dict d;
 		for (int i=0; i<MAX_SLOTS; ++i)
 		{
@@ -2040,26 +2043,8 @@ void GameLogic::startNewGame( Bool loadingSaveGame )
 				d.setReal(TheNameKeyGenerator->nameToKey("HANDICAP_BUILDTIME_GENERIC"), 1.0f / handicap);
 				d.setReal(TheNameKeyGenerator->nameToKey("HANDICAP_BUILDTIME_BUILDINGS"), 1.0f / handicap);
 			}
-//			d.setBool(TheKey_multiplayerIsLocal, slot->isLocalPlayer());
-//			d.setBool(TheKey_multiplayerIsLocal, slot->getIP() == game->getLocalIP());
-			//
-			// getLocalSlotNum() returns -1 when no slot belongs to us, and getSlot(-1) returns NULL.
-			// A replay is the ordinary way to get here with no local slot at all: the header carries
-			// -1 when the recording side never identified its own seat, and the reply to that used to
-			// be a null dereference before the map had even loaded. Nobody's slot is the local one in
-			// that case, which is also the truthful answer.
-			//
-			GameSlot *localGameSlot = game->getSlot(game->getLocalSlotNum());
 			d.setBool(TheKey_multiplayerIsLocal, localGameSlot != NULL && slot->isHuman()
 								&& (slot->getName().compare(localGameSlot->getName().str()) == 0));
-
-/*
-			if (slot->getIP() == game->getLocalIP())
-			{
-				localSlot = i;
-				DEBUG_LOG(("GameLogic::StartNewGame - local slot is %d\n", localSlot));
-			}
-*/
 
 			if (isSkirmishOrSkirmishReplay) 
 			{
@@ -2092,8 +2077,8 @@ void GameLogic::startNewGame( Bool loadingSaveGame )
 
 			// by index: the name went through an ASCII translate and back, which no name with a
 			// letter outside Latin-1 survives, so such a player started with the host's camera
-			if (slot->isHuman() && i == game->getLocalSlotNum()) {
-				localSlot = i;
+			if (slot == localGameSlot && slot->isHuman() && slot->getPlayerTemplate() != PLAYERTEMPLATE_OBSERVER) {
+				localPlayingSlot = slot;
 			}
 			TheSidesList->addSide(&d);
 
@@ -2765,18 +2750,10 @@ void GameLogic::startNewGame( Bool loadingSaveGame )
 	Bool watchingFromNowhere = FALSE;
 	if (game)
 	{
-		GameSlot *slot = game->getSlot(localSlot);
-		DEBUG_ASSERTCRASH(slot, ("Starting a LAN game without ourselves!"));
-
-		//
-		// An observer has no start position, so this built the name "Player_0_Start", found no such
-		// waypoint, and fell through to the corner of the map below - which is where every match
-		// watched from the stands used to open, looking at nothing.
-		//
-		watchingFromNowhere = slot->getPlayerTemplate() == PLAYERTEMPLATE_OBSERVER;
-		if (slot->isHuman() && !watchingFromNowhere)
+		watchingFromNowhere = localPlayingSlot == NULL;
+		if (localPlayingSlot)
 		{
-			Int startPos = slot->getStartPos();
+			Int startPos = localPlayingSlot->getStartPos();
 			startingCamName.format("Player_%d_Start", startPos+1); // start pos waypoints are 1-based
 			DEBUG_LOG(("Using %s as the multiplayer initial camera position\n", startingCamName.str()));
 		}
