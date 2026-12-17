@@ -28,6 +28,7 @@
 #include "ffvertex.h"
 #include "sdl3target.h"
 #include "Platform/WaterFftSampling.h"
+#include "Platform/WaterRiverFft.h"
 #include "Platform/WaterPerformanceSettings.h"
 #include "Platform/WaterMaterialProfile.h"
 #include "Platform/WaterShoreOverlay.h"
@@ -250,18 +251,19 @@ const SdlProgram &SdlProgramCache::Ordered_Rigid_Vertex_Program(const VertexPipe
     return made;
 }
 
-const SdlProgram &SdlProgramCache::Water_Vertex_Program(const VertexPipelineDescription &description, bool textureArray, bool cleanMain)
+const SdlProgram &SdlProgramCache::Water_Vertex_Program(const VertexPipelineDescription &description, bool textureArray, bool cleanMain, bool river)
 {
 	ByBytes &byBytes=cleanMain?(textureArray?CleanWaterArrayVertexByBytes:CleanWaterVertexByBytes):(textureArray?WaterArrayVertexByBytes:WaterVertexByBytes);
-	struct {VertexPipelineDescription Description;unsigned Profile;} lookup;
+	struct {VertexPipelineDescription Description;unsigned Profile;bool River;} lookup;
 	memset(&lookup,0,sizeof(lookup));
 	memcpy(&lookup.Description,&description,sizeof(description));
 	lookup.Profile=WaterCleanSpectrum::Enabled()?WaterCleanProfile::Key(WaterCleanProfile::Get()):0;
+	lookup.River=river;
 	if (SdlProgram *found = byBytes.Find(&lookup, sizeof(lookup))) {
 		++found->Uses;
 		return *found;
 	}
-	const std::string key = std::string(cleanMain?"water-clean-main:":"")+std::string(textureArray?"water-fft-array:":"water-fft:") + VertexShader_Key(description)
+	const std::string key = std::string(river?"water-river:":cleanMain?"water-clean-main:":"")+std::string(textureArray?"water-fft-array:":"water-fft:") + VertexShader_Key(description)
 		+ ":clean-profile:" + std::to_string(lookup.Profile);
 	std::map<std::string, SdlProgram>::iterator existing = VertexPrograms.find(key);
 	if (existing != VertexPrograms.end()) {
@@ -272,8 +274,10 @@ const SdlProgram &SdlProgramCache::Water_Vertex_Program(const VertexPipelineDesc
 	std::string hlsl;
 	const bool generated = !description.LightingEnabled
 		&&VertexShader_Generate(description, VERTEX_SHADER_TARGET_D3D11, hlsl)
-		&& WaterFftSampling::WrapVertex(hlsl, WaterBowLift::Enabled(), WaterBowShoulder::Enabled(), textureArray,
-		true, cleanMain, WaterCleanSpectrum::Enabled() && !cleanMain) && SDL3_Shader_Retarget(hlsl, true);
+		&& (river ? WaterRiverFft::WrapVertex(hlsl) :
+			WaterFftSampling::WrapVertex(hlsl, WaterBowLift::Enabled(), WaterBowShoulder::Enabled(), textureArray,
+				true, cleanMain, WaterCleanSpectrum::Enabled() && !cleanMain))
+		&& SDL3_Shader_Retarget(hlsl, true);
 	const SdlProgram &made = Make(VertexPrograms, key, generated, hlsl, true);
 	byBytes.Add(&lookup, sizeof(lookup), &VertexPrograms[key]);
 	return made;

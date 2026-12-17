@@ -72,7 +72,8 @@ public:
 	/// comes back with a null Shader and its Refusal.
 	const SdlProgram &Vertex_Program(const VertexPipelineDescription &description, bool staticLighting = false);
 	/// Water-only GPU displacement, retaining the generated transform/fog/shroud path.
-	const SdlProgram &Water_Vertex_Program(const VertexPipelineDescription &description, bool textureArray=false, bool cleanMain=false);
+	const SdlProgram &Water_Vertex_Program(const VertexPipelineDescription &description, bool textureArray=false,
+		bool cleanMain=false, bool river=false);
 	const SdlProgram &Pixel_Program(const CombinerDescription &description);
 	const SdlProgram &Sun_Pixel_Program(const CombinerDescription &description, int engine);
 	const SdlProgram &Instanced_Sun_Program(bool vertexStage);

@@ -1,5 +1,6 @@
 #include "test_harness.h"
 #include "Platform/WaterFord.h"
+#include "Platform/WaterRiverFlow.h"
 #include "Platform/WaterOpticalModel.h"
 #include <limits>
 #include <initializer_list>
@@ -22,6 +23,32 @@ TEST(water_fords_only_use_invisible_routes_and_known_reflection_planes)
         CHECK(EnhancedWaterHelper(name));
     for (auto name : {"WaterBox", "WaterBox4096_Rock", "WaterPlane0512", "WaterPlane1024_Building", "WaterTower"})
         CHECK(!EnhancedWaterHelper(name));
+}
+
+TEST(connected_river_phases_follow_the_authored_banks_through_bends)
+{
+    struct Point { int x,y,z; };
+    struct Strip { std::vector<Point> points; int riverStart=0; bool river=true; float riverAlong=0; };
+    const Point a{0,0,2}, b{0,10,2}, c{20,10,2}, d{20,0,2};
+    const Point e{40,10,2}, f{40,0,2}, g{50,40,2}, h{60,40,2};
+    std::vector<Strip> strips{
+        {{h,g,{50,50,2},{60,50,2}}},
+        {{f,e,g,h}},
+        {{c,e,f,d,a,b},4}, // two rows, start points wrap around the array
+        {{e,f,h,g}},        // reversed across the channel
+        {{{40,0,7},{40,10,7},{45,10,7},{45,0,7}}},
+        {{a,b,c,d},0,false}
+    };
+    WaterRiverFlow::Link(strips);
+    CHECK_EQ(strips[2].riverAlong,0.f);
+    CHECK_EQ(strips[1].riverAlong,4.f);
+    CHECK_EQ(strips[0].riverAlong,WaterRiverFlow::EndPhase(strips[1]));
+    CHECK_EQ(strips[3].riverAlong,0.f);
+    CHECK_EQ(strips[4].riverAlong,0.f);
+    CHECK_EQ(strips[5].riverAlong,0.f);
+    strips[2].river=false;
+    WaterRiverFlow::Link(strips);
+    CHECK_EQ(strips[1].riverAlong,0.f);
 }
 
 TEST(water_fords_follow_the_bridge_corners_and_sloping_deck_with_a_map_border)

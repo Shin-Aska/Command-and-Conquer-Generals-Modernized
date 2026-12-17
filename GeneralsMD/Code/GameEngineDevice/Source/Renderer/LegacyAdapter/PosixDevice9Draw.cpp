@@ -1294,17 +1294,23 @@ RenderResult PosixDevice9::Gpu_Draw(const DrawCall &call, bool allowTerrainRelie
 	// The dedicated generated water vertex path deliberately avoids arbitrary engine-program
 	// pairing. Only this path may bind native FFT textures to the vertex stage.
 	const bool fft_requested = Water_Fft_Requested(vertex_engine,pixel_engine,vertex);
+	const bool river_fft = !SunActive && pixel_engine == ENGINE_SHADER_WATER_RIVER
+		&& vertex_engine == ENGINE_SHADER_NONE && !vertex.LightingEnabled
+		&& PixelShaderConstants[ModernWaterMaterial::RegisterOptics][3] > 0.5f
+		&& WaterFftSampling::Enabled();
 	// A prepared patch's CPU vertex heights can be absent. Reuse its actual FFT decision
 	// for every index batch, and refuse a violated scope instead of silently flattening it.
 	if(PreparedWaterFft.token && (!fft_requested || !Prepared_Water_Fft_Matches(vertex))) {
 		Refuse_Draw("prepared water FFT scope changed before draw");return D3D_OK;
 	}
 	const bool movementCompatibility = Water_Movement_Compatibility();
-	const unsigned oceanCascades = Water_Fft_Cascades(movementCompatibility);
-	bool fft_water = PreparedWaterFft.token || (fft_requested && Gpu->Prepare_Ocean(
+	// River strips share the frame's medium and fine maps, including their
+	// clock and resolution. They never need the offshore swell cascade.
+	const unsigned oceanCascades = river_fft ? WaterFftSpectrum::HeadedCascades : Water_Fft_Cascades(movementCompatibility);
+	bool fft_water = PreparedWaterFft.token || ((fft_requested || river_fft) && Gpu->Prepare_Ocean(
 		WaterFftSampling::PhaseTime(PixelShaderConstants[1][0]),
 		WaterPerformanceSettings::Applied().requestedFftResolution, oceanCascades));
-	if (fft_water && !(WaterCleanSpectrum::Enabled() && WaterCleanProfile::Get().nolong) && CoastalActive &&Gpu->Ocean_Ready_Cascades() != WaterFftSpectrum::AllCascades) {
+	if (fft_water && !river_fft && !(WaterCleanSpectrum::Enabled() && WaterCleanProfile::Get().nolong) && CoastalActive &&Gpu->Ocean_Ready_Cascades() != WaterFftSpectrum::AllCascades) {
 		const auto generation = Gpu->Ocean_Generation();
 		if (!Gpu->Prepare_Ocean(WaterFftSampling::PhaseTime(PixelShaderConstants[1][0]),
 			WaterPerformanceSettings::Applied().requestedFftResolution) || Gpu->Ocean_Generation() != generation) {
@@ -1315,7 +1321,7 @@ RenderResult PosixDevice9::Gpu_Draw(const DrawCall &call, bool allowTerrainRelie
 	// The water pixel program below is keyed on the ocean this draw actually prepared.
 	if (fft_water) WaterPerformanceSettings::Applied().activeFftResolution=Gpu->Ocean_Configuration().resolution;
 	const SdlProgram *fft_vertex = PreparedWaterFft.token ? PreparedWaterFft.vertex
-		: fft_water ? &Programs->Water_Vertex_Program(vertex,Gpu->Ocean_Array_Output(),CleanWaterMain) : NULL;
+		: fft_water ? &Programs->Water_Vertex_Program(vertex,river_fft || Gpu->Ocean_Array_Output(),!river_fft && CleanWaterMain,river_fft) : NULL;
 	if (fft_vertex && fft_vertex->Shader == NULL) fft_water = false;
 	const SdlProgram *vertex_program = vertex_engine != ENGINE_SHADER_NONE
 		? &Programs->Engine_Vertex_Program(vertex_engine)
@@ -1661,7 +1667,7 @@ RenderResult PosixDevice9::Gpu_Draw(const DrawCall &call, bool allowTerrainRelie
 		&& coastal_texture!=target.Colour && coastal_texture!=target.Depth;
 	draw.VertexSamplerCount = vertex_program->SamplerSlots;
 	for (unsigned int slot = 0; slot < draw.VertexSamplerCount && slot < 3; ++slot) {
-		draw.VertexTextures[slot] = Gpu->Ocean_Map(slot * 2);
+		draw.VertexTextures[slot] = river_fft ? Gpu->Ocean_Array() : Gpu->Ocean_Map(slot * 2);
 		draw.VertexSamplers[slot] = Gpu->Ocean_Sampler();
 	}
 
@@ -1931,7 +1937,7 @@ RenderResult PosixDevice9::Gpu_Draw(const DrawCall &call, bool allowTerrainRelie
 		// Heading admission depends on the uploaded resource, not the legacy pointer.
 		// Completing the broad field flushes prior readers/uploads. Keep it inside
 		// this retry loop so every mirror is resolved again if that changes the batch.
-		if (fft_water && !(WaterCleanSpectrum::Enabled() && WaterCleanProfile::Get().nolong) && (!water_heading || movementCompatibility)
+		if (fft_water && !river_fft && !(WaterCleanSpectrum::Enabled() && WaterCleanProfile::Get().nolong) && (!water_heading || movementCompatibility)
 			&& Gpu->Ocean_Ready_Cascades() != WaterFftSpectrum::AllCascades) {
 			const auto generation = Gpu->Ocean_Generation();
 			if (!Gpu->Prepare_Ocean(WaterFftSampling::PhaseTime(PixelShaderConstants[1][0]),
@@ -2314,6 +2320,17 @@ RenderResult PosixDevice9::Gpu_Draw(const DrawCall &call, bool allowTerrainRelie
         // offset from 45 degrees. No extra binding or tuning tail in nonlive mode.
         if(WaterCleanSpectrum::Enabled() && WaterCleanShore::Enabled() && !WaterTuning::Enabled())
             water.FftParameters[3]=float((WaterTuning::WindAngle(WaterTuning::Configured())-45)*WaterFftSpectrum::Pi/180);
+		water.MaterialOptics[3] = river_fft && fft_water ? 1.0f : 0.0f;
+		if (river_fft) {
+			// The projected ocean and vessel paths stay off. Rotate the river's
+			// increasing V onto the spectrum's direction of travel in both stages.
+			const double travel = WaterCleanSpectrum::Enabled()
+				? WaterTuning::EffectiveTravelAngle(WaterTuning::Configured()) : 225.0;
+			const double angle = travel * WaterFftSpectrum::Pi / 180.0;
+			water.FftParameters[0] = water.FftParameters[1] = 0.0f;
+			water.FftParameters[2] = float(std::cos(angle));
+			water.FftParameters[3] = float(std::sin(angle));
+		}
 		// Production lighting never reads this fill-light W; the swell's packed-U scale rides in it, only
 		// while the field is bound, so the water preview's colour there survives every other draw.
 		if (water_heading)

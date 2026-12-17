@@ -32,6 +32,7 @@
 #include "Platform/WaterHullModel.h"
 #include "Platform/WaterHullVisual.h"
 #include "Platform/WaterFftSampling.h"
+#include "Platform/WaterRiverFft.h"
 #include "Platform/WaterFoamShading.h"
 #include "Platform/WaterFoamEnvironment.h"
 #include "Platform/WaterShoreFoam.h"
@@ -744,6 +745,7 @@ static void write_modern_water(std::string & hlsl, bool river,
 	const bool coastalSurf=false;
 #endif
 	const bool bowLift=WaterBowLift::Enabled();
+	const bool riverFft=river && waveHeading;
 	const bool visualContact=WaterHullVisual::Enabled();
 	const char *visualDebugOption=getenv("ZH_WATER_DEBUG");
 	const bool aircraftInterference=aircraftRipples && visualDebugOption && strcmp(visualDebugOption,"aircraft-interference")==0;
@@ -873,6 +875,9 @@ float terrainHeight(float2 p)
         *smoothstep(0.0,0.8,bedDepth)*(1.0-smoothstep(4.0,10.0,bedDepth));
     [branch] if(mask<=0.0) return 0;
 
+)HLSL";
+    if (riverFft) hlsl += R"HLSL(    // The crossing changes visibility only. Its waves come from the river.
+    if(MaterialOptics.w>0.5) return float4(0,0,0,mask);
 )HLSL";
     if (river) hlsl += R"HLSL(    // drawModernWaterPatch scrolls V downstream through bends. U spans half
     // a repeat between banks. Use a 256-unit reference width for the noise
@@ -1088,6 +1093,8 @@ WaterRefractionSample waterRefractedScene(float2 originalPixel, float2 offset,
 	hlsl += WaterFftSampling::PixelSource(bowLift, WaterBowShoulder::Enabled(), true,
 		WaterFftSpectrum::ForResolution(quality.activeFftResolution), waveHeading && !river, waterOpenSea && !river,
 		cleanMain, inactiveWaterLevel && waveHeading && !river && !cleanMain, turnFlow);
+	if (riverFft) hlsl += WaterRiverFft::FlowSource();
+	if (riverFft) hlsl += WaterRiverFft::PixelSource();
 	hlsl += WaterWaveCageShader::Source(false, optimizeMaterial);
 	const bool projectedFft=waveHeading && !river;
 	if (projectedFft) hlsl += WaterFftSampling::TroughSource();
@@ -1582,6 +1589,14 @@ float4 main(Input input) : SV_Target
     float cu=ddx(meshCorrection),cv=ddy(meshCorrection);
     float2 correctionSlope=float2(cu*parameterDy.y-cv*parameterDx.y,cv*parameterDx.x-cu*parameterDy.x)*invDet;
     float2 slope = baseSlope + wave.yz * attenuation + wave.x * attenuationSlope + correctionSlope;
+)HLSL";
+	if (riverFft) hlsl += R"HLSL(    float4 riverField=0;
+    [branch] if(MaterialOptics.w>0.5) {
+        riverField=riverSurface(input.TexCoord0,attenuation,dx,dy);
+        slope=baseSlope+riverField.yz;
+        wave.x=0;
+        meshCorrection=riverField.x;
+    }
 )HLSL";
 	if(coastalCrest) hlsl += R"COAST(    // All screen derivatives are evaluated before the eligibility branch. The
     // helper then differentiates every product and the same depth-limited crest as CPU.
@@ -2217,6 +2232,11 @@ float4 main(Input input) : SV_Target
         visibleFresnel=lerp(visibleFresnel,1.0,crestReflection);
     }
 )HLSL";
+    if (riverFft) hlsl+=R"HLSL(    if(MaterialOptics.w>0.5) {
+        float crest=smoothstep(0.025,0.14,riverField.w);
+        body=lerp(body,float3(0.51,0.74,0.78)*(0.12+0.88*daylight*sunVisible),0.10*crest);
+    }
+)HLSL";
     hlsl+=R"HLSL(    // Authored presentation strength makes scene reflections legible from an RTS camera.
     // Exchange reflected and transmitted light with a bounded blend, never add energy.
     if(pathTraced) visibleFresnel=saturate(visibleFresnel*clamp(1.0+MaterialOptics.y,0.0,4.0));
@@ -2315,6 +2335,8 @@ float4 main(Input input) : SV_Target
 	}
 	// Developer captures isolate the actual water inputs; normal game output is unaffected.
 	const char *debug = getenv("ZH_WATER_DEBUG");
+	if (riverFft && debug && strcmp(debug,"river-fft")==0)
+		hlsl+="current=float4(0.5+6.0*riverField.w,attenuation,MaterialOptics.w,1);\n";
 	if(coastalSurf && debug && strcmp(debug,"coastal-surf")==0)
 		hlsl+="current=float4(gpuCoastRaw,gpuCoastGate,gpuCoastFoam,1.0);\n";
 	if(coastalSurf && debug && strcmp(debug,"coastal-density")==0)

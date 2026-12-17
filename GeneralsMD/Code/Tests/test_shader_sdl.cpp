@@ -77,6 +77,7 @@
 #include "Platform/WaterAircraftScissor.h"
 #include "Platform/WaterSurfaceModel.h"
 #include "Platform/WaterFftSampling.h"
+#include "Platform/WaterRiverFft.h"
 #include "WaterHeadingLegacyReference.h"
 #include "Platform/WaterCoastalIncident.h"
 #include "Platform/WaterPerformanceSettings.h"
@@ -307,6 +308,42 @@ TEST(classic_water_uses_the_original_program_and_separate_cache_identity)
 
 #if defined(__linux__)
 // These programs are selected only by the Linux Modern water runtime.
+TEST(fft_river_uses_the_same_scrolling_coordinates_for_mesh_and_shading)
+{
+	VertexPipelineDescription v=shader_cases_detail::plain_vertex();
+	v.FVF=0x252;
+	v.LightingEnabled=false;
+	v.StageCount=4;
+	for(unsigned i=0;i<4;++i) {
+		v.Stages[i].TextureCoordinateIndex=i%2;
+		v.Stages[i].TextureTransformFlags=FF_TTFF_DISABLE;
+	}
+	std::string vertex,pixel,log;
+	CHECK(VertexShader_Generate(v,VERTEX_SHADER_TARGET_D3D11,vertex));
+	CHECK(WaterRiverFft::WrapVertex(vertex));
+	PixelPipelineDescription pipeline={};
+	CHECK(EngineShader_Pixel_Program(ENGINE_SHADER_WATER_RIVER,pipeline,pixel,COMBINER_SHADER_TARGET_SDL3_GPU));
+	if(WaterFftSampling::Enabled()) {
+		CHECK(pixel.find(WaterRiverFft::CommonSource())!=std::string::npos);
+		CHECK(vertex.find(WaterRiverFft::CommonSource())!=std::string::npos);
+		CHECK(pixel.find("riverSurface(input.TexCoord0,attenuation,dx,dy)")!=std::string::npos);
+		CHECK(pixel.find("slope=baseSlope+riverField.yz")!=std::string::npos);
+		CHECK(pixel.find("if(MaterialOptics.w>0.5) return float4(0,0,0,mask)")!=std::string::npos);
+	}
+	CHECK(SDL3_Shader_Retarget(vertex,true));
+	for (const bool vs:{true,false}) {
+		std::vector<unsigned char> spirv;
+		const bool compiled=SDL3_Compile_HLSL_To_SPIRV(vs?vertex:pixel,vs,spirv,log);
+		if(!compiled) printf("River FFT stage %d: %s\n",vs,log.c_str());
+		CHECK(compiled);
+		if(compiled && vs) {
+			unsigned samplers=0,buffers=0;
+			SDL3_Shader_Slots(spirv,true,samplers,buffers);
+			CHECK_EQ(samplers,1u);CHECK_EQ(buffers,2u);
+		}
+	}
+}
+
 TEST(fft_water_vertex_and_pixel_compile_with_separate_texture_bindings)
 {
 	VertexPipelineDescription description=shader_cases_detail::plain_vertex();

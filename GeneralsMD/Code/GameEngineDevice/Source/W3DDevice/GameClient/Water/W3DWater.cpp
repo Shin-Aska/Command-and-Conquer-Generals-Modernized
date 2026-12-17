@@ -54,6 +54,7 @@
 #include "Lib/Clock.h"
 #include "Platform/WaterSurfaceModel.h"
 #include "Platform/ModernWaterMaterial.h"
+#include "Platform/WaterRiverFlow.h"
 #include "Platform/WaterPerformanceSettings.h"
 #include "Platform/WaterUnderwaterClarity.h"
 #include "Platform/WaterCoastalCrest.h"
@@ -765,6 +766,7 @@ void WaterRenderObjClass::takeWaterPolygonsForDraw(void)
         // Replace authored entries in place, reusing the outer vector without copying their geometry.
         if (index<m_waterPolygonsForDraw.size()) {
             const WaterPolygonForDraw &old=m_waterPolygonsForDraw[index];
+            polygon.riverAlong=old.riverAlong;
             if (old.river!=polygon.river || old.riverStart!=polygon.riverStart || old.points.size()!=polygon.points.size())
                 geometryChanged=TRUE;
             else for (size_t i=0;i<old.points.size();++i) {
@@ -779,6 +781,10 @@ void WaterRenderObjClass::takeWaterPolygonsForDraw(void)
     }
     if (index!=oldAuthored) geometryChanged=TRUE;
     m_waterPolygonsForDraw.resize(index);
+#if ZH_VULKAN_WATER
+    if (geometryChanged && Mods::current().family == Mods::ModFamily::ZeroHourEnhanced && WaterFftSampling::Enabled())
+        WaterRiverFlow::Link(m_waterPolygonsForDraw);
+#endif
     addSkirtSeas();
     const size_t skirtCount=m_waterPolygonsForDraw.size()-m_skirtSeasFirst;
     if (skirtCount!=oldSkirtSeas.size()) geometryChanged=TRUE;
@@ -1031,10 +1037,6 @@ void WaterRenderObjClass::addSkirtRivers(uintptr_t *added)
 	const Real lowX = -border*CELL, highX = (map->getXExtent() - 1 - border)*CELL;
 	const Real lowY = -border*CELL, highY = (map->getYExtent() - 1 - border)*CELL;
 	const size_t authored = m_skirtSeasFirst;
-	auto distance = [](const ICoord3D &a, const ICoord3D &b) {
-		const Real dx = (Real)(b.x - a.x), dy = (Real)(b.y - a.y), dz = (Real)(b.z - a.z);
-		return sqrtf(dx*dx + dy*dy + dz*dz);
-	};
 	for (size_t p = 0; p < authored; ++p) {
 		const Int n = m_waterPolygonsForDraw[p].getNumPoints();
 		const Int start = m_waterPolygonsForDraw[p].riverStart;
@@ -1044,12 +1046,7 @@ void WaterRenderObjClass::addSkirtRivers(uintptr_t *added)
 		const std::vector<ICoord3D> points = m_waterPolygonsForDraw[p].points;	// the vector grows below
 		const uintptr_t owner = m_waterPolygonsForDraw[p].owner;
 		// the flow texture's run over the river, as drawRiverWater lays it, and the Classic water's
-		Real along = 0.0f;
-		for (Int row = 1, outer = start + 2, inner = start - 1; row <= n/2 - 1; ++row, ++outer, --inner) {
-			const ICoord3D &a0 = points[(outer - 1 + n) % n], &b0 = points[(inner + 1 + n) % n];
-			const ICoord3D &a1 = points[(outer + n) % n], &b1 = points[(inner + n) % n];
-			along += 0.5f*(distance(a0, a1) + distance(b0, b1))/max(distance(a1, b1), 1.0f);
-		}
+		const Real along = WaterRiverFlow::EndPhase(m_waterPolygonsForDraw[p]);
 		Real perimeter = 0.0f;
 		for (Int i = 0; i < n - 1; ++i)
 			perimeter += Vector2((Real)(points[i].x - points[i + 1].x), (Real)(points[i].y - points[i + 1].y)).Length();
@@ -1094,7 +1091,7 @@ void WaterRenderObjClass::addSkirtRivers(uintptr_t *added)
 			} else {
 				const ICoord3D rows[4] = { farB, farA, a, b };
 				carried.points.assign(rows, rows + 4);
-				carried.riverAlong = -length/width;
+				carried.riverAlong = m_waterPolygonsForDraw[p].riverAlong-length/width;
 				carried.riverClassicAlong = -length/width;
 			}
 			Real minX = 1.0e9f, minY = 1.0e9f, maxX = -1.0e9f, maxY = -1.0e9f;
@@ -2705,6 +2702,11 @@ void WaterRenderObjClass::setupModernWaterShader(Bool river, Bool heightCorrecti
 	setModernWaterConstants(ModernWaterMaterial::RegisterColor, materialColor, 1);
 	setModernWaterConstants(ModernWaterMaterial::RegisterParameters, materialParameters, 1);
 	materialOptics.z = m_modernFordsReady ? 1.f : 0.f;
+#if ZH_VULKAN_WATER
+	// Request one shared current over the entire Enhanced river, even on
+	// patches that have no crossing. The backend confirms FFT availability.
+	materialOptics.w = river && Mods::current().family == Mods::ModFamily::ZeroHourEnhanced ? 1.f : 0.f;
+#endif
 	setModernWaterConstants(ModernWaterMaterial::RegisterOptics, materialOptics, 1);
 	setModernWaterConstants(ModernWaterMaterial::RegisterSurface, materialSurface, 1);
 	const RGBColor &ambient = TheGlobalData->m_terrainAmbient[0];
