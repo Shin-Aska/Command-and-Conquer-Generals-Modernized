@@ -53,9 +53,9 @@ tracks which Linux features were accepted upstream.
 - The desktop and taskbar now show the gold Modernized eagle with a battle from Tournament Desert.
   The Original menu uses a gold **Generals Modernized** title, and the Zero Hour menu uses steel blue.
   The new title also appears at startup and on loading screens.
-- The original C&C Generals menu and warm colours now start enabled for fresh and existing profiles.
-  Options → Interface → Menus → Original Main Menu can select the Zero Hour menu instead.
-  Accept saves and applies the appearance; a match defers it until the next main-menu visit.
+- The Zero Hour menu is the default unless you have a saved preference.
+  Check Options → Interface → Menus → Original Main Menu for the original C&C Generals menu and warm colours.
+  Accept applies the change immediately in menus or when you return to the main menu after a match.
   Settings now display Original and Modern while preserving existing preference keys and values.
 
 - Restored the classic Options screen with nine tabs across the top, native controls and the

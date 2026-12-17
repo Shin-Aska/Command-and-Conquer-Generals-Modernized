@@ -201,12 +201,12 @@ The final native application scenes were repeated separately.
 
 **Options → Interface → Menus → Original Main Menu** selects the original C&C Generals
 menu, warm colours and menu music when its layout and artwork are installed. Files bundled in
-Zero Hour's `ZH_Generals` directory count too. The preference starts enabled for fresh and
-existing profiles. Without those menu files the checkbox is disabled and the full Zero Hour
-presentation remains available; the saved choice returns when the files are installed again.
-Clear it for the Zero Hour menu, then press **Accept**. The change applies immediately in menus,
-or when you return to the main menu during a match. **Cancel** discards edits; **Defaults**
-selects Original when available. With shell maps disabled or the optional original shell map
+Zero Hour's `ZH_Generals` directory count too. Without a saved preference, the checkbox starts
+unchecked and the game uses the Zero Hour menu. If the original menu files are missing, the
+checkbox is disabled and the saved choice returns when the files are installed again.
+**Accept** applies the change immediately in menus or when you return to the main menu after
+a match. **Cancel** discards edits. **Defaults** clears the checkbox.
+With shell maps disabled or the optional original shell map
 missing, the original menu uses its static background and music. Explicit shell-map overrides
 keep their own scene and music. Each original USA, GLA and China campaign is offered only when
 all its configured mission maps are installed; Zero Hour campaigns, skirmish and Options remain

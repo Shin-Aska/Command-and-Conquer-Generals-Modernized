@@ -725,8 +725,8 @@ GlobalData::GlobalData()
 	m_explosionDebrisTrails = FALSE;
 	m_shadowQuality = 1;					//medium, the 2048 map the shadows always had
 	m_graphicsQuality = TheGraphicsQualityAnchors[ STATIC_GAME_LOD_HIGH ];	//a preset moves it to its own step as the menu opens
+	m_useOriginalMainMenu = FALSE; // Use the Zero Hour menu by default.
 	// Start with the upstream Classic picture on every platform. Options.ini can opt into Reforged.
-	m_useOriginalMainMenu = TRUE; // A new independent preference; existing profiles also start with the original menus.
 	m_classicGraphics = TRUE;
 	m_hdPortraits = TRUE;
 	m_lightingStyle = LIGHTING_STYLE_CLASSIC;

@@ -117,18 +117,19 @@ TEST(original_main_menu_preference_defaults_and_round_trips_independently)
 	const OptionDef *menu = findOptionDef("UseOriginalMainMenu");
 	CHECK(menu != NULL);
 	if (menu) {
-		// An existing profile lacks only the new key: its chosen rendering and HD stay intact.
+		CHECK(!scratch->m_useOriginalMainMenu);
+		// A profile without a menu preference keeps its graphics and HD settings.
 		UserPreferences preferences;
 		preferences["ClassicGraphics"] = "no";
 		preferences["WaterStyle"] = "1";
 		preferences["HDPortraits"] = "yes";
 		loadOptionsFromPreferences(preferences);
-		CHECK(scratch->m_useOriginalMainMenu);
+		CHECK(!scratch->m_useOriginalMainMenu);
 		CHECK_EQ(menu->kind, OPTION_BOOL);
 		CHECK_EQ(menu->apply, APPLY_SHELL_REBUILD);
-		CHECK_EQ(optionDefaultValue(*menu), 1);
+		CHECK_EQ(optionDefaultValue(*menu), 0);
 		CHECK_STR(menu->widgetName, "OptionsMenu.wnd:CheckUseOriginalMainMenu");
-		for (const char *choice : {"no", "yes", "no"}) {
+		for (const char *choice : {"yes", "no", "yes"}) {
 			preferences["UseOriginalMainMenu"] = choice;
 			loadOptionsFromPreferences(preferences);
 			CHECK_EQ(menu->get(), strcmp(choice, "yes") == 0 ? 1 : 0);
@@ -138,11 +139,10 @@ TEST(original_main_menu_preference_defaults_and_round_trips_independently)
 			CHECK_EQ(scratch->m_waterStyle, 1);
 			CHECK(scratch->m_hdPortraits);
 		}
-		// Defaults selects Original again; the persisted explicit Zero Hour choice remains no
-		// until Accept writes the widgets through the normal catalog path.
+		// Defaults clears the checkbox, but the saved choice stays in place until Accept.
 		menu->set(optionDefaultValue(*menu));
-		CHECK(scratch->m_useOriginalMainMenu);
-		CHECK_STR(preferences["UseOriginalMainMenu"].str(), "no");
+		CHECK(!scratch->m_useOriginalMainMenu);
+		CHECK_STR(preferences["UseOriginalMainMenu"].str(), "yes");
 	}
 	delete scratch;
 	TheWritableGlobalData = saved;

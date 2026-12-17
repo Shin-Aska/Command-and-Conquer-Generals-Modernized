@@ -449,8 +449,7 @@ const OptionDef TheOptionCatalog[] =
 		OPTION_ENUM, APPLY_LIVE, 0, MISSION_GAME_SPEED_COUNT - 1,
 		get_missionGameSpeed, set_missionGameSpeed },
 
-	// Main-menu appearance is independent of graphics, HD packs and match rules. A missing
-	// key uses the original Generals menu for both new and existing profiles.
+	// Main-menu appearance is independent of graphics, HD packs and match rules.
 	{ "UseOriginalMainMenu", OPT_WND( "CheckUseOriginalMainMenu" ), "GUI:UseOriginalMainMenu",
 		OPTION_BOOL, APPLY_SHELL_REBUILD, 0, 1,
 		get_m_useOriginalMainMenu, set_m_useOriginalMainMenu },
