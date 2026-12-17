@@ -63,6 +63,7 @@
 #include "W3DDevice/GameClient/HeightMap.h"
 #include "W3DDevice/GameClient/TerrainSubdivide.h"
 #include "Platform/RenderTypes.h"
+#include "Platform/SunShadow.h"
 #if defined(__linux__) || defined(ZH_RENDERER_SDL_VULKAN)
 #include "Common/Errors.h"
 #include "Platform/OptionalAllocation.h"
@@ -928,6 +929,7 @@ void W3DProjectedShadowManager::flushDecals(W3DShadowTexture *texture, ShadowTyp
 	LPDIRECT3DDEVICE9 m_pDev=DX8Wrapper::_Get_D3D_Device();
 	if (!m_pDev)	return;	//no D3D Device to render
 
+	SunShadow::ReceiverExclusion sunReceivers(m_pDev);
 
 	// Keep the existing upload-before-binding order for every ordinary path.
 	// Only a Linux descriptor batch defers this work until native admission.
@@ -1752,6 +1754,7 @@ Int W3DProjectedShadowManager::renderShadows(RenderInfoClass & rinfo)
 
 				if (shadow->m_type == SHADOW_PROJECTION)
 				{
+					SunShadow::ReceiverExclusion sunReceivers(DX8Wrapper::_Get_D3D_Device());
 					//build inverse camera/view transforms needed for projection
 					shadow->updateProjectionParameters(rinfo.Camera.Get_Transform());
 					TexProjectClass *projector=shadow->getShadowProjector();
@@ -1814,7 +1817,9 @@ Int W3DProjectedShadowManager::renderShadows(RenderInfoClass & rinfo)
 		}
 
 		flushDecals(lastShadowDecalTexture,lastShadowType);	//make sure there are not any unrendered decals left over.
-		TheDX8MeshRenderer.Flush();	//draw all the shadow receiving objects
+		// This also flushes the scene's queued opaque meshes. Keep the sun
+		// exclusion local to the decals so the first decal cannot relight them.
+		TheDX8MeshRenderer.Flush();
 	}//rendering shadows
 	if (m_decalList)
 	{

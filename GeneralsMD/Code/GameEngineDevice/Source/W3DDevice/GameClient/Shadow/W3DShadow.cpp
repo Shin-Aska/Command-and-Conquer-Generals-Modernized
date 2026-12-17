@@ -103,7 +103,6 @@ Bool volumeShadowCanReachView( const FrustumClass &view, const SphereClass &body
 DECLARE_PERF_TIMER(shadowsRender)
 void DoShadows(RenderInfoClass & rinfo, Bool stencilPass)
 {
-	SunShadow::ReceiverExclusion sunReceivers(DX8Wrapper::_Get_D3D_Device());
 	USE_PERF_TIMER(shadowsRender)
 	shadowCameraFrustum=&rinfo.Camera.Get_Frustum();
 	Int projectionCount=0;
@@ -118,6 +117,7 @@ void DoShadows(RenderInfoClass & rinfo, Bool stencilPass)
 
 	if (stencilPass == TRUE && TheW3DVolumetricShadowManager)
 	{
+		SunShadow::ReceiverExclusion sunReceivers(DX8Wrapper::_Get_D3D_Device());
 
 //		TheW3DShadowManager->loadTerrainShadows();
 
