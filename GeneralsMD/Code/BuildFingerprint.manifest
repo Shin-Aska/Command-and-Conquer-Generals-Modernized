@@ -3914,6 +3914,7 @@ Libraries/Include/Platform/WaterFoamHistory.h
 Libraries/Include/Platform/WaterFoamParticlePolicy.h
 Libraries/Include/Platform/WaterFoamShading.h
 Libraries/Include/Platform/WaterFoamWindow.h
+Libraries/Include/Platform/WaterFord.h
 Libraries/Include/Platform/WaterHardwarePathTracingShader.h
 Libraries/Include/Platform/WaterHardwareReflectionShader.h
 Libraries/Include/Platform/WaterHullContact.h
@@ -3954,6 +3955,10 @@ Libraries/Include/Platform/WaterProjectedMesh.h
 Libraries/Include/Platform/WaterProjectedMeshCache.h
 Libraries/Include/Platform/WaterProjectedSampleCache.h
 Libraries/Include/Platform/WaterRenderCaches.h
+Libraries/Include/Platform/WaterRiverFft.h
+Libraries/Include/Platform/WaterRiverFlow.h
+Libraries/Include/Platform/WaterRiverWake.h
+Libraries/Include/Platform/WaterRiverWakeShader.h
 Libraries/Include/Platform/WaterRotorPreparedReuse.h
 Libraries/Include/Platform/WaterSceneBank.h
 Libraries/Include/Platform/WaterScreenReflection.h
