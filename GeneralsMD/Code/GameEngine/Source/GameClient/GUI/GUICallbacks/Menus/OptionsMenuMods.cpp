@@ -25,16 +25,17 @@ GameWindow *list = nullptr, *status = nullptr, *priority = nullptr, *order = nul
 GameWindow *water = nullptr, *waterSummary = nullptr, *waterHelp = nullptr;
 GameWindow *clouds = nullptr, *cloudHelp = nullptr;
 GameWindow *importFile = nullptr, *importFolder = nullptr, *removeButton = nullptr;
-GameWindow *erase = nullptr, *cancel = nullptr, *update = nullptr;
+GameWindow *erase = nullptr, *cancel = nullptr, *update = nullptr, *patch = nullptr;
 bool confirming = false, filling = false;
 bool restartForImport = false;
 std::vector<Mods::Mod> rows;
-std::string selection, saved;
+std::string selection, selectedName, saved;
 Mods::FilePriority savedPriority = Mods::FilePriority::Mod;
 Mods::WaterRendering savedWater = Mods::WaterRendering::Automatic;
 Mods::CloudRendering savedClouds = Mods::CloudRendering::Automatic;
 Mods::Progress progress;
 std::future<Mods::Mod> pending;
+bool pendingPatch = false;
 // Inspect inactive mods off the UI thread, once per content digest while
 // the page is open. A late result belongs to its own row, never the next one.
 std::map<std::string,std::optional<Mods::WaterOverlay>> waterChecks;
@@ -46,7 +47,8 @@ std::string checkingDigest, selectedDigest;
 struct Choice {
     std::mutex mutex;
     Mods::fs::path path;
-    std::string replace;
+    std::string target, targetName;
+    bool patch = false;
     Mods::FilePriority priority = Mods::FilePriority::Mod;
     Mods::WaterRendering water = Mods::WaterRendering::Automatic;
     Mods::CloudRendering clouds = Mods::CloudRendering::Automatic;
@@ -143,15 +145,19 @@ void showEffects()
         "GUI:ModsCloudKeepHelp" : "GUI:ModsCloudAutoHelp"));
 }
 
-void selectRow(const Mods::Mod &mod)
+void selectRow(const Mods::Mod &mod, bool keepSettings = false)
 {
     selection = mod.id;
+    selectedName = mod.name;
     selectedDigest = mod.digest;
     GadgetCheckBoxSetChecked(update,FALSE);
-    GadgetComboBoxSetSelectedPos(priority,mod.priority == Mods::FilePriority::Game ? 1 : 0);
-    GadgetComboBoxSetSelectedPos(water,mod.water == Mods::WaterRendering::DisableReflections ? 2 :
-                                      mod.water == Mods::WaterRendering::Preserve ? 1 : 0);
-    GadgetComboBoxSetSelectedPos(clouds,mod.clouds == Mods::CloudRendering::Preserve ? 1 : 0);
+    GadgetCheckBoxSetChecked(patch,FALSE);
+    if (!keepSettings) {
+        GadgetComboBoxSetSelectedPos(priority,mod.priority == Mods::FilePriority::Game ? 1 : 0);
+        GadgetComboBoxSetSelectedPos(water,mod.water == Mods::WaterRendering::DisableReflections ? 2 :
+                                          mod.water == Mods::WaterRendering::Preserve ? 1 : 0);
+        GadgetComboBoxSetSelectedPos(clouds,mod.clouds == Mods::CloudRendering::Preserve ? 1 : 0);
+    }
     showPriority();
     showEffects();
 }
@@ -161,18 +167,24 @@ bool needsRestart(const std::string &id, Mods::FilePriority preference)
     return id != Mods::running() || (!id.empty() && preference != Mods::current().priority);
 }
 
-void show(const UnicodeString &note)
+void show(const UnicodeString &note = {})
 {
     if (!list) return;
     bool busy = pending.valid() || picker;
     bool available = canSwitch() && !busy;
+    const bool patching = GadgetCheckBoxIsChecked(patch);
     UnicodeString message = canSwitch() ? note : TheGameText->fetch("GUI:ModsDisabled");
-    if (available && !confirming)
-        for (const auto &mod : rows)
-            if (mod.id == selection && mod.name == "Reborn Omega") {
-                message.concat(label(" "));
-                message.concat(TheGameText->fetch("GUI:ModsOrderReborn"));
-            }
+    if (message.isEmpty()) {
+        if (!selection.empty() && selection == Mods::running())
+            message = TheGameText->fetch("GUI:ModsRunningNotice");
+        else if (patching) message = TheGameText->fetch("GUI:ModsPatchHelp");
+        else if (GadgetCheckBoxIsChecked(update)) message = TheGameText->fetch("GUI:ModsUpdateHelp");
+        else message = TheGameText->fetch("GUI:ModsNotice");
+    }
+    if (available && !confirming && selectedName == "Reborn Omega") {
+        message.concat(label(" "));
+        message.concat(TheGameText->fetch("GUI:ModsOrderReborn"));
+    }
     GadgetStaticTextSetText(status,message);
     list->winEnable(available && !confirming);
     priority->winEnable(available && !confirming);
@@ -180,14 +192,19 @@ void show(const UnicodeString &note)
     clouds->winEnable(available && !confirming);
     importFile->winEnable(available && !confirming);
     importFolder->winEnable(available && !confirming);
+    GadgetButtonSetText(importFile,TheGameText->fetch(patching ? "GUI:ModsPatchFile" : "GUI:ModsImport"));
+    GadgetButtonSetText(importFolder,TheGameText->fetch(patching ? "GUI:ModsPatchFolder" : "GUI:ModsFolder"));
     removeButton->winEnable(available && !selection.empty());
     GadgetButtonSetText(removeButton,TheGameText->fetch(confirming ? "GUI:ModsConfirm" : "GUI:ModsRemove"));
     erase->winHide(!confirming);
-    update->winHide(!available || confirming || selection.empty() || selection == Mods::running());
+    for (auto *control : {update,patch}) {
+        control->winHide(!available || confirming);
+        control->winEnable(available && !confirming && !selection.empty() && selection != Mods::running());
+    }
     cancel->winHide(!confirming && !busy);
 }
 
-void fill(const std::string &wanted, const UnicodeString &note)
+void fill(const std::string &wanted, const UnicodeString &note = {}, bool keepSettings = false)
 {
     if (!list) return;
     confirming = false;
@@ -222,7 +239,7 @@ void fill(const std::string &wanted, const UnicodeString &note)
                                           active ? UIStyle::GOLD : UIStyle::INK,-1,0);
         if (state) GadgetListBoxAddEntryText(list,TheGameText->fetch(state),UIStyle::ACTIVE,at,1);
     }
-    selectRow(rows[pos]);
+    selectRow(rows[pos],keepSettings && rows[pos].id == selection);
     GadgetListBoxSetSelected(list,pos);
     filling = false;
     show(note);
@@ -250,11 +267,11 @@ void choose(bool folder)
     else SDL_ShowOpenFileDialog(chosen,token,SDL_GetKeyboardFocus(),filters,2,nullptr,false);
 }
 
-bool confirm(bool replace)
+bool confirm(const UnicodeString &text, const char *action = nullptr)
 {
-    WideCharAsUtf8 decline(TheGameText->fetch(replace ? "GUI:ModsCancel" : "GUI:ModsLater").str());
-    WideCharAsUtf8 accept(TheGameText->fetch(replace ? "GUI:ModsReplace" : "GUI:ModsRestart").str());
-    WideCharAsUtf8 message(TheGameText->fetch(replace ? "GUI:ModsUpdatePrompt" : "GUI:ModsRestartPrompt").str());
+    WideCharAsUtf8 decline(TheGameText->fetch(action ? "GUI:ModsCancel" : "GUI:ModsLater").str());
+    WideCharAsUtf8 accept(TheGameText->fetch(action ? action : "GUI:ModsRestart").str());
+    WideCharAsUtf8 message(text.str());
     const SDL_MessageBoxButtonData buttons[] = {
         {SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT,0,decline.str()},
         {SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT,1,accept.str()}
@@ -297,18 +314,17 @@ void choose(bool folder)
     picker->ready = true;
 }
 
-bool confirm(bool replace)
+bool confirm(const UnicodeString &text, const char *action = nullptr)
 {
-    const UnicodeString text = TheGameText->fetch(replace ? "GUI:ModsUpdatePrompt" : "GUI:ModsRestartPrompt");
     const std::wstring prompt(text.str(), text.str() + text.getLength());
     return MessageBoxW(GetActiveWindow(),prompt.c_str(),L"Generals Modernized",
-                       MB_YESNO | MB_ICONQUESTION | (replace ? MB_DEFBUTTON2 : MB_DEFBUTTON1)) == IDYES;
+                       MB_YESNO | MB_ICONQUESTION | (action ? MB_DEFBUTTON2 : MB_DEFBUTTON1)) == IDYES;
 }
 #endif
 
 void offerRestart()
 {
-    if (confirm(false)) {
+    if (confirm(TheGameText->fetch("GUI:ModsRestartPrompt"))) {
         Mods::requestRestart();
         TheGameEngine->setQuitting(TRUE);
     }
@@ -332,9 +348,10 @@ void OptionsModsInit()
     removeButton = TheWindowManager->winGetWindowFromId(nullptr,NAMEKEY("OptionsMenu.wnd:ButtonModRemove"));
     erase = TheWindowManager->winGetWindowFromId(nullptr,NAMEKEY("OptionsMenu.wnd:CheckModErase"));
     update = TheWindowManager->winGetWindowFromId(nullptr,NAMEKEY("OptionsMenu.wnd:CheckModUpdate"));
+    patch = TheWindowManager->winGetWindowFromId(nullptr,NAMEKEY("OptionsMenu.wnd:CheckModPatch"));
     cancel = TheWindowManager->winGetWindowFromId(nullptr,NAMEKEY("OptionsMenu.wnd:ButtonModCancel"));
     if (!status || !priority || !order || !water || !waterSummary || !waterHelp || !clouds || !cloudHelp ||
-        !importFile || !importFolder || !removeButton || !erase || !update || !cancel) {
+        !importFile || !importFolder || !removeButton || !erase || !update || !patch || !cancel) {
         list = nullptr;
         return;
     }
@@ -353,7 +370,7 @@ void OptionsModsInit()
         const auto *selected = library.find(library.selected);
         const bool pendingChange = needsRestart(library.selected,selected ? selected->priority : Mods::FilePriority::Mod);
         fill(library.selected, !Mods::message().empty() ? label(Mods::message()) :
-             TheGameText->fetch(pendingChange ? "GUI:ModsPending" : "GUI:ModsNotice"));
+             pendingChange ? TheGameText->fetch("GUI:ModsPending") : UnicodeString());
     } catch (const std::exception &e) { show(label(e.what())); }
 }
 
@@ -383,26 +400,39 @@ void OptionsModsUpdate()
             if (!reply->ready) return;
             picker.reset();
             if (reply->path.empty()) {
-                show(reply->error.empty() ? TheGameText->fetch("GUI:ModsNotice") : label(reply->error));
+                show(label(reply->error));
                 return;
+            }
+            if (reply->patch) {
+                UnicodeString prompt;
+                prompt.format(TheGameText->fetch("GUI:ModsPatchPrompt"),label(reply->path.filename().u8string()).str(),
+                              label(reply->targetName).str());
+                if (!confirm(prompt,"GUI:ModsPatch")) {
+                    show();
+                    return;
+                }
             }
             finishWaterCheck();
             progress.bytes = 0;
             progress.cancel = false;
-            pending = std::async(std::launch::async,[path=reply->path, replace=reply->replace,
-                                                      preference=reply->priority, waterMode=reply->water,
-                                                      cloudMode=reply->clouds] {
-                return Mods::manager().importMod(path,progress,replace,preference,waterMode,cloudMode);
+            pendingPatch = reply->patch;
+            pending = std::async(std::launch::async,[reply] {
+                if (reply->patch) return Mods::manager().applyPatch(reply->target,reply->path,progress);
+                return Mods::manager().importMod(reply->path,progress,reply->target,reply->priority,
+                                                 reply->water,reply->clouds);
             });
         }
         if (!pending.valid()) return;
         if (pending.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
             auto mod = pending.get();
             waterChecks.erase(mod.digest);
-            if (mod.id == Mods::running()) restartForImport = needsRestart(mod.id,mod.priority);
-            fill(mod.id,mod.blocker.empty() ? TheGameText->fetch("GUI:ModsImported") : label(mod.blocker));
+            if (mod.id == Mods::running() || (pendingPatch && mod.id == saved))
+                restartForImport = needsRestart(mod.id,mod.priority);
+            const char *success = "GUI:ModsImported";
+            if (pendingPatch) success = mod.digest == selectedDigest ? "GUI:ModsUnchanged" : "GUI:ModsPatched";
+            fill(mod.id,mod.blocker.empty() ? TheGameText->fetch(success) : label(mod.blocker),pendingPatch);
         } else {
-            auto text = TheGameText->fetch("GUI:ModsBusy");
+            auto text = TheGameText->fetch(pendingPatch ? "GUI:ModsPatching" : "GUI:ModsBusy");
             text.concat(label("  " + std::to_string(progress.bytes.load() / 1048576) + " MiB"));
             show(text);
         }
@@ -425,26 +455,37 @@ Bool OptionsModsHandle(UnsignedInt msg, GameWindow *control, WindowMsgData row)
         if (size_t(row) < rows.size()) {
             const auto &m = rows[size_t(row)];
             if (selection != m.id) selectRow(m);
-            show(m.blocker.empty() ? TheGameText->fetch("GUI:ModsNotice") : label(m.blocker));
+            show(label(m.blocker));
         }
         return TRUE;
     }
     if (msg != GBM_SELECTED) return FALSE;
     try {
-        if (control == cancel) {
+        if (control == update || control == patch) {
+            auto *other = control == patch ? update : patch;
+            if (GadgetCheckBoxIsChecked(control) && GadgetCheckBoxIsChecked(other))
+                GadgetCheckBoxSetChecked(other,FALSE);
+            show();
+        } else if (control == cancel) {
             confirming = false;
             progress.cancel = true;
             picker.reset();
-            show(TheGameText->fetch("GUI:ModsNotice"));
+            show();
         } else if (control == importFile || control == importFolder) {
             if (pending.valid() || picker || confirming) return TRUE;
-            const bool replacing = !selection.empty() && selection != Mods::running() && GadgetCheckBoxIsChecked(update);
-            if (replacing && !confirm(true)) return TRUE;
+            const bool editable = !selection.empty() && selection != Mods::running();
+            const bool replacing = editable && GadgetCheckBoxIsChecked(update);
+            const bool patching = editable && GadgetCheckBoxIsChecked(patch);
+            if (replacing && !confirm(TheGameText->fetch("GUI:ModsUpdatePrompt"),"GUI:ModsReplace")) return TRUE;
             choose(control == importFolder);
             picker->priority = filePriority();
             picker->water = waterRendering();
             picker->clouds = cloudRendering();
-            if (replacing) picker->replace = selection;
+            if (replacing || patching) {
+                picker->target = selection;
+                picker->targetName = selectedName;
+                picker->patch = patching;
+            }
             GadgetCheckBoxSetChecked(update,FALSE);
             show(TheGameText->fetch("GUI:ModsPicking"));
         } else if (control == removeButton && !selection.empty()) {
@@ -456,7 +497,7 @@ Bool OptionsModsHandle(UnsignedInt msg, GameWindow *control, WindowMsgData row)
             } else {
                 finishWaterCheck();
                 Mods::manager().remove(selection,GadgetCheckBoxIsChecked(erase),Mods::running());
-                fill(Mods::manager().read().selected,TheGameText->fetch(running ? "GUI:ModsPending" : "GUI:ModsNotice"));
+                fill(Mods::manager().read().selected,running ? TheGameText->fetch("GUI:ModsPending") : UnicodeString());
                 if (running) offerRestart();
             }
         } else return FALSE;
@@ -490,5 +531,5 @@ Bool OptionsModsAccept()
 void OptionsModsDefaults()
 {
     if (list && canSwitch() && !picker && !pending.valid())
-        fill("",TheGameText->fetch("GUI:ModsNotice"));
+        fill("");
 }

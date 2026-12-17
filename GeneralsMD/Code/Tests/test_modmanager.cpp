@@ -340,6 +340,113 @@ void synthetic(const fs::path &root)
     rejected([&]{manager.importMod(input,p);});
 #endif
 }
+void patching(const fs::path &root)
+{
+    Manager library(root/"patch-library",root/"base");
+    Progress p;
+    const auto source = root/"Example Mod", patch = root/"update.zip";
+    put(source/"Data/INI/Rules.ini","old");
+    put(source/"Data/INI/Keep.ini","untouched");
+    put(source/"Models.gib",big("Art\\W3D\\Old.w3d","old"));
+    const auto base = library.importMod(source,p,{},FilePriority::Game,WaterRendering::DisableReflections,
+                                        CloudRendering::Preserve);
+    library.select(base.id);
+    const auto content = library.content(base.id), profile = library.profile(base.id);
+    put(profile/"Save/Keep.sav","save");
+    put(profile/"Replays/Keep.rep","replay");
+    put(profile/"Options.ini","settings");
+    const auto before = get(library.root()/"Mods.ini");
+    const auto update = makeZip({{"Patch/data/ini/RULES.ini","new",{}},
+                                 {"Patch/MODELS.GIB",big("Art\\W3D\\New.w3d","new"),{}},
+                                 {"Patch/Art/Textures/Extra.dds","extra",{}},
+                                 {"Patch/Data/Patch.str","protected",{}},
+                                 {"Patch/Launcher.exe","ignored",{}}});
+    put(patch,update);
+    rejected([&]{library.applyPatch("",patch,p);});
+    rejected([&]{library.applyPatch(std::string(24,'0'),patch,p);});
+    p.cancel = true;
+    rejected([&]{library.applyPatch(base.id,patch,p);});
+    p.cancel = false;
+    put(content/"Data/INI/Rules.ini","edited");
+    rejected([&]{library.applyPatch(base.id,patch,p);});
+    put(content/"Data/INI/Rules.ini","old");
+    for (const auto &invalid : {zip("../Data/Bad.ini"),zip("Data/Patch.str"),zip("Invalid.big"),
+                                makeZip({{"Data/INI/CommandSet.ini","99 = BadSlot",{}}}),
+                                makeZip({{"Data/X.ini","x",{}},{"data/x.ini","y",{}}})}) {
+        put(patch,invalid);
+        rejected([&]{library.applyPatch(base.id,patch,p);});
+    }
+    // Fail catalog publication after the directory swap. The previous copy
+    // and profile must still work and a retry must be possible.
+    put(patch,update);
+    put(library.root()/"Mods.ini.tmp/occupied","do not remove");
+    rejected([&]{library.applyPatch(base.id,patch,p);});
+    fs::remove_all(library.root()/"Mods.ini.tmp");
+    expect(get(library.root()/"Mods.ini")==before && inspect(content).digest==base.digest,
+           "Failed patch changed the installed mod.");
+    for (const auto &entry : fs::directory_iterator(library.root()))
+        expect(entry.path().filename().string().find("stage-")!=0,"Patch leaked staging files.");
+
+    const auto patched = library.applyPatch(base.id,patch,p);
+    const auto catalog = library.read();
+    const auto data = inspect(content);
+    expect(patched.id == base.id && patched.name == base.name && patched.digest != base.digest &&
+           catalog.selected == base.id && catalog.mods.size() == 1 && catalog.find(base.id)->digest == data.digest &&
+           patched.priority == base.priority && patched.water == base.water && patched.clouds == base.clouds,
+           "Patch lost the mod identity, selection or preferences.");
+    expect(data.archives.size()==1 && data.loose.size()==3 && data.contains("Art/W3D/New.w3d") &&
+           !data.contains("Art/W3D/Old.w3d") && get(data.loose.at("data/ini/rules.ini"))=="new" &&
+           get(data.loose.at("data/ini/keep.ini"))=="untouched" && data.contains("Art/Textures/Extra.dds"),
+           "Patch did not merge game paths case-insensitively.");
+    expect(get(profile/"Save/Keep.sav")=="save" && get(profile/"Replays/Keep.rep")=="replay" &&
+           get(profile/"Options.ini")=="settings" && get(source/"Data/INI/Rules.ini")=="old" && get(patch)==update,
+           "Patch changed the profile or original package.");
+    expect(library.applyPatch(base.id,patch,p).digest==patched.digest,"Reapplying a patch changed its contents.");
+    const auto old = library.importMod(source,p);
+    expect(old.id!=base.id && old.digest==base.digest,"Cannot reinstall the base release separately.");
+    rejected([&]{library.applyPatch(old.id,patch,p);});
+    expect(library.read().find(old.id)->digest==base.digest,"Duplicate patch switched profiles.");
+    put(root/"extra-files/Data/INI/New.ini","added");
+    library.applyPatch(base.id,root/"extra-files",p);
+    expect(inspect(content).contains("Data/INI/New.ini"),"Folder patch not applied.");
+    library.remove(base.id,false,base.id);
+    rejected([&]{library.applyPatch(base.id,patch,p);});
+}
+
+void rotrPatch(const fs::path &root)
+{
+    Manager library(root/"rotr-library",root/"base");
+    Progress p;
+    const auto source = root/"ROTR", patch = root/"renamed-patch.zip";
+    auto strings = [](const std::string &version) {
+        return big("Data\\Generals.str","Version:Format2\r\n\""+version+", Zerohour Version %d.%d\"\r\nEND\r\n");
+    };
+    put(source/"!Rotr_INI.gib",big("Data\\INI\\Rules.ini","old"));
+    put(source/"!Rotr_English.gib",strings("Rise Of The Reds Version 1.85 "));
+    put(source/"!Rotr_Audio.gib",big("Data\\Audio\\Tracks\\ROTR_Shell.mp3","music"));
+    put(source/"!!Rotr_Patch.gib",big("info.txt","placeholder"));
+    auto base = library.importMod(source,p);
+    expect(base.name=="Rise of the Reds 1.85","Base version not detected.");
+    put(patch,makeZip({{"!Rotr_INI.gib",big("Data\\INI\\Rules.ini","new"),{}},
+                       {"!Rotr_English.gib",strings("Rise of the Reds V1.86"),{}},
+                       {"!Rotr_AI.gib",big("Data\\Scripts\\AI.scb","script"),{}},
+                       {"!!Rotr_Patch.gib",big("Data\\INI\\Rules.ini","override"),{}}}));
+    rejected([&]{library.importMod(patch,p);});
+    rejected([&]{library.importMod(patch,p,base.id);});
+    put(root/"!Shw_INI.gib",big("Data\\INI\\Other.ini","other"));
+    auto other = library.importMod(root/"!Shw_INI.gib",p);
+    rejected([&]{library.applyPatch(other.id,patch,p);});
+    auto updated = library.applyPatch(base.id,patch,p);
+    library.select(base.id);
+    std::string id;
+    const auto data = library.launch(false,id);
+    library.ready();
+    expect(id==base.id && data.family==ModFamily::RiseOfTheReds && updated.name=="Rise of the Reds 1.86" &&
+           data.title==updated.name && data.contains("Data/Audio/Tracks/ROTR_Shell.mp3") &&
+           data.members.at("data/ini/rules.ini")==0 && data.archives.size()==5,
+           "The combined ROTR release lost its version, priority or base content.");
+}
+
 void directImports(const fs::path &root)
 {
     Manager manager(root/"direct", root/"base");
@@ -725,6 +832,7 @@ void filePriority(const fs::path &root)
     startup(user.string(),false);
     expect(running() == id && current().contains("Data/INI/Mouse.ini") &&
            current().adapted.count("data/ini/mouse.ini"),"Test mod failed to start.");
+    rejected([&]{library.applyPatch(id,root/"other.big",progress);});
     resolveFilePriority([](const char *path) {
         const std::string name(path);
         return name == "data/ini/mouse.ini" || name == "art/textures/logo.dds";
@@ -843,6 +951,13 @@ void realPackages(const fs::path &root, const fs::path &source, bool direct)
         expect(mod.blocker.empty(), "Supported data was marked unavailable.");
         manager.select(mod.id);
         std::cout << f.file << " " << mod.digest << '\n';
+        const auto patch = source/"ROTR_Patch_186.zip";
+        if (data.family == ModFamily::RiseOfTheReds && fs::exists(patch)) {
+            auto updated = manager.applyPatch(mod.id,patch,p);
+            expect(updated.id == mod.id && updated.name == "Rise of the Reds 1.86" &&
+                   updated.digest == "d6a2657ae2218f80b8f10a2df828ae5141fa3febb0fe3a99d77ab16cd5d64293",
+                   "Unexpected patched ROTR release.");
+        }
     }
 }
 } // namespace
@@ -877,6 +992,8 @@ int main(int argc, char **argv)
             std::cout << game.id << '\n';
         } else {
             synthetic(temp.path);
+            patching(temp.path);
+            rotrPatch(temp.path);
             directImports(temp.path);
             modArtwork(temp.path);
             modelCompatibility(temp.path);

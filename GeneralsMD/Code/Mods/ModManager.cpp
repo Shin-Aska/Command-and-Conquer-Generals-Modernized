@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "Common/ModManager.h"
 #include "Common/ModProfile.h"
+#include "Package.h"
 #include "sha256.h"
 #include <algorithm>
 #include <cstdlib>
@@ -102,6 +103,34 @@ std::string clean(std::string s)
     for (char &c : s) if (static_cast<unsigned char>(c) < 32) c = ' ';
     return s.substr(0,96);
 }
+
+// The 1.86 installer uses the same INI archive name as a full release, but
+// lacks the models, audio and other base assets. Never publish it by itself.
+bool rotr186Patch(const Mount &data)
+{
+    if (data.title != "Rise of the Reds 1.86" || data.archives.size() != 4) return false;
+    std::set<std::string> names;
+    for (const auto &path : data.archives) names.insert(key(fs::path(path).filename().u8string()));
+    return names.count("!!rotr_patch.gib") && names.count("!rotr_ai.gib") &&
+           names.count("!rotr_english.gib") && names.count("!rotr_ini.gib");
+}
+
+struct Staging {
+    fs::path path;
+    Staging(const fs::path &directory, const fs::path &source)
+        : path(directory/("stage-" + std::to_string(std::random_device{}())))
+    {
+        if (fs::is_directory(source)) {
+            auto parent = fs::weakly_canonical(directory);
+            while (parent != parent.root_path()) {
+                check(!fs::equivalent(source,parent), "Choose a mod folder outside the manager's parent tree.");
+                parent = parent.parent_path();
+            }
+        }
+        check(fs::create_directory(path), "Cannot create mod staging directory.");
+    }
+    ~Staging() { std::error_code ec; fs::remove_all(path,ec); }
+};
 } // namespace
 
 const Mod *Library::find(const std::string &id) const
@@ -217,21 +246,10 @@ Mod Manager::importMod(const fs::path &file, Progress &progress, const std::stri
 {
     prepare();
     auto catalog = read();
-    if (fs::is_directory(file)) {
-        auto parent = fs::weakly_canonical(directory);
-        while (parent != parent.root_path()) {
-            check(!fs::equivalent(file,parent), "Choose a mod folder outside the manager's parent tree.");
-            parent = parent.parent_path();
-        }
-    }
-    auto stage = directory/("stage-" + std::to_string(std::random_device{}()));
-    check(fs::create_directory(stage), "Cannot create mod staging directory.");
-    struct Cleanup {
-        fs::path path;
-        ~Cleanup() { std::error_code ec; fs::remove_all(path,ec); }
-    } cleanup{stage};
-    extract(file,stage,progress);
-    auto data = inspect(stage,&progress);
+    Staging stage(directory,file);
+    extract(file,stage.path,progress);
+    auto data = inspect(stage.path,&progress);
+    check(!rotr186Patch(data), "Select Rise of the Reds 1.85 and use Apply Patch for this update.");
     Mod next{data.digest.substr(0,24), data.title.empty() ? clean(file.stem().u8string()) : data.title,
              data.digest, data.blocker};
     bool repair = false;
@@ -276,20 +294,65 @@ Mod Manager::importMod(const fs::path &file, Progress &progress, const std::stri
             break;
         }
     }
+    auto it = std::find_if(catalog.mods.begin(), catalog.mods.end(),[&](const Mod &m){return m.id==next.id;});
+    next.priority = priority.value_or(it == catalog.mods.end() ? FilePriority::Mod : it->priority);
+    next.water = water.value_or(it == catalog.mods.end() ? WaterRendering::Automatic : it->water);
+    next.clouds = clouds.value_or(it == catalog.mods.end() ? CloudRendering::Automatic : it->clouds);
+    publish(catalog,next,stage.path,repair || next.id == replace,progress);
+    return next;
+}
+
+Mod Manager::applyPatch(const std::string &id, const fs::path &file, Progress &progress)
+{
+    prepare();
+    auto catalog = read();
+    const auto *installed = catalog.find(id);
+    check(installed && id != catalog.pendingRemoval, "Select an installed mod to patch.");
+    check(id != activeId, "Switch to Vanilla and restart before patching this mod.");
+    const auto original = content(id);
+    Staging stage(directory,file);
+    extract(file,stage.path,progress);
+    {
+        const auto patch = inspect(stage.path,&progress);
+        const auto originalMod = inspect(original,&progress);
+        check(originalMod.digest == installed->digest, "Mod files changed. Reimport the mod before patching.");
+        check(patch.family == ModFamily::Other || originalMod.family == ModFamily::Other ||
+              patch.family == originalMod.family, "This patch belongs to a different mod.");
+        if (rotr186Patch(patch))
+            check(originalMod.title == "Rise of the Reds 1.85" || originalMod.title == patch.title,
+                  "This patch requires Rise of the Reds 1.85.");
+    }
+
+    Package::retainBaseFiles(original,stage.path,progress);
+    const auto merged = inspect(stage.path,&progress);
+    if (!merged.blocker.empty()) throw std::runtime_error(merged.blocker);
+    check(!rotr186Patch(merged), "This patch requires the full Rise of the Reds 1.85 mod.");
+    if (merged.digest == installed->digest) return *installed;
+    // A patch must stay with the selected profile, even when the same release
+    // has already been imported as a separate mod.
+    for (const auto &m : catalog.mods)
+        check(!m.installed || m.digest != merged.digest, "The patched version is already installed separately.");
+    Mod next = *installed;
+    next.digest = merged.digest;
+    next.blocker.clear();
+    if (!merged.title.empty()) next.name = merged.title;
+    publish(catalog,next,stage.path,true,progress);
+    return next;
+}
+
+void Manager::publish(Library &catalog, const Mod &next, const fs::path &stage, bool replace, Progress &progress) const
+{
     auto target = content(next.id);
     auto backup = directory/("backup-" + next.id);
     check(!progress.cancel, "Import cancelled.");
     bool exists = fs::exists(target);
     if (exists) {
-        check((repair || next.id == replace) && !fs::exists(backup), "Mod folder already exists.");
+        check(replace && !fs::exists(backup), "Mod folder already exists.");
         fs::rename(target,backup);
     }
     try {
         fs::rename(stage,target);
         auto it = std::find_if(catalog.mods.begin(), catalog.mods.end(),[&](const Mod &m){return m.id==next.id;});
-        next.priority = priority.value_or(it == catalog.mods.end() ? FilePriority::Mod : it->priority);
-        next.water = water.value_or(it == catalog.mods.end() ? WaterRendering::Automatic : it->water);
-        next.clouds = clouds.value_or(it == catalog.mods.end() ? CloudRendering::Automatic : it->clouds);
         if (it == catalog.mods.end()) catalog.mods.push_back(next);
         else *it = next;
         save(catalog);
@@ -299,7 +362,6 @@ Mod Manager::importMod(const fs::path &file, Progress &progress, const std::stri
         throw;
     }
     if (exists) fs::remove_all(backup);
-    return next;
 }
 
 void Manager::select(const std::string &id, std::optional<FilePriority> priority,

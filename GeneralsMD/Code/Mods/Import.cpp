@@ -658,6 +658,41 @@ std::vector<Entry> listing(const fs::path &root, Progress *progress)
     return files;
 }
 
+void copyEntry(Writer &dest, const fs::path &source, const Entry &file, const std::string &name)
+{
+    dest.put(name,file.size,[&](const ByteSink &sink) {
+        std::ifstream in(source / fs::u8path(file.name),std::ios::binary);
+        require(bool(in), "Cannot read mod content.");
+        copy(in,file.size,sink);
+    });
+}
+
+// Both releases use the same archive names. Read the mod's own version
+// label from the winning Generals.str ("Version 1.85" or "V1.86").
+void rotrTitle(std::ifstream &file, uint64_t offset, uint64_t size, Mount &result)
+{
+    result.title = "Rise of the Reds";
+    if (size > 4*1024*1024) return;
+    auto bytes = read(file,offset,size);
+    auto text = key(std::string(bytes.begin(),bytes.end()));
+    constexpr std::string_view field = "version:format2";
+    const auto at = text.find(field);
+    if (at == text.npos) return;
+    auto start = text.find_first_not_of(" \t\r\n",at + field.size());
+    if (start == text.npos) return;
+    std::string_view value(text.data()+start,text.size()-start);
+    for (std::string_view prefix : {"\"rise of the reds version ", "\"rise of the reds v"}) {
+        if (value.substr(0,prefix.size()) != prefix) continue;
+        value.remove_prefix(prefix.size());
+        const auto version = value.substr(0,value.find_first_of(" ,\""));
+        if (version.size() >= 3 && version.size() <= 16 && version.find('.') != version.npos &&
+            version.front() != '.' && version.back() != '.' && version.find("..") == version.npos &&
+            version.find_first_not_of("0123456789.") == version.npos)
+            result.title += " " + std::string(version);
+        break;
+    }
+}
+
 void checkCommandSlots(std::ifstream &file, uint64_t offset, uint64_t size, Mount &result)
 {
     require(size <= 16*1024*1024, "Command set too large.");
@@ -753,7 +788,7 @@ void indexArchive(std::ifstream &file, uint64_t size, Mount &result, uint64_t *i
     std::set<std::string> paths;
     struct Member { std::string name; uint64_t offset, length; };
     std::vector<Member> definitions, models;
-    uint64_t commandOffset = 0, commandSize = 0;
+    uint64_t commandOffset = 0, commandSize = 0, stringsOffset = 0, stringsSize = 0;
     for (unsigned i=0; i<entries; ++i) {
         unsigned char record[8];
         require(bool(file.read(reinterpret_cast<char *>(record),8)));
@@ -766,6 +801,11 @@ void indexArchive(std::ifstream &file, uint64_t size, Mount &result, uint64_t *i
         if (!art.preview && name == "data/ini/commandset.ini" && !result.members.count(name)) {
             commandOffset = start;
             commandSize = length;
+        }
+        if (!art.preview && result.family == ModFamily::RiseOfTheReds && name == "data/generals.str" &&
+            !result.members.count(name)) {
+            stringsOffset = start;
+            stringsSize = length;
         }
         if (iniBytes && rebornIni(name) && !result.members.count(name) && !result.loose.count(name))
             definitions.push_back({name,start,length});
@@ -781,6 +821,8 @@ void indexArchive(std::ifstream &file, uint64_t size, Mount &result, uint64_t *i
         collectIni(result,ini.name,file,ini.offset,ini.length,*iniBytes);
     if (commandSize && !result.loose.count("data/ini/commandset.ini"))
         checkCommandSlots(file,commandOffset,commandSize,result);
+    if (stringsSize && !result.loose.count("data/generals.str"))
+        rotrTitle(file,stringsOffset,stringsSize,result);
 }
 
 std::string hash(Sha256 &sha)
@@ -804,10 +846,7 @@ void extract(const fs::path &file, const fs::path &staging, Progress &progress)
             if (key(f.name).compare(0,root.size(),root)) continue;
             auto relative = f.name.substr(root.size());
             if (!dataFile(relative)) continue;
-            dest.put(relative,f.size,[&](const ByteSink &sink) {
-                std::ifstream in(file / fs::u8path(f.name),std::ios::binary);
-                copy(in,f.size,sink);
-            });
+            copyEntry(dest,file,f,relative);
         }
     } else {
         std::ifstream stream(file,std::ios::binary);
@@ -822,6 +861,21 @@ void extract(const fs::path &file, const fs::path &staging, Progress &progress)
     }
 }
 
+void Package::retainBaseFiles(const fs::path &base, const fs::path &staging, Progress &progress)
+{
+    // The patch was extracted into an empty directory with normal package
+    // checks. Fill in missing files using the same case folding on both OSes.
+    Writer dest{staging,progress,{}};
+    for (const auto &file : listing(staging,&progress)) {
+        dest.seen.insert(key(file.name));
+        dest.total += file.size;
+    }
+    for (const auto &file : listing(base,&progress)) {
+        if (dest.seen.count(key(file.name))) continue;
+        copyEntry(dest,base,file,file.name);
+    }
+}
+
 static Mount inspectFiles(const fs::path &root, Progress *progress, bool forLaunch, bool preview)
 {
     Mount result;
@@ -830,7 +884,7 @@ static Mount inspectFiles(const fs::path &root, Progress *progress, bool forLaun
     Sha256 digest;
     static const struct { const char *file; ModFamily family; const char *title; } known[] = {
         {"!shw_ini.gib", ModFamily::ShockWave, "ShockWave 1.201"},
-        {"!rotr_ini.gib", ModFamily::RiseOfTheReds, "Rise of the Reds 1.85"},
+        {"!rotr_ini.gib", ModFamily::RiseOfTheReds, "Rise of the Reds"},
         {"rebornomega_data.pak", ModFamily::Reborn, "Reborn Omega"},
         {"!contraxbeta2_ini.big", ModFamily::Contra, "Contra X Beta 2"},
         {"!!!!contra009final_patch3.big", ModFamily::Contra, "Contra 009 Final Patch 3"},
@@ -877,6 +931,10 @@ static Mount inspectFiles(const fs::path &root, Progress *progress, bool forLaun
                 // A loose file supersedes any command set from an archive.
                 result.blocker.clear();
                 checkCommandSlots(input,0,item.size,result);
+                input.seekg(0);
+            }
+            if (result.family == ModFamily::RiseOfTheReds && name == "data/generals.str") {
+                rotrTitle(input,0,item.size,result);
                 input.seekg(0);
             }
         }

@@ -830,18 +830,15 @@ def build_mods_page(page, templates):
         drop_prop(button, "TOOLTIPTEXT")
         restyle(button, templates["ButtonDefaults"])
         page.children.append(button)
-    check = clone(templates[CHECK], _named("CheckModErase"))
-    check.children = []
-    check.put_prop("TEXT", '"GUI:ModsErase"')
-    drop_prop(check, "TOOLTIPTEXT")
-    check.place(228, 315, 178, 28)
-    page.children.append(check)
-    update = clone(templates[CHECK], _named("CheckModUpdate"))
-    update.children = []
-    update.put_prop("TEXT", '"GUI:ModsUpdate"')
-    drop_prop(update, "TOOLTIPTEXT")
-    update.place(40, 315, 178, 28)
-    page.children.append(update)
+    # Delete profile takes the patch checkbox's place during removal only.
+    for name, left in (("Erase", 228), ("Update", 40), ("Patch", 228)):
+        check = clone(templates[CHECK], _named("CheckMod" + name))
+        check.children = []
+        check.put_prop("TEXT", '"GUI:Mods%s"' % name)
+        drop_prop(check, "TOOLTIPTEXT")
+        check.place(left, 315, 178, 28)
+        set_hidden(check, name == "Erase")
+        page.children.append(check)
 
 
 def build_hotkeys_page(page, templates):
@@ -1306,6 +1303,12 @@ def selfcheck():
         problems.append("Mods must show all three water rendering choices")
     if not summary or summary not in layout.find("PageMods").children:
         problems.append("Mods must show the water compatibility summary")
+    for name in ("Update", "Patch"):
+        check = layout.find("CheckMod" + name)
+        caption = "GUI:Mods" + name
+        if (not check or check not in layout.find("PageMods").children or
+                drawn_text(check) != caption or caption not in keys):
+            problems.append("Mods must offer %s" % caption)
     smoke, cloud = layout.find("ComboBoxSmoke"), layout.find("ComboBoxCloudStyle")
     if smoke and cloud and cloud.rect[1] != smoke.rect[1] + SETTING_PITCH:
         problems.append("Toxin & Radiation Clouds must sit directly below Smoke")

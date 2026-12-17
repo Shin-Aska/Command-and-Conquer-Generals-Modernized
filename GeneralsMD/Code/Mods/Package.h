@@ -47,5 +47,6 @@ struct Writer {
 
 void rar(std::istream &input, uint64_t start, uint64_t size, Writer &dest);
 void smartInstall(std::istream &input, uint64_t size, Writer &dest);
+void retainBaseFiles(const fs::path &base, const fs::path &staging, Progress &progress);
 bool renameReduxWheel(std::string &data, const std::string &original, const std::string &replacement);
 } // namespace Mods::Package

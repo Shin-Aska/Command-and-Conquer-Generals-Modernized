@@ -2829,6 +2829,46 @@ GUI:ModsUpdate
 "Update this mod"
 END
 
+GUI:ModsUpdateHelp
+"Choose a complete release to replace all mod files. For an incremental update, choose Apply Patch."
+END
+
+GUI:ModsPatch
+"Apply Patch"
+END
+
+GUI:ModsPatchFile
+"Patch from File"
+END
+
+GUI:ModsPatchFolder
+"Patch from Folder"
+END
+
+GUI:ModsPatchHelp
+"Choose a patch for the selected mod. Matching files will be replaced. All other files and your profile will stay in place."
+END
+
+GUI:ModsPatchPrompt
+"Apply %s to %s?\n\nThe patch adds new files and replaces matching files.\nYour profile stays, but older saves and replays may be incompatible."
+END
+
+GUI:ModsPatching
+"Applying patch"
+END
+
+GUI:ModsPatched
+"Patch applied. Press Accept to play the selected mod on restart."
+END
+
+GUI:ModsUnchanged
+"The installed files already match this patch."
+END
+
+GUI:ModsRunningNotice
+"Switch to Vanilla and restart before updating or patching the running mod."
+END
+
 GUI:ModsReplace
 "Update"
 END

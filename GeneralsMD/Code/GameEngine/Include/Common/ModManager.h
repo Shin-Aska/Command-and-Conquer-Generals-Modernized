@@ -100,6 +100,7 @@ public:
     Mod importMod(const fs::path &source, Progress &progress, const std::string &replace = {},
                   std::optional<FilePriority> priority = {}, std::optional<WaterRendering> water = {},
                   std::optional<CloudRendering> clouds = {});
+    Mod applyPatch(const std::string &id, const fs::path &source, Progress &progress);
     void select(const std::string &id, std::optional<FilePriority> priority = {},
                 std::optional<WaterRendering> water = {}, std::optional<CloudRendering> clouds = {});
     void remove(const std::string &id, bool eraseProfile, const std::string &running);
@@ -109,6 +110,7 @@ private:
     fs::path directory, base;
     void prepare() const;
     void save(const Library &catalog) const;
+    void publish(Library &catalog, const Mod &next, const fs::path &stage, bool replace, Progress &progress) const;
 };
 
 // File changes affect the next process. Render-only preferences can change on Accept.
