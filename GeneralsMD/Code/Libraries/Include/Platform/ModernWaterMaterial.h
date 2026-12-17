@@ -13,6 +13,7 @@ enum : unsigned { RegisterColor=94, RegisterParameters=95, RegisterOptics=190, R
 // c191 belongs to WaterWaveHeading; material edits must never select a movement mode.
 // c190.x: reduction of authored offshore extinction; zero retains the original profile.
 // c190.y: path-reflection strength minus one; zero keeps older draws/banks unchanged.
+// c190.z: an active ford field is bound at mip 1 of the terrain texture.
 // c94: display-space RGB, brightness. c95: tint amount, pollution amount, bubbles, and whether
 // the screen-space reflection trace runs (Platform/WaterScreenReflection.h; not a material property).
 // A zero parameter vector preserves the existing clear-water material exactly.

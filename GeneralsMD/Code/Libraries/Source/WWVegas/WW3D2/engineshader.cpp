@@ -850,6 +850,55 @@ float terrainHeight(float2 p)
     float2 uv = (p + TerrainParameters.xx + 5.0) / max(TerrainParameters.y, 1.0);
     return Texture2.SampleLevel(Sampler2, uv, 0.0).r * TerrainParameters.z;
 }
+// Mip 1 of the terrain binding is present only on maps with active fords.
+// Load explicitly so the base terrain and wave cage keep their level-zero
+// samplers. Uncovered cells contribute neither direction nor deck height.
+)HLSL";
+    hlsl += river
+        ? "float4 waterFord(float2 p, float level, float ground, float time, float footprint, float2 riverUV, float2 downstream)\n"
+        : "float4 waterFord(float2 p, float level, float ground, float time, float footprint)\n";
+    hlsl += R"HLSL({
+    float bedDepth=level-ground;
+    [branch] if(MaterialOptics.z<0.5 || bedDepth<=0.0 || bedDepth>=10.0) return 0;
+    float2 cell=(p+TerrainParameters.xx)/20.0-0.5;
+    int2 lo=int2(floor(cell));
+    int side=int(TerrainParameters.y/20.0);
+    if(any(lo<0) || any(lo+1>=side)) return 0;
+    float2 f=frac(cell);
+    float4 deck=lerp(lerp(Texture2.Load(int3(lo,1)),Texture2.Load(int3(lo+int2(1,0),1)),f.x),
+                     lerp(Texture2.Load(int3(lo+int2(0,1),1)),Texture2.Load(int3(lo+1,1)),f.x),f.y);
+    if(deck.a<=0.5) return 0;
+    float height=deck.b*TerrainParameters.z/deck.a;
+    float mask=smoothstep(0.5,1.0,deck.a)*(1.0-smoothstep(2.0,4.0,abs(level-height)))
+        *smoothstep(0.0,0.8,bedDepth)*(1.0-smoothstep(4.0,10.0,bedDepth));
+    [branch] if(mask<=0.0) return 0;
+
+)HLSL";
+    if (river) hlsl += R"HLSL(    // drawModernWaterPatch scrolls V downstream through bends. U spans half
+    // a repeat between banks. Use a 256-unit reference width for the noise
+    // and reduce its drift to account for the motion already in V.
+    float2 flow=downstream*rsqrt(max(dot(downstream,downstream),1e-12));
+    float2 crossFlow=float2(-flow.y,flow.x);
+    float2 q=float2(riverUV.y,2.0*riverUV.x)*256.0;
+    time*=2.0/3.0;
+)HLSL";
+    else hlsl += R"HLSL(    // Flat patches lack a river direction. Use the deck's cross axis in world space.
+    float2 flow=deck.rg*(255.0/deck.a)-128.0;
+    flow/=max(length(flow),1.0);
+    float2 crossFlow=float2(-flow.y,flow.x);
+    float2 q=float2(dot(p,flow),dot(p,crossFlow));
+)HLSL";
+    hlsl += R"HLSL(    float warp=oceanNoise(q*float2(0.033,0.052)-float2(0.17,0.0)*time)-0.5;
+    float eddies=oceanNoise(q*float2(0.071,0.10)-float2(0.5,0.08)*time)-0.5;
+    float2 current=q+float2(13.0*warp+4.0*eddies,6.0*eddies);
+    float broad=oceanNoise(float2(0.19*current.x+0.042*q.y-1.42*time,0.096*current.y));
+    float fine=oceanNoise(float2(0.39*current.x-0.11*q.y-3.5*time,0.22*current.y+0.18*time));
+    float2 resolved=1.0-smoothstep(float2(2.0,0.9),float2(5.0,2.8),footprint);
+    float2 waves=(float2(broad,fine)-0.5)*resolved;
+    float2 slope=flow*dot(waves,float2(0.25,0.18))+crossFlow*(0.10*eddies+0.11*waves.y);
+    float glint=smoothstep(0.15,0.59,waves.x+waves.y+eddies*0.25);
+    return float4(slope,glint,1.0)*mask;
+}
 float terrainSun(float3 world, float3 light)
 {
     float visible = 1.0;
@@ -1709,6 +1758,15 @@ float4 main(Input input) : SV_Target
     // The non-FFT fallback's fine waves belong to its nearshore spectrum only.
     float2 shoreRipple=shoreRippleSlope*opticalContext.b*(1.0-offshore)*shoreRippleWeight
         *max(0.0,shoreRippleLimit-max(localTerrain,attenuation))*(1.0-fftWeight);
+)HLSL";
+    if (river) hlsl += R"HLSL(    float2 downstream=fftParameterGradient(input.TexCoord0.y,dx,dy);
+    float4 ford=waterFord(world.xy,baseLevel,surfaceTerrainHeight,time,footprint,input.TexCoord0,downstream);
+)HLSL";
+    else hlsl += "    float4 ford=waterFord(world.xy,baseLevel,surfaceTerrainHeight,time,footprint);\n";
+    hlsl += R"HLSL(    if(ford.w>0.0) {
+        normal=normalize(normal+float3(-ford.xy,0));
+        resolvedNormal=normalize(resolvedNormal+float3(-ford.xy,0));
+    }
     // Material damping changes optical slopes, retaining geometry and the bubble animation.
     normal=modernWaterDampedNormal(normal,MaterialSurface.z);
     resolvedNormal=modernWaterDampedNormal(resolvedNormal,MaterialSurface.z);
@@ -1750,6 +1808,7 @@ float4 main(Input input) : SV_Target
     // convention). Removing unresolved normals must not turn the surface into a mirror.
     if(unresolvedSlopeVariance>0.0) roughness=pow(min(1.0,pow(roughness,4.0)+0.5*unresolvedSlopeVariance),0.25);
     roughness=modernWaterSurfaceRoughness(roughness,MaterialSurface.y);
+    roughness=lerp(roughness,max(roughness,0.29),ford.w);
     float a2 = pow(roughness, 4.0);
     float denominator = nDotH * nDotH * (a2 - 1.0) + 1.0;
     float distribution = a2 / max(3.14159265 * denominator * denominator, 0.0000001);
@@ -1901,6 +1960,13 @@ float4 main(Input input) : SV_Target
     scene = lerp(scene, bedLuminance*float3(1.10,1.0,0.80), terrainMask*gravel*0.38);
     // Authored terrain carries the scene's identity; procedural grain is secondary.
     scene *= lerp(1.0, clamp(detail*bedLight*rockVariation, 0.38, 1.65), terrainMask * 0.30);
+    // Keep the bed fixed to the refracted terrain. Submerged vehicles and
+    // soldiers retain their own materials and the normal water depth test.
+    if(ford.w>0.0) {
+        float gravelLight=clamp((material.g+1.35*broadMaterial.g)*bedLight*rockVariation-0.12,0.45,1.55);
+        float3 gravelBed=lerp(scene,bedLuminance*float3(0.66,1.08,1.0),0.62);
+        scene=lerp(scene,gravelBed*gravelLight*0.79,ford.w*terrainMask);
+    }
     // Caustics use the evolving surface curvature at the light's entry point. Keep the modulation
     // restrained and attenuate it by depth/footprint to avoid a painted luminous network at RTS zoom.
     float3 causticWave = waterWave(bottom.xy-light.xy/max(light.z,0.2)*bedDepth, time);
@@ -1917,7 +1983,9 @@ float4 main(Input input) : SV_Target
     // Absorption follows the underwater view-ray distance, including submerged object geometry.
     // Material clarity relaxes authored opacity only on shallow terrain shelves. Keep
     // the terrain classification separate from the actual scene ray's absorption.
-    float terrainClarity=waterTerrainClarity(world.xy,baseLevel,surfaceTerrainHeight,offshore);
+    // A wide ford can extend beyond the shore search radius. Its mapped
+    // bed is a shelf even there. Keep the depth cutoff and the clarity setting.
+    float terrainClarity=waterTerrainClarity(world.xy,baseLevel,surfaceTerrainHeight,offshore*(1.0-ford.w));
     float3 transmission = WaterOpticalTransmission(length(bottom-opticalWorld), WaterParameters.y,
         offshore, OpticalParameters.x, OpticalParameters.y, terrainClarity);
 #else
@@ -2152,6 +2220,14 @@ float4 main(Input input) : SV_Target
     hlsl+=R"HLSL(    // Authored presentation strength makes scene reflections legible from an RTS camera.
     // Exchange reflected and transmitted light with a bounded blend, never add energy.
     if(pathTraced) visibleFresnel=saturate(visibleFresnel*clamp(1.0+MaterialOptics.y,0.0,4.0));
+    // A broken silver sheen stays readable beside a blue, equally shallow
+    // bank. Limit sun glare before composing contact foam and shroud.
+    if(ford.w>0.0) {
+        float3 silver=float3(0.51,0.74,0.78)*(0.12+0.88*daylight*sunVisible);
+        body=lerp(body,silver,0.038*ford.w+0.079*ford.z);
+        visibleFresnel*=1.0-0.55*ford.w;
+        highlight*=1.0-0.90*ford.w;
+    }
     float3 surface = lerp(body, reflection, visibleFresnel) + highlight;
     if(materialBubbleWeight>0.0) {
         float film=saturate(materialBubbles.rim*0.16+materialBubbles.cap*0.045+materialBubbles.ripple*0.065)*materialBubbleWeight;

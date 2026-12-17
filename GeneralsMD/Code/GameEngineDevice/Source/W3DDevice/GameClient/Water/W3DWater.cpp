@@ -94,6 +94,7 @@
 #include "GameLogic/TerrainLogic.h"
 #include "GameLogic/Module/PhysicsUpdate.h"
 #include "GameClient/Drawable.h"
+#include "GameClient/DrawableInfo.h"
 #include "GameClient/ParticleSys.h"
 #include "W3DDevice/GameClient/Module/W3DModelDraw.h"
 #include "W3DDevice/GameClient/W3DWater.h"
@@ -713,6 +714,33 @@ Bool WaterRenderObjClass::hasModernVesselFoam(UnsignedInt objectID) const
 #endif
 }
 
+// The mod's second sun reflection washes out the crossing. Keep the simulation
+// object (and its collision weapons) active. Only cull a matching surface at
+// a ford we actually render, in the normal view and its mirror.
+Bool WaterRenderObjClass::replacesFordReflection(RenderObjClass *model) const
+{
+#if ZH_MODERN_WATER
+	if (!m_modernFordsReady || !m_trapezoidWaterPixelShader || !m_riverWaterPixelShader || !model) return FALSE;
+	const char *name = model->Get_Name();
+	if (!name || name[0] != 'W') return FALSE;
+	const int size = WaterFord::ReflectionSize(name);
+	if (!size) return FALSE;
+	const DrawableInfo *info = static_cast<const DrawableInfo *>(model->Get_User_Data());
+	const Drawable *draw = info ? info->m_drawable : NULL;
+	if (!draw || !draw->getTemplate() || !draw->isKindOf(KINDOF_INERT) || !draw->isKindOf(KINDOF_IMMOBILE) ||
+		!draw->getTemplate()->getName().startsWith("WaterPlane")) return FALSE;
+	const Vector3 center = model->Get_Position();
+	for (const auto &d : m_modernFords) {
+		const Real x = d.centerX(), y = d.centerY();
+		Real level;
+		if (fabsf(center.X-x) <= size*.5f && fabsf(center.Y-y) <= size*.5f &&
+			getWeatherSurfaceHeight(x,y,&level) && fabsf(level-center.Z) <= 2.f &&
+			fabsf(level-.5f*(d.z+d.endZ)) <= 4.f) return TRUE;
+	}
+#endif
+	return FALSE;
+}
+
 #if ZH_MODERN_WATER
 void WaterRenderObjClass::takeWaterPolygonsForDraw(void)
 {
@@ -762,6 +790,34 @@ void WaterRenderObjClass::takeWaterPolygonsForDraw(void)
             if (a[i].x!=b[i].x || a[i].y!=b[i].y || a[i].z!=b[i].z) {geometryChanged=TRUE;break;}
     }
     if (geometryChanged) ++m_weatherSurfaceRevision;
+
+	// Take bridge reads in the same logic window as the polygons. A failed
+	// pathfinding layer or collapsed deck no longer represents a crossing.
+	size_t count = 0;
+	bool changed = false;
+	if (usesModernMapWater() && TheTerrainLogic && index) {
+		for (Bridge *bridge = TheTerrainLogic->getFirstBridge(); bridge; bridge = bridge->getNext()) {
+			const BridgeInfo &b = *bridge->peekBridgeInfo();
+			if (bridge->getLayer() <= LAYER_GROUND || bridge->getLayer() >= LAYER_WALL ||
+				b.curDamageState == BODY_RUBBLE ||
+				!WaterFord::InvisibleBridge(bridge->getBridgeTemplateName().str())) continue;
+			WaterFord::Deck deck;
+			if (!WaterFord::MakeDeck(b.fromLeft,b.fromRight,b.toLeft,deck)) continue;
+			if (count == m_modernFords.size()) {
+				m_modernFords.push_back(deck);
+				changed = true;
+			} else if (!(m_modernFords[count] == deck)) {
+				m_modernFords[count] = deck;
+				changed = true;
+			}
+			++count;
+		}
+	}
+	if (changed || count != m_modernFords.size()) {
+		m_modernFords.resize(count);
+		m_modernFordsReady = FALSE;
+		m_modernFordsChanged = TRUE;
+	}
 }
 
 
@@ -1209,6 +1265,7 @@ if (WaterScreenReflection::Supported() && m_waterTrackSystem) m_waterTrackSystem
 	const bool replaceWater = mod.replaceWaterOverlays(modernWater);
 	const bool skipPlanes = replaceWater || mod.waterSummary().hide(mod.water,modernWater);
 	const bool stockWater = !Mods::active() && modernWater;
+	const bool enhancedWater = modernWater && mod.family == Mods::ModFamily::ZeroHourEnhanced;
 	const bool detectDeclaredHulls = modernWater && mod.water!=Mods::WaterRendering::Preserve;
 	for (const Object *object=TheGameLogic->getFirstObject();object;object=object->getNextObject()) {
 		if (object->isDestroyed() || object->getTemplate()->isMapEffectPlane()) continue;
@@ -1216,6 +1273,8 @@ if (WaterScreenReflection::Supported() && m_waterTrackSystem) m_waterTrackSystem
 		// Recognizing one does not opt another mod into Redux ship effects.
 		if (skipPlanes && object->isKindOf(KINDOF_INERT) && object->isKindOf(KINDOF_IMMOBILE) &&
 			Mods::isReduxWaterPlane(object->getTemplate()->getName().str())) continue;
+		if (enhancedWater && object->isKindOf(KINDOF_INERT) && object->isKindOf(KINDOF_IMMOBILE) &&
+			WaterFord::EnhancedWaterHelper(object->getTemplate()->getName().str())) continue;
 		const Coord3D &position=*object->getPosition();
 		if (object->isKindOf(KINDOF_STRUCTURE) || object->isKindOf(KINDOF_BRIDGE) || object->isKindOf(KINDOF_IMMOBILE)) {
 			const GeometryInfo &geometry=object->getGeometryInfo();
@@ -2645,6 +2704,7 @@ void WaterRenderObjClass::setupModernWaterShader(Bool river, Bool heightCorrecti
 #endif
 	setModernWaterConstants(ModernWaterMaterial::RegisterColor, materialColor, 1);
 	setModernWaterConstants(ModernWaterMaterial::RegisterParameters, materialParameters, 1);
+	materialOptics.z = m_modernFordsReady ? 1.f : 0.f;
 	setModernWaterConstants(ModernWaterMaterial::RegisterOptics, materialOptics, 1);
 	setModernWaterConstants(ModernWaterMaterial::RegisterSurface, materialSurface, 1);
 	const RGBColor &ambient = TheGlobalData->m_terrainAmbient[0];
@@ -2752,6 +2812,24 @@ void WaterRenderObjClass::setupModernWaterShader(Bool river, Bool heightCorrecti
 #endif
 }
 
+#if ZH_MODERN_WATER
+Bool WaterRenderObjClass::uploadFordField(TextureClass *texture) const
+{
+	if (!texture || m_modernFordField.empty() || texture->Get_Mip_Level_Count() < 2) return FALSE;
+	SurfaceClass *surface = texture->Get_Surface_Level(1);
+	if (!surface) return FALSE;
+	const Int side = m_modernHeightSide / 2;
+	Int pitch = 0;
+	void *bits = surface->Lock(&pitch);
+	const Bool uploaded = bits && pitch >= side * 4;
+	if (uploaded) for (Int y = 0; y < side; ++y)
+		memcpy(static_cast<char *>(bits) + y*pitch, &m_modernFordField[size_t(y)*side], side*4);
+	if (bits) surface->Unlock();
+	REF_PTR_RELEASE(surface);
+	return uploaded;
+}
+#endif
+
 // Bed material detail and its mip chain are generated once and ship with the executable.
 // The terrain fallback refreshes when the map heights or dimensions change.
 void WaterRenderObjClass::updateModernWaterTextures(void)
@@ -2790,6 +2868,8 @@ void WaterRenderObjClass::updateModernWaterTextures(void)
 		if(m_modernHeightMap || m_modernShoreReady) invalidateModernWaterShore();
 		clearModernWaterOpticalTextures();
 		REF_PTR_RELEASE(m_modernHeightTexture);
+		m_modernFordsReady=FALSE;
+		m_modernFordField.clear();
 		m_modernHeights.clear();
 		m_modernHeightWidth=0; m_modernHeightHeight=0; m_modernHeightSide=0; m_modernHeightBorder=-1;
 		m_modernHeightMap=NULL; m_modernHeightData=NULL;
@@ -2800,17 +2880,23 @@ void WaterRenderObjClass::updateModernWaterTextures(void)
 	const Bool sameTerrain=map == m_modernHeightMap && map->getDataPtr() == m_modernHeightData &&
 		map->getBorderSize() == m_modernHeightBorder && width == m_modernHeightWidth && height == m_modernHeightHeight &&
 		m_modernHeights.size() == count && memcmp(m_modernHeights.data(), map->getDataPtr(), count) == 0;
-	if(sameTerrain && m_modernHeightTexture) return;
+	if(sameTerrain && m_modernHeightTexture && !m_modernFordsChanged) return;
 	if(!sameTerrain) invalidateModernWaterShore();
 	if(m_modernHeightMap && (m_modernHeightMap!=map || m_modernHeightData!=map->getDataPtr())) { clearModernWaterFoam();m_modernBowAdmissions.Clear(); }
 	clearModernWaterOpticalTextures();
+	const bool rebuildField = m_modernFordsChanged || map->getBorderSize() != m_modernHeightBorder;
 	m_modernHeightMap=map; m_modernHeightData=map->getDataPtr();
 	m_modernHeightBorder=map->getBorderSize();
 	m_modernHeights.assign(map->getDataPtr(), map->getDataPtr() + count);
-	if (width != m_modernHeightWidth || height != m_modernHeightHeight || !m_modernHeightTexture) {
+	if (rebuildField || width != m_modernHeightWidth || height != m_modernHeightHeight || !m_modernHeightTexture) {
 		REF_PTR_RELEASE(m_modernHeightTexture);
 		m_modernHeightSide = 1; while (m_modernHeightSide < max(width,height)) m_modernHeightSide *= 2;
-		m_modernHeightTexture = NEW_REF(TextureClass, (m_modernHeightSide, m_modernHeightSide, WW3D_FORMAT_A8R8G8B8, MIP_LEVELS_1));
+		WaterFord::Rasterize(m_modernFords, m_modernHeightSide/2, 2*MAP_XY_FACTOR,
+			m_modernHeightBorder*MAP_XY_FACTOR, MAP_HEIGHT_SCALE, m_modernFordField);
+		m_modernHeightTexture = NEW_REF(TextureClass, (m_modernHeightSide, m_modernHeightSide,
+			WW3D_FORMAT_A8R8G8B8, m_modernFordField.empty() ? MIP_LEVELS_1 : MIP_LEVELS_2));
+		m_modernFordsReady = uploadFordField(m_modernHeightTexture);
+		m_modernFordsChanged = FALSE;
 	}
 	m_modernHeightWidth = width; m_modernHeightHeight = height;
 	SurfaceClass *surface = m_modernHeightTexture->Get_Surface_Level();
@@ -3482,7 +3568,8 @@ TextureClass *WaterRenderObjClass::modernWaterOpticalTexture(Real level)
 #endif
 		if (WaterWaveCage::Build(m_modernHeights.data(), m_modernHeightWidth, m_modernHeightHeight,
 			m_modernHeightBorder, MAP_XY_FACTOR, MAP_HEIGHT_SCALE, level, field, cage, waveSupport)) {
-			TextureClass *cageTexture=NEW_REF(TextureClass,(m_modernHeightSide,m_modernHeightSide,WW3D_FORMAT_A8R8G8B8,MIP_LEVELS_1));
+			TextureClass *cageTexture=NEW_REF(TextureClass,(m_modernHeightSide,m_modernHeightSide,WW3D_FORMAT_A8R8G8B8,
+				m_modernFordsReady ? MIP_LEVELS_2 : MIP_LEVELS_1));
 			SurfaceClass *cageSurface=cageTexture?cageTexture->Get_Surface_Level():NULL;
 			Int cagePitch=0;void *cageBits=cageSurface?cageSurface->Lock(&cagePitch):NULL;
 			const Bool uploaded=cageBits && cagePitch>=m_modernHeightSide*4;
@@ -3493,7 +3580,7 @@ TextureClass *WaterRenderObjClass::modernWaterOpticalTexture(Real level)
 				}
 			if(cageBits) cageSurface->Unlock();
 			REF_PTR_RELEASE(cageSurface);
-			if(uploaded) {
+			if(uploaded && (!m_modernFordsReady || uploadFordField(cageTexture))) {
 				cached.waveCage=cageTexture;
 				cached.waveCageSupport.resize(cage.texels.size());
 				for(size_t n=0;n<cage.texels.size();++n) cached.waveCageSupport[n]=UnsignedByte(cage.texels[n]>>24);
@@ -4126,6 +4213,9 @@ void WaterRenderObjClass::ReleaseResources(void)
 	REF_PTR_RELEASE(m_modernBedTexture);
 	clearModernWaterOpticalTextures();
 	m_modernObstacles.clear();
+#if ZH_MODERN_WATER
+	m_modernFordsReady=FALSE;
+#endif
 
 	// CPU terrain/source/history survive texture-only resize; the next update compares real geometry.
 

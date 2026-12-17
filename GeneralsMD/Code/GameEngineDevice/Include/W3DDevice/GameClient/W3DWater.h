@@ -67,6 +67,7 @@
 #include "Platform/WaterHullPoseCache.h"
 #include "Platform/WaterVesselMotion.h"
 #include "Platform/WaterFoamParticlePolicy.h"
+#include "Platform/WaterFord.h"
 #include "Platform/WaterFoamHistory.h"
 #include "Platform/WaterShoreSource.h"
 #include "Platform/WaterCoastalRender.h"
@@ -195,6 +196,7 @@ public:
 		return !m_reflectionLevelsDiffer;
 	}
 	Bool usesModernMapWater() const { return m_waterType == WATER_TYPE_0_TRANSLUCENT && m_useModernWater; }
+	Bool replacesFordReflection(RenderObjClass *model) const;
 	Bool isModernWaterMirrorForOwner(UnsignedInt objectID) const; ///< owner's surface foam must not reflect back into the same water plane
 	Bool isModernFullMirror() const; ///< Hybrid and path tracing fallback include terrain and ordinary scene models
 
@@ -396,6 +398,11 @@ protected:
 		Real getRadius() const { return radius; }
 	};
 	std::vector<WaterPolygonForDraw> m_waterPolygonsForDraw;
+	std::vector<WaterFord::Deck> m_modernFords;
+	std::vector<uint32_t> m_modernFordField;
+	Bool uploadFordField(TextureClass *texture) const;
+	Bool m_modernFordsReady = FALSE;
+	Bool m_modernFordsChanged = FALSE;
 	void takeWaterPolygonsForDraw(void);
 	void addSkirtSeas(void);	///< the sea on past the heightmap's edge, over the land drawn there
 	/// One strip past the heightmap's edge: a polygon side's stretch over edge samples under its water.

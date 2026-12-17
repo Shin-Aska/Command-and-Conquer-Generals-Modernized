@@ -744,6 +744,8 @@ void RTS3DScene::Visibility_Check(CameraClass * camera)
 	const bool replaceClouds = mod.replaceCloudOverlays(
 		!TheGlobalData->m_classicGraphics && CloudMapTerrainTextureClass::tilesPerRepeat() > 1);
 	const auto replacedOverlay = [=,&mod](RenderObjClass *model) {
+		if (modernWater && mod.water != Mods::WaterRendering::Preserve &&
+			TheWaterRenderObj->replacesFordReflection(model)) return true;
 		if (replaceClouds && Mods::isReduxCloudOverlay(model->Get_Name())) return true;
 		if (replaceWater && Mods::isReduxWaterOverlay(model->Get_Name())) return true;
 		if (mod.waterModels.empty()) return false;

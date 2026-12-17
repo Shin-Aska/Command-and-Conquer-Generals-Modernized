@@ -271,6 +271,7 @@ TEST(classic_water_uses_the_original_program_and_separate_cache_identity)
         }
         CHECK(expected.find("OceanMaps")==std::string::npos);
         CHECK(expected.find("MaterialOptics")==std::string::npos);
+        CHECK(expected.find("waterFord(")==std::string::npos);
         CHECK(SDL3_Shader_Retarget(expected,false));
         CHECK(EngineShader_Pixel_Program(classic,pipeline,actual,COMBINER_SHADER_TARGET_SDL3_GPU));
         CHECK(actual==expected);
@@ -281,6 +282,11 @@ TEST(classic_water_uses_the_original_program_and_separate_cache_identity)
         CHECK(EngineShader_Pixel_Program(original,pipeline,modern,COMBINER_SHADER_TARGET_SDL3_GPU));
 #if defined(__linux__)
         CHECK(actual!=modern);
+        CHECK(modern.find("waterFord(world.xy,baseLevel,surfaceTerrainHeight,")!=std::string::npos);
+        // Reversing the bridge endpoints must never reverse an authored river.
+        CHECK((modern.find("fftParameterGradient(input.TexCoord0.y,dx,dy)")!=std::string::npos)==bool(river));
+        CHECK((modern.find("float2 q=float2(riverUV.y,2.0*riverUV.x)")!=std::string::npos)==bool(river));
+        CHECK((modern.find("float2 flow=deck.rg")!=std::string::npos)==!river);
 #else
         CHECK(actual==modern);
 #endif
@@ -2468,14 +2474,15 @@ TEST(fft_local_water_preserves_original_swell_medium_and_compiles_numerical_fixt
 
 TEST(direct3d11_modern_water_source_matches_the_material_controls_baseline)
 {
-	// Both variants include hull wash and the recorded direction of the far wake.
-	const uint64_t expected[] = {6807751449347713852ull, 17169032064041526462ull};
+	// Both variants include the optional ford field.
+	const uint64_t expected[] = {10623814707734006306ull, 8922421538191610380ull};
 	unsigned index = 0;
 	for (auto program : {ENGINE_SHADER_WATER_TRAPEZOID, ENGINE_SHADER_WATER_RIVER}) {
 		PixelPipelineDescription pipeline = {}; std::string source;
 		CHECK(EngineShader_Pixel_Program(program, pipeline, source, COMBINER_SHADER_TARGET_D3D11));
 		CHECK(source.find("waterHullBowWash(local-bow,")!=std::string::npos);
 		CHECK(source.find("direction=waterFoamRecordedDirection(")!=std::string::npos);
+		CHECK(source.find("waterFord(world.xy,baseLevel,surfaceTerrainHeight,")!=std::string::npos);
 		CHECK(source.find("physicalRotor")==std::string::npos);
 		CHECK(source.find("waterRotorPhysical")==std::string::npos);
 		uint64_t hash = 14695981039346656037ull;
@@ -3184,5 +3191,6 @@ TEST(sdl_clarity_uses_only_terrain_and_skips_deep_samples)
 	CHECK(helper.find("if(nearHeight<baseLevel)")!=std::string::npos);
 	CHECK(helper.find("vesselHullDamping(")==std::string::npos);
 	CHECK(helper.find("scenePosition(")==std::string::npos);
-	CHECK(source.find("waterTerrainClarity(world.xy,baseLevel,surfaceTerrainHeight,offshore)")!=std::string::npos);
+	CHECK(source.find("waterTerrainClarity(world.xy,baseLevel,surfaceTerrainHeight,offshore*(1.0-ford.w))")!=std::string::npos);
+	CHECK(source.find("offshore, OpticalParameters.x, OpticalParameters.y, terrainClarity)")!=std::string::npos);
 }

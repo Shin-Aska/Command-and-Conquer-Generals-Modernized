@@ -1,8 +1,68 @@
 #include "test_harness.h"
+#include "Platform/WaterFord.h"
 #include "Platform/WaterOpticalModel.h"
 #include <limits>
 #include <initializer_list>
 #include <cstring>
+
+TEST(water_fords_only_use_invisible_routes_and_known_reflection_planes)
+{
+    using namespace WaterFord;
+    for (auto name : {"InvisibleBridge", "InvisibleBridge1x", "InvisibleBridge12x"})
+        CHECK(InvisibleBridge(name));
+    for (auto name : {"", "Bridge", "WoodBridge", "InvisibleBridge0x", "InvisibleBridge1",
+                      "InvisibleBridgeTower", "InvisibleBridge1xDamaged", "InvisibleBridge-1x", "InvisibleBridge13x"})
+        CHECK(!InvisibleBridge(name));
+    CHECK_EQ(ReflectionSize("WTR4096"), 4096);
+    CHECK_EQ(ReflectionSize("WTR256_DOV"), 256);
+    CHECK_EQ(ReflectionSize("WTR8192_SF"), 8192);
+    for (auto name : {"", "WTR", "WTR0", "WTR8193", "WTR4096_ROCK", "WTR512x", "WaterBox4096"})
+        CHECK_EQ(ReflectionSize(name), 0);
+    for (auto name : {"WaterBox4096", "WaterPlane256", "WaterPlane768_StarFields", "WaterPlane8192_DarkOvercast"})
+        CHECK(EnhancedWaterHelper(name));
+    for (auto name : {"WaterBox", "WaterBox4096_Rock", "WaterPlane0512", "WaterPlane1024_Building", "WaterTower"})
+        CHECK(!EnhancedWaterHelper(name));
+}
+
+TEST(water_fords_follow_the_bridge_corners_and_sloping_deck_with_a_map_border)
+{
+    using namespace WaterFord;
+    struct Point { float x, y, z; };
+    Deck d;
+    CHECK(MakeDeck(Point{0,40,40}, Point{0,0,40}, Point{80,40,45}, d));
+    std::vector<uint32_t> field;
+    Rasterize({d}, 8, 20, 20, .625f, field);
+    CHECK_EQ(field.size(), 64u);
+    for (int y=0; y<8; ++y) for (int x=0; x<8; ++x) {
+        // Flow is towards -Y, height follows the grade, other shallows get no coverage.
+        const bool inside = x>=1 && x<=4 && y>=1 && y<=2;
+        const uint32_t expected = inside ? 0xff800100u + (63 + 2*x) : 0;
+        CHECK_EQ(field[y*8+x], expected);
+    }
+    Rasterize({}, 8, 20, 20, .625f, field);
+    CHECK(field.empty());
+}
+
+TEST(water_fords_reject_bad_decks_and_exclude_cells_outside_a_rotated_bridge)
+{
+    using namespace WaterFord;
+    struct Point { float x, y, z; };
+    const Point p = {0,40,42}, q = {40,0,42}, r = {80,120,42};
+    Deck d;
+    CHECK(!MakeDeck(p, q, p, d));
+    CHECK(!MakeDeck(p, p, r, d));
+    CHECK(!MakeDeck(p, q, Point{0,0,std::numeric_limits<float>::infinity()}, d));
+    CHECK(MakeDeck(p, q, r, d));
+    std::vector<uint32_t> field;
+    Rasterize({d}, 6, 20, 0, .625f, field);
+    CHECK_EQ(field[0], 0u);
+    CHECK_EQ(field[5], 0u);
+    CHECK_EQ(field[35], 0u);
+    CHECK_EQ(field[30], 0u);
+    CHECK_EQ(field[2*6+2], 0xffda2643u);
+    CHECK_EQ(field[3*6+3], 0xffda2643u);
+}
+
 float displayedBed(float bed,float scatter,float transmission)
 {
 	return std::pow(std::pow(bed,2.2f)*transmission+scatter*(1.0f-transmission),1.0f/2.2f);
