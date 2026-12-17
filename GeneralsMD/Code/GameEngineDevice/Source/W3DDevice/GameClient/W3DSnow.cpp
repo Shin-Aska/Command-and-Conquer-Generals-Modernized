@@ -372,8 +372,10 @@ void W3DSnowManager::updateWeather(void)
 		DEBUG_LOG(("WEATHER map is %d sand of %d cells\n", m_weatherSandCells, m_weatherCells));
 	}
 
-	const WeatherKind kind = map == NULL ? WEATHER_KIND_NONE : weatherKindForMap(TheWeatherSetting->m_snowEnabled,
-		TheGlobalData->m_weather == WEATHER_SNOWY, m_weatherSandCells, m_weatherCells);
+	const WeatherSelection weather = map == NULL ? WeatherSelection{ WEATHER_KIND_NONE, FALSE }
+		: weatherForMap(TheWeatherSetting->getPrecipitationTexture(),
+			TheGlobalData->m_weather == WEATHER_SNOWY, m_weatherSandCells, m_weatherCells);
+	const WeatherKind kind = weather.kind;
 	if (kind != m_weatherKind)
 	{
 		m_weatherKind = kind;
@@ -385,7 +387,7 @@ void W3DSnowManager::updateWeather(void)
     const Real gust=kind==WEATHER_KIND_NONE ? 1.0f : sample.gust;
     const Real intensity=kind==WEATHER_KIND_NONE ? 1.0f : sample.intensity;
     if (!active) clearWeatherMotion();
-    m_weatherRainEnvelope=kind==WEATHER_KIND_RAIN ?
+    m_weatherRainEnvelope=weather.useRainSpells ?
         WeatherParticleMath::rainSpell(m_weatherTime,m_weatherRainSeed).envelope : 1.0f;
     m_weatherParticleDensity=intensity;
     // A dry interval changes presentation only: the selected rain kind and its clock keep advancing.
@@ -461,9 +463,15 @@ void W3DSnowManager::renderWeather(RenderInfoClass &rinfo)
 void W3DSnowManager::drawWeatherLayer(RenderInfoClass &rinfo, Int layerIndex, Real light)
 {
 	const WeatherLayer &layer = WEATHER_LAYERS[m_weatherKind][layerIndex];
-	if (m_weatherTextures[layerIndex] == NULL)
-		m_weatherTextures[layerIndex] = WW3DAssetManager::Get_Instance()->Get_Texture(layer.texture);
-	DX8Wrapper::Set_Texture(0, m_weatherTextures[layerIndex]);
+	// Keep the map's flake variant while using the Modern layer motion and size.
+	TextureClass *texture = TheWeatherSetting->m_snowEnabled ? m_snowTexture : NULL;
+	if (!texture)
+	{
+		if (m_weatherTextures[layerIndex] == NULL)
+			m_weatherTextures[layerIndex] = WW3DAssetManager::Get_Instance()->Get_Texture(layer.texture);
+		texture = m_weatherTextures[layerIndex];
+	}
+	DX8Wrapper::Set_Texture(0, texture);
 	// Dust cards use ordinary depth testing, so units/terrain can occlude the drifting veil.
 	ShaderClass shader(ShaderClass::_PresetAlphaShader);
 
@@ -940,15 +948,20 @@ flush_particles:
 
 void W3DSnowManager::render(RenderInfoClass &rinfo)
 {
-	// Weather is composed once in the main view; reflected cameras cannot advance contacts.
-	if (m_weatherKind!=WEATHER_KIND_NONE && TheWaterRenderObj && TheWaterRenderObj->isRenderingReflection()) return;
-	if (m_weatherKind != WEATHER_KIND_NONE && m_isVisible)
+	if (!m_isVisible)
+		return;
+	if (m_weatherKind != WEATHER_KIND_NONE)
 	{
-		renderWeather(rinfo);
+		// Reflected cameras must not advance contacts.
+		if (!TheWaterRenderObj || !TheWaterRenderObj->isRenderingReflection())
+			renderWeather(rinfo);
 		return;
 	}
 
-	if (!TheWeatherSetting->m_snowEnabled || !m_isVisible)
+	// Loading can draw the map before the first weather update selects its layers.
+	// Keep the original emitter off during that gap if Modern will draw this effect.
+	const char *mapTexture = TheWeatherSetting->getPrecipitationTexture();
+	if (!mapTexture || (m_weatherOn && weatherKindForTexture(mapTexture) != WEATHER_KIND_NONE))
 		return;
 
 	Int usePointSprites = snowUsesPointSprites();

@@ -294,10 +294,13 @@ picture. The game still uses the same visibility rules.
 ## Weather
 
 **Options → Effects → Weather** adds rain, blowing sand or drifting snow according to the map, with gusts,
-ambient sound and atmospheric haze/sky lighting. Rain comes in short spells with longer dry breaks and
-soft transitions. Maps can start clear or rainy; the opening varies with the match seed and remains
-reproducible for a fixed seed or replay. Maps with their own authored rain or snow keep that behavior. Low blowing dust stays on
-dry ground rather than crossing water, and rain can leave brief ground splashes and water rings.
+ambient sound and atmospheric haze/sky lighting. Maps with built-in rain or snow use Modern effects
+with the map's timing and sounds. On Winding River, steady rain now splashes on land and leaves
+rings on water. Turning Weather off or Original Graphics on restores the original map effects.
+
+Rain added by terrain type comes in short spells with longer dry breaks and soft transitions.
+The match seed determines whether the map starts clear or rainy, so replays keep the same opening.
+Low blowing dust stays on dry ground.
 
 The option starts off for new profiles. Original Graphics suppresses it while retaining the saved preference.
 Only client presentation changes; other players may choose their own setting. The separate Heat Haze option

@@ -1,5 +1,4 @@
-// Original precipitation/wind policy plus real SDL admission before a view exists.
-// No map has no presentation; authored-map breeze uses the production sample entry.
+// Map precipitation policy and SDL weather admission before a view exists.
 #include "PreRTS.h"
 #include "Common/GameMemory.h"
 #include "Common/GlobalData.h"
@@ -25,12 +24,18 @@ RenderWindow ApplicationHWnd=NULL;Bool ApplicationIsBorderless=FALSE;
 static unsigned checks=0,failures=0;
 #define CHECK(x) do{++checks;if(!(x)){++failures;std::printf("FAIL %u: %s\n",__LINE__,#x);}}while(0)
 static void cpu() {
-    CHECK(weatherKindForMap(TRUE,TRUE,100,100)==WEATHER_KIND_NONE);
-    CHECK(weatherKindForMap(TRUE,FALSE,0,100)==WEATHER_KIND_NONE); // authored rain/snow never doubles
-    CHECK(weatherKindForMap(FALSE,TRUE,100,100)==WEATHER_KIND_SNOW);
-    CHECK(weatherKindForMap(FALSE,FALSE,41,100)==WEATHER_KIND_SAND);
-    CHECK(weatherKindForMap(FALSE,FALSE,40,100)==WEATHER_KIND_RAIN);
-    CHECK(weatherKindForMap(FALSE,FALSE,0,0)==WEATHER_KIND_RAIN);
+    const auto rain=weatherForMap("exRAINDROP.tga",TRUE,100,100);
+    CHECK(rain.kind==WEATHER_KIND_RAIN && !rain.useRainSpells);
+    CHECK(weatherForMap("ExSnowFlake1.tga",FALSE,100,100).kind==WEATHER_KIND_SNOW);
+    CHECK(weatherForMap("ExSnowFlake.tga",FALSE,0,100).kind==WEATHER_KIND_SNOW);
+    CHECK(weatherForMap("ExSnowFlake1n.tga",FALSE,0,100).kind==WEATHER_KIND_SNOW);
+    CHECK(weatherForMap("EXGreenRainDrop.tga",TRUE,100,100).kind==WEATHER_KIND_NONE);
+    CHECK(weatherForMap("EXWaterfall.dds",FALSE,0,100).kind==WEATHER_KIND_NONE);
+    CHECK(weatherForMap(nullptr,TRUE,100,100).kind==WEATHER_KIND_SNOW);
+    CHECK(weatherForMap(nullptr,FALSE,41,100).kind==WEATHER_KIND_SAND);
+    const auto temperate=weatherForMap(nullptr,FALSE,40,100);
+    CHECK(temperate.kind==WEATHER_KIND_RAIN && temperate.useRainSpells);
+    CHECK(weatherForMap(nullptr,FALSE,0,0).kind==WEATHER_KIND_RAIN);
     CHECK(std::fabs(weatherWrap(1124,0,1024)-100)<.001f);
     CHECK(std::fabs(weatherWrap(-100,0,1024)-924)<.001f);
     CHECK(std::fabs(weatherWrap(700,300,1024)-weatherWrap(700,500,1024))<.001f);
@@ -40,10 +45,8 @@ static void cpu() {
 class WeatherFixture : public W3DSnowManager {
 public:
     WeatherFixture(){m_startingHeights=nullptr;m_fullTimePeriod=1;}
-    // A map with authored precipitation selects NONE but retains the Weather
-    // option's base wind. Exercise its shared production presentation entry
-    // without creating a terrain or changing the no-map lifecycle contract.
-    void sampleAuthoredMapWind(){setWeatherPresentation(1.0f,1.0f,0.0f);}
+    // A custom emitter keeps the original renderer and the Weather option's base wind.
+    void sampleCustomMapWind(){setWeatherPresentation(1.0f,1.0f,0.0f);}
 };
 static int gpu() {
     if(!SDL_Init(SDL_INIT_VIDEO))return 77;
@@ -74,7 +77,7 @@ static int gpu() {
         CHECK(weather.getWeatherWind().x==0 && weather.getWeatherWind().y==0 && weather.getWeatherWind().z==0);
         CHECK(weather.getWeatherGust()==0 && weather.getWeatherIntensity()==0);
         CHECK(&weatherBreezeInfo()==&script.getBreezeInfo());
-        weather.sampleAuthoredMapWind();
+        weather.sampleCustomMapWind();
         CHECK(weather.getWeatherWind().x==.0625f && weather.getWeatherWind().y==0 && weather.getWeatherWind().z==0);
         CHECK(weatherBreezeInfo().m_intensity==.055f);
         CHECK(weatherBreezeInfo().m_lean==.08f);

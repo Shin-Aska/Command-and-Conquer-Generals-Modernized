@@ -29540,12 +29540,32 @@ TEST(control_server_saves_wait_for_the_new_match_frame)
 
 TEST(weather_kind_goes_by_the_map)
 {
-	CHECK_EQ( (Int)weatherKindForMap( TRUE, TRUE, 100, 100 ), (Int)WEATHER_KIND_NONE );
-	CHECK_EQ( (Int)weatherKindForMap( TRUE, FALSE, 0, 100 ), (Int)WEATHER_KIND_NONE );
-	CHECK_EQ( (Int)weatherKindForMap( FALSE, TRUE, 100, 100 ), (Int)WEATHER_KIND_SNOW );
-	CHECK_EQ( (Int)weatherKindForMap( FALSE, FALSE, 41, 100 ), (Int)WEATHER_KIND_SAND );
-	CHECK_EQ( (Int)weatherKindForMap( FALSE, FALSE, 40, 100 ), (Int)WEATHER_KIND_RAIN );
-	CHECK_EQ( (Int)weatherKindForMap( FALSE, FALSE, 0, 0 ), (Int)WEATHER_KIND_RAIN );
+	CHECK( bootOnce() );
+	const WeatherSetting *saved = TheWeatherSetting.getNonOverloadedPointer();
+	WeatherSetting *base = newInstance(WeatherSetting);
+	TheWeatherSetting = base;
+
+	// Winding River uses the same terrain classification as a map with intermittent rain.
+	writeFile( TEST_INI, "Weather\r\n  SnowEnabled = Yes\r\n  SnowTexture = EXRainDrop.tga\r\nEnd\r\n" );
+	CHECK( loadMapIni( TEST_INI ) );
+	const WeatherSelection river = weatherForMap( TheWeatherSetting->getPrecipitationTexture(), FALSE, 2115, 25600 );
+	CHECK_EQ( (Int)river.kind, (Int)WEATHER_KIND_RAIN );
+	CHECK( !river.useRainSpells );
+
+	// Reset between matches restores terrain selection despite Weather.ini's default flake texture.
+	base->deleteOverrides();
+	const char *texture = TheWeatherSetting->getPrecipitationTexture();
+	CHECK( texture == NULL );
+	CHECK_EQ( (Int)weatherForMap( texture, TRUE, 100, 100 ).kind, (Int)WEATHER_KIND_SNOW );
+	CHECK_EQ( (Int)weatherForMap( texture, FALSE, 41, 100 ).kind, (Int)WEATHER_KIND_SAND );
+	const WeatherSelection temperate = weatherForMap( texture, FALSE, 40, 100 );
+	CHECK_EQ( (Int)temperate.kind, (Int)WEATHER_KIND_RAIN );
+	CHECK( temperate.useRainSpells );
+	CHECK_EQ( (Int)weatherForMap( texture, FALSE, 0, 0 ).kind, (Int)WEATHER_KIND_RAIN );
+
+	TheWeatherSetting = saved;
+	base->deleteInstance();
+	remove( TEST_INI );
 }
 
 TEST(a_weather_drop_keeps_its_world_place_as_the_tile_follows_the_camera)

@@ -75,6 +75,9 @@ class WeatherSetting : public Overridable
 
 		/// Get the INI parsing table for loading
 		const FieldParse *getFieldParse( void ) const { return m_weatherSettingFieldParseTable; }
+
+		// Weather.ini names a default snow texture even when precipitation is disabled.
+		const char *getPrecipitationTexture() const { return m_snowEnabled ? m_snowTexture.str() : NULL; }
 };
 
 EMPTY_DTOR(WeatherSetting)
@@ -83,9 +86,7 @@ extern OVERRIDE<WeatherSetting> TheWeatherSetting;
 
 struct BreezeInfo;
 
-/** What the Weather option falls on a map.  NONE on a map with a Weather block of its own: that is
-	what EA's maps rain or snow with (EXRainDrop.tga on Flooded Plains, Winding River and two more),
-	and the option adds only its wind there. */
+/// Precipitation drawn by the Weather option. NONE leaves any custom map effect to the original renderer.
 enum WeatherKind
 {
 	WEATHER_KIND_NONE = 0,
@@ -95,14 +96,35 @@ enum WeatherKind
 	WEATHER_KIND_COUNT
 };
 
-/// A map's own Weather block wins, a snowy map snows, more than two fifths of desert ground blows sand.
-inline WeatherKind weatherKindForMap(Bool mapHasWeather, Bool snowyMap, Int sandCells, Int cells)
+struct WeatherSelection
 {
-	if (mapHasWeather)
-		return WEATHER_KIND_NONE;
-	if (snowyMap)
+	WeatherKind kind;
+	Bool useRainSpells;
+};
+
+// SnowEnabled covers rain too. Mods also use this emitter for unrelated effects,
+// so only replace the known precipitation textures.
+inline WeatherKind weatherKindForTexture(const char *texture)
+{
+	if (strcasecmp(texture, "EXRainDrop.tga") == 0)
+		return WEATHER_KIND_RAIN;
+	if (strcasecmp(texture, "EXSnowFlake.tga") == 0 || strcasecmp(texture, "EXSnowFlake1.tga") == 0
+		|| strcasecmp(texture, "EXSnowFlake1n.tga") == 0)
 		return WEATHER_KIND_SNOW;
-	return (sandCells * 5 > cells * 2) ? WEATHER_KIND_SAND : WEATHER_KIND_RAIN;
+	return WEATHER_KIND_NONE;
+}
+
+// A map can control its own precipitation with SHOW_WEATHER. Only rain inferred
+// from terrain gets randomized dry breaks.
+inline WeatherSelection weatherForMap(const char *mapTexture, Bool snowyMap, Int sandCells, Int cells)
+{
+	if (mapTexture != NULL)
+		return { weatherKindForTexture(mapTexture), FALSE };
+	if (snowyMap)
+		return { WEATHER_KIND_SNOW, FALSE };
+	if (sandCells * 5 > cells * 2)
+		return { WEATHER_KIND_SAND, FALSE };
+	return { WEATHER_KIND_RAIN, TRUE };
 }
 
 /// x brought into [origin, origin + size), so a drop stays put in the world while the tile follows the camera.
