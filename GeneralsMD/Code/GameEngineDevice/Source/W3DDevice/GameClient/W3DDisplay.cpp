@@ -186,6 +186,7 @@ W3DWindowFrameHook TheW3DWindowFrameHook = NULL;
 W3DWindowSizeHook TheW3DWindowSizeHook = NULL;
 #endif
 #include "zhio.h"		// zh_fopen, zh_remove, zh_mkdir: the engine's Windows-spelled paths (C1)
+#include <cerrno>
 
 #ifdef _INTERNAL
 // for occasional debugging...
@@ -4739,7 +4740,7 @@ void W3DDisplay::setShroudLevel( Int x, Int y, CellShroudStatus setting )
 
 //=============================================================================
 ///Utility function to dump data into a .BMP file
-static void CreateBMPFile(char *pszFile, char *image, Int width, Int height)
+static Bool writeAndCloseBMP(FILE *fp, const char *image, Int width, Int height)
 {
 	// A 24-bit bottom-up .bmp written by hand, on every platform: the two headers are little-endian
 	// fields, put a byte at a time.  Each row is padded to four bytes, as the format requires, and only
@@ -4748,9 +4749,6 @@ static void CreateBMPFile(char *pszFile, char *image, Int width, Int height)
 	// end whenever the width is not a multiple of 8 (a 1366-wide screen), and with unpadded rows, so a
 	// skewed picture, whenever it is not a multiple of 4 (port defect 18).  The image comes top row
 	// first, the way the screen is read, and the file takes the bottom row first.
-	FILE *fp = zh_fopen(pszFile, "wb");
-	if (fp == NULL)
-		return;
 	const UnsignedInt rowBytes = 3 * (UnsignedInt)width;
 	const UnsignedInt stride = (rowBytes + 3) & ~3u;
 	const UnsignedInt imageBytes = stride * (UnsignedInt)height;
@@ -4776,7 +4774,8 @@ static void CreateBMPFile(char *pszFile, char *image, Int width, Int height)
 		fwrite(image + row * rowBytes, 1, rowBytes, fp);
 		fwrite(pad, 1, stride - rowBytes, fp);
 	}
-	fclose(fp);
+	const Bool ok = !ferror(fp);
+	return fclose(fp) == 0 && ok;
 }
 
 // The back buffer (32-bit, not multisampled) copied into *copy, a system-memory surface kept from
@@ -4985,19 +4984,6 @@ static char *captureFrameRows(Int *rowsWidth, Int *rowsHeight)
 	return image;
 }
 
-/** Write the frame being drawn to pathname.  FALSE when there was no picture to read. */
-static Bool writeFrameBMP(char *pathname)
-{
-	Int width = 0;
-	Int height = 0;
-	char *image = captureFrameRows(&width, &height);
-	if (image == NULL)
-		return FALSE;
-	CreateBMPFile(pathname, image, width, height);
-	delete [] image;
-	return TRUE;
-}
-
 static void saveScreenShot(void)
 {
 	char leafname[256];
@@ -5005,20 +4991,29 @@ static void saveScreenShot(void)
 
 	static int frame_number = 1;
 
-	Bool done = false;
-	while (!done) {
+	Int width = 0, height = 0;
+	char *image = captureFrameRows(&width, &height);
+	if (image == NULL)
+		return;
+
+	// Use the engine's path translation for the name check and the write
+	// together. Exclusive creation also protects captures from another instance.
+	FILE *fp = NULL;
+	do {
 #ifdef CAPTURE_TO_TARGA
 		snprintf( leafname, ARRAY_SIZE(leafname), "%s%.3d.tga", "sshot", frame_number++);
 #else
 		snprintf( leafname, ARRAY_SIZE(leafname), "%s%.3d.bmp", "sshot", frame_number++);
 #endif
-		strlcpy(pathname, TheGlobalData->getPath_UserData().str(), ARRAY_SIZE(pathname));
-		strlcat(pathname, leafname, ARRAY_SIZE(pathname));
-		if (access( pathname, 0 ) == -1)
-			done = true;
-	}
+		const int n = snprintf(pathname, sizeof(pathname), "%s%s", TheGlobalData->getPath_UserData().str(), leafname);
+		if (n < 0 || (size_t)n >= sizeof(pathname))
+			break;
+		fp = zh_fopen(pathname, "wbx");
+	} while (!fp && errno == EEXIST);
 
-	if (!writeFrameBMP(pathname))
+	const Bool saved = fp && writeAndCloseBMP(fp, image, width, height);
+	delete [] image;
+	if (!saved)
 		return;
 
 	// a -cinema list takes its shots back to back, and the note stays up for seconds, so with the
@@ -5536,9 +5531,10 @@ static Bool writeVideoFrame(const UnsignedByte *pixels, Int width, Int height)
 	char *rows = NEW char[3 * width * height];
 	for (Int pixel = 0; pixel < width * height; ++pixel)
 		memcpy(rows + pixel * 3, pixels + pixel * VIDEO_PIXEL_BYTES, 3);
-	CreateBMPFile(pathname, rows, width, height);
+	FILE *fp = zh_fopen(pathname, "wb");
+	const Bool saved = fp && writeAndCloseBMP(fp, rows, width, height);
 	delete [] rows;
-	return TRUE;
+	return saved;
 }
 
 /** The frame held in a record, the main picture with the corner window's taken into it, written out

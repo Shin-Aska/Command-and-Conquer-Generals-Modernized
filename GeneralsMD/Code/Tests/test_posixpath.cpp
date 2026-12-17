@@ -276,6 +276,11 @@ unsigned run_suite(const std::string & root, const char * where)
 		fclose(file);
 	}
 	CHECK_STR(read_file(root + "/Data/Scripts/New.txt").c_str(), "written");
+	// A screenshot from a previous session must survive a differently spelled engine path.
+	file = zh_fopen("data\\SCRIPTS\\NEW.TXT", "wbx");
+	CHECK(file == NULL && errno == EEXIST);
+	if (file != NULL) fclose(file);
+	CHECK_STR(read_file(root + "/Data/Scripts/New.txt").c_str(), "written");
 	file = zh_fopen("data\\scripts\\NEW.TXT", "r");
 	CHECK(file != NULL);
 	if (file != NULL) fclose(file);
