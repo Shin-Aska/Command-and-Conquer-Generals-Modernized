@@ -37,6 +37,7 @@
 #define NO_DEBUG_CRC
 
 #include "Common/ModManager.h"
+#include "Common/FileSystem.h"
 #include "Platform/RenderLighting.h"
 #include "Platform/WaterCaptureFixture.h"
 #include <cstdlib>
@@ -1298,6 +1299,32 @@ enum ParseCondStateType
 };
 
 //-------------------------------------------------------------------------------------------------
+static AsciiString readModelName( INI *ini )
+{
+	AsciiString name = ini->getNextAsciiString();
+	name.toLower();
+	const auto &mod = Mods::current();
+	const auto alias = mod.modelAlias( name.str() );
+	if (alias.empty()) return name;
+
+	// Mod archives, loose art and the game overlay can all supply a missing
+	// variant. Only a renamed in-memory Redux wheel replaces an existing file.
+	auto modelPath = [](const std::string &key) {
+		return "art/w3d/" + key.substr(0, key.find('.')) + ".w3d";
+	};
+	const auto target = modelPath(alias);
+	if (!mod.adapted.count(target) && TheFileSystem->doesFileExist(modelPath(name.str()).c_str()))
+		return name;
+	if (alias == "none" || TheFileSystem->doesFileExist(target.c_str()))
+		name = alias.c_str();
+	return name;
+}
+
+static void parseModelName( INI *ini, void *, void *store, const void * )
+{
+	*static_cast<AsciiString *>(store) = readModelName( ini );
+}
+
 static void parseAsciiStringLC( INI* ini, void * /*instance*/, void *store, const void* /*userData*/ )
 {
 	AsciiString* asciiString = (AsciiString *)store;
@@ -1368,8 +1395,7 @@ static void parseAnimation(INI* ini, void *instance, void * /*store*/, const voi
 {
 	AnimParseType animType = (AnimParseType)(UnsignedInt)(uintptr_t)userData;	// an enum kept in a pointer
 
-	AsciiString animName = ini->getNextAsciiString();
-	animName.toLower();
+	AsciiString animName = readModelName( ini );
 
 	const char* distanceCoveredToken = ini->getNextTokenOrNull();
 	Real distanceCovered = distanceCoveredToken ? INI::scanReal(distanceCoveredToken) : 0;
@@ -1554,7 +1580,7 @@ void W3DModelDrawModuleData::parseConditionState(INI* ini, void *instance, void 
 {
 	static const FieldParse myFieldParse[] = 
 	{
-		{ "Model",	parseAsciiStringLC, NULL, offsetof(ModelConditionInfo, m_modelName) },
+		{ "Model",	parseModelName, NULL, offsetof(ModelConditionInfo, m_modelName) },
 		{ "Turret",	parseBoneNameKey, NULL, offsetof(ModelConditionInfo, m_turrets[0].m_turretAngleNameKey) },
 		{ "TurretArtAngle", INI::parseAngleReal, NULL, offsetof(ModelConditionInfo, m_turrets[0].m_turretArtAngle) },
 		{ "TurretPitch",	parseBoneNameKey, NULL, offsetof(ModelConditionInfo, m_turrets[0].m_turretPitchNameKey) },

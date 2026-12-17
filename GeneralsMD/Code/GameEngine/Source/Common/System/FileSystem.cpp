@@ -217,11 +217,11 @@ File*		FileSystem::openFile( const Char *filename, Int access )
 		const auto &mod = Mods::current();
 		const auto adapted = mod.adapted.find(path);
 		if (adapted != mod.adapted.end()) {
-			RAMFile *ini = newInstance(RAMFile);
-			const auto &text = adapted->second;
-			if (ini->openFromMemory(text.data(), (Int)text.size(), AsciiString(filename))) return ini;
-			ini->close();
-			ini->deleteInstance();
+			RAMFile *ram = newInstance(RAMFile);
+			const auto &data = adapted->second;
+			if (ram->openFromMemory(data.data(), (Int)data.size(), AsciiString(filename))) return ram;
+			ram->close();
+			ram->deleteInstance();
 			return NULL;
 		}
 		const auto loose = mod.loose.find(path);
@@ -775,7 +775,8 @@ Bool FileSystem::doesFileExist(const Char *filename) const
 		return TheLocalFileSystem->doesFileExist(source.c_str());
 	if (Mods::active()) {
 		const auto path = Mods::key(filename);
-		if (Mods::current().loose.count(path) || Mods::current().members.count(path))
+		const auto &mod = Mods::current();
+		if (mod.loose.count(path) || mod.members.count(path) || mod.adapted.count(path))
 			return TRUE;
 	}
 	if (TheArchiveFileSystem && ArchiveFileSystem::isHDPortraitFile(filename)) {
