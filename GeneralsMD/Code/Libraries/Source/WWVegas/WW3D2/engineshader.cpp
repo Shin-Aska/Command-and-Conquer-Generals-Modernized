@@ -1097,34 +1097,31 @@ WaterRefractionSample waterRefractedScene(float2 originalPixel, float2 offset,
 	if (river) hlsl += WaterRiverFft::FlowSource();
 	if (riverFft) hlsl += WaterRiverFft::PixelSource()+WaterRiverWake::PixelSource();
 	if (river) hlsl += R"HLSL(
-// Approximate narrow bands of focused sunlight where neighbouring wave
-// facets meet. Deform their boundaries in the moving river frame. The
-// riverbed itself stays in world space, even through a change of direction.
-float riverCausticFocus(float2 p,float seconds)
+// Two crossing wave fronts bend in the moving bank coordinates. The
+// bed stays fixed and a narrower part of each focus catches the sky.
+float riverCausticFocus(float2 p,float seconds,float footprint,out float glint)
 {
-    // Move the foci within their cells, so the ridges split and merge
-    // without sliding a second texture against the current.
-    float sn,cs;
-    sincos(seconds*0.47,sn,cs);
-    p+=0.23*sin(p.yx*2.4+sin(p*1.84)+seconds*float2(-0.81,0.52))
-      +0.067*sin(p.yx*6.8+p*3.1+seconds*float2(-1.15,0.83));
-    float2 cell=floor(p),f=frac(p);
-    float2 nearest=4.0;
-    [unroll] for(int y=-1;y<=1;++y) {
-        [unroll] for(int x=-1;x<=1;++x) {
-            float2 offset=float2(x,y);
-            float2 seed=cell+offset;
-            float2 jitter=0.62*(float2(oceanHash(seed),oceanHash(seed+37.2))-0.5);
-            float2 centre=0.5+cs*jitter+sn*float2(-jitter.y,jitter.x);
-            float2 delta=offset+centre-f;
-            float d=dot(delta,delta);
-            nearest=float2(min(nearest.x,d),min(nearest.y,max(nearest.x,d)));
-        }
-    }
-    float gap=sqrt(nearest.y)-sqrt(nearest.x);
-    float band=1.0-smoothstep(0.0,0.27,gap);
-    float strength=0.55+0.45*oceanNoise(p*1.6);
-    return 1.0+strength*(band-0.26);
+    float2 q=p*float2(0.72,1.0);
+    float2 swell=sin(q.yx*1.76+sin(q*2.13)+seconds*float2(-0.72,0.48));
+    q+=0.31*swell+0.084*sin(q.yx*5.87+q*3.13+seconds*float2(-0.98,0.71));
+    float2 phase=float2(q.y+0.16*q.x,0.57*q.y-0.83*q.x);
+    phase+=0.12*sin(q.yx*3.4+seconds*float2(0.63,-0.35));
+    float2 gap=abs(frac(phase+0.5)-0.5);
+
+    // Unequal strengths break long regular lines into short arcs. Broaden
+    // unresolved glints and reduce their peaks to limit shimmer at RTS zoom.
+    float focusNoise=oceanNoise(q*0.91);
+    float2 weight=smoothstep(0.20,0.82,float2(focusNoise,1.0-focusNoise)+0.17*swell);
+    weight.y*=0.67;
+    const float glintWidth=0.027;
+    float width=glintWidth+min(footprint,0.16)*0.78;
+    float2 core=1.0-smoothstep(0.0,width,gap);
+    glint=dot(core,weight*weight)*(glintWidth/width);
+    // Subtract the mean of each smooth band over a wave period so the
+    // light is redistributed without brightening the entire bed.
+    const float bandWidth=0.113;
+    float2 band=1.0-smoothstep(0.0,bandWidth,gap);
+    return 1.0+dot(band-bandWidth,weight)*0.81;
 }
 )HLSL";
 	hlsl += WaterWaveCageShader::Source(false, optimizeMaterial);
@@ -1987,7 +1984,9 @@ float4 main(Input input) : SV_Target
     bottom = refractedScene.bottom;
     float bedDepth = max(opticalWorld.z-bottom.z, 0.0);
     float3 scene = waterLinear(refractedScene.colour);
-#if WATER_REFRACTION_QUALITY != 2
+)HLSL";
+    if (river) hlsl+="    float riverGlint=0.0;\n";
+    hlsl+=R"HLSL(#if WATER_REFRACTION_QUALITY != 2
     // Material detail is fixed to the *actual* submerged scene position. Keep object materials,
     // steep cliff faces, map tint, and visibility; only exposed bed terrain receives this detail.
     float bedHeight = terrainHeight(bottom.xy);
@@ -2034,9 +2033,12 @@ float4 main(Input input) : SV_Target
     float2 across=fftParameterGradient(2.0*input.TexCoord0.x,dx,dy);
     float3 sunRay=refract(-light,resolvedNormal,0.75);
     float2 bend=sunRay.xy/min(sunRay.z,-0.1)*min(bedDepth,2.0);
-    float focused=riverCausticFocus(cells+cellsPerWidth*float2(dot(across,bend),dot(downstream,bend)),time);
+    float focused=riverCausticFocus(cells+cellsPerWidth*float2(dot(across,bend),dot(downstream,bend)),
+        time,causticFootprint,riverGlint);
     float visibility=smoothstep(0.0,1.2,bedDepth)*(1.0-smoothstep(0.06,0.24,causticFootprint));
-    float caustic=lerp(1.0,focused,visibility*exp(-bedDepth*0.042)*sunVisible*daylight*materialWindGain);
+    float incident=visibility*exp(-bedDepth*0.064)*sunVisible*daylight*materialWindGain;
+    float caustic=lerp(1.0,focused,incident);
+    riverGlint=saturate(riverGlint*incident);
 )HLSL";
     else hlsl+=R"HLSL(    // Caustics use the evolving surface curvature at the light's entry point. Keep the modulation
     // restrained and attenuate it by depth/footprint to avoid a painted luminous network at RTS zoom.
@@ -2295,6 +2297,13 @@ float4 main(Input input) : SV_Target
         body*=1.0+min(0.0,unitWake.w);
         body=lerp(body,float3(0.51,0.74,0.78)*(0.12+0.88*daylight*sunVisible),0.10*crest+max(0.0,unitWake.w));
     }
+)HLSL";
+    if (river && quality.sceneReflections && quality.refraction!=WaterPerformanceSettings::Off)
+        hlsl+=R"HLSL(    // A thin crest catches more of the existing reflected scene. Use
+    // the water normal so the glint changes with the camera and wakes.
+    float glintFacing=smoothstep(0.55,0.98,nDotH);
+    visibleFresnel=lerp(visibleFresnel,1.0,riverGlint*(0.10+0.22*glintFacing));
+    highlight=lerp(highlight,waterLinear(SunColour.rgb),0.15*riverGlint*glintFacing);
 )HLSL";
     hlsl+=R"HLSL(    // Authored presentation strength makes scene reflections legible from an RTS camera.
     // Exchange reflected and transmitted light with a bounded blend, never add energy.

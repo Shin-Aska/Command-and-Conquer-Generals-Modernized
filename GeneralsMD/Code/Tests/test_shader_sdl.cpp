@@ -595,6 +595,17 @@ TEST(river_caustics_follow_the_scrolling_banks_with_or_without_fft)
         CHECK(light.find("riverCausticFocus(")!=std::string::npos);
         CHECK(light.find("ford.")==std::string::npos && light.find("MaterialOptics.z")==std::string::npos);
         CHECK(light.find("sunVisible*daylight*materialWindGain")!=std::string::npos);
+        CHECK(light.find("riverGlint=saturate(riverGlint*incident)")!=std::string::npos);
+        // Reuse the existing reflection before applying path strength and ford glare limits.
+        const auto glint=river.find("visibleFresnel=lerp(visibleFresnel,1.0,riverGlint");
+        const auto compose=river.find("lerp(body, reflection, visibleFresnel)");
+        CHECK(glint!=std::string::npos && compose!=std::string::npos && glint<compose);
+        if(glint<compose) {
+            const auto blend=river.substr(glint,compose-glint);
+            CHECK(blend.find("if(pathTraced)")!=std::string::npos);
+            CHECK(blend.find("visibleFresnel*=")!=std::string::npos);
+            CHECK(blend.find(".Sample")==std::string::npos);
+        }
         std::vector<unsigned char> spirv;
         const bool compiled=SDL3_Compile_HLSL_To_SPIRV(river,false,spirv,log);
         if(!compiled) printf("River caustics FFT %s: %s\n",enabled,log.c_str());
@@ -2143,6 +2154,9 @@ TEST(water_performance_tiers_compile_both_materials_and_preserve_shared_defaults
             const bool compiled=SDL3_Compile_HLSL_To_SPIRV(source,false,spirv,error);
             if(!compiled) printf("water tier %u/%u/%u program%d: %s\n",resolution,refraction,reflections,program,error.c_str());
             CHECK(compiled);
+            const bool riverGlints=program==ENGINE_SHADER_WATER_RIVER && reflections
+                && refraction!=WaterPerformanceSettings::Off;
+            CHECK((source.find("float glintFacing=")!=std::string::npos)==riverGlints);
             if (compiled) {
                 std::string msl; unsigned samplers = 0, buffers = 0;
                 SDL3_Shader_Slots(spirv, false, samplers, buffers);
@@ -2546,8 +2560,8 @@ TEST(fft_local_water_preserves_original_swell_medium_and_compiles_numerical_fixt
 
 TEST(direct3d11_modern_water_source_matches_the_material_controls_baseline)
 {
-	// Both retain the optional ford field. Only rivers carry the caustics downstream.
-	const uint64_t expected[] = {10623814707734006306ull, 15246008059756572271ull};
+	// Both retain the optional ford field. Only rivers carry the moving bands and glints.
+	const uint64_t expected[] = {10623814707734006306ull, 2155876523977597893ull};
 	unsigned index = 0;
 	for (auto program : {ENGINE_SHADER_WATER_TRAPEZOID, ENGINE_SHADER_WATER_RIVER}) {
 		PixelPipelineDescription pipeline = {}; std::string source;
