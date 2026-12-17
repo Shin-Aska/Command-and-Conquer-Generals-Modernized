@@ -1,0 +1,31 @@
+CONTROLBAR:ToolTipScienceMiGBomberStrike
+"Call in a MiG airstrike. Each rank adds one bomber."
+END
+
+MAP:Ice
+"Ice"
+END
+
+OBJECT:Ice
+"Ice"
+END
+
+OBJECT:Laser
+"Laser Beam"
+END
+
+OBJECT:MiniGunner
+"Minigunner"
+END
+
+SCIENCE:MiGBomberStrike1
+"MiG Airstrike 1"
+END
+
+SCIENCE:MiGBomberStrike2
+"MiG Airstrike 2"
+END
+
+SCIENCE:MiGBomberStrike3
+"MiG Airstrike 3"
+END

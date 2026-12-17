@@ -113,7 +113,7 @@ Art/Textures/ReforgedFactionPortraits.*
 Art/Textures/ReforgedHud*DirectStrike*
 Art/Textures/ReforgedModeArt*
 """.split()
-DATA_ENTRIES = ("INI", "Patch.str", "Cursors", "Scripts", "Turkish", "German", "Ukrainian", "Russian", "French")
+DATA_ENTRIES = ("INI", "Patch.str", "ModStrings", "Cursors", "Scripts", "Turkish", "German", "Ukrainian", "Russian", "French")
 ROOT_ENTRIES = ("Install_Final.bmp", "Art/Textures", "Art/W3D", "Window")
 DEV_ENTRIES = ("Scenarios", "Cinema")
 RETIRED_LABEL = re.compile(rb'(?mi)^[^\s"/]+:[^\s"]*(?:Turkiye|Apocalypse|DirectStrike|LaneWar|Aod|Talent)[^\s"]*[ \t]*\r?\n')

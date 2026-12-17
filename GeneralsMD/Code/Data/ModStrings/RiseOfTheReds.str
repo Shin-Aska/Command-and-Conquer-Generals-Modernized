@@ -1,0 +1,19 @@
+CONTROLBAR:ToolTipEuropeScienceArtillerySupport
+"Unlocks artillery support for European forces."
+END
+
+OBJECT:MortarSoldier
+"Mortar Crew"
+END
+
+OBJECT:NanoBot
+"Nanobot"
+END
+
+OBJECT:SkyShieldEmplacement
+"Skyshield Battery"
+END
+
+SCIENCE:ScienceArtillerySupport
+"Artillery Support"
+END

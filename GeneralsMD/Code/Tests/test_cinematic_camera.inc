@@ -290,6 +290,7 @@ public:
 	void update() {}
 	UnicodeString fetch(const Char *, Bool *exists = NULL) { if (exists) *exists = true; return UnicodeString(); }
 	UnicodeString fetch(AsciiString label, Bool *exists = NULL) { return fetch(label.str(), exists); }
+	Bool tryFetch(const Char *, UnicodeString &text) override { text.clear(); return TRUE; }
 	AsciiStringVec &getStringsWithLabelPrefix(AsciiString) { return strings; }
 	void initMapStringFile(const AsciiString &) {}
 };

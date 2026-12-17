@@ -1,0 +1,17 @@
+// English defaults for labels omitted by RA3. The mod and map take precedence.
+
+CONTROLBAR:AirF_ToolTipUSAScienceCarpetBomb
+"Call in a stealth bomber from the Strategy Center to carpet bomb an area."
+END
+
+MAP:Defcon6
+"Defcon 6"
+END
+
+MAP:TournamentA
+"Tournament A"
+END
+
+MAP:TournamentB
+"Tournament B"
+END

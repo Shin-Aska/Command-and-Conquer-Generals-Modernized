@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-#include "Common/ModManager.h"
+#include "Package.h"
 #include "Common/CommandSetLimits.h"
 #include "sha256.h"
 #include "Lzma.h"
@@ -21,7 +21,7 @@
 #endif
 
 namespace Mods {
-using ByteSink = std::function<void(const unsigned char *, size_t)>;
+using namespace Package;
 void decodeBzip(std::istream &, size_t, size_t, const ByteSink &);
 
 std::string key(std::string s)
@@ -37,6 +37,86 @@ bool Mount::contains(const std::string &path) const
 {
     const auto name = key(path);
     return loose.count(name) || members.count(name);
+}
+
+// Drop only the separator in the four overlong damaged wheel names. A
+// shorter name is used only if the exported W3D can be renamed consistently.
+static const char *reduxWheel(std::string_view name)
+{
+    if (name == "sovradarjmr_w01d") return "sovradarjmrw01d";
+    if (name == "sovradarjmr_w02d") return "sovradarjmrw02d";
+    if (name == "tvmicrwavtnk_w1d") return "tvmicrwavtnkw1d";
+    if (name == "tvmicrwavtnk_w2d") return "tvmicrwavtnkw2d";
+    return nullptr;
+}
+
+std::string Mount::modelAlias(const char *lowerName) const
+{
+    if (!lowerName) return {};
+    const std::string_view name(lowerName);
+    const auto dot = name.find('.');
+    const auto model = name.substr(0,dot);
+    if (reduxArt && dot == name.npos) {
+        if (const auto *alias = reduxWheel(model))
+            if (adapted.count(std::string("art/w3d/")+alias+".w3d")) return alias;
+    }
+    if (dot != name.npos && name.substr(dot+1) != model) return {};
+
+    // CivilianHighrise01 and 02 name snow variants that retail never shipped.
+    // Keep the rest of the state, including garrison animations and collapse.
+    const auto base = model.substr(0,8);
+    if (base == "cbhigh01" || base == "cbhigh02") {
+        static constexpr struct { std::string_view snow, normal; } states[] = {
+            {"_s",""}, {"_ds","_d"}, {"_es","_e"}, {"_rs","_r"}, {"_sg","_g"}, {"_dsg","_dg"},
+            {"_sn","_n"}, {"_dsn","_dn"}, {"_esn","_en"}, {"_rsn","_rn"}, {"_sng","_ng"}, {"_dsng","_dng"}
+        };
+        for (const auto &state : states) {
+            if (model.substr(base.size()) != state.snow) continue;
+            if (contains("art/w3d/"+std::string(model)+".w3d")) return {};
+            const auto target = std::string(base)+std::string(state.normal);
+            return dot == name.npos ? target : target+"."+target;
+        }
+    }
+    if (family != ModFamily::Contra && family != ModFamily::OperationFirestorm) return {};
+    // A model and its embedded animation must agree. Firestorm's laser dozer
+    // uses the retail construction animation. Its absent multicopter has the
+    // same footprint as its Hellhound, which also has a damaged animation.
+    // Some targets come from retail. The renderer also checks the complete
+    // mounted file system before applying any substitution.
+    enum class Source { Mod, Retail, StaticModel };
+    static const struct { ModFamily family; const char *from, *to; Source source = Source::Mod; } aliases[] = {
+        {ModFamily::Contra, "abppatriot_ds", "abppatriot_sd"},
+        {ModFamily::Contra, "ubsalvf_sn", "ubsalvf_ns"},
+        {ModFamily::Contra, "ubsalvf_snd", "ubsalvf_nsd"},
+        {ModFamily::Contra, "ubsalvf_sne", "ubsalvf_nse"},
+        {ModFamily::OperationFirestorm, "bwtest", "avconstdoz_a", Source::Retail},
+        {ModFamily::OperationFirestorm, "nvmig31", "nvmig", Source::Retail},
+        {ModFamily::OperationFirestorm, "nvmig31_d", "nvmig_d", Source::Retail},
+        {ModFamily::OperationFirestorm, "nvbunkerplane", "nvcargopln"},
+        {ModFamily::OperationFirestorm, "nvbunkerplane_d", "nvcargopln_d"},
+        {ModFamily::OperationFirestorm, "nvbunkerpln_d1", "nvcargopln_d1"},
+        {ModFamily::OperationFirestorm, "12cbrng", "nvbtmstr"},
+        {ModFamily::OperationFirestorm, "12cbrngd", "nvbtmstr_d"},
+        {ModFamily::OperationFirestorm, "12cbrnge", "nvbtmstr_d"},
+        {ModFamily::OperationFirestorm, "uvsu24_a", "uvsu24", Source::StaticModel},
+        {ModFamily::OperationFirestorm, "uvs24d_a", "uvsu24_d", Source::StaticModel},
+        {ModFamily::OperationFirestorm, "uvs24d", "uvsu24_d", Source::StaticModel},
+        {ModFamily::OperationFirestorm, "nvmulticopter", "nvhellhound"},
+        {ModFamily::OperationFirestorm, "nvmulticopter_d", "nvhellhound_d"}
+    };
+    // The supplied Su-24 already includes its wings. The absent extra wing
+    // draw and the animations for the separate, moving-wing set are optional.
+    if (family == ModFamily::OperationFirestorm && name == "uvsu24w" &&
+        !contains("art/w3d/uvsu24w.w3d") && contains("art/w3d/uvsu24.w3d")) return "none";
+    for (const auto &alias : aliases) {
+        if (family != alias.family || model != alias.from) continue;
+        if (contains(std::string("art/w3d/")+alias.from+".w3d") ||
+            (alias.source != Source::Retail && !contains(std::string("art/w3d/")+alias.to+".w3d"))) return {};
+        if (dot == name.npos) return alias.to;
+        if (alias.source == Source::StaticModel) return "none";
+        return std::string(alias.to)+"."+alias.to;
+    }
+    return {};
 }
 
 // Called during scene culling, so compare the W3D names without allocating.
@@ -130,33 +210,9 @@ bool protectedAsset(const std::string &s)
 }
 
 namespace {
-constexpr uint64_t GiB = 1024ull * 1024 * 1024;
-constexpr size_t MaxFiles = 100000;
-using Bytes = std::vector<unsigned char>;
-
-void require(bool ok, const char *what = "Truncated or damaged mod package.")
-{
-    if (!ok) throw std::runtime_error(what);
-}
-
-void poll(const Progress *p)
-{
-    if (p && p->cancel) throw std::runtime_error("Import cancelled.");
-}
-
-uint32_t le16(const unsigned char *p) { return p[0] | (p[1] << 8); }
-uint32_t le32(const unsigned char *p) { return le16(p) | (le16(p + 2) << 16); }
 uint32_t be32(const unsigned char *p)
 {
     return (uint32_t(p[0]) << 24) | (p[1] << 16) | (p[2] << 8) | p[3];
-}
-
-Bytes read(std::istream &in, uint64_t offset, size_t size)
-{
-    Bytes data(size);
-    require(bool(in.seekg(offset)));
-    if (size) require(bool(in.read(reinterpret_cast<char *>(data.data()), size)));
-    return data;
 }
 
 std::string safe(std::string path)
@@ -227,17 +283,21 @@ void copy(std::istream &in, uint64_t bytes, const ByteSink &sink)
 // Never let the compressed input choose the size of an allocation.
 void inflateData(std::istream &in, size_t packed, size_t expected, bool raw, const ByteSink &write)
 {
-    std::array<unsigned char, 32768> input, output;
+    std::array<unsigned char, 32768+1> input;
+    std::array<unsigned char, 32768> output;
     z_stream stream{};
     require(inflateInit2(&stream, raw ? -15 : 15) == Z_OK);
     struct Cleanup { z_stream *s; ~Cleanup() { inflateEnd(s); } } cleanup{&stream};
     for (;;) {
         if (stream.avail_in == 0 && packed) {
-            size_t n = std::min(input.size(), packed);
+            size_t n = std::min(input.size()-1, packed);
             require(bool(in.read(reinterpret_cast<char *>(input.data()), n)));
+            packed -= n;
+            // The bundled inflater can look one byte beyond the final Huffman
+            // code of a raw ZIP stream. It must return that byte unused.
+            if (raw && !packed) input[n++]=0;
             stream.next_in = input.data();
             stream.avail_in = unsigned(n);
-            packed -= n;
         }
         stream.next_out = output.data();
         stream.avail_out = unsigned(output.size());
@@ -247,42 +307,38 @@ void inflateData(std::istream &in, size_t packed, size_t expected, bool raw, con
         if (got) write(output.data(), got);
         expected -= got;
         if (result == Z_STREAM_END) {
-            require(!expected && !packed && !stream.avail_in, "Incomplete deflate stream.");
+            require(!expected && !packed && stream.avail_in==unsigned(raw), "Incomplete deflate stream.");
             return;
         }
         require(result == Z_OK && (got || (packed && !stream.avail_in)), "Damaged deflate stream.");
     }
 }
 
-struct Writer {
-    fs::path root;
-    Progress &progress;
-    std::set<std::string> seen;
-    uint64_t total = 0;
+} // namespace
 
-    void put(const std::string &name, uint64_t size, const std::function<void(const ByteSink &)> &produce)
-    {
+void Package::Writer::put(const std::string &name, uint64_t size, const std::function<void(const ByteSink &)> &produce)
+{
+    poll(&progress);
+    require(size < 2*GiB && (total += size) <= 6*GiB && seen.size() < MaxFiles, "Mod is too large.");
+    require(seen.insert(key(name)).second, "Duplicate filename or ambiguous case in mod.");
+    auto path = root / fs::u8path(safe(name));
+    fs::create_directories(path.parent_path());
+    require(!fs::exists(path), "Two game paths resolve to the same file.");
+    require(fs::space(root).available >= size, "Not enough free space for this mod.");
+    std::ofstream out(path, std::ios::binary);
+    require(bool(out), "Cannot create the staged file.");
+    produce([&](const unsigned char *bytes, size_t n) {
         poll(&progress);
-        require(size < 2*GiB && (total += size) <= 6*GiB && seen.size() < MaxFiles, "Mod is too large.");
-        require(seen.insert(key(name)).second, "Duplicate filename or ambiguous case in mod.");
-        auto path = root / fs::u8path(safe(name));
-        fs::create_directories(path.parent_path());
-        require(!fs::exists(path), "Two game paths resolve to the same file.");
-        require(fs::space(root).available >= size, "Not enough free space for this mod.");
-        std::ofstream out(path, std::ios::binary);
-        require(bool(out), "Cannot create the staged file.");
-        produce([&](const unsigned char *bytes, size_t n) {
-            poll(&progress);
-            require(n <= size);
-            require(bool(out.write(reinterpret_cast<const char *>(bytes), n)), "Cannot write mod files.");
-            size -= n;
-            progress.bytes += n;
-        });
-        out.close();
-        require(!size && bool(out), "Incomplete mod file.");
-    }
-};
+        require(n <= size);
+        require(bool(out.write(reinterpret_cast<const char *>(bytes), n)), "Cannot write mod files.");
+        size -= n;
+        progress.bytes += n;
+    });
+    out.close();
+    require(!size && bool(out), "Incomplete mod file.");
+}
 
+namespace {
 struct Entry {
     std::string name;
     uint64_t size = 0, packed = 0, offset = 0;
@@ -312,11 +368,6 @@ std::string prefix(const std::vector<Entry> &files)
         }
     }
     return result;
-}
-
-uint64_t le64(const unsigned char *p)
-{
-    return le32(p) | (uint64_t(le32(p+4)) << 32);
 }
 
 // Inno 6.7 Unicode, single data slice, default compression. Metadata blocks
@@ -407,10 +458,15 @@ void installer(const fs::path &file, Writer &dest)
     const auto size = fs::file_size(file);
     auto header = read(input, 0, size_t(std::min<uint64_t>(size, 4*1024*1024)));
     std::string_view view(reinterpret_cast<char *>(header.data()), header.size());
+    require(view.substr(0,2) == "MZ", "Invalid installer signature.");
+    if (view.find("Smart Install Maker v. 5.04") != view.npos)
+        return smartInstall(input,size,dest);
+    const auto marker = view.find("Rar!\x1a\x07\0",0,7);
+    if (marker != view.npos) return rar(input,marker+7,size,dest);
     if (view.find("Inno Setup Setup Data") != view.npos || view.find("Inno Setup") != view.npos)
         return inno(input,view,dest);
     auto offset = view.find("wwgT");
-    require(view.substr(0,2) == "MZ" && offset != view.npos && view.find("www.clickteam.com") != view.npos,
+    require(offset != view.npos && view.find("www.clickteam.com") != view.npos,
             "Unknown installer. Import an extracted data folder instead.");
     offset += 6;
     Bytes table;
@@ -466,6 +522,59 @@ void installer(const fs::path &file, Writer &dest)
 }
 
 
+// The launcher normally chooses one set of mutually exclusive options and
+// renames these BIGs. Do that in staging only. Never allow .ctr generally:
+// generals.ctr, in particular, contains a Windows executable.
+bool selectContraX(std::vector<Entry> &files)
+{
+    static const std::set<std::string> enabled = {
+        "!!contraxbeta2_controlbarstandard.ctr", "!contraxbeta2_ai.ctr", "!contraxbeta2_audio.ctr",
+        "!contraxbeta2_gamedata.ctr", "!contraxbeta2_hotkeysoriginal_english.ctr",
+        "!contraxbeta2_ini.ctr", "!contraxbeta2_maps.ctr", "!contraxbeta2_musicenhanced.ctr",
+        "!contraxbeta2_terrain.ctr", "!contraxbeta2_textures.ctr", "!contraxbeta2_unitvoicesenglish.ctr",
+        "!contraxbeta2_w3d.ctr", "!contraxbeta2_window.ctr"
+    };
+    std::set<std::string> found;
+    for (auto &file : files) {
+        auto name = key(file.name);
+        auto leaf = name.substr(name.rfind('/')+1);
+        if (!enabled.count(leaf)) continue;
+        require(found.insert(leaf).second,"Duplicate Contra X archive.");
+        file.name.replace(file.name.size()-4, 4,".big");
+    }
+    if (found.empty()) return false;
+    require(found.size() == enabled.size(),"Incomplete Contra X Beta 2 data.");
+    return true;
+}
+
+// The original Beta 2 directory contains consecutive Defcon6 MD.tga and
+// Defcon6 MD.TGA entries. Keep the later preview, as ArchiveFile::addFile
+// does. Only edit this exact directory, retaining all payload offsets and
+// the L225 trailer. Other archives still undergo normal duplicate rejection.
+void fixContraXMaps(const fs::path &path)
+{
+    std::fstream file(path, std::ios::binary|std::ios::in|std::ios::out);
+    auto directory = read(file, 0, 39746);
+    require(crc32(0, directory.data(), unsigned(directory.size())) == 0x8ca09d3e &&
+            be32(&directory[8]) == 922,"Unrecognized Contra X map directory.");
+    constexpr char first[] = "Maps\\Defcon6 MD\\Defcon6 MD.tga";
+    constexpr char last[] = "Maps\\Defcon6 MD\\Defcon6 MD.TGA";
+    constexpr size_t record = 8+sizeof(first);
+    std::string_view table(reinterpret_cast<const char *>(directory.data()), directory.size()-7);
+    size_t at = table.find(first, 0, sizeof(first));
+    require(at != table.npos && at >= 24 && at+record+sizeof(last) <= table.size() &&
+            table.substr(at+record, sizeof(last)) == std::string_view(last, sizeof(last)));
+    auto end = directory.data()+table.size();
+    auto entry = directory.data()+at-8;
+    auto gap = std::move(entry+record, end, entry);
+    std::fill(gap, end, 0);
+    --directory[11]; // 922 -> 921, big endian
+    file.seekp(0);
+    file.write(reinterpret_cast<const char *>(directory.data()), std::streamsize(directory.size()));
+    file.close();
+    require(bool(file),"Cannot update the staged Contra X map directory.");
+}
+
 void zip(const fs::path &file, Writer &dest)
 {
     std::ifstream input(file, std::ios::binary);
@@ -499,6 +608,7 @@ void zip(const fs::path &file, Writer &dest)
         files.push_back({name,le32(&h[24]),le32(&h[20]),le32(&h[42]),le16(&h[10]),le32(&h[16])});
     }
     require(pos == directory + le32(end+12));
+    bool contraX=selectContraX(files);
     std::string root = prefix(files);
     bool gameData = false;
     for (const auto &f : files)
@@ -512,7 +622,8 @@ void zip(const fs::path &file, Writer &dest)
         uint64_t start = f.offset + 30 + le16(&h[26]) + le16(&h[28]);
         require(start + f.packed <= directory);
         input.seekg(start);
-        dest.put(wrapped ? ".installer-data" : f.name.substr(root.size()), f.size, [&](const ByteSink &sink) {
+        const auto target = wrapped ? ".installer-data" : f.name.substr(root.size());
+        dest.put(target, f.size, [&](const ByteSink &sink) {
             unsigned sum = 0;
             auto verify = [&](const unsigned char *b, size_t n) {
                 sum = unsigned(crc32(sum,b,unsigned(n)));
@@ -523,6 +634,8 @@ void zip(const fs::path &file, Writer &dest)
             else throw std::runtime_error("ZIP compression must be stored or deflate.");
             require(sum == f.checksum,"ZIP checksum mismatch.");
         });
+        if (contraX && f.checksum==0x371f276f && key(target)=="!contraxbeta2_maps.big")
+            fixContraXMaps(dest.root/fs::u8path(target));
         if (wrapped) {
             auto path = dest.root / ".installer-data";
             installer(path,dest);
@@ -595,14 +708,31 @@ bool modelFile(const std::string &path)
 
 // Bound optional artwork inspection, including for a catalog preview. A
 // decorative two-triangle surface is normally about 2 KiB.
-struct WaterScan {
-    bool preview;
+struct ArtScan {
+    bool preview, redux;
     unsigned remaining = 4096;
     static constexpr unsigned maxBytes = 8192;
+
+    const char *wheel(const std::string &path) const {
+        if (!redux || path.size() != 28 || path.compare(0,8,"art/w3d/") || path.compare(24,4,".w3d"))
+            return nullptr;
+        return reduxWheel(std::string_view(path).substr(8,16));
+    }
 
     void add(Mount &result, const std::string &name, std::ifstream &file, uint64_t offset, uint64_t size)
     {
         const auto model = name.substr(8,name.size()-12);
+        if (const auto *alias = wheel(name)) {
+            const auto path = std::string("art/w3d/")+alias+".w3d";
+            result.adapted.erase(path); // a loose override may have replaced the archive model
+            if (size && size <= 64*1024) {
+                auto bytes = read(file,offset,size);
+                std::string data(bytes.begin(),bytes.end());
+                if (renameReduxWheel(data,model.substr(0,15),alias))
+                    result.adapted.emplace(path,std::move(data));
+            }
+            return;
+        }
         if (remaining && size && size <= maxBytes) {
             --remaining;
             result.indexWaterModel(model,read(file,offset,size));
@@ -610,7 +740,7 @@ struct WaterScan {
     }
 };
 
-void indexArchive(std::ifstream &file, uint64_t size, Mount &result, uint64_t *iniBytes, WaterScan &water)
+void indexArchive(std::ifstream &file, uint64_t size, Mount &result, uint64_t *iniBytes, ArtScan &art)
 {
     auto h = read(file,0,16);
     bool reborn = !std::memcmp(h.data(),"BIGR",4);
@@ -633,20 +763,20 @@ void indexArchive(std::ifstream &file, uint64_t size, Mount &result, uint64_t *i
         char path[241];
         require(bool(file.getline(path,sizeof(path),'\0')));
         auto name = key(safe(path));
-        if (!water.preview && name == "data/ini/commandset.ini" && !result.members.count(name)) {
+        if (!art.preview && name == "data/ini/commandset.ini" && !result.members.count(name)) {
             commandOffset = start;
             commandSize = length;
         }
         if (iniBytes && rebornIni(name) && !result.members.count(name) && !result.loose.count(name))
             definitions.push_back({name,start,length});
         if (!protectedAsset(name) && result.members.emplace(name,result.archives.size()).second &&
-            modelFile(name) && length <= WaterScan::maxBytes && !result.loose.count(name))
+            !result.loose.count(name) && ((modelFile(name) && length <= ArtScan::maxBytes) || art.wheel(name)))
             models.push_back({name,start,length});
         require(paths.insert(name).second, "Duplicate path within a BIG archive.");
     }
     require(uint64_t(file.tellg()) <= first, "Archive directory overlaps data.");
     for (const auto &model : models)
-        water.add(result,model.name,file,model.offset,model.length);
+        art.add(result,model.name,file,model.offset,model.length);
     for (const auto &ini : definitions)
         collectIni(result,ini.name,file,ini.offset,ini.length,*iniBytes);
     if (commandSize && !result.loose.count("data/ini/commandset.ini"))
@@ -695,13 +825,32 @@ void extract(const fs::path &file, const fs::path &staging, Progress &progress)
 static Mount inspectFiles(const fs::path &root, Progress *progress, bool forLaunch, bool preview)
 {
     Mount result;
-    WaterScan water{preview};
     auto files = listing(root,progress);
     std::sort(files.begin(),files.end(),[](const Entry &a, const Entry &b){return key(a.name) < key(b.name);});
     Sha256 digest;
-    const bool reborn = forLaunch && std::any_of(files.begin(),files.end(),[](const Entry &entry) {
-        return key(entry.name) == "rebornomega_data.pak";
-    });
+    static const struct { const char *file; ModFamily family; const char *title; } known[] = {
+        {"!shw_ini.gib", ModFamily::ShockWave, "ShockWave 1.201"},
+        {"!rotr_ini.gib", ModFamily::RiseOfTheReds, "Rise of the Reds 1.85"},
+        {"rebornomega_data.pak", ModFamily::Reborn, "Reborn Omega"},
+        {"!contraxbeta2_ini.big", ModFamily::Contra, "Contra X Beta 2"},
+        {"!!!!contra009final_patch3.big", ModFamily::Contra, "Contra 009 Final Patch 3"},
+        {"!00_ra3_datafile_z0.big", ModFamily::RA3, "RA3 v1.0 Full"},
+        {"00_ccrardxart.gib", ModFamily::RedAlertRedux, ""},
+        {"00_cctdrdxart.tdr", ModFamily::TiberianDawnRedux, ""},
+        {"!ofs_alpha_ini.big", ModFamily::OperationFirestorm, ""},
+        {"_469_cwc.big", ModFamily::ColdWarCrisis, ""}
+    };
+    for (const auto &entry : files) {
+        const auto name = key(entry.name);
+        for (const auto &mod : known) {
+            if (name != mod.file) continue;
+            result.title = mod.title;
+            result.family = mod.family;
+        }
+    }
+    const bool reborn = forLaunch && result.family == ModFamily::Reborn;
+    result.reduxArt = result.family == ModFamily::RedAlertRedux || result.family == ModFamily::TiberianDawnRedux;
+    ArtScan art{preview,forLaunch && result.reduxArt};
     uint64_t iniBytes = 0, total = 0;
     for (const auto &item : files) {
         std::string name = key(item.name);
@@ -711,17 +860,13 @@ static Mount inspectFiles(const fs::path &root, Progress *progress, bool forLaun
         std::ifstream input(path,std::ios::binary);
         require(bool(input), "Cannot read mod content.");
         if (archive(name)) {
-            indexArchive(input,item.size,result,reborn ? &iniBytes : nullptr,water);
+            indexArchive(input,item.size,result,reborn ? &iniBytes : nullptr,art);
             input.seekg(0);
             result.archives.push_back(path.string());
-            if (name == "!shw_ini.gib") result.title = "ShockWave 1.201";
-            if (name == "!rotr_ini.gib") result.title = "Rise of the Reds 1.85";
-            if (name == "rebornomega_data.pak") result.title = "Reborn Omega";
-            if (name == "00_ccrardxart.gib" || name == "00_cctdrdxart.tdr") result.reduxArt = true;
         } else {
             require(result.loose.emplace(name,path.string()).second, "Ambiguous loose files.");
-            if (modelFile(name)) {
-                water.add(result,name,input,0,item.size);
+            if (modelFile(name) || art.wheel(name)) {
+                art.add(result,name,input,0,item.size);
                 input.seekg(0);
             }
             if (reborn && rebornIni(name)) {
@@ -751,6 +896,13 @@ static Mount inspectFiles(const fs::path &root, Progress *progress, bool forLaun
         // executable. They overlap the native Advanced button and show "Entry".
         result.members.erase("window/menus/skirmishgameoptionsmenu.wnd");
         adaptReborn(result.adapted);
+    }
+    if (art.redux) {
+        // A supplied model with the shorter name always wins.
+        for (auto it = result.adapted.begin(); it != result.adapted.end();) {
+            if (result.contains(it->first)) it = result.adapted.erase(it);
+            else ++it;
+        }
     }
     if (!preview) result.digest = hash(digest);
     return result;

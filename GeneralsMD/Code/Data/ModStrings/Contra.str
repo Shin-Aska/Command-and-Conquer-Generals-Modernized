@@ -1,0 +1,265 @@
+// English defaults for labels omitted by Contra. The mod and map take precedence.
+
+CONTROLBAR:ToolTipCybrClusterTomahawk
+"Scatters cluster bombs over the target area."
+END
+
+CONTROLBAR:ToolTipUSAScienceUSALaserStrike
+"Calls in an orbital laser strike."
+END
+
+INI:FactionChinaBossGeneral
+"China Boss General"
+END
+
+OBJECT:AIDE
+"AIDE"
+END
+
+OBJECT:BeachChair
+"Beach Chair"
+END
+
+OBJECT:BeachProp
+"Beach Prop"
+END
+
+OBJECT:BeachProps
+"Beach Props"
+END
+
+OBJECT:BeachTowel
+"Beach Towel"
+END
+
+OBJECT:BeachUmbrella
+"Beach Umbrella"
+END
+
+OBJECT:Bear
+"Bear"
+END
+
+OBJECT:BlackHawk
+"Black Hawk"
+END
+
+OBJECT:BurtonFighter
+"Burton's Fighter"
+END
+
+OBJECT:Butterfly
+"Butterfly"
+END
+
+OBJECT:Chicken
+"Chicken"
+END
+
+OBJECT:ChinaWFDebris
+"War Factory Debris"
+END
+
+OBJECT:CINE_SnowyMountainParticleBones
+"Snow Effects"
+END
+
+OBJECT:CINE_SnowyMountainScrollingSnow
+"Snow"
+END
+
+OBJECT:CINE_SnowyMountainStatic
+"Mountain"
+END
+
+OBJECT:CINE_TreeBirds
+"Birds"
+END
+
+OBJECT:ConstructionMaterial
+"Construction Material"
+END
+
+OBJECT:Corn
+"Corn"
+END
+
+OBJECT:Cow
+"Cow"
+END
+
+OBJECT:Deer
+"Deer"
+END
+
+OBJECT:Dog
+"Dog"
+END
+
+OBJECT:DropPodSwarm
+"Drop Pod Swarm"
+END
+
+OBJECT:Duck
+"Duck"
+END
+
+OBJECT:Eagle
+"Eagle"
+END
+
+OBJECT:Elk
+"Elk"
+END
+
+OBJECT:F6Missile
+"F6 Missile"
+END
+
+OBJECT:FakeCargoPlane
+"Fake Cargo Plane"
+END
+
+OBJECT:Fireflies
+"Fireflies"
+END
+
+OBJECT:Fuel
+"Fuel Bomb"
+END
+
+OBJECT:Horse
+"Horse"
+END
+
+OBJECT:Ice01
+"Ice"
+END
+
+OBJECT:Ice02
+"Ice"
+END
+
+OBJECT:Ice03
+"Ice"
+END
+
+OBJECT:Ice04
+"Ice"
+END
+
+OBJECT:Ice05
+"Ice"
+END
+
+OBJECT:Ice06
+"Ice"
+END
+
+OBJECT:LittlebirdHull
+"Little Bird Hull"
+END
+
+OBJECT:NemesisN2Hull
+"Nemesis N2 Hull"
+END
+
+OBJECT:Pig
+"Pig"
+END
+
+OBJECT:PlantLaserFence
+"Laser Fence"
+END
+
+OBJECT:Rabbit
+"Rabbit"
+END
+
+OBJECT:RatelAntenna
+"Ratel Antenna"
+END
+
+OBJECT:Rooster
+"Rooster"
+END
+
+OBJECT:Santa
+"Santa"
+END
+
+OBJECT:ScientificLab
+"Scientific Lab"
+END
+
+OBJECT:ScorpionBomb
+"Scorpion Bomb"
+END
+
+OBJECT:Seagull
+"Seagull"
+END
+
+OBJECT:Seagull1
+"Seagull"
+END
+
+OBJECT:Sheep
+"Sheep"
+END
+
+OBJECT:ShiekLimo
+"Limousine"
+END
+
+OBJECT:Shredder
+"Shredder"
+END
+
+OBJECT:ShredderDrone
+"Shredder Drone"
+END
+
+OBJECT:ShredderDroneSink
+"Shredder Drone Wreckage"
+END
+
+OBJECT:SmokeScreen
+"Smoke Screen"
+END
+
+OBJECT:Sunflowers
+"Sunflowers"
+END
+
+OBJECT:TireIMMOBILE
+"Tire"
+END
+
+OBJECT:Tuhin
+"Tuhin"
+END
+
+OBJECT:Unused
+"Unused"
+END
+
+OBJECT:WaterLeaves
+"Water Leaves"
+END
+
+OBJECT:Wolf
+"Wolf"
+END
+
+OBJECT:WSky
+"Sky"
+END
+
+SCIENCE:USALaserstrike
+"Laser Strike"
+END
+
+UPGRADE:2nd
+"Saturn Secondary Weapon"
+END

@@ -1139,7 +1139,8 @@ file(GLOB_RECURSE ZH_ONLINE_SOURCES ${GE}/Source/GameNetwork/GeneralsOnline/*.cp
 list(REMOVE_ITEM GAMEENGINE_SOURCES ${ZH_ONLINE_SOURCES})
 
 # Data-only mod support is shared by both native launchers and the fixture tests.
-add_library(zhmods STATIC Mods/ModManager.cpp Mods/Import.cpp Mods/Water.cpp Mods/Reborn.cpp Mods/Bzip.cpp Mods/Lzma.cpp)
+add_library(zhmods STATIC Mods/ModManager.cpp Mods/Import.cpp Mods/Water.cpp Mods/Reborn.cpp
+            Mods/Bzip.cpp Mods/Lzma.cpp Mods/Rar.cpp Mods/SmartInstall.cpp)
 set_target_properties(zhmods PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
 target_compile_definitions(zhmods PRIVATE Z_PREFIX)
 target_include_directories(zhmods PRIVATE ${GE}/Include ${WW}/WWLib ${WW}/WW3D2 ${COMP})
@@ -1387,6 +1388,7 @@ target_compile_definitions(gametext_csf PRIVATE $<TARGET_PROPERTY:gameengine,COM
 set_target_properties(gametext_csf PROPERTIES CXX_STANDARD 17)
 target_link_libraries(gametext_csf PRIVATE ${ZH_ZHIO_LIBS})
 add_test(NAME gametext_csf COMMAND gametext_csf)
+add_test(NAME gametext_mod_fallbacks COMMAND gametext_csf --mod-fallbacks)
 # Strings built by a static constructor before anything starts the memory manager, as file-scope
 # LogClass objects build them: the real strings and memory manager, each string type first in one of
 # the two.  See Tests/test_premain_strings.cpp.

@@ -45,8 +45,7 @@
 // WHAT THIS DOES NOT PROVE:
 //   - The archive file system.  The .big is read here by this file, and the .csf's bytes reach
 //     GameText.cpp through RAMFile::openFromMemory; the engine's own BIG reader is not in the path.
-//   - The .str path (parseStringFile, which trims with WideCharIsSpace), the language overlays and
-//     the map string files.  Only the CSF path runs.
+//   - Full language overlay coverage. The .str cases below use small in-memory fixtures.
 //   - Rendering.  That the text is right is not that it draws.
 
 #include "PreRTS.h"
@@ -55,6 +54,7 @@
 #include "Common/FileSystem.h"
 #include "Common/GameMemory.h"
 #include "Common/JobSystem.h"
+#include "Common/ModManager.h"
 #include "Common/RAMFile.h"
 #include "Common/Registry.h"
 #include "Common/SubsystemInterface.h"
@@ -254,16 +254,74 @@ static bool equals( const UnicodeString &got, const std::vector<WideChar> &want 
 }
 
 //-------------------------------------------------------------------------------------------------
-// The file system GameText.cpp opens its file through: the .csf's bytes, and nothing else.
+// The retail CSF and small mod fixtures are both read through the in-memory file system below.
 
 static std::vector<unsigned char> s_csf;
 static int s_csfOpens = 0;
 
 static const char *CSF_NAME = "Data\\English\\generals.csf";
+static Mods::Mount s_mount;
+const Mods::Mount &Mods::current() { return s_mount; }
 
-int main( void )
+static void checkFallbacks()
+{
+	s_mount.family = Mods::ModFamily::Contra;
+	GameTextInterface *text = CreateGameTextInterface();
+	text->init();
+	auto check = [&](const char *label, const char *expected) {
+		Bool exists = FALSE;
+		UnicodeString got = text->fetch(label, &exists);
+		CHECK(exists && equals(got, units(expected)), "%s: got \"%s\", want \"%s\"", label, printable(got.str()).c_str(), expected);
+	};
+	check("GUI:SaveView5", "Custom bookmark");
+	check("GUI:SaveView5Description", "Bookmark 5");
+	check("GUI:ViewView8", "View 8");
+	check("GUI:AddTeam0Description", "Add to team 0");
+	check("GUI:SelectHero", "Select hero");
+	check("Tooltip:LoadProgress", "Localized loading");
+	check("OBJECT:Bear", "Mod bear");
+	check("object:deer", "Deer");
+	CHECK(text->getStringsWithLabelPrefix("OBJECT:Deer").size() == 1, "Missing fallback in label lookup");
+	CHECK(text->getStringsWithLabelPrefix("OBJECT:Bear").size() == 1, "Duplicate label from fallback");
+	check("UPGRADE:FlDragon", "Dragon Tail");
+	UnicodeString value;
+	CHECK(text->tryFetch("object:DEER", value) && equals(value, units("Deer")), "Optional fallback lookup");
+	CHECK(text->tryFetch("tooltip:armorstructurenodisable", value) && equals(value, units("Custom structure")), "Mod label lookup");
+	CHECK(!text->tryFetch("TOOLTIP:ArmorCyberDozer", value) && equals(value, units("Custom structure")), "Missing optional label changed its output");
+	CHECK(text->tryFetch("TOOLTIP:ArmorTruck", value) && equals(value, units("Localized vehicle")), "Translated category lookup");
+	text->initMapStringFile("map.str");
+	check("OBJECT:Deer", "Map deer");
+	check("Tooltip:LoadProgress", "Map progress");
+	CHECK(text->tryFetch("TOOLTIP:ArmorCyberDozer", value) && equals(value, units("Map vehicle")), "Map label lookup");
+	text->reset();
+	check("OBJECT:Deer", "Deer");
+	check("Tooltip:LoadProgress", "Localized loading");
+	CHECK(!text->tryFetch("TOOLTIP:ArmorCyberDozer", value), "Map label survived reset");
+	delete text;
+	s_mount.family = Mods::ModFamily::RedAlertRedux;
+	text = CreateGameTextInterface();
+	text->init();
+	check("SCIENCE:MiGBomberStrike1", "Localized airstrike");
+	check("SCIENCE:MiGBomberStrike2", "Supplied rank two");
+	check("SCIENCE:MiGBomberStrike3", "Default rank three");
+	Bool exists = TRUE;
+	text->fetch("OBJECT:Deer", &exists);
+	CHECK(!exists, "Contra fallback leaked into Redux");
+	delete text;
+	s_mount.family = Mods::ModFamily::Other;
+}
+
+int main( int argc, char **argv )
 {
 	initMemoryManager();
+	if (argc == 2 && std::string(argv[1]) == "--mod-fallbacks")
+	{
+		TheFileSystem = new FileSystem;
+		checkFallbacks();
+		delete TheFileSystem;
+		TheFileSystem = NULL;
+		return failures ? 1 : 0;
+	}
 
 	const char *dir = getenv( "ZH_DATA_DIR" );
 	if (dir == NULL || *dir == 0)
@@ -393,17 +451,47 @@ void FileSystem::init() {}
 void FileSystem::reset() {}
 void FileSystem::update() {}
 
-// GameText.cpp asks for the .str first (and gets nothing, as a retail install does), then the .csf,
-// then the patch overlay (nothing again).
 File *FileSystem::openFile( const Char *filename, Int access )
 {
-	if (!sameName( filename, CSF_NAME ))
-		return NULL;
-	if ((access & File::BINARY) == 0)
-		notOnThisPath( "a TEXT-mode open of the .csf" );
-	++s_csfOpens;
+	const char *data = NULL;
+	Int size = 0;
+	if (sameName(filename, CSF_NAME))
+	{
+		if ((access & File::BINARY) == 0)
+			notOnThisPath( "a TEXT-mode open of the .csf" );
+		++s_csfOpens;
+		data = (const Char *)s_csf.data();
+		size = (Int)s_csf.size();
+	}
+	else if (s_mount.family == Mods::ModFamily::Contra)
+	{
+		if (sameName(filename, "Data/Generals.str"))
+			data = "GUI:Command&ConquerGenerals\n\"Title\"\nEND\nGUI:SaveView5\n\"Custom bookmark\"\nEND\n"
+				"OBJECT:Bear\n\"Mod bear\"\nEND\nUPGRADE:OverlordDragonTail\n\"Dragon Tail\"\nEND\n"
+				"TOOLTIP:ArmorStructureNoDisable\n\"Custom structure\"\nEND\n";
+		else if (sameName(filename, "Data/Patch.str"))
+			data = "GUI:HotkeysFamilySaveView\n\"Bookmark %d\"\nEND\nGUI:HotkeysFamilyViewView\n\"View %d\"\nEND\n"
+				"GUI:HotkeysFamilyAddTeam\n\"Add to team %d\"\nEND\nGUI:HotkeysCommandSELECT_HERO\n\"Select hero\"\nEND\n"
+				"TOOLTIP:ArmorTruck\n\"Localized vehicle\"\nEND\nGUI:Loading\n\"Localized loading\"\nEND\n";
+		else if (sameName(filename, "Data/ModStrings/Contra.str"))
+			data = "OBJECT:Bear\n\"Bear\"\nEND\nOBJECT:Deer\n\"Deer\"\nEND\n";
+		else if (sameName(filename, "map.str"))
+			data = "OBJECT:Deer\n\"Map deer\"\nEND\nTOOLTIP:ArmorCyberDozer\n\"Map vehicle\"\nEND\n"
+				"TOOLTIP:LoadProgress\n\"Map progress\"\nEND\n";
+		if (data) size = (Int)strlen(data);
+	}
+	else if (s_mount.family == Mods::ModFamily::RedAlertRedux)
+	{
+		if (sameName(filename, "Data/Generals.str"))
+			data = "GUI:Command&ConquerGenerals\n\"Title\"\nEND\nSCIENCE:MiGStrike1\n\"Localized airstrike\"\nEND\n"
+				"SCIENCE:MiGStrike2\n\"Alternative\"\nEND\nSCIENCE:MiGBomberStrike2\n\"Supplied rank two\"\nEND\n";
+		else if (sameName(filename, "Data/ModStrings/RedAlertRedux.str"))
+			data = "SCIENCE:MiGBomberStrike1\n\"Default rank one\"\nEND\nSCIENCE:MiGBomberStrike3\n\"Default rank three\"\nEND\n";
+		if (data) size = (Int)strlen(data);
+	}
+	if (!data) return NULL;
 	RAMFile *file = newInstance( RAMFile );
-	if (!file->openFromMemory( (const Char *)s_csf.data(), (Int)s_csf.size(), AsciiString( filename ) ))
+	if (!file->openFromMemory( data, size, AsciiString( filename ) ))
 	{
 		file->deleteInstance();
 		return NULL;

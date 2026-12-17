@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-#include "Common/ModManager.h"
+#include "Package.h"
 #include <algorithm>
+#include <cstddef>
 #include <cstring>
 #include <string_view>
 #ifdef NOMINMAX
@@ -129,6 +130,46 @@ WaterOverlay identify(const std::string &name, View bytes)
     return overlay;
 }
 } // namespace
+
+// The Redux wheel exporters lost the final damage suffix in the 16-byte name
+// fields. Give the damaged set its own hierarchy, mesh containers and HLOD.
+// Only rewrite those fields, leaving subobjects, textures and geometry intact.
+bool Package::renameReduxWheel(std::string &data, const std::string &original, const std::string &replacement)
+{
+    if (original.size() != W3D_NAME_LEN - 1 || replacement.size() != original.size()) return false;
+    const View file(data);
+    const auto hierarchy = single(single(file,W3D_CHUNK_HIERARCHY),W3D_CHUNK_HIERARCHY_HEADER);
+    const auto hlod = single(file,W3D_CHUNK_HLOD);
+    const auto header = single(hlod,W3D_CHUNK_HLOD_HEADER);
+    const auto meshes = chunks(file,W3D_CHUNK_MESH);
+    const auto parts = chunks(single(hlod,W3D_CHUNK_HLOD_LOD_ARRAY),W3D_CHUNK_HLOD_SUB_OBJECT);
+    if (meshes.empty() || meshes.size() != parts.size()) return false;
+
+    std::vector<size_t> fields;
+    auto field = [&](View chunk, size_t offset, char separator = '\0') {
+        const auto value = chunk.substr(offset,W3D_NAME_LEN);
+        if (value.size() != W3D_NAME_LEN || value.back() != separator ||
+            key(std::string(value.substr(0,original.size()))) != original) return false;
+        fields.push_back(size_t(value.data() - file.data()));
+        return true;
+    };
+    if (hierarchy.size() != sizeof(W3dHierarchyStruct) || header.size() != sizeof(W3dHLodHeaderStruct) ||
+        !field(hierarchy,offsetof(W3dHierarchyStruct,Name)) ||
+        !field(header,offsetof(W3dHLodHeaderStruct,Name)) ||
+        !field(header,offsetof(W3dHLodHeaderStruct,HierarchyName))) return false;
+    for (auto mesh : meshes) {
+        const auto info = single(mesh,W3D_CHUNK_MESH_HEADER3);
+        if (info.size() != sizeof(W3dMeshHeader3Struct) ||
+            !field(info,offsetof(W3dMeshHeader3Struct,ContainerName))) return false;
+    }
+    for (auto part : parts) {
+        if (part.size() != sizeof(W3dHLodSubObjectStruct) ||
+            !field(part,offsetof(W3dHLodSubObjectStruct,Name),'.')) return false;
+    }
+    for (auto offset : fields)
+        std::memcpy(data.data()+offset,replacement.data(),replacement.size());
+    return true;
+}
 
 void Mount::indexWaterModel(const std::string &name, const std::vector<unsigned char> &bytes)
 {

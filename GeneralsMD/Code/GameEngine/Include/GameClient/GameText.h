@@ -79,6 +79,8 @@ class GameTextInterface : public SubsystemInterface
 
 		virtual UnicodeString fetch( const Char *label, Bool *exists = NULL ) = 0;		///< Returns the associated labeled unicode text
 		virtual UnicodeString fetch( AsciiString label, Bool *exists = NULL ) = 0;		///< Returns the associated labeled unicode text
+		/// Look up an optional label without reporting it as missing. Leave text unchanged on a miss.
+		virtual Bool tryFetch( const Char *label, UnicodeString &text ) = 0;
 
 		// This function is not performance tuned.. Its really only for Worldbuilder. jkmcd
 		virtual AsciiStringVec& getStringsWithLabelPrefix(AsciiString label) = 0;

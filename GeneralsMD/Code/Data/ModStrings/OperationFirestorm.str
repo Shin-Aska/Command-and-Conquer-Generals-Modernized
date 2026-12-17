@@ -1,0 +1,59 @@
+CONTROLBAR:ToolTipSupW_TargetDesignator
+"Mark a target area by satellite."
+END
+
+CONTROLBAR:ZGen_SatteliteStrikeTooltip
+"Call in an orbital strike on the target area."
+END
+
+CONTROLBAR:ZGen_TooltipScienceFireball
+"Call in a Fireball strike on the target area."
+END
+
+MAP:HazardousEnvironment_OFS
+"Hazardous Environment [OFS]"
+END
+
+OBJECT:Android
+"Android"
+END
+
+OBJECT:ChBearing
+"Bearing Tank"
+END
+
+OBJECT:LOSATMissile
+"LOSAT Missile"
+END
+
+OBJECT:LightTank
+"Light Tank"
+END
+
+OBJECT:SSBomber
+"Supersonic Bomber"
+END
+
+OBJECT:StormMLRS
+"Storm Rocket Launcher"
+END
+
+OBJECT:SupW_AsltHumvee
+"Assault Humvee"
+END
+
+OBJECT:TyphoonMissile
+"Typhoon Missile"
+END
+
+SCIENCE:DaedalusSweep
+"Daedalus Sweep"
+END
+
+SCIENCE:ZGen_Fireball
+"Fireball"
+END
+
+SCIENCE:ZGen_SatteliteStrike
+"Satellite Strike"
+END

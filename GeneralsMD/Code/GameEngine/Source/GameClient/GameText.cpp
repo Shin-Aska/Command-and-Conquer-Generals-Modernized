@@ -60,9 +60,11 @@
 #include "Common/GlobalData.h"
 #include "Common/file.h"
 #include "Common/FileSystem.h"
+#include "Common/ModManager.h"
 #include <map>
 #include <mutex>
 #include <string>
+#include <vector>
 
 /// guards m_noStringList, the one thing fetch writes
 static std::mutex theNoStringLock;
@@ -162,6 +164,7 @@ class GameTextManager : public GameTextInterface
 
 		virtual UnicodeString fetch( const Char *label, Bool *exists = NULL );		///< Returns the associated labeled unicode text
 		virtual UnicodeString fetch( AsciiString label, Bool *exists = NULL );		///< Returns the associated labeled unicode text
+		Bool tryFetch( const Char *label, UnicodeString &text ) override;
 		virtual AsciiStringVec& getStringsWithLabelPrefix(AsciiString label);
 
 		virtual void					initMapStringFile( const AsciiString& filename );
@@ -171,6 +174,9 @@ class GameTextManager : public GameTextInterface
 
 		/// label (lower case) -> its English hotkey letter, filled once the table is read
 		std::map< std::string, WideChar > m_englishHotKeys;
+		std::map< std::string, UnicodeString > m_fallbackText;
+		void initFallbackText();
+		const StringInfo *findString( AsciiString label ) const;
 
 		Int							m_textCount;
 		Int							m_maxLabelLen;
@@ -207,7 +213,7 @@ class GameTextManager : public GameTextInterface
 		Bool						getStringCount( const Char *filename, Int& textCount );
 		Bool						getCSFInfo ( const Char *filename );
 		Bool						parseCSF(  const Char *filename );
-		Bool						parseStringFile( const char *filename );
+		Bool						parseStringFile( const char *filename, StringInfo *table, Int capacity );
 		Bool						parseMapStringFile( const char *filename );
 		Bool						readLine( char *buffer, Int max, File *file );
 		Char						readChar( File *file );
@@ -421,7 +427,7 @@ void GameTextManager::init( void )
 
 	if ( format == STRING_FILE )
 	{
-		if( parseStringFile( g_strFile ) == FALSE )
+		if( !parseStringFile( g_strFile, m_stringInfo, mainCount ) )
 		{
 			deinit();
 			return;
@@ -436,9 +442,6 @@ void GameTextManager::init( void )
 		}
 	}
 
-	// parseStringFile fills m_stringInfo from index 0, so point it at each overlay's slice of
-	// the tail in turn and restore afterwards.
-	StringInfo *wholeTable = m_stringInfo;
 	Int filled = mainCount;
 	Int englishEnd = mainCount;		// the CSF and Patch.str: everything before the translation
 	for ( Int overlay = 0; overlay < OVERLAY_COUNT; ++overlay )
@@ -447,15 +450,13 @@ void GameTextManager::init( void )
 		{
 			continue;
 		}
-		m_stringInfo = wholeTable + filled;
-		if ( parseStringFile( overlays[ overlay ] ) )
+		if ( parseStringFile( overlays[ overlay ], m_stringInfo + filled, overlayCounts[ overlay ] ) )
 		{
 			filled += overlayCounts[ overlay ];
 		}
 		if ( overlay == 0 )
 			englishEnd = filled;
 	}
-	m_stringInfo = wholeTable;
 	m_textCount = filled;
 
 	// Classic's command keys are the English labels' letters whatever language the text is in, so
@@ -510,12 +511,105 @@ void GameTextManager::init( void )
 		m_textCount = kept;
 	}
 
+	initFallbackText();
 	UnicodeString ourName = fetch("GUI:Command&ConquerGenerals");
 	AsciiString ourNameA;
 	ourNameA.translate(ourName);	//get ASCII version for Win 9x
 
 	setApplicationWindowTitle( ourName, ourNameA );
 
+}
+
+// The retail CommandMap references extra bookmarks, teams and the hero without
+// supplying their captions. Use the same translated names as the Hotkeys page.
+void GameTextManager::initFallbackText()
+{
+	m_fallbackText.clear();
+	const auto command = [this]( const std::string &key, const UnicodeString &text ) {
+		m_fallbackText[key] = text;
+		m_fallbackText[key + "description"] = text;
+	};
+	const struct { const char *source, *prefix; int first, last; } families[] = {
+		{ "GUI:HotkeysFamilySaveView", "gui:saveview", 5, 8 },
+		{ "GUI:HotkeysFamilyViewView", "gui:viewview", 5, 8 },
+		{ "GUI:HotkeysFamilyAddTeam", "gui:addteam", 0, 9 }
+	};
+	for (const auto &family : families)
+	{
+		const auto *found = findString(family.source);
+		if (!found) continue;
+		for (int i = family.first; i <= family.last; ++i)
+		{
+			UnicodeString name;
+			name.format(found->text, i);
+			command(family.prefix + std::to_string(i), name);
+		}
+	}
+	if (const auto *hero = findString("GUI:HotkeysCommandSELECT_HERO"))
+		command("gui:selecthero", hero->text);
+
+	// Keep compatibility names out of the main table. The mod, translations
+	// and even a map's own strings all have priority over these defaults.
+	const char *path = NULL;
+	auto useLabel = [&](AsciiString missing, const char *supplied) {
+		if (const auto *label = findString(supplied)) {
+			missing.toLower();
+			m_fallbackText[missing.str()] = label->text;
+		}
+	};
+	// Retail load screens reference a tooltip absent from the stock CSF.
+	// GUI:LoadProgress takes a percentage, so use the plain loading caption.
+	useLabel("TOOLTIP:LoadProgress", "GUI:Loading");
+	switch (Mods::current().family)
+	{
+		case Mods::ModFamily::Contra:
+			// The same Overlord attachment key names different upgrades in X and 009.
+			if (const auto *magma = findString("UPGRADE:ImmolatorMagmaCannon"))
+				m_fallbackText["upgrade:fldragon"] = magma->text;
+			else if (const auto *tail = findString("UPGRADE:OverlordDragonTail"))
+				m_fallbackText["upgrade:fldragon"] = tail->text;
+			path = "Data\\ModStrings\\Contra.str";
+			break;
+		case Mods::ModFamily::RA3: path = "Data\\ModStrings\\RA3.str"; break;
+		case Mods::ModFamily::Reborn:
+			path = "Data\\ModStrings\\Reborn.str";
+			break;
+		case Mods::ModFamily::ShockWave:
+			useLabel("OBJECT:ChemAngryMobNexus", "OBJECT:ChemAngryMob");
+			path = "Data\\ModStrings\\ShockWave.str";
+			break;
+		case Mods::ModFamily::RiseOfTheReds:
+			useLabel("OBJECT:SkyShieldEmplacement", "OBJECT:Skyshield");
+			path = "Data\\ModStrings\\RiseOfTheReds.str";
+			break;
+		case Mods::ModFamily::RedAlertRedux:
+			useLabel("OBJECT:Laser", "OBJECT:LaserBeam");
+			useLabel("CONTROLBAR:ToolTipScienceMiGBomberStrike", "CONTROLBAR:ToolTipScienceMiGStrike");
+			useLabel("SCIENCE:MiGBomberStrike1", "SCIENCE:MiGStrike1");
+			useLabel("SCIENCE:MiGBomberStrike2", "SCIENCE:MiGStrike2");
+			useLabel("SCIENCE:MiGBomberStrike3", "SCIENCE:MiGStrike3");
+			path = "Data\\ModStrings\\RedAlertRedux.str";
+			break;
+		case Mods::ModFamily::TiberianDawnRedux:
+			path = "Data\\ModStrings\\TiberianDawnRedux.str";
+			break;
+		case Mods::ModFamily::OperationFirestorm:
+			useLabel("MAP:HazardousEnvironment_OFS", "MAP:HazardousEnvironment");
+			useLabel("SCIENCE:ZGen_SatteliteStrike", "CONTROLBAR:ZSupW_SatteliteAttackFromShortcut");
+			path = "Data\\ModStrings\\OperationFirestorm.str";
+			break;
+		default: return;
+	}
+	Int count = 0;
+	if (!getStringCount(path, count)) return;
+	std::vector<StringInfo> table(count);
+	if (!parseStringFile(path, table.data(), count)) return;
+	for (auto &entry : table)
+	{
+		if (entry.label.isEmpty()) continue;
+		entry.label.toLower();
+		m_fallbackText.emplace(entry.label.str(), entry.text);
+	}
 }
 
 //============================================================================
@@ -538,6 +632,7 @@ void GameTextManager::deinit( void )
 	}
 
 	m_textCount = 0;
+	m_fallbackText.clear();
 
 	std::lock_guard<std::mutex> lock( theNoStringLock );
 	NoString *noString = m_noStringList;
@@ -1167,7 +1262,7 @@ quit:
 // GameTextManager::parseStringFile
 //============================================================================
 
-Bool GameTextManager::parseStringFile( const char *filename )
+Bool GameTextManager::parseStringFile( const char *filename, StringInfo *table, Int capacity )
 {
 	Int listCount = 0;
 	Int ok = TRUE;
@@ -1192,17 +1287,22 @@ Bool GameTextManager::parseStringFile( const char *filename )
 		if( ( *(unsigned short *)m_buffer == 0x2F2F) || !m_buffer[0])			//	0x2F2F is Hex for //
 			continue;
 
+		if (listCount >= capacity)
+		{
+			ok = FALSE;
+			break;
+		}
 		// make sure label is unique
 
 		for ( Int i = 0; i < listCount; i++ )
 		{
-			if ( !strcasecmp ( m_stringInfo[i].label.str(), m_buffer ))
+			if ( !strcasecmp ( table[i].label.str(), m_buffer ))
 			{
 				DEBUG_ASSERTCRASH ( FALSE, ("String label '%s' multiply defined!", m_buffer ));
 			}
 		}
 
-		m_stringInfo[listCount].label = m_buffer;
+		table[listCount].label = m_buffer;
 		len = strlen ( m_buffer );
 
 
@@ -1234,7 +1334,7 @@ Bool GameTextManager::parseStringFile( const char *filename )
 				if ( readString )
 				{
 					// only one string per label allows
-						DEBUG_ASSERTCRASH ( FALSE, ("String label '%s' has more than one string defined!", m_stringInfo[listCount].label.str()));
+						DEBUG_ASSERTCRASH ( FALSE, ("String label '%s' has more than one string defined!", table[listCount].label.str()));
 				}
 				else
 				{
@@ -1242,8 +1342,8 @@ Bool GameTextManager::parseStringFile( const char *filename )
 					translateCopy( m_tbuffer, m_buffer2 );
 					stripSpaces ( m_tbuffer );
 					
-					m_stringInfo[listCount].text = m_tbuffer ;
-					m_stringInfo[listCount].speech = m_buffer3;
+					table[listCount].text = m_tbuffer;
+					table[listCount].speech = m_buffer3;
 					readString = TRUE;
 				}
 			}
@@ -1400,8 +1500,35 @@ quit:
 }
 
 //============================================================================
-// *GameTextManager::fetch
+// GameTextManager::findString
 //============================================================================
+
+const StringInfo *GameTextManager::findString( AsciiString label ) const
+{
+	StringLookUp key = { &label, NULL };
+	auto *entry = (StringLookUp *)bsearch(&key, m_stringLUT, m_textCount, sizeof(StringLookUp), compareLUT);
+	if (!entry && m_mapStringLUT && m_mapTextCount)
+		entry = (StringLookUp *)bsearch(&key, m_mapStringLUT, m_mapTextCount, sizeof(StringLookUp), compareLUT);
+	return entry ? entry->info : NULL;
+}
+
+Bool GameTextManager::tryFetch( const Char *label, UnicodeString &text )
+{
+	if( !m_stringInfo || !label )
+		return FALSE;
+	if( const StringInfo *entry = findString( label ) )
+	{
+		text = entry->text;
+		return TRUE;
+	}
+	AsciiString key( label );
+	key.toLower();
+	const auto fallback = m_fallbackText.find( key.str() );
+	if( fallback == m_fallbackText.end() )
+		return FALSE;
+	text = fallback->second;
+	return TRUE;
+}
 
 UnicodeString GameTextManager::fetch( const Char *label, Bool *exists )
 {
@@ -1414,23 +1541,9 @@ UnicodeString GameTextManager::fetch( const Char *label, Bool *exists )
 		return m_failed;
 	}
 
-	StringLookUp *lookUp;
-	StringLookUp key;
-	AsciiString lb;
-	lb = label;
-	key.info = NULL;
-	key.label = &lb;
-
-	lookUp = (StringLookUp *) bsearch( &key, (void*) m_stringLUT, m_textCount, sizeof(StringLookUp), compareLUT );
-
-	if ( lookUp == NULL && m_mapStringLUT && m_mapTextCount )
+	UnicodeString text;
+	if( !tryFetch( label, text ) )
 	{
-		lookUp = (StringLookUp *) bsearch( &key, (void*) m_mapStringLUT, m_mapTextCount, sizeof(StringLookUp), compareLUT );
-	}
-
-	if( lookUp == NULL )
-	{
-
 		// string not found
 		if( exists )
 			*exists = FALSE;
@@ -1462,7 +1575,7 @@ UnicodeString GameTextManager::fetch( const Char *label, Bool *exists )
 	}
 	if( exists )	
 		*exists = TRUE;
-	return lookUp->info->text;
+	return text;
 }
 
 //============================================================================
@@ -1506,6 +1619,15 @@ AsciiStringVec& GameTextManager::getStringsWithLabelPrefix(AsciiString label)
 				m_asciiStringVec.push_back(*m_mapStringLUT[i].label);
 			}
 		}
+	}
+	// Include fallback labels in prefix searches too.
+	label.toLower();
+	const std::string prefix(label.str());
+	for (auto it = m_fallbackText.lower_bound(prefix); it != m_fallbackText.end(); ++it)
+	{
+		if (it->first.compare(0, prefix.size(), prefix) != 0) break;
+		if (!findString(it->first.c_str()))
+			m_asciiStringVec.push_back(AsciiString(it->first.c_str()));
 	}
 	return m_asciiStringVec;
 }

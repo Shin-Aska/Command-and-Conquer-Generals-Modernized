@@ -14,6 +14,10 @@ namespace fs = std::filesystem;
 enum class FilePriority { Mod, Game };
 enum class WaterRendering { Automatic, Preserve, DisableReflections };
 enum class CloudRendering { Automatic, Preserve };
+enum class ModFamily {
+    Other, Contra, RA3, Reborn, ShockWave, RiseOfTheReds, RedAlertRedux, TiberianDawnRedux,
+    OperationFirestorm, ColdWarCrisis
+};
 
 // One decorative water surface. Day/night and size variants of the same
 // surface are alternatives, not additional layers in the compatibility UI.
@@ -50,16 +54,18 @@ struct Mount {
     std::vector<std::string> archives;
     std::map<std::string, size_t> members; // game path -> first archive index
     std::map<std::string, std::string> loose;
-    std::map<std::string, std::string> adapted; // runtime-only translations of selected INI files
+    std::map<std::string, std::string> adapted; // runtime-only INI translations and W3D variants
     std::string digest, blocker, title;
     size_t entries = 0;
     FilePriority priority = FilePriority::Mod;
     WaterRendering water = WaterRendering::Automatic;
     CloudRendering clouds = CloudRendering::Automatic;
     bool reduxArt = false;
+    ModFamily family = ModFamily::Other;
     std::map<std::string, WaterOverlay, std::less<>> waterModels;
 
     bool contains(const std::string &path) const;
+    std::string modelAlias(const char *lowerName) const;
     bool hasTexture(const std::string &filename, const std::string &language) const;
     bool suppressPropShadow(const char *model) const;
     void indexWaterModel(const std::string &name, const std::vector<unsigned char> &bytes);
