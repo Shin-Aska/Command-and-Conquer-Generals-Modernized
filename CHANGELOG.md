@@ -14,6 +14,10 @@ tracks which Linux features were accepted upstream.
   multiple installations can choose one for a single launch without changing
   their saved folders.
 
+- Rapid mouse movement could cause the command bar and Promotions to miss a
+  click. The game now keeps both the press and release when input arrives
+  faster than it can be processed in one frame.
+
 ## Linux unreleased
 
 - Debian, RPM and Arch packages now register as `generals-modernized`. The launcher,

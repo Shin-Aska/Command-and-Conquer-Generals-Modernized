@@ -50,6 +50,7 @@
 #define __WIN32MOUSE_H_
 
 // SYSTEM INCLUDES ////////////////////////////////////////////////////////////
+#include <deque>
 
 // USER INCLUDES //////////////////////////////////////////////////////////////
 #include "GameClient/Mouse.h"
@@ -93,9 +94,6 @@ protected:
 	/// get the next event available in the buffer
 	virtual UnsignedByte getMouseEvent( MouseIO *result, Bool flush );
 
-	/// translate a win32 mouse event to our own info
-	void translateEvent( UnsignedInt eventIndex, MouseIO *result );
-
 	struct Win32MouseEvent
 	{
 		UINT msg;				///< WM_* message
@@ -103,12 +101,8 @@ protected:
 		LPARAM lParam;  ///< LPARAM from the WM_* message
 		DWORD time;			///< TIME from the WM_* message
 	};
-	/// this is our buffer of events that we receive via a WndProc message
-	Win32MouseEvent m_eventBuffer[ Mouse::NUM_MOUSE_EVENTS ];
-	UnsignedInt m_nextFreeIndex;  ///< insert new events at this index
-	UnsignedInt m_nextGetIndex;  /** events retrieved through getMouseEvent
-															 will come from this index, then it will be
-															 incremented to the next index */
+	void translateEvent( const Win32MouseEvent &event, MouseIO *result );
+	std::deque<Win32MouseEvent> m_eventBuffer;
 	HCURSOR m_nativeCursor;	///< Cursor selected by the game's last draw, including its direction.
 	Int m_directionFrame;	///< current frame of directional cursor (frome 0 points up).
 	Bool m_lostFocus;		///< flag if window has lost focues and mouse should stop being updated.

@@ -118,9 +118,6 @@ void runPointerCheck( SDL_Window *window )
 
 SdlMouse::SdlMouse( void )
 {
-	memset( &m_eventBuffer, 0, sizeof( m_eventBuffer ) );
-	m_nextFreeIndex = 0;
-	m_nextGetIndex = 0;
 	m_currentSdlCursor = NONE;
 	m_directionFrame = 0;		// points up
 	m_lostFocus = FALSE;
@@ -237,8 +234,7 @@ void SdlMouse::update( void )
 
 void SdlMouse::addEvent( EventKind kind, Int x, Int y, Button button, Int clicks, Int wheelDelta, UnsignedInt timeMs )
 {
-	// a full ring drops the event, as Win32Mouse's does
-	if (kind == EVENT_NONE || m_eventBuffer[ m_nextFreeIndex ].kind != EVENT_NONE)
+	if (kind == EVENT_NONE)
 		return;
 	m_positionReported = TRUE;
 	if (thePointerCheckEvents > 0)
@@ -247,34 +243,26 @@ void SdlMouse::addEvent( EventKind kind, Int x, Int y, Button button, Int clicks
 		static const char *const kinds[] = { "none", "move", "down", "up", "wheel" };
 		fprintf( stderr, "pointer check: the mouse got %s (button %d) at game %d,%d\n", kinds[kind], (Int)button, x, y );
 	}
-	SdlMouseEvent &slot = m_eventBuffer[ m_nextFreeIndex ];
-	slot.kind = kind;
-	slot.x = x;
-	slot.y = y;
-	slot.button = button;
-	slot.clicks = clicks;
-	slot.wheelDelta = wheelDelta;
-	slot.time = timeMs;
-	m_nextFreeIndex++;
-	if (m_nextFreeIndex >= Mouse::NUM_MOUSE_EVENTS)
-		m_nextFreeIndex = 0;
+	// Keep ordinary drag samples. Near the end of a batch, merge consecutive absolute
+	// moves to leave room for a press and release. Other events wait in order for the next batch.
+	const SdlMouseEvent event = { kind, x, y, button, clicks, wheelDelta, timeMs };
+	if (kind == EVENT_MOVE && m_eventBuffer.size() >= NUM_MOUSE_EVENTS - 2 && m_eventBuffer.back().kind == EVENT_MOVE)
+		m_eventBuffer.back() = event;
+	else
+		m_eventBuffer.push_back( event );
 }
 
 UnsignedByte SdlMouse::getMouseEvent( MouseIO *result, Bool flush )
 {
-	if (m_eventBuffer[ m_nextGetIndex ].kind == EVENT_NONE)
+	if (m_eventBuffer.empty())
 		return MOUSE_NONE;
-	translateEvent( m_nextGetIndex, result );
-	m_eventBuffer[ m_nextGetIndex ].kind = EVENT_NONE;
-	m_nextGetIndex++;
-	if (m_nextGetIndex >= Mouse::NUM_MOUSE_EVENTS)
-		m_nextGetIndex = 0;
+	translateEvent( m_eventBuffer.front(), result );
+	m_eventBuffer.pop_front();
 	return MOUSE_OK;
 }
 
-void SdlMouse::translateEvent( UnsignedInt eventIndex, MouseIO *result )
+void SdlMouse::translateEvent( const SdlMouseEvent &event, MouseIO *result )
 {
-	const SdlMouseEvent &event = m_eventBuffer[ eventIndex ];
 	const UnsignedInt frame = TheGameClient != NULL ? TheGameClient->getFrame() : 1;
 
 	result->leftState = result->middleState = result->rightState = MBS_Up;

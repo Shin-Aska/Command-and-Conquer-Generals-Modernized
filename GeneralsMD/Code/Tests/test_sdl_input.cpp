@@ -33,7 +33,7 @@
  *     nothing while composing.
  *   - Mouse: positions scaled to the game's pixels and held to its screen; the button states and the
  *     double click from SDL's click count; X1 and X2 as side-button presses; the wheel at 120 a notch with fractions
- *     carried and the natural-scrolling direction left alone; a full ring drops; the confinement
+ *     carried and the natural-scrolling direction left alone; clicks across full batches; the confinement
  *     condition.
  *   - The double-click time on macOS against `defaults read -g com.apple.mouse.doubleClickThreshold`.
  *   - .ANI: a made-up file decoded to the pixel; and with ZH_DATA_DIR every Data/Cursors file of the
@@ -610,7 +610,13 @@ class OpenMouse : public SdlMouse
 {
 public:
 	using SdlMouse::getMouseEvent;
-	enum { RING = Mouse::NUM_MOUSE_EVENTS };
+	enum { BATCH = Mouse::NUM_MOUSE_EVENTS };
+
+	std::vector<MouseIO> readFrame()
+	{
+		updateMouseData();
+		return std::vector<MouseIO>( m_mouseEvents, m_mouseEvents + m_eventsThisFrame );
+	}
 };
 
 OpenMouse *theMouse( void )
@@ -771,14 +777,55 @@ TEST(the_wheel_is_120_a_notch_with_fractions_carried_and_natural_scrolling_left_
 	SdlInput_resetWheel();
 }
 
-TEST(a_full_mouse_ring_drops_events_as_win32mouses_does)
+TEST(a_motion_burst_leaves_room_for_the_last_position_and_a_complete_click)
 {
+	CHECK( start() );
 	OpenMouse *mouse = theMouse();
-	for (int i = 0; i < OpenMouse::RING + 20; ++i)
-		mouse->addEvent( SdlMouse::EVENT_MOVE, i, 0, SdlMouse::BUTTON_LEFT, 0, 0, 0 );
-	const std::vector<MouseIO> e = mouseEvents( mouse );
-	CHECK_EQ( (int)e.size(), (int)OpenMouse::RING );
-	CHECK( !e.empty() && e.back().pos.x == OpenMouse::RING - 1 );
+	for (int moves : { OpenMouse::BATCH - 2, OpenMouse::BATCH - 1, OpenMouse::BATCH * 2 })
+	{
+		for (int i = 0; i < moves; ++i)
+			pushMotion( i, 30 );
+		pushButton( SDL_BUTTON_LEFT, true, 1, 550, 32 );
+		pushButton( SDL_BUTTON_LEFT, false, 1, 551, 33 );
+		pump();
+		const auto e = mouse->readFrame();
+		const size_t n = e.size();
+		CHECK( n >= 3 );
+		if (n >= 3)
+		{
+			CHECK( e[n-3].pos.x == moves - 1 && e[n-3].pos.y == 30 );
+			CHECK( e[n-2].leftState == MBS_Down && e[n-2].pos.x == 550 );
+			CHECK( e[n-1].leftState == MBS_Up && e[n-1].leftFrame && e[n-1].pos.x == 551 );
+		}
+		CHECK( mouse->readFrame().empty() );
+	}
+}
+
+TEST(a_full_mouse_batch_keeps_its_last_event_and_defers_the_rest_in_order)
+{
+	CHECK( start() );
+	OpenMouse *mouse = theMouse();
+	for (int i = 0; i < OpenMouse::BATCH - 1; ++i)
+		pushWheel( 1.0f );
+	pushButton( SDL_BUTTON_RIGHT, true, 2, 11, 30 );
+	pushMotion( 12, 30 );
+	pushMotion( 13, 30 );
+	pushButton( SDL_BUTTON_RIGHT, false, 2, 14, 30 );
+	pushWheel( -1.0f );
+	pump();
+	const auto first = mouse->readFrame();
+	CHECK_EQ( (int)first.size(), (int)OpenMouse::BATCH );
+	CHECK( !first.empty() && first.back().rightState == MBS_DoubleClick && first.back().pos.x == 11 );
+	const auto next = mouse->readFrame();
+	CHECK( next.size() >= 3 );
+	if (next.size() >= 3)
+	{
+		const size_t n = next.size();
+		CHECK( next[n-3].pos.x == 13 );
+		CHECK( next[n-2].rightState == MBS_Up && next[n-2].rightFrame && next[n-2].pos.x == 14 );
+		CHECK_EQ( next[n-1].wheelPos, -120 );
+	}
+	CHECK( mouse->readFrame().empty() );
 }
 
 TEST(the_pointer_is_confined_only_where_win32mouse_clips_it)
