@@ -2355,6 +2355,7 @@ GameEngine/Include/GameClient/ShellHooks.h
 GameEngine/Include/GameClient/ShellMenuScheme.h
 GameEngine/Include/GameClient/SinglePlayerLayout.h
 GameEngine/Include/GameClient/SinglePlayerParts.h
+GameEngine/Include/GameClient/SkirmishLayout.h
 GameEngine/Include/GameClient/Smudge.h
 GameEngine/Include/GameClient/Snow.h
 GameEngine/Include/GameClient/Statistics.h
