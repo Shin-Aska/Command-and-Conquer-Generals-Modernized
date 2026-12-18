@@ -3934,6 +3934,27 @@ TEST(no_upgrade_research_on_unfinished_or_sold_buildings)
 #include "GameClient/Mouse.h"
 
 extern Bool WindowScript_parseBitFlag( const char *flag, UnsignedInt *bits, const char **flagList );
+extern const Image *WindowScript_findDrawImage( ImageCollection &images, const AsciiString &name, Bool shell );
+
+TEST(shell_buttons_use_the_matching_standard_cap_only_when_the_alternate_is_missing)
+{
+	CHECK( bootOnce() );
+	ImageCollection images;
+	for( const char *name : { "Buttons-Right", "Buttons-HiLite-Right", "Buttons-Pushed-Right", "Buttons-Disabled-Right" } )
+	{
+		AsciiString alt( name );
+		alt.concat( "-Alt" );
+		Image *standard = newInstance(Image);
+		standard->setName( name );
+		images.addImage( standard );
+		CHECK( WindowScript_findDrawImage( images, alt, FALSE ) == NULL );
+		CHECK( WindowScript_findDrawImage( images, alt, TRUE ) == standard );
+		Image *custom = newInstance(Image);
+		custom->setName( alt );
+		images.addImage( custom );
+		CHECK( WindowScript_findDrawImage( images, alt, TRUE ) == custom );
+	}
+}
 
 TEST(window_status_disabled_clears_input_without_changing_other_flags)
 {

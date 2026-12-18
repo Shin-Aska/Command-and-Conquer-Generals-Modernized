@@ -18,6 +18,9 @@ tracks which Linux features were accepted upstream.
   click. The game now keeps both the press and release when input arrives
   faster than it can be processed in one frame.
 
+- Play Game and Main Menu now stay visible in mods that leave out part of
+  the button artwork, including when you press a button.
+
 ## Linux unreleased
 
 - Debian, RPM and Arch packages now register as `generals-modernized`. The launcher,

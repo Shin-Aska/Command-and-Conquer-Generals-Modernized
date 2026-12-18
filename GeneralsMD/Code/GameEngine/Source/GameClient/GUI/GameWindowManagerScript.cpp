@@ -1565,6 +1565,19 @@ static Bool parseTabControlData( char *token, WinInstanceData *instData,
 	return TRUE;
 }
 
+// Some menu layouts ship without their alternate right caps. A missing cap
+// suppresses the whole three-piece button, including its label. Keep the
+// requested art when present, otherwise use the same state's standard cap.
+const Image *WindowScript_findDrawImage( ImageCollection &images, const AsciiString &name, Bool shell )
+{
+	const Image *image = images.findImageByName( name );
+	if( image || !shell || !name.startsWithNoCase( "Buttons-" ) || !name.endsWithNoCase( "-Right-Alt" ) )
+		return image;
+
+	const std::string standard( name.str(), name.getLength() - strlen( "-Alt" ) );
+	return images.findImageByName( standard.c_str() );
+}
+
 // parseDrawData ==============================================================
 /** Parse set of draw data elements */
 //=============================================================================
@@ -1648,7 +1661,7 @@ static Bool parseDrawData( char *token, WinInstanceData *instData,
 	
 		c = strtok( NULL, seps );  // value
 		if( strcmp( c, "NoImage" ) )
-			drawData->image = TheMappedImageCollection->findImageByName( AsciiString( c ) );
+			drawData->image = WindowScript_findDrawImage( *TheMappedImageCollection, c, theLayoutIsShellScreen );
 		else
 			drawData->image = NULL;
 		// COLOR: R G B A
