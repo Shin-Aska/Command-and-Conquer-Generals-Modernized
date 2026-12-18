@@ -21,6 +21,9 @@ tracks which Linux features were accepted upstream.
 - Play Game and Main Menu now stay visible in mods that leave out part of
   the button artwork, including when you press a button.
 
+- Menu and Promotions text continues to grow on high-resolution screens.
+  It used to stop at twice its original size even as the menus grew.
+
 ## Linux unreleased
 
 - Debian, RPM and Arch packages now register as `generals-modernized`. The launcher,

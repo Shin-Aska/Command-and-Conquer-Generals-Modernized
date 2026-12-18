@@ -22105,6 +22105,27 @@ TEST(text_keeps_growing_with_the_screen_instead_of_stopping_at_twice)
 	}
 }
 
+TEST(live_font_size_uses_the_language_adjustment_through_4k)
+{
+	CHECK( bootOnce() );
+	GlobalData *saved = TheWritableGlobalData;
+	TheWritableGlobalData = NEW GlobalData;
+	GlobalLanguage language;
+	const ICoord2D screens[] = { {800,600}, {1280,1024}, {1920,1080}, {2560,1440}, {3840,2160} };
+	for( const ICoord2D &display : screens )
+	{
+		TheWritableGlobalData->m_xResolution = display.x;
+		TheWritableGlobalData->m_yResolution = display.y;
+		CHECK_EQ( language.adjustFontSize( 10 ), GlobalLanguage::adjustFontSizeForScreen(
+			10, display.x, display.y, language.m_resolutionFontSizeAdjustment ) );
+	}
+	CHECK_EQ( language.adjustFontSize( 10 ), 28 );
+	language.m_resolutionFontSizeAdjustment = 1.0f;
+	CHECK_EQ( language.adjustFontSize( 10 ), 36 );
+	delete TheWritableGlobalData;
+	TheWritableGlobalData = saved;
+}
+
 /* Two shots of the same command bar, one 1920x1080 and one 5120x1440, have to overlay once the
 	 second is scaled down by the ratio of the two bars' own scales.  They did not: the bar is laid
 	 out at the smaller of width over 800 and height over 600, and the lettering was sized off the

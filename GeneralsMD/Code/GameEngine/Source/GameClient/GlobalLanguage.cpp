@@ -224,13 +224,8 @@ void GlobalLanguage::parseFontFileName( INI *ini, void * instance, void *store, 
 
 Int GlobalLanguage::adjustFontSize(Int theFontSize)
 {
-	const Int size = adjustFontSizeForScreen( theFontSize, TheGlobalData->m_xResolution,
-																						TheGlobalData->m_yResolution,
-																						m_resolutionFontSizeAdjustment );
-	// EA's rate (Language.ini's damping) and EA's 2x cap
-	if( size > theFontSize * 2 )
-		return theFontSize * 2;
-	return size;
+	return adjustFontSizeForScreen( theFontSize, TheGlobalData->m_xResolution,
+		TheGlobalData->m_yResolution, m_resolutionFontSizeAdjustment );
 }
 
 Int GlobalLanguage::adjustFontSizeForScreen(Int theFontSize, Int screenWidth, Int screenHeight,
@@ -253,11 +248,7 @@ Int GlobalLanguage::adjustFontSizeForScreen(Int theFontSize, Int screenWidth, In
 	adjustFactor = 1.0f + (adjustFactor-1.0f) * damping;
 	if (adjustFactor<1.0f) adjustFactor = 1.0f;
 	//
-	// the window layouts themselves are stretched by the full resolution ratio, so a font ceiling
-	// of 2x meant that from about 1950 pixels wide up the text stopped growing while the panel it
-	// sits in kept going - at 2560 a command bar three times the size of its 800x600 original wore
-	// 8pt letters.  The damping factor keeps the text at or below the layout's own scale (init
-	// sets 1, the layout's), so the ceiling only has to be high enough not to bite before 4K.
+	// Leave room for the full 3.6x layout scale at 3840x2160, even with no damping.
 	//
 	if (adjustFactor>4.0f) adjustFactor = 4.0f;
 	Int pointSize = REAL_TO_INT_FLOOR(theFontSize*adjustFactor);
