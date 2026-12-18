@@ -536,8 +536,12 @@ def lint(tree):
         tw, wh = w.get("tw", 0), w.get("wh", 0)
         if w["t"] == "button" and tw > ww:
             faults.add("text wider than box: %s (%d > %d)" % (leaf(w["n"]), tw, ww))
-        elif w["t"] in ("check", "radio") and tw + hh > ww + 2:
-            faults.add("text wider than box: %s (%d+%d box > %d)" % (leaf(w["n"]), tw, hh, ww))
+        elif w["t"] in ("check", "radio"):
+            cw, ch = w.get("cw", tw), w.get("ch", 0)
+            if cw + hh > ww + 2:
+                faults.add("text wider than box: %s (%d+%d box > %d)" % (leaf(w["n"]), cw, hh, ww))
+            if ch > hh + 2:
+                faults.add("text taller than box: %s (%d > %d)" % (leaf(w["n"]), ch, hh))
         elif w["t"] == "static" and wh > hh + 2 and tw > ww:
             faults.add("text taller than box: %s (%d > %d)" % (leaf(w["n"]), wh, hh))
     siblings = {}
