@@ -52,6 +52,7 @@
 #include "GameClient/GameWindowGlobal.h"
 #include "GameClient/GameWindowManager.h"
 #include "GameClient/GadgetSlider.h"
+#include "GameClient/SkirmishLayout.h"
 #include "W3DDevice/GameClient/W3DGadget.h"
 #include "W3DDevice/GameClient/W3DDisplay.h"
 
@@ -157,7 +158,11 @@ void W3DGadgetHorizontalSliderImageDraw( GameWindow *window,
 
 	SliderData *s = (SliderData *)window->winGetUserData();
 	
-	Real xMulti = INT_TO_REAL(TheDisplay->getWidth()) / 800;
+	// The squares must scale with the slider's track, including when the
+	// Skirmish panel occupies only the middle of the display.
+	const Real xMulti = instData->m_decoratedNameString.compareNoCase("SkirmishGameOptionsMenu.wnd:SliderGameSpeed") == 0
+		? SkirmishLayout( TheDisplay->getWidth(), TheDisplay->getHeight() ).scaleX
+		: INT_TO_REAL(TheDisplay->getWidth()) / 800;
 
 	// figure out how many boxes we draw for this slider
 	Int numBoxes = 0;

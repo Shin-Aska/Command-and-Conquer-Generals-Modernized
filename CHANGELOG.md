@@ -24,6 +24,12 @@ tracks which Linux features were accepted upstream.
 - Menu and Promotions text continues to grow on high-resolution screens.
   It used to stop at twice its original size even as the menus grew.
 
+- Skirmish and Select Map stay centered on ultrawide displays while the
+  animated background fills the screen. On smaller screens, modded menus
+  keep both rows of medals and the bottom buttons in view. The full Game
+  Speed slider responds to clicks, and Advanced no longer overlaps Limit
+  Superweapons.
+
 ## Linux unreleased
 
 - Debian, RPM and Arch packages now register as `generals-modernized`. The launcher,

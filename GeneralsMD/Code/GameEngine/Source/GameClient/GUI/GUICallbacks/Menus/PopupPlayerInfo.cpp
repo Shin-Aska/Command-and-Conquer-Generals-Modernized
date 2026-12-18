@@ -453,7 +453,18 @@ void InsertBattleHonor(GameWindow *list, const Image *image, Bool enabled, Int i
 {
 	// one scale for both axes.  Taken per axis, a 5120x1440 screen stretched the honor badge 6.4
 	// wide and 2.4 tall and the medal came out an oval.
-	const Real honorScale = UIScaleForScreen( TheDisplay->getWidth(), TheDisplay->getHeight() );
+	Real honorScale = UIScaleForScreen( TheDisplay->getWidth(), TheDisplay->getHeight() );
+	// The fitted panel can be shorter than the display scale implies. Both honor
+	// lists have two rows. Leave the same space below as above and between
+	// them. computeTotalHeight adds two pixels to each image row.
+	const ListboxData *box = (const ListboxData *)list->winGetUserData();
+	if( box && box->endPos > 0 && box->displayHeight > 0 )
+	{
+		const Int spacing = box->listData[0].listHeight;
+		const Int rowHeight = (box->displayHeight - TOTAL_OUTLINE_HEIGHT - 3 * spacing) / 2;
+		const Int available = max( 1, rowHeight - 2 );
+		honorScale = min( honorScale, (Real)available / MAX_BATTLE_HONOR_IMAGE_HEIGHT );
+	}
 	Int width = MAX_BATTLE_HONOR_IMAGE_WIDTH * honorScale;
 	Int height = MAX_BATTLE_HONOR_IMAGE_HEIGHT * honorScale;
 

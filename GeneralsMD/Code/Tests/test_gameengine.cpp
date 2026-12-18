@@ -192,6 +192,7 @@ static int GetSystemMetrics( int which )
 #include "GameClient/ControlBarSidebar.h"
 #include "GameClient/GroupPanel.h"
 #include "GameClient/Display.h"
+#include "GameClient/SkirmishLayout.h"
 #include "GameLogic/AI.h"
 #include "GameLogic/AIIdentity.h"
 #include "GameLogic/Module/ProductionUpdate.h"
@@ -3934,6 +3935,8 @@ TEST(no_upgrade_research_on_unfinished_or_sold_buildings)
 #include "GameClient/Mouse.h"
 
 extern Bool WindowScript_parseBitFlag( const char *flag, UnsignedInt *bits, const char **flagList );
+extern Real WindowScript_fitScreenRect( IRegion2D &rect, ICoord2D display, ICoord2D canvas,
+	ICoord2D creationRes, Coord2D anchor, Bool root, Bool classicControls );
 extern const Image *WindowScript_findDrawImage( ImageCollection &images, const AsciiString &name, Bool shell );
 
 TEST(shell_buttons_use_the_matching_standard_cap_only_when_the_alternate_is_missing)
@@ -3953,6 +3956,52 @@ TEST(shell_buttons_use_the_matching_standard_cap_only_when_the_alternate_is_miss
 		custom->setName( alt );
 		images.addImage( custom );
 		CHECK( WindowScript_findDrawImage( images, alt, TRUE ) == custom );
+	}
+}
+
+TEST(wide_shell_panel_and_legacy_children_share_one_viewport)
+{
+	const ICoord2D canvas = { 1066, 600 }, legacy = { 800, 600 };
+	const Coord2D center = { 0.5f, 0.5f };
+	const ICoord2D screens[] = { {800,600}, {1024,768}, {1280,720}, {1280,1024}, {1366,768},
+		{1600,1200}, {1680,1050}, {1920,1080}, {1920,1280}, {2560,1080}, {2560,1440},
+		{3440,1440}, {3840,1080}, {3840,2160}, {5120,1440} };
+	for( const ICoord2D &display : screens )
+	{
+		IRegion2D stockRoot = { {0,0}, legacy };
+		WindowScript_fitScreenRect( stockRoot, display, legacy, legacy, center, TRUE, FALSE );
+		CHECK_EQ( stockRoot.width(), display.x );
+		CHECK_EQ( stockRoot.height(), display.y );
+		IRegion2D root = { {0,0}, canvas };
+		IRegion2D panel = { {42,41}, {1026,559} };
+		IRegion2D start = { {94,513}, {268,549} };
+		IRegion2D back = { {530,513}, {701,549} };
+		const Real height = WindowScript_fitScreenRect( root, display, canvas, canvas, center, TRUE, TRUE );
+		CHECK( root.width() == display.x && root.height() == display.y );
+		CHECK_NEAR( height, min( display.x * 0.75f, (Real)display.y ), 0.01f );
+		WindowScript_fitScreenRect( panel, display, canvas, canvas, center, FALSE, TRUE );
+		for( IRegion2D *button : { &start, &back } )
+		{
+			CHECK_EQ( WindowScript_fitScreenRect( *button, display, canvas, legacy, center, FALSE, TRUE ), height );
+			CHECK( button->lo.x >= panel.lo.x && button->hi.x <= panel.hi.x );
+			CHECK( button->lo.y >= panel.lo.y && button->hi.y <= panel.hi.y );
+		}
+		CHECK( start.hi.x < back.lo.x && start.lo.y == back.lo.y );
+		const SkirmishLayout layout( display.x, display.y );
+		CHECK( panel.lo.x >= layout.controls.lo.x && panel.hi.x <= layout.controls.hi.x );
+		CHECK_NEAR( layout.controls.lo.x + layout.controls.hi.x, display.x, 1 );
+		CHECK_EQ( layout.controls.width(), min( display.x, (display.y * 16 + 4) / 9 ) );
+		if( display.x == 800 )
+		{
+			CHECK_EQ( panel.lo.y, 41 );
+			CHECK_EQ( panel.hi.y, 559 );
+			CHECK_EQ( start.lo.y, 513 );
+			CHECK_EQ( back.hi.y, 549 );
+			IRegion2D wideOnly = { {42,41}, {1026,559} };
+			WindowScript_fitScreenRect( wideOnly, display, canvas, canvas, center, FALSE, FALSE );
+			CHECK_EQ( wideOnly.lo.y, 105 );
+			CHECK_EQ( wideOnly.hi.y, 494 );
+		}
 	}
 }
 
