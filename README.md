@@ -76,14 +76,22 @@ To play without mods, select **Vanilla**, press **Accept** and restart.
 
 ### Supported installers
 
-On Windows and Linux, Generals Modernized can open some Clickteam and Inno Setup installers (`.exe`) as archives. The installers we tested for **Reborn Omega**, **Rise of the Reds**, **Tiberian Dawn Redux** and **Red Alert Redux** use these formats.
+On Windows and Linux, Generals Modernized can open some `.exe` installers as archives. These include the Clickteam and Inno Setup installers we tested for **Reborn Omega**, **Rise of the Reds**, **Tiberian Dawn Redux** and **Red Alert Redux**.
 
 The importer extracts game data without running the installer or loading the mod's executable or DLLs. If a ZIP contains only an `.exe`, the importer still needs to support that installer.
 
 ### Tested mods
 
-- **Rise of the Reds** and **ShockWave** work with the default import settings.
-- **Reborn Omega** uses custom INI files and up to 27 command slots. Generals Modernized supports both, but some commands and effects still require Reborn's own executable.
+| Mod | Import and compatibility notes |
+| --- | --- |
+| **Rise of the Reds 1.85** | Import `ROTRBeta_185.zip` with the default settings. To update to 1.86, use **Apply Patch** with `ROTR_Patch_186.zip`. |
+| **ShockWave 1.201** | Import `ShockWaveV1201.zip` with the default settings. |
+| **Reborn Omega 1.08** | Custom INI files and up to 27 command slots work. Some commands and effects still require Reborn's own executable. |
+| **Zero Hour Enhanced 1.0.0** | Import the complete `Build` folder or a ZIP containing it. Leave the `.zhe` filenames unchanged. |
+| **Generals Continue 3.02** | Import the full ZIP or the folder containing `!Continue30Ini.big` and `Data`. Look for the ZIP or folder name under **Installed mods**. |
+| **Contra X Beta 2** | Import `ContraXBeta2.zip` directly. |
+| **Contra 009 Final Patch 3** | Import `Contra009Setup.exe` directly. |
+| **Operation Firestorm** | Both **Centered** and **Split** HUD layouts work without Control Bar Pro. |
 
 ### Tested total conversions
 
@@ -93,6 +101,8 @@ The importer extracts game data without running the installer or loading the mod
 - If Modern water slows the game down, use **Original** water. Under **Options → Mods**, select the mod and set **Water rendering** to **Disable custom reflections**.
 
 **Cold War Crisis** worked in skirmish on a map with AI support. It uses the Generals Modernized main menu, and the campaign doesn't work as intended.
+
+For **Red Alert 3 v1.0 Full**, import `ra3_Installer_v10Full.exe` directly. Set **HUD Placement** to **Split** to keep the radar and command buttons together in the right sidebar.
 
 ### Make your own mod
 
