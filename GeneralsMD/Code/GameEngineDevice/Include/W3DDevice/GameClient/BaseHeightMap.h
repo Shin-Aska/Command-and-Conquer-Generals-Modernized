@@ -30,6 +30,7 @@
 #ifndef __BASE_HEIGHTMAP_H_
 #define __BASE_HEIGHTMAP_H_
 
+#include <map>
 #include <vector>
 #include "always.h"
 #include "rendobj.h"
@@ -523,6 +524,9 @@ protected:
 	TextureClass *m_destAlphaTexture;	///< Texture holding destination alpha LUT for water depth.
 
 	W3DTreeBuffer *m_treeBuffer; ///< Class for drawing trees and other alpha objects.
+	void updateStructureFootprints();
+	// Placement precedes creation of the structure. Its ground coordinates survive terrain flattening.
+	std::map<std::pair<Real, Real>, ObjectID> m_unseenConstruction;
 	W3DGrassBuffer *m_grassBuffer; ///< The GroundFoliage option's grass, drawn after the trees.
 	W3DPropBuffer *m_propBuffer; ///< Class for drawing trees and other alpha objects.
 	/** The scenery on the skirt past the map's edge (buildSkirtScenery): its trees and brush batched and

@@ -1,0 +1,22 @@
+# Flash Effect, seat 0, Modern graphics with Ground Foliage or Enhanced Grass.
+# Put this file in the test overlay's Scenarios directory.
+# -map "Maps\Flash Effect\Flash Effect.map" -autoskirmish 2 -takeover -seed 1
+# -side 0 FactionChina -side 1 FactionGLAStealthGeneral -camera 1090 1460
+# -scenario foliage_visibility -maxframes 850
+#
+# At frame 45 the site is in fog. At 120 the supply truck sees the barracks.
+# At 325 Camo Netting hides it, at 425 the radar van detects it, and at 840
+# the van is gone while the truck still sees the ground. At 45, 325 and 840
+# the grass should match a run with the two slot 1 lines omitted.
+#
+# To check player placement in a two-client match, run just these two lines
+# on the same map. At frame 245 the owner sees scaffolding and the opponent
+# should still see both trees and the grass at the site.
+# 15 spawn 1 Slth_GLAInfantryWorker 1 1090 1340
+# 35 construct 1 Slth_GLABarracks 1090 1460
+
+15   spawn         1  Slth_GLABarracks         1  1090 1460
+25   shiftupgrade  1  Slth_GLABarracks            Upgrade_GLACamoNetting
+60   spawn         0  ChinaVehicleSupplyTruck  1  1090 1380
+340  spawn         0  GLAVehicleRadarVan       1  1190 1460
+450  move          0  GLAVehicleRadarVan          1630 1460

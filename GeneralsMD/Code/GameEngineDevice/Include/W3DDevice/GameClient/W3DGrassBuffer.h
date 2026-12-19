@@ -44,7 +44,6 @@ class BaseHeightMapRenderObjClass;
 class WorldHeightMap;
 class CameraClass;
 class TextureClass;
-class GeometryInfo;
 class Matrix3D;
 class Vector3;
 class AABoxClass;
@@ -63,26 +62,19 @@ public:
 	/// Either option, on ground this terrain object draws subdivided: getDrawnHeight is the ground drawn
 	/// only there.  The lower terrain detail and -noTerrainSubdivide draw none.
 	Bool drawable(void) const;
-	/// The other terrain object's grid, for a terrain detail change mid-match: the buildings it
-	/// cleared stay clear, and nothing has to read logic beside a tick.
+	/// Copy the classified terrain and current view when terrain detail changes mid-match.
 	void takeGrid(const W3DGrassBuffer &from);
 
-	/// At the render's sync point, outside the logic window: the grid for the drawn map, built the
-	/// first time the option is on and the ground is subdivided (at a load, or when the option is
-	/// switched on mid-match), with every structure standing by then cleared.  Nothing otherwise.
+	/// Prepare the terrain once, at load or when the option is switched on mid-match.
 	void classifyIfWanted(WorldHeightMap *map, const W3DTreeBuffer *trees);
-	/// Classify a map's cells, roads, placed structures and the groves its trees stand in.  Nothing
+	/// Classify a map's cells, roads, bridge ramps and the groves its trees stand in.  Nothing
 	/// for the map already classified, so a device reset keeps the grid.
 	void classify(WorldHeightMap *map, const W3DTreeBuffer *trees);
 	/// Forget the map: the next classify builds the grid again.
 	void clear(void);
-	/// A building going up: no grass under it, for the rest of the match.
-	void clearFootprint(const Coord3D *pos, const GeometryInfo &geom, Real angle);
-	/// Every structure logic holds, after a save loaded.
-	void clearStructures(void);
-	/// At the render's sync point: the structures logic made since the last look, which no build
-	/// placement told us of (a script's, an OCL's, a reinforcement's).  Nothing when no object is new.
-	void clearNewStructures(void);
+	/// At render sync, after the viewer's shroud and stealth looks are current.
+	void addStructureFootprint(const Coord3D &pos, Real major, Real minor, Real angle, Bool box);
+	void applyStructureFootprints(void);
 	/// The breeze and the pause, at the render's sync point (W3DTreeBuffer::stepTrees does the same).
 	void takeBreezeForDraw(void);
 	/// Draw visible ground cover. contentVersion is the terrain's: a change rebakes the chunks.
@@ -129,6 +121,7 @@ private:
 		std::vector<UnsignedInt> ends;
 		UnsignedInt lastUsed = 0;	///< m_drawFrame it was last drawn on
 		Bool dirty = FALSE;
+		Bool footprintChanged = FALSE; ///< stale clearings must not survive the usual lighting rebuild budget
 		TextureClass *contact = NULL;	///< blade slots only, rebuilt with the clumps
 		Int contactCells = 0;			///< terrain cells appended after the final clump
 	};
@@ -145,8 +138,9 @@ private:
 	BaseHeightMapRenderObjClass *m_terrain;
 	const WorldHeightMap *m_classifiedMap;	///< compared, never dereferenced
 	Bool m_anyFoliage;											///< a map with nothing to draw builds nothing
-	ObjectID m_seenObjectID;								///< logic's next ID at the last look at its structures: anything from it on is new
 	std::vector<UnsignedByte> m_cells;			///< FoliagePlacement::CELL_BYTES a cell, whole map, border included
+	std::vector<UnsignedByte> m_openGround; ///< one byte per cell, zero under a building the viewer sees
+	std::vector<FoliagePlacement::Footprint> m_footprints, m_nextFootprints;
 	std::vector<FoliagePlacement::BladeStyle> m_bladeStyles;	///< one per source tile
 	// Local bounds keep grass on a plateau from making the whole height
 	// of the map count against the visible blade budget.
@@ -217,12 +211,10 @@ private:
 	void drawPieces(const Slot &slot, Int first, Int count);
 	void drawShrubLeaves(const std::vector<Slot *> &slots);
 	void drawRange(const Slot &slot, Int startIndex, Int indices, Int firstVertex, Int vertices);
-	void dirtyCells(Int loX, Int loY, Int hiX, Int hiY);
 	void dirtyAll(void);
 	void buildChunk(Slot &slot, Int key);
 	Bool uploadChunk(Slot &slot);
-	void clearRoadsAndMapStructures(void);
-	void clearStructuresFrom(ObjectID first);
+	void clearRoadsAndBridges(void);
 	void flagNeighbours(WorldHeightMap *map);
 	void addGroves(const W3DTreeBuffer *trees);
 	void logCounts(void);

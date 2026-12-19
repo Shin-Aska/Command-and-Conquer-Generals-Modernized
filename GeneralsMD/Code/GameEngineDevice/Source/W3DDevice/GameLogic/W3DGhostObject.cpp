@@ -1069,6 +1069,8 @@ GhostObject *W3DGhostObjectManager::addGhostObject(Object *object, PartitionData
 
 	//Copy settings from parent object
 	mod->m_parentObject=object;
+	// Orphans loaded from a save have only the remembered geometry, no template.
+	mod->m_structure = object == NULL || object->isKindOf(KINDOF_STRUCTURE);
 	mod->m_drawableInfo.m_drawable=NULL;	//these dummy render objects don't have drawables.
 	mod->m_drawableInfo.m_ghostObject = mod;
 	mod->m_partitionData=pd;

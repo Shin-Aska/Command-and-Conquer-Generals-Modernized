@@ -69,6 +69,7 @@ protected:
 	void freeAllSnapShots(void);				///< used to free all snapshots from all players.
 	void freeSnapShotNow(int playerIndex);	///< freeSnapShot's body, never queued: the manager's own teardown
 	W3DRenderObjectSnapshot *m_parentSnapshots[MAX_PLAYER_COUNT];
+	Bool m_structure = FALSE;	///< retained when the building dies out of sight
 	DrawableInfo	m_drawableInfo;
 
 	///@todo this list should really be part of the device independent base class (CBD 12-3-2002)
@@ -89,6 +90,15 @@ public:
 	virtual void updateOrphanedObjects(int *playerIndexList, int numNonLocalPlayers);
 	virtual void releasePartitionData(void);
 	virtual void restorePartitionData(void);
+
+	/// The frozen buildings actually in this viewer's scene, including orphaned snapshots.
+	template<class Visit>
+	void forEachRememberedStructure(Visit visit) const
+	{
+		for (const W3DGhostObject *ghost = m_usedModules; ghost; ghost = ghost->m_nextSystem)
+			if (ghost->m_structure && ghost->hasSnapShot(m_localPlayer))
+				visit(*ghost);
+	}
 
 protected:
 	virtual void crc( Xfer *xfer );

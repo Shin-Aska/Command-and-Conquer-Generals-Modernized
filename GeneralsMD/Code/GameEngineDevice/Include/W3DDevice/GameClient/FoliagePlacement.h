@@ -38,6 +38,7 @@
 #define FOLIAGE_PLACEMENT_H
 
 #include <math.h>
+#include <string.h>
 #include <vector>
 
 namespace FoliagePlacement
@@ -1270,6 +1271,43 @@ namespace FoliagePlacement
 					++cleared;
 			}
 		return cleared;
+	}
+
+	// Buildings mask the classified terrain only while the viewer can see them.
+	// A snapshot and the live building can have the same footprint.
+	struct Footprint
+	{
+		float x, y, major, minor, angle;
+		bool box;
+
+		bool operator==(const Footprint &other) const
+		{
+			return x == other.x && y == other.y && major == other.major && minor == other.minor
+				&& angle == other.angle && box == other.box;
+		}
+
+		void clear(Grid &mask) const
+		{
+			if (box)
+				clearBox(mask, x, y, major, minor, angle);
+			else
+				clearCapsule(mask, x, y, x, y, major);
+		}
+	};
+
+	// Compare only the cells of a resident chunk, including a partial chunk on the map edge.
+	// Both masks have one byte per cell. Overlapping footprints count as a single clearing.
+	inline bool footprintChanged(const Grid &mask, const unsigned char *previous, int key, int side)
+	{
+		const int across = (mask.width + side - 1) / side;
+		const int x = key % across * side, y = key / across * side;
+		const int count = x + side <= mask.width ? side : mask.width - x;
+		for (int j = y; j < y + side && j < mask.height; ++j) {
+			const int offset = j * mask.width + x;
+			if (memcmp(mask.cells + offset, previous + offset, count) != 0)
+				return true;
+		}
+		return false;
 	}
 }
 

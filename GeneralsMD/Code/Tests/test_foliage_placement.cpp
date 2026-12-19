@@ -424,6 +424,44 @@ TEST(foliage_turned_footprint_clears_the_cells_whose_centres_it_covers)
 	}
 }
 
+TEST(foliage_losing_detection_restores_only_the_hidden_footprint)
+{
+	const Footprint seen = { 35, 35, 11, 11, 0, true };
+	const Footprint detected = { 55, 35, 15, 0, 0, false };
+	std::vector<unsigned char> before(9 * 7, 1), after(9 * 7, 1);
+	Grid both = { before.data(), 9, 7, 10, 0, 0, 1 };
+	Grid one = { after.data(), 9, 7, 10, 0, 0, 1 };
+	seen.clear(both);
+	detected.clear(both);
+	seen.clear(one);
+
+	CHECK_EQ((int)after[3 * 9 + 4], 0); // covered by both
+	CHECK_EQ((int)before[3 * 9 + 5], 0);
+	CHECK_EQ((int)after[3 * 9 + 5], 1);
+	for (int key = 0; key < 6; ++key) {
+		const bool changed = key == 1 || key == 4;
+		CHECK_EQ(footprintChanged(one, before.data(), key, 4), changed);
+		CHECK_EQ(footprintChanged(both, after.data(), key, 4), changed);
+	}
+}
+
+TEST(foliage_footprint_changes_reach_all_layers_at_the_map_edge)
+{
+	const int w = 43, h = 39;
+	std::vector<unsigned char> before(w * h, 1), after = before;
+	Grid mask = { after.data(), w, h, 10, -20, -20, 1 };
+	const Footprint edge = { 405, 365, 4, 4, .3f, true };
+	edge.clear(mask);
+	CHECK_EQ((int)after.back(), 0);
+	const int sides[] = { 16, BladeShade::CELLS, GrassDetail::PATCH_CELLS };
+	for (int side : sides) {
+		const int chunks = ((w + side - 1) / side) * ((h + side - 1) / side);
+		for (int key = 0; key < chunks; ++key)
+			CHECK_EQ(footprintChanged(mask, before.data(), key, side), key == chunks - 1);
+		CHECK(!footprintChanged(mask, after.data(), chunks - 1, side));
+	}
+}
+
 TEST(foliage_road_clears_a_capsule)
 {
 	std::vector<unsigned char> cells(30 * 30, 200);

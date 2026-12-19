@@ -40,7 +40,6 @@
 #include "Lib/Clock.h"
 #include "Common/MapObject.h"
 #include "Common/TerrainTypes.h"
-#include "Common/ThingTemplate.h"
 #include "GameClient/GameClient.h"
 #include "GameClient/Snow.h"
 #include "GameClient/TerrainRoads.h"
@@ -216,16 +215,6 @@ namespace
 		}
 	}
 
-	/// A footprint as the grid sees it: a turned box, or the bounding circle of anything round.
-	Int clearGeometry(Grid &grid, const Coord3D &pos, const GeometryInfo &geom, Real angle, Range *range)
-	{
-		if (geom.getGeomType() == GEOMETRY_BOX)
-			return clearBox(grid, pos.x, pos.y, geom.getMajorRadius() + FOOTPRINT_MARGIN,
-				geom.getMinorRadius() + FOOTPRINT_MARGIN, angle, range);
-		const Real r = geom.getBoundingCircleRadius() + FOOTPRINT_MARGIN;
-		return clearCapsule(grid, pos.x, pos.y, pos.x, pos.y, r, range);
-	}
-
 	/// A bridge's footprint: the box its four corners make, FOOTPRINT_MARGIN wider each way (a model need not
 	/// be centred on the line it was drawn along), cleared only where the ground comes within BRIDGE_RAMP_GAP
 	/// of the deck, which is its ends and ramps resting on it.  A valley floor far under the span keeps its cover.
@@ -391,7 +380,6 @@ W3DGrassBuffer::W3DGrassBuffer(BaseHeightMapRenderObjClass *terrain) :
 	m_terrain(terrain),
 	m_classifiedMap(NULL),
 	m_anyFoliage(FALSE),
-	m_seenObjectID(INVALID_ID),
 	m_width(0),
 	m_height(0),
 	m_border(0),
@@ -458,7 +446,6 @@ void W3DGrassBuffer::classifyIfWanted(WorldHeightMap *map, const W3DTreeBuffer *
 	}
 	if (map != m_classifiedMap) {
 		classify(map, trees);
-		clearStructures();	// switched on mid-match: what was built since the load
 	}
 	// The terrain census also records which chunks need props with 3D grass on.
 	if (TheGlobalData->m_groundFoliage && m_propChunks.empty() && !m_cells.empty()) logCounts();
@@ -469,8 +456,9 @@ void W3DGrassBuffer::takeGrid(const W3DGrassBuffer &from)
 	clear();
 	m_classifiedMap = from.m_classifiedMap;
 	m_anyFoliage = from.m_anyFoliage;
-	m_seenObjectID = from.m_seenObjectID;
 	m_cells = from.m_cells;
+	m_openGround = from.m_openGround;
+	m_footprints = from.m_footprints;
 	m_propChunks = from.m_propChunks;
 	m_bladeStyles = from.m_bladeStyles;
 	m_bladeChunks = from.m_bladeChunks;
@@ -486,8 +474,10 @@ void W3DGrassBuffer::clear(void)
 {
 	m_classifiedMap = NULL;
 	m_anyFoliage = FALSE;
-	m_seenObjectID = INVALID_ID;
 	m_cells.clear();
+	m_openGround.clear();
+	m_footprints.clear();
+	m_nextFootprints.clear();
 	m_propChunks.clear();
 	m_bladeStyles.clear();
 	m_bladeChunks.clear();
@@ -555,6 +545,7 @@ void W3DGrassBuffer::classify(WorldHeightMap *map, const W3DTreeBuffer *trees)
 	m_chunksX = (m_width + CHUNK_CELLS - 1) / CHUNK_CELLS;
 	m_chunksY = (m_height + CHUNK_CELLS - 1) / CHUNK_CELLS;
 	m_cells.assign((size_t)m_width * m_height * CELL_BYTES, 0);
+	m_openGround.assign((size_t)m_width * m_height, 1);
 
 	// WorldHeightMap names this class a friend for these
 	const Short *tiles = map->m_tileNdxes;
@@ -704,7 +695,7 @@ void W3DGrassBuffer::classify(WorldHeightMap *map, const W3DTreeBuffer *trees)
 	}
 	flagNeighbours(map);
 	addGroves(trees);
-	clearRoadsAndMapStructures();
+	clearRoadsAndBridges();
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -866,10 +857,9 @@ void W3DGrassBuffer::logCounts(void)
 }
 
 //-------------------------------------------------------------------------------------------------
-/** The map's own roads, by the pairs of points W3DRoadBuffer::addMapObjects reads, the structures
-	it places, and the ground under its bridges' ends and ramps (clearBridge). */
+/** Only roads and bridge ramps permanently clear terrain. Even map-placed buildings can cloak. */
 //-------------------------------------------------------------------------------------------------
-void W3DGrassBuffer::clearRoadsAndMapStructures(void)
+void W3DGrassBuffer::clearRoadsAndBridges(void)
 {
 	Grid grid = { &m_cells[0], m_width, m_height, MAP_XY_FACTOR, -m_border * MAP_XY_FACTOR, -m_border * MAP_XY_FACTOR, CELL_BYTES };
 	for (MapObject *obj = MapObject::getFirstMapObject(); obj; obj = obj->getNext()) {
@@ -888,11 +878,6 @@ void W3DGrassBuffer::clearRoadsAndMapStructures(void)
 			}
 			clearCapsule(grid, obj->getLocation()->x, obj->getLocation()->y, obj2->getLocation()->x, obj2->getLocation()->y,
 				width * 0.5f + ROAD_MARGIN);
-			continue;
-		}
-		const ThingTemplate *tmpl = obj->getThingTemplate();
-		if (tmpl && tmpl->isKindOf(KINDOF_STRUCTURE)) {
-			clearGeometry(grid, *obj->getLocation(), tmpl->getTemplateGeometryInfo(), obj->getAngle(), NULL);
 		}
 	}
 	// a bridge's ends and ramps rest on the ground, and tufts and stones came up through their stone
@@ -901,77 +886,38 @@ void W3DGrassBuffer::clearRoadsAndMapStructures(void)
 	}
 }
 
-void W3DGrassBuffer::clearFootprint(const Coord3D *pos, const GeometryInfo &geom, Real angle)
+void W3DGrassBuffer::addStructureFootprint(const Coord3D &pos, Real major, Real minor, Real angle, Bool box)
 {
-	if (m_cells.empty() || pos == NULL) {
-		return;
-	}
-	Grid grid = { &m_cells[0], m_width, m_height, MAP_XY_FACTOR, -m_border * MAP_XY_FACTOR, -m_border * MAP_XY_FACTOR, CELL_BYTES };
-	Range range;
-	if (clearGeometry(grid, *pos, geom, angle, &range) > 0) {
-		dirtyCells(range.loX, range.loY, range.hiX, range.hiY);
-	}
+	m_nextFootprints.push_back({pos.x, pos.y, major + FOOTPRINT_MARGIN, minor + FOOTPRINT_MARGIN,
+		angle, box != FALSE});
 }
 
-void W3DGrassBuffer::clearStructures(void)
+void W3DGrassBuffer::applyStructureFootprints(void)
 {
-	clearStructuresFrom(INVALID_ID);
-}
-
-/** BuildAssistant tells the terrain of a player's placement, and nothing tells it of a structure a
-	script, an OCL or a reinforcement made, so those kept the grass under them.  Logic's IDs only rise,
-	so a counter that moved is the only sign worth a walk, and the walk clears only the newer ones. */
-void W3DGrassBuffer::clearNewStructures(void)
-{
-	if (m_cells.empty() || TheGameLogic == NULL || TheGameLogic->getObjectIDCounter() == m_seenObjectID) {
+	if (m_nextFootprints == m_footprints) {
+		m_nextFootprints.clear();
 		return;
 	}
-	clearStructuresFrom(m_seenObjectID);
-}
+	m_footprints.swap(m_nextFootprints);
+	m_nextFootprints.clear();
+	if (m_cells.empty()) return;
 
-void W3DGrassBuffer::clearStructuresFrom(ObjectID first)
-{
-	if (m_cells.empty() || TheGameLogic == NULL) {
-		return;
-	}
-	for (Object *obj = TheGameLogic->getFirstObject(); obj; obj = obj->getNextObject()) {
-		if (obj->getID() >= first && obj->isKindOf(KINDOF_STRUCTURE)) {
-			clearFootprint(obj->getPosition(), obj->getGeometryInfo(), obj->getOrientation());
-		}
-	}
-	m_seenObjectID = TheGameLogic->getObjectIDCounter();
-}
+	// Rebuild the union only when the visible set changes. Removing a footprint then
+	// restores the original tiles without undoing a road or another building's clearing.
+	std::vector<UnsignedByte> open((size_t)m_width * m_height, 1);
+	Grid mask = { open.data(), m_width, m_height, MAP_XY_FACTOR, -m_border * MAP_XY_FACTOR, -m_border * MAP_XY_FACTOR, 1 };
+	for (const Footprint &footprint : m_footprints)
+		footprint.clear(mask);
 
-void W3DGrassBuffer::dirtyCells(Int loX, Int loY, Int hiX, Int hiY)
-{
-	if (loX > hiX || loY > hiY) {
-		return;
-	}
-	// A newly placed building has to clear both levels before either draws.
 	auto invalidate = [&](auto &slots, Int side) {
-		const Int across = (m_width + side - 1) / side;
-		for (Slot &slot : slots) {
-			if (slot.key < 0) continue;
-			const Int cx = slot.key % across, cy = slot.key / across;
-			if (cx >= loX / side && cx <= hiX / side && cy >= loY / side && cy <= hiY / side)
-				slot.key = -1;
-		}
+		for (Slot &slot : slots)
+			if (slot.key >= 0 && footprintChanged(mask, m_openGround.data(), slot.key, side))
+				slot.footprintChanged = TRUE;
 	};
+	invalidate(m_slots, CHUNK_CELLS);
 	invalidate(m_bladeSlots, BLADE_CELLS);
 	invalidate(m_fieldSlots, GrassDetail::PATCH_CELLS);
-	// a rock baked into the next chunk can reach a cell or so across the line
-	const Int cx0 = max(0, loX - 1) / CHUNK_CELLS, cx1 = (hiX + 1) / CHUNK_CELLS;
-	const Int cy0 = max(0, loY - 1) / CHUNK_CELLS, cy1 = (hiY + 1) / CHUNK_CELLS;
-	for (Slot &slot : m_slots) {
-		const Int key = slot.key;
-		if (key < 0) {
-			continue;
-		}
-		const Int cx = key % m_chunksX, cy = key / m_chunksX;
-		if (cx >= cx0 && cx <= cx1 && cy >= cy0 && cy <= cy1) {
-			slot.dirty = TRUE;
-		}
-	}
+	m_openGround.swap(open);
 }
 
 void W3DGrassBuffer::dirtyAll(void)
@@ -1475,7 +1421,7 @@ void W3DGrassBuffer::buildBlades(Slot &slot, Int key, Bool field)
 		for (Int x = x0; x < min(x0 + span, m_width - 1); ++x) {
 			const Int ndx = y * m_width + x;
 			const UnsignedByte *cell = &m_cells[(size_t)ndx * CELL_BYTES];
-			if (!(cell[BYTE_KIND] & KIND_BLADES)) continue;
+			if (!m_openGround[ndx] || !(cell[BYTE_KIND] & KIND_BLADES)) continue;
 			GrassCell &c = cells[count++];
 			c.x = x;
 			c.y = y;
@@ -1688,6 +1634,7 @@ void W3DGrassBuffer::buildChunk(Slot &slot, Int key)
 	m_scratch.clear();
 	for (Int y = y0; y < y1; y++) {
 		for (Int x = x0; x < x1; x++) {
+			if (!m_openGround[(size_t)y * m_width + x]) continue;
 			const UnsignedByte *cell = &m_cells[((size_t)y * m_width + x) * CELL_BYTES];
 			ChunkPiece cp;
 			cp.x = (Short)x;
@@ -1949,6 +1896,7 @@ void W3DGrassBuffer::drawChunks(CameraClass *camera, const Matrix3D &world, cons
 	const Int cells = field ? GrassDetail::PATCH_CELLS : blades ? BLADE_CELLS : CHUNK_CELLS;
 	const Int across = (m_width + cells - 1) / cells, down = (m_height + cells - 1) / cells;
 	auto bake = [&](Slot &slot, Int key) {
+		slot.footprintChanged = FALSE;
 		if (blades) buildBlades(slot, key, field);
 		else buildChunk(slot, key);
 	};
@@ -2022,7 +1970,8 @@ void W3DGrassBuffer::drawChunks(CameraClass *camera, const Matrix3D &world, cons
 	for (Int n = 0; n < numNear; n++) {
 		const Int key = m_visible[n].key;
 		Slot *slot = m_drawSlots[n];
-		if (slot && slot->dirty && builds < guaranteed) {
+		// A newly hidden building must regain its cover in this picture.
+		if (slot && (slot->footprintChanged || (slot->dirty && builds < guaranteed))) {
 			bake(*slot, key);
 			builds++;
 			if (slot->key != key) {
@@ -2116,7 +2065,7 @@ Int W3DGrassBuffer::drawGrassCasters(CameraClass *sunCamera, const Matrix3D &wor
 	}
 	m_drawSlots.clear();
 	for (Slot &slot : m_slots) {
-		if (slot.key < 0 || slot.lastUsed != m_drawFrame || slot.ends.empty()) continue;
+		if (slot.key < 0 || slot.footprintChanged || slot.lastUsed != m_drawFrame || slot.ends.empty()) continue;
 		if (!sunCamera->Cull_Box(chunkBox(slot.key))) m_drawSlots.push_back(&slot);
 	}
 	if (m_drawSlots.empty()) return 0;

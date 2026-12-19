@@ -78,6 +78,10 @@
 #include "W3DDevice/GameClient/W3DPropBuffer.h"
 #include "W3DDevice/GameClient/W3DTreeBuffer.h"
 #include "W3DDevice/GameClient/W3DGrassBuffer.h"
+#include "W3DDevice/GameLogic/W3DGhostObject.h"
+#include "GameClient/Drawable.h"
+#include "GameClient/GameClient.h"
+#include "GameLogic/Object.h"
 #include "W3DDevice/GameClient/W3DRoadBuffer.h"
 #include "W3DDevice/GameClient/W3DBridgeBuffer.h"
 #include "W3DDevice/GameClient/W3DWaypointBuffer.h"
@@ -579,8 +583,10 @@ void BaseHeightMapRenderObjClass::adjustTerrainLOD(Int adj)
 	if (newROBJ) {
 		// the grass's grid goes across before initHeightData, which then finds this map classified:
 		// a fresh one would bring grass back under the match's buildings, or, beside a tick, none
-		if (newROBJ != this && newROBJ->m_grassBuffer && m_grassBuffer)
+		if (newROBJ != this && newROBJ->m_grassBuffer && m_grassBuffer) {
 			newROBJ->m_grassBuffer->takeGrid(*m_grassBuffer);
+			newROBJ->m_unseenConstruction = m_unseenConstruction;
+		}
 		// apply the heightmap to the terrain render object
 		newROBJ->initHeightData( m_map->getDrawWidth(),
 																					 m_map->getDrawHeight(),
@@ -863,6 +869,7 @@ void BaseHeightMapRenderObjClass::updateMacroTexture(AsciiString textureName)
 //=============================================================================
 void BaseHeightMapRenderObjClass::reset(void)
 {
+	m_unseenConstruction.clear();
 	if (m_treeBuffer) {
 		m_treeBuffer->clearAllTrees();
 	}
@@ -2656,19 +2663,68 @@ void BaseHeightMapRenderObjClass::unitMoved( Object *unit )
 //=============================================================================
 // BaseHeightMapRenderObjClass::removeTreesAndPropsForConstruction
 //=============================================================================
-/** Tell that a unit moved.*/
+/** A placement has no viewer or even an object yet. Leave the original scenery
+    standing until this player sees the building. */
 //=============================================================================
-void BaseHeightMapRenderObjClass::removeTreesAndPropsForConstruction(const Coord3D* pos, const GeometryInfo& geom, Real angle )
+void BaseHeightMapRenderObjClass::removeTreesAndPropsForConstruction(const Coord3D* pos, const GeometryInfo&, Real)
 {
-	if (m_treeBuffer) {
-		m_treeBuffer->removeTreesForConstruction(pos, geom, angle);
+	m_unseenConstruction[{pos->x, pos->y}] = INVALID_ID;
+}
+
+// Read the same visibility the scene uses. Polling the partition here could create
+// a fog snapshot, and knowing the terrain does not mean the viewer saw the building.
+void BaseHeightMapRenderObjClass::updateStructureFootprints()
+{
+	const Bool grass = m_grassBuffer->drawable();
+	if ((!grass && m_unseenConstruction.empty()) || !TheGameClient) return;
+
+	for (Drawable *draw = TheGameClient->firstDrawable(); draw; draw = draw->getNextDrawable()) {
+		const Drawable::ObjectForDraw &state = draw->getObjectForDraw();
+		if (!state.hasObject || !draw->isKindOf(KINDOF_STRUCTURE)) continue;
+		const Object *obj = draw->getObject();
+		if (!obj) continue;
+		const Coord3D *pos = obj->getPosition();
+		auto site = m_unseenConstruction.find({pos->x, pos->y});
+		if (site != m_unseenConstruction.end())
+			site->second = obj->getID();
+
+		if (draw->isDrawableEffectivelyHidden() || draw->getStealthLook() == STEALTHLOOK_INVISIBLE
+			|| draw->getFullyObscuredByShroud()) continue;
+		const ObjectShroudStatus shroud = draw->getShroudForDraw();
+		if (shroud != OBJECTSHROUD_CLEAR && shroud != OBJECTSHROUD_PARTIAL_CLEAR
+			&& !(state.awaitingBuilder && obj->isLocallyControlled()))
+			continue;
+
+		const GeometryInfo &geom = obj->getGeometryInfo();
+		if (site != m_unseenConstruction.end()) {
+			// Map trees and props are felled once. Generated cover follows every cloak transition.
+			if (m_treeBuffer) m_treeBuffer->removeTreesForConstruction(pos, geom, obj->getOrientation());
+			if (m_propBuffer) m_propBuffer->removePropsForConstruction(pos, geom, obj->getOrientation());
+			m_unseenConstruction.erase(site);
+		}
+		if (grass)
+			m_grassBuffer->addStructureFootprint(*pos, geom.getMajorRadius(), geom.getMinorRadius(),
+				obj->getOrientation(), geom.getGeomType() == GEOMETRY_BOX);
 	}
-	if (m_propBuffer) {
-		m_propBuffer->removePropsForConstruction(pos, geom, angle);
+
+	// A failed placement or a building lost before it was seen never clears scenery.
+	for (auto it = m_unseenConstruction.begin(); it != m_unseenConstruction.end(); ) {
+		if (it->second == INVALID_ID || !TheGameLogic->findObjectByID(it->second))
+			it = m_unseenConstruction.erase(it);
+		else
+			++it;
 	}
-	if (m_grassBuffer) {
-		m_grassBuffer->clearFootprint(pos, geom, angle);
+
+	if (!grass) return;
+	// Fog can show even a sold building. Use the remembered geometry only.
+	if (TheGhostObjectManager) {
+		static_cast<const W3DGhostObjectManager *>(TheGhostObjectManager)->forEachRememberedStructure(
+			[&](const GhostObject &ghost) {
+				m_grassBuffer->addStructureFootprint(*ghost.getParentPosition(), ghost.getGeometryMajorRadius(),
+					ghost.getGeometryMinorRadius(), ghost.getParentAngle(), ghost.getGeometryType() == GEOMETRY_BOX);
+			});
 	}
+	m_grassBuffer->applyStructureFootprints();
 }
 
 //=============================================================================
@@ -2730,12 +2786,10 @@ void BaseHeightMapRenderObjClass::stepTrees(void)
 	}
 	if (m_grassBuffer) {
 		m_grassBuffer->takeBreezeForDraw();
-		// the foliage's grid, once a map and only with the option on: it reads the water off
-		// TheTerrainLogic and the structures off TheGameLogic, which a sync point outside the window may
-		if (!LogicThread::isInsideWindow()) {
-			if (!TheGlobalData->m_loadScreenRender)
-				m_grassBuffer->classifyIfWanted(m_map, m_treeBuffer);
-			m_grassBuffer->clearNewStructures();	// a script's or an OCL's, which no placement reported
+		// Read water and the viewer's structures only at render sync, after loading.
+		if (!LogicThread::isInsideWindow() && !TheGlobalData->m_loadScreenRender) {
+			m_grassBuffer->classifyIfWanted(m_map, m_treeBuffer);
+			updateStructureFootprints();
 		}
 	}
 }
@@ -3835,9 +3889,16 @@ void BaseHeightMapRenderObjClass::xfer( Xfer *xfer )
 // ------------------------------------------------------------------------------------------------
 void BaseHeightMapRenderObjClass::loadPostProcess( void )
 {
-	// the grass under every building a save holds: built ones never went through the map's objects
-	if (m_grassBuffer) {
-		m_grassBuffer->clearStructures();
+	// A save can contain trees still standing above a site the player has yet to see.
+	// Only player-built structures need a pending clearance, never map scenery.
+	m_unseenConstruction.clear();
+	if (TheGameLogic) {
+		for (Object *obj = TheGameLogic->getFirstObject(); obj; obj = obj->getNextObject()) {
+			if (obj->isKindOf(KINDOF_STRUCTURE) && obj->getProducerID() != INVALID_ID) {
+				const Coord3D *pos = obj->getPosition();
+				m_unseenConstruction[{pos->x, pos->y}] = obj->getID();
+			}
+		}
 	}
 }  // end loadPostProcess
 
