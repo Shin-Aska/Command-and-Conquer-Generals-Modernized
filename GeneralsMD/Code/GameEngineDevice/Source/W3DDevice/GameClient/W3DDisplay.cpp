@@ -829,8 +829,8 @@ static void applyWindowFrame( Int mode )
 	const RenderRect screen = chosenMonitor().rect;
 	const UINT move =( mode == WINDOW_MODE_WINDOWED ) ? SWP_NOMOVE : 0;
 	::SetWindowPos( ApplicationHWnd,
-									( mode == WINDOW_MODE_WINDOWED ) ? HWND_TOP : HWND_TOPMOST,
-									screen.left, screen.top, 0, 0, SWP_NOSIZE | SWP_FRAMECHANGED | move );
+									( mode == WINDOW_MODE_WINDOWED ) ? HWND_NOTOPMOST : HWND_TOPMOST,
+									screen.left, screen.top, 0, 0, SWP_NOSIZE | SWP_FRAMECHANGED | SWP_NOACTIVATE | move );
 #else
 	// the window is C2's off Windows: the same rules, and the platform layer's hook does the dressing
 	extern RenderWindow ApplicationHWnd;	// SdlGameEngine's window (PosixMain.cpp)
@@ -860,22 +860,25 @@ static void sizeWindowToClient( Int mode, Int width, Int height )
 	if( mode == WINDOW_MODE_FULLSCREEN )
 		return;
 
-	RenderRect rect;
-	rect.left = 0;
-	rect.top = 0;
-	rect.right = width;
-	rect.bottom = height;
-	::AdjustWindowRect( &rect, ::GetWindowLong( ApplicationHWnd, GWL_STYLE ), FALSE );
-
-	const Int outerW = rect.right - rect.left;
-	const Int outerH = rect.bottom - rect.top;
-
-	const RenderRect screen = chosenMonitor().rect;
-	Int x = screen.left, y = screen.top;
+	const MonitorEntry monitor = chosenMonitor();
+	RenderRect rect = { 0, 0, width, height };
+#if defined(ZH_RENDERER_SDL_GPU)
 	if( mode == WINDOW_MODE_WINDOWED )
 	{
-		x += ( screen.right - screen.left - outerW ) / 2;
-		y += ( screen.bottom - screen.top - outerH ) / 2;
+		rect = windowFrame( ApplicationHWnd );
+		rect.right += width;
+		rect.bottom += height;
+	}
+#else
+	::AdjustWindowRect( &rect, ::GetWindowLong( ApplicationHWnd, GWL_STYLE ), FALSE );
+#endif
+	const Int outerW = rect.right - rect.left, outerH = rect.bottom - rect.top;
+	Int x = monitor.rect.left, y = monitor.rect.top;
+	if( mode == WINDOW_MODE_WINDOWED )
+	{
+		const RECT position = centeredWindow( monitor.work, outerW, outerH );
+		x = position.left;
+		y = position.top;
 	}
 
 	::SetWindowPos( ApplicationHWnd,
@@ -1181,13 +1184,19 @@ void W3DDisplay::init( void )
 		SortingRendererClass::SetMinVertexBufferSize(1);
 	}
 	RenderWindow renderWindow = ApplicationHWnd;
+#if defined(ZH_RENDERER_SDL_GPU)
+	Renderer_Startup_Error() = {};
+#endif
 #if defined(_WIN32) && defined(ZH_RENDERER_SDL_GPU)
 	// The Win32 pump still owns a hidden HWND on headless runs.
 	if (TheGlobalData->m_headless) renderWindow = nullptr;
 #endif
-	if (WW3D::Init( renderWindow ) != WW3D_ERROR_OK)
+	const auto initResult = WW3D::Init( renderWindow );
+	if (initResult != WW3D_ERROR_OK)
 	{
-		DEBUG_LOG(("W3DDisplay::init - renderer did not start: %s\n", DX8Wrapper::Get_Device_Failures()));
+		DEBUG_LOG(("W3DDisplay::init - WW3D initialization failed (code %d) at %dx%d mode=%d monitor=%s fallback=no: %s\n",
+			(int)initResult, TheGlobalData->m_xResolution, TheGlobalData->m_yResolution, TheGlobalData->m_windowMode,
+			chosenMonitor().device, DX8Wrapper::Get_Device_Failures()));
 		throw ERROR_INVALID_D3D;
 	}
 
@@ -1233,7 +1242,8 @@ void W3DDisplay::init( void )
     Direct3D11_Set_Shader_Cache_Directory(TheGlobalData->getPath_UserData().str());
 #endif
     DX8Wrapper::Set_Requested_VSync(TheGlobalData->m_vsync != FALSE);
-    DX8Wrapper::Set_Requested_Monitor(chosenMonitor().device);
+	const MonitorEntry monitor = chosenMonitor();
+	DX8Wrapper::Set_Requested_Monitor(monitor.device);
     DX8Wrapper::Set_Requested_Fullscreen_Keep_Aspect(TheGlobalData->m_fullscreenScaling == FULLSCREEN_SCALING_KEEP_ASPECT);
     FixedFunctionProbe_Enable(true);
     CombinerShaders_Enable(true);
@@ -1277,8 +1287,50 @@ void W3DDisplay::init( void )
 
 #if defined(ZH_RENDERER_SDL_GPU)
 	const UnsignedInt deviceStart = Clock_Milliseconds();
-    const Int deviceTry = 1;
-    const Bool haveDevice = WW3D::Set_Render_Device(0, getWidth(), getHeight(), getBitDepth(), getWindowed(), true) == WW3D_ERROR_OK;
+	Int deviceTry = 0;
+	auto startDevice = [&]() {
+		++deviceTry;
+		const Int mode = TheGlobalData->m_windowMode;
+		bool resizeWindow = true;
+#if defined(_WIN32)
+		// The wrapper's non-DPI-aware resize leaves the splash's top left fixed.
+		// Place the decorated frame before the swap chain claims the window.
+		resizeWindow = renderWindow && mode != WINDOW_MODE_WINDOWED;
+		if (renderWindow && mode == WINDOW_MODE_WINDOWED)
+			sizeWindowToClient( mode, getWidth(), getHeight() );
+#endif
+		const auto result = WW3D::Set_Render_Device( 0, getWidth(), getHeight(), getBitDepth(), getWindowed(), resizeWindow );
+		const RendererStartupError &error = Renderer_Startup_Error();
+		const char *stage = result == WW3D_ERROR_OK ? "ready" : error.DriverFailed ? "SDL GPU device" :
+			error.Message.empty() ? "compatibility" : "SDL display";
+		DEBUG_LOG(("W3DDisplay::init - %ux%u mode=%s monitor=%s %s fallback=%s WW3D=%d stage=%s %s%s%s\n",
+			getWidth(), getHeight(), mode == WINDOW_MODE_FULLSCREEN ? "fullscreen" :
+			mode == WINDOW_MODE_BORDERLESS ? "borderless" : "windowed", monitor.device[0] ? monitor.device : "default",
+			DX8Wrapper::Get_Device_Formats(), deviceTry > 1 ? "yes" : "no", (int)result, stage,
+			DX8Wrapper::Get_Device_Failures(), error.Message.empty() ? "" : " SDL error=", error.Message.c_str()));
+		return result == WW3D_ERROR_OK;
+	};
+	Bool haveDevice = startDevice();
+#if defined(_WIN32)
+	// CreateDevice releases a rejected PosixDevice9 (including its SDL window
+	// claim) before returning. Only retry before a device or its caps survive.
+	// Keep this recovery in memory. Only Accept in Options saves a new mode.
+	if (!haveDevice && renderWindow && !getWindowed() && !DX8Wrapper::_Get_D3D_Device() && !DX8Wrapper::Has_Current_Caps())
+	{
+		DX8Wrapper::Clear_Device_Failures();
+		Renderer_Startup_Error() = {};
+		TheWritableGlobalData->m_windowMode = WINDOW_MODE_WINDOWED;
+		applyWindowMode();
+		setWindowed( TRUE );
+		applyWindowFrame( WINDOW_MODE_WINDOWED );
+		const DisplayModeEntry size = initialWindowSize( monitor, renderWindow );
+		TheWritableGlobalData->m_xResolution = size.width;
+		TheWritableGlobalData->m_yResolution = size.height;
+		setWidth( size.width );
+		setHeight( size.height );
+		haveDevice = startDevice();
+	}
+#endif
 #else
 	/* The first try is the only one a working machine ever makes, and it is what it always was.  The
 		 rest run only after a refusal, in this order, each logged with what refused it and on which

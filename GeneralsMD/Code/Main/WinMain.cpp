@@ -468,13 +468,15 @@ LRESULT CALLBACK WndProc( HWND hWnd, UINT message,
 		OutputDebugString(testString);
 #endif
 
+		// A live mode change or a startup retry can replace the original frame.
+		const Bool windowed = TheGlobalData ? TheGlobalData->m_windowed : ApplicationIsWindowed;
 		// handle all window messages
 		switch( message ) 
 		{
 			//-------------------------------------------------------------------------
 			case WM_NCHITTEST:
 			// Prevent the user from selecting the menu in fullscreen mode
-            if( !ApplicationIsWindowed )
+            if( !windowed )
                 return HTCLIENT;
             break;
 
@@ -515,7 +517,7 @@ LRESULT CALLBACK WndProc( HWND hWnd, UINT message,
                 case SC_SIZE:
                 case SC_MAXIMIZE:
                 case SC_MONITORPOWER:
-                    if( FALSE == ApplicationIsWindowed )
+                    if( FALSE == windowed )
                         return 1;
                     break;
             }
@@ -965,43 +967,20 @@ static Bool initializeAppWindows( HINSTANCE hInstance, Int nCmdShow, Bool runWin
 	// when that happens.  Filling the screen with black for the several seconds the game takes to
 	// load buys nothing and hides the desktop for no reason.
 	//
-	RECT rect;
-	rect.left = 0;
-	rect.top = 0;
-	rect.right = startWidth;
-	rect.bottom = startHeight;
-	AdjustWindowRect (&rect, windowStyle, FALSE);
-	if (runWindowed) {
-		// Makes the normal debug 800x600 window center in the screen.
-		startWidth = DEFAULT_XRESOLUTION;
-		startHeight= DEFAULT_YRESOLUTION;
-	}
-
+	RECT rect = { 0, 0, startWidth, startHeight };
+	AdjustWindowRect( &rect, windowStyle, FALSE );
 	gInitializing = true;
 
-	// Born in the middle of the monitor Options.ini names, so the splash and then the game are on it
-	// from the first frame.  The engine cannot say which that is yet.
 	char savedMonitor[CCHDEVICENAME];
 	findEarlyOptionValue( "Monitor", savedMonitor, sizeof( savedMonitor ) );
-	const RECT screen = findMonitor( savedMonitor ).rect;
-
-  HWND hWnd = CreateWindow( TEXT("Game Window"),
-                            TEXT("Command and Conquer Generals"),
-                            windowStyle,
-														(screen.left + screen.right) / 2 - (startWidth / 2), // original position X
-														(screen.top + screen.bottom) / 2 - (startHeight / 2),// original position Y
-														// Lorenzen nudged the window higher
-														// so the constantdebug report would 
-														// not get obliterated by assert windows, thank you.
-														//(GetSystemMetrics( SM_CXSCREEN ) / 2) - (startWidth / 2),   //this works with any screen res
-														//(GetSystemMetrics( SM_CYSCREEN ) / 25) - (startHeight / 25),//this works with any screen res
-														rect.right-rect.left,
-														rect.bottom-rect.top,
-														0L, 
-														0L, 
-														hInstance, 
-														0L );
-
+	const MonitorEntry monitor = findMonitor( savedMonitor );
+	const RECT screen = runWindowed && !ApplicationIsBorderless ? monitor.work : monitor.rect;
+	const RECT splash = centeredWindow( screen, rect.right - rect.left, rect.bottom - rect.top );
+	HWND hWnd = CreateWindow( TEXT("Game Window"), TEXT("Command and Conquer Generals"),
+		windowStyle, splash.left, splash.top, splash.right - splash.left, splash.bottom - splash.top,
+		NULL, NULL, hInstance, NULL );
+	if (!hWnd)
+		return false;
 
 	//
 	// A headless run has a window because W3D wants a device and a device wants a window, but
@@ -1679,7 +1658,13 @@ Int APIENTRY WinMain( HINSTANCE hInstance, HINSTANCE hPrevInstance,
 	// Without this Windows scales the whole window by the display's scaling setting, so at 125% a
 	// 1920x1080 game on a 1920x1080 screen is drawn 2400x1350 and hangs off the bottom right.  The
 	// game sizes everything in real pixels, which is what DPI awareness hands it.
-	::SetProcessDPIAware();
+#if defined(ZH_RENDERER_SDL_GPU) && defined(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)
+	using SetDpiAwareness = BOOL (WINAPI *)(DPI_AWARENESS_CONTEXT);
+	const auto setDpi = reinterpret_cast<SetDpiAwareness>(
+		::GetProcAddress( ::GetModuleHandleW( L"user32.dll" ), "SetProcessDpiAwarenessContext" ) );
+	if (!setDpi || !setDpi( DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 ))
+#endif
+		::SetProcessDPIAware();
 
 	if (findEarlyCommandLineOption( L"-rk7" ) == NULL &&
 			findEarlyCommandLineOption( L"-multiInstance" ) == NULL &&
@@ -1759,17 +1744,6 @@ Int APIENTRY WinMain( HINSTANCE hInstance, HINSTANCE hPrevInstance,
 			Mods::startup(vanilla, findEarlyCommandLineOption(L"-vanilla") != NULL);
 
 
-		// The window style is settled by CreateWindow below, which happens before the engine and
-		// therefore before anything has read a preferences file, so the saved window mode is read
-		// straight out of Options.ini here.  The command line is parsed after this and overrides it,
-		// which is the same order the engine uses for every other setting.
-		{
-			const int savedMode = getEarlyOptionInt( "WindowMode", WINDOW_MODE_FULLSCREEN,
-																							 0, WINDOW_MODE_COUNT - 1 );
-			ApplicationIsBorderless = (savedMode == WINDOW_MODE_BORDERLESS);
-			ApplicationIsWindowed = (savedMode != WINDOW_MODE_FULLSCREEN);
-		}
-
 		/*
 		** Convert WinMain arguments to simple main argc and argv
 		*/
@@ -1785,43 +1759,19 @@ Int APIENTRY WinMain( HINSTANCE hInstance, HINSTANCE hPrevInstance,
 		char * argv[MAXIMUM_ARGUMENTS];
 		argv[0] = NULL;
 
-		char *token;
-		token = nextParam(lpCmdLine, "\" ");
+		// The HWND precedes GameData. Save only the switches so the engine can
+		// apply them over Options.ini before choosing the initial client size.
+		char *token = nextParam(lpCmdLine, "\" ");
 		while (argc < MAXIMUM_ARGUMENTS && token != NULL) {
-			argv[argc++] = trimCommandLineToken(token);
-			//added a preparse step for this flag because it affects window creation style
-			if (strcasecmp(token,"-win")==0)
-			{
-				ApplicationIsWindowed=true;
-				ApplicationIsBorderless=false;	// an explicit -win beats a borderless Options.ini
-			}
-			if (strcasecmp(token,"-fullscreen")==0)
-			{
-				ApplicationIsWindowed=false;
-				ApplicationIsBorderless=false;
-			}
-			// same reason: -borderless is borderless fullscreen - a windowed device with no caption
-			// or frame, covering the display at the desktop resolution - so it implies -win.  Parsed
-			// here rather than from Options.ini because the window exists long before the engine's
-			// preferences do.
-			if (strcasecmp(token,"-borderless")==0)
-			{
-				ApplicationIsWindowed=true;
-				ApplicationIsBorderless=true;
-			}
-			// same again: -headless draws nothing, so it has no business owning the display mode.
-			// The device is created windowed (parseHeadless) and dx8wrapper then shrinks this
-			// window to the headless resolution - it only has to be born windowed. And since
-			// nothing is ever drawn into it, it is never shown either: a batch of matches used to
-			// throw a hundred little windows on the desktop and steal the focus off whatever the
-			// machine was really doing.
-			if (strcasecmp(token,"-headless")==0)
-			{
-				ApplicationIsWindowed=true;
-				ApplicationIsHeadless=true;
-			}
+			argv[argc] = trimCommandLineToken(token);
+			startupWindow.read( argv[argc++] );
 			token = nextParam(NULL, "\" ");
 		}
+		const int savedMode = getEarlyOptionInt( "WindowMode", DEFAULT_WINDOW_MODE, 0, WINDOW_MODE_COUNT - 1 );
+		const int mode = startupWindow.resolve( savedMode );
+		ApplicationIsBorderless = (mode == WINDOW_MODE_BORDERLESS);
+		ApplicationIsWindowed = (mode != WINDOW_MODE_FULLSCREEN);
+		ApplicationIsHeadless = startupWindow.headless;
 
 		if (argc == MAXIMUM_ARGUMENTS && token != NULL)
 		{

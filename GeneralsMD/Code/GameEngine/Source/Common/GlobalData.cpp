@@ -666,8 +666,8 @@ GlobalData::GlobalData()
 	m_dumpAssetUsage = FALSE;
 	m_framesPerSecondLimit = 0;
 	m_chipSetType = 0;
-	m_windowed = 0;
-	m_windowMode = WINDOW_MODE_FULLSCREEN;
+	m_windowMode = DEFAULT_WINDOW_MODE;
+	m_windowed = (m_windowMode != WINDOW_MODE_FULLSCREEN);
 	m_fullscreenScaling = FULLSCREEN_SCALING_STRETCH;	// what EA's fullscreen mode change gave on most monitors
 	m_msaaLevel = 0;
 	m_vsync = FALSE;
@@ -1746,6 +1746,11 @@ void GlobalData::parseGameDataDefinition( INI* ini )
 	// asks for a window still gets one, and let Options.ini and then the command line refine it.
 	TheWritableGlobalData->m_windowMode = TheWritableGlobalData->m_windowed
 			? WINDOW_MODE_WINDOWED : WINDOW_MODE_FULLSCREEN;
+#if defined(_WIN32) && defined(ZH_RENDERER_SDL_GPU)
+	// The retail GameData.ini boolean isn't a player's window preference.
+	if (ini->getLoadType() != INI_LOAD_CREATE_OVERRIDES)
+		TheWritableGlobalData->m_windowMode = DEFAULT_WINDOW_MODE;
+#endif
 
 	// These are loop bounds into fixed arrays, allocation sizes and divisors, and a GameData.ini
 	// can hold anything.  The road buffers index with 16 bits and allocate four past the maximum.
@@ -1802,9 +1807,6 @@ void GlobalData::parseGameDataDefinition( INI* ini )
 	TheWritableGlobalData->m_xResolution = xres;
 	TheWritableGlobalData->m_yResolution = yres;
 	TheWritableGlobalData->m_monitor = optionPref["Monitor"];
-	if (ini->getLoadType() != INI_LOAD_CREATE_OVERRIDES && optionPref.find( "Resolution" ) == optionPref.end())
-		firstRunResolution( TheWritableGlobalData->m_monitor.str(),
-			&TheWritableGlobalData->m_xResolution, &TheWritableGlobalData->m_yResolution );
 
 	// Everything in TheOptionCatalog, in one pass, and last: a row is allowed to overwrite what the
 	// hand-written block above just read.  This is also why the catalog is read here and not in
@@ -1812,6 +1814,26 @@ void GlobalData::parseGameDataDefinition( INI* ini )
 	// TheWritableGlobalData is being constructed, which is before parseCommandLine, so the command
 	// line still wins over the preferences file.  setOptionPreferences runs after it and would not.
 	loadOptionsFromPreferences( optionPref );
+	if (ini->getLoadType() != INI_LOAD_CREATE_OVERRIDES)
+	{
+#if defined(_WIN32) && defined(ZH_RENDERER_SDL_GPU)
+		data->m_windowMode = startupWindow.resolve( data->m_windowMode );
+#endif
+		if (optionPref.find( "Resolution" ) == optionPref.end())
+		{
+#if defined(_WIN32) && defined(ZH_RENDERER_SDL_GPU)
+			if (data->m_windowMode == WINDOW_MODE_WINDOWED)
+			{
+				extern HWND ApplicationHWnd;
+				const DisplayModeEntry size = initialWindowSize( findMonitor( data->m_monitor.str() ), ApplicationHWnd );
+				data->m_xResolution = size.width;
+				data->m_yResolution = size.height;
+			}
+			else
+#endif
+				firstRunResolution( data->m_monitor.str(), &data->m_xResolution, &data->m_yResolution );
+		}
+	}
 	TheWritableGlobalData->applyGraphicsMode();
 	applyWindowMode();
 }

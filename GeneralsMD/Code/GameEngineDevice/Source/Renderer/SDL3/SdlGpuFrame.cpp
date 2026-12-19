@@ -213,6 +213,14 @@ SdlGpuFrame::SdlGpuFrame() :
 
 SdlGpuFrame * SdlGpuFrame::Create(SDL_Window *window, unsigned int width, unsigned int height, std::string & error, bool optionalRayQuery)
 {
+	bool driverFailed;
+	return Create_With_Diagnostics(window, width, height, error, optionalRayQuery, driverFailed);
+}
+
+SdlGpuFrame * SdlGpuFrame::Create_With_Diagnostics(SDL_Window *window, unsigned int width, unsigned int height,
+	std::string &error, bool optionalRayQuery, bool &driverFailed)
+{
+	driverFailed = true;
 	SdlGpuFrame * frame = new SdlGpuFrame();
 	// Debug validation only when asked: it is slow, and the game runs without it.
 	const bool debug = getenv("ZH_GPU_DEBUG") != NULL;
@@ -272,6 +280,7 @@ SdlGpuFrame * SdlGpuFrame::Create(SDL_Window *window, unsigned int width, unsign
 		delete frame;
 		return NULL;
 	}
+	driverFailed = false;
 	const SDL_PropertiesID deviceProperties = SDL_GetGPUDeviceProperties(frame->GpuDevice);
 	fprintf(stderr, "SDL GPU driver: %s (%s), device: %s\n", actualDriver,
 		window ? "window" : "offscreen",

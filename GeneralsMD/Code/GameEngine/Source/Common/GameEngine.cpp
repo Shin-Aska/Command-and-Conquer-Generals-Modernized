@@ -36,6 +36,7 @@
 #endif
 #include "Common/MessageBoxFlags.h"	// MessageBoxWrapper and its flags
 #include "Platform/SleepMilliseconds.h"
+#include "Platform/RendererName.h"
 #include "Platform/WaterCaptureClock.h"
 #include "Platform/ModernWaterBuild.h"
 #if !defined(_WIN32)
@@ -1805,8 +1806,16 @@ void GameEngine::init( int argc, char *argv[] )
 		if (ec == ERROR_INVALID_D3D)
 		{
 #if defined(ZH_RENDERER_SDL_VULKAN)
-			// This code comes from W3D renderer/device initialization. Other failures keep their own reason.
-			RELEASE_CRASHLOCALIZED("ERROR:VulkanFailurePrompt", "ERROR:VulkanFailureMessage");
+			const RendererStartupError &error = Renderer_Startup_Error();
+			if (error.DriverFailed)
+				RELEASE_CRASHLOCALIZED("ERROR:VulkanFailurePrompt", "ERROR:VulkanFailureMessage");
+			else if (!error.Message.empty())
+			{
+				const std::string reason = "SDL could not set up the game display. " + error.Message;
+				RELEASE_CRASH((reason.c_str()));
+			}
+			else
+				RELEASE_CRASH(("The renderer compatibility layer could not initialize. See the log for the display settings and device error."));
 #else
 			RELEASE_CRASHLOCALIZED("ERROR:D3DFailurePrompt", "ERROR:D3DFailureMessage");
 #endif

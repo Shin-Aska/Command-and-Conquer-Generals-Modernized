@@ -174,6 +174,9 @@ public:
 	/// which is what the tests use: Present then needs a target of the caller's (Present_To).  Null, with
 	/// the reason, when SDL has no GPU device to give.
 	static SdlGpuFrame * Create(SDL_Window *window, unsigned int width, unsigned int height, std::string & error, bool optionalRayQuery = false);
+	/// Distinguish device creation failures from subsequent window and target setup.
+	static SdlGpuFrame * Create_With_Diagnostics(SDL_Window *window, unsigned int width, unsigned int height,
+		std::string &error, bool optionalRayQuery, bool &driverFailed);
 	~SdlGpuFrame();
 
 	/// A failed flush or allocation retains the old attachments and dimensions.

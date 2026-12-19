@@ -29,6 +29,9 @@
 #include "zhio.h"
 
 #include "Common/CommandLine.h"
+#if defined(_WIN32) && defined(ZH_RENDERER_SDL_GPU)
+#include "Common/Monitors.h"
+#endif
 #include "Common/CRCDebug.h"
 #include "Common/OptionsCatalog.h"
 #include "Common/version.h"
@@ -143,14 +146,26 @@ Int parseNoLogOrCrash(char *args[], int)
 
 //=============================================================================
 //=============================================================================
-Int parseWin(char *args[], int)
+static Int parseWindowMode( WindowModeType mode )
 {
 	if (TheWritableGlobalData)
 	{
-		TheWritableGlobalData->m_windowMode = WINDOW_MODE_WINDOWED;
+#if defined(_WIN32) && defined(ZH_RENDERER_SDL_GPU)
+		// WinMain and GlobalData already resolved the last mode switch.
+		// Reapplying borderless here would discard an earlier -xres/-yres.
+		mode = static_cast<WindowModeType>(startupWindow.resolve( mode ));
+		if (TheWritableGlobalData->m_windowMode == mode && (startupWindow.headless || startupWindow.mode >= 0))
+			return 1;
+#endif
+		TheWritableGlobalData->m_windowMode = mode;
 		applyWindowMode();
 	}
 	return 1;
+}
+
+Int parseWin(char *args[], int)
+{
+	return parseWindowMode( WINDOW_MODE_WINDOWED );
 }
 
 //=============================================================================
@@ -173,12 +188,7 @@ Int parseWin(char *args[], int)
 //=============================================================================
 Int parseBorderless(char *args[], int)
 {
-	if (TheWritableGlobalData)
-	{
-		TheWritableGlobalData->m_windowMode = WINDOW_MODE_BORDERLESS;
-		applyWindowMode();
-	}
-	return 1;
+	return parseWindowMode( WINDOW_MODE_BORDERLESS );
 }
 
 //=============================================================================
@@ -417,12 +427,7 @@ Int parseNoAudio(char *args[], int)
 //=============================================================================
 Int parseNoWin(char *args[], int)
 {
-	if (TheWritableGlobalData)
-	{
-		TheWritableGlobalData->m_windowMode = WINDOW_MODE_FULLSCREEN;
-		applyWindowMode();
-	}
-	return 1;
+	return parseWindowMode( WINDOW_MODE_FULLSCREEN );
 }
 
 Int parseFullVersion(char *args[], int num)

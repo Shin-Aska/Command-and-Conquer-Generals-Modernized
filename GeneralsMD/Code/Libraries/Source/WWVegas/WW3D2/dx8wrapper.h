@@ -898,6 +898,7 @@ public:
 	// them; empty when none.  W3DDisplay logs and clears it between its fallback tries, so each try's
 	// refusals get a line of their own and the buffer never fills.
 	static const char *	Get_Device_Failures(void);
+	static const char *	Get_Device_Formats(void);
 	static void				Clear_Device_Failures(void);
 	// How many times Create_Device asks again, 250 ms apart, after GetDeviceCaps NOTAVAILABLE or
 	// CreateDevice DEVICELOST; 12 (3 s) until changed.
@@ -995,8 +996,6 @@ protected:
 	// in whether multisampling had to be resolved first.
 	static SurfaceClass * Copy_Surface_To_System_Memory(IDirect3DSurface9 * source);
 
-	static bool Find_Color_And_Z_Mode(int resx,int resy,int bitdepth,D3DFORMAT * set_colorbuffer,D3DFORMAT * set_backbuffer, D3DFORMAT * set_zmode);
-	static bool Find_Color_Mode(D3DFORMAT colorbuffer, int resx, int resy, UINT *mode);
 	static bool Find_Z_Mode(D3DFORMAT colorbuffer,D3DFORMAT backbuffer, D3DFORMAT *zmode);
 	static bool Test_Z_Mode(D3DFORMAT colorbuffer,D3DFORMAT backbuffer, D3DFORMAT zmode);
 	static void Compute_Caps(WW3DFormat display_format);

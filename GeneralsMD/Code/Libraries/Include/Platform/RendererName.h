@@ -31,9 +31,17 @@ struct RendererPresentation {
     std::uint64_t Serial = 0;
 };
 #if defined(ZH_RENDERER_SDL_GPU)
+#include <string>
 const char16_t *Renderer_Name();
 bool Renderer_Has_Gpu();
 const char *Renderer_GPU_Driver();
+// Retain SDL's reason across cleanup. A window/target failure can occur
+// after the configured driver has already started successfully.
+struct RendererStartupError {
+    bool DriverFailed = false;
+    std::string Message;
+};
+RendererStartupError &Renderer_Startup_Error();
 RendererPresentation Renderer_Current_Presentation();
 #endif
 

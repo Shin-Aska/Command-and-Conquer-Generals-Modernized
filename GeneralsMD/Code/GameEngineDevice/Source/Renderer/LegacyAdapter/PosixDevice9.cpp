@@ -233,12 +233,19 @@ PosixDevice9::~PosixDevice9()
 	Adapter->Release();
 }
 
+RendererStartupError &Renderer_Startup_Error()
+{
+	static thread_local RendererStartupError error;
+	return error;
+}
+
 RenderResult PosixDevice9::Create_Gpu_Frame(bool offscreen)
 {
+	RendererStartupError &error = Renderer_Startup_Error();
+	error = {};
 	if (Gpu != NULL || (Window == NULL && !offscreen)) {
 		return D3D_OK;		// -headless: no GPU device at all
 	}
-	std::string error;
 	Clear_Staged_Vertex();
 #if defined(ZH_SDL_GPU_VULKAN_SIDECAR)
     const bool optionalRayQuery = true; // make live UI capability available without changing adapter choice
@@ -258,20 +265,23 @@ RenderResult PosixDevice9::Create_Gpu_Frame(bool offscreen)
 		}
 		SDL_free(windows);
 		if (!presentationWindow) {
-			fprintf(stderr, "PosixDevice9: the Win32 presentation window has no SDL wrapper\n");
+			error.Message = "the Win32 presentation window has no SDL wrapper";
+			fprintf(stderr, "PosixDevice9: %s\n", error.Message.c_str());
 			return D3DERR_NOTAVAILABLE;
 		}
 	}
 #else
 	SDL_Window *presentationWindow = reinterpret_cast<SDL_Window *>(Window);
 #endif
-	Gpu = SdlGpuFrame::Create(presentationWindow, Parameters.BackBufferWidth, Parameters.BackBufferHeight, error, optionalRayQuery);
+	Gpu = SdlGpuFrame::Create_With_Diagnostics(presentationWindow, Parameters.BackBufferWidth, Parameters.BackBufferHeight,
+		error.Message, optionalRayQuery, error.DriverFailed);
 	if (Gpu == NULL) {
-		fprintf(stderr, "PosixDevice9: a window, and no SDL3 GPU device for it: %s\n", error.c_str());
+		fprintf(stderr, "PosixDevice9: SDL GPU frame creation failed: %s\n", error.Message.c_str());
 		return D3DERR_NOTAVAILABLE;
 	}
 	if (!Gpu->Configure_Presentation(Parameters.PresentationInterval != D3DPRESENT_INTERVAL_IMMEDIATE)) {
-		fprintf(stderr, "PosixDevice9: cannot configure window presentation: %s\n", SDL_GetError());
+		error.Message = std::string("cannot configure window presentation: ") + SDL_GetError();
+		fprintf(stderr, "PosixDevice9: %s\n", error.Message.c_str());
 		delete Gpu;
 		Gpu = NULL;
 		return D3DERR_NOTAVAILABLE;

@@ -551,6 +551,18 @@ const char * DX8Wrapper::Get_Device_Failures(void)
 	return DeviceFailures;
 }
 
+const char * DX8Wrapper::Get_Device_Formats(void)
+{
+	static char formats[160];
+	StringClass display, back, depth;
+	Get_Format_Name(DisplayFormat, &display);
+	Get_Format_Name(_PresentParameters.BackBufferFormat, &back);
+	Get_Format_Name(_PresentParameters.AutoDepthStencilFormat, &depth);
+	snprintf(formats, sizeof(formats), "display=%s backbuffer=%s depth/stencil=%s",
+		display.Peek_Buffer(), back.Peek_Buffer(), depth.Peek_Buffer());
+	return formats;
+}
+
 void DX8Wrapper::Clear_Device_Failures(void)
 {
 	DeviceFailures[0] = '\0';
@@ -1045,6 +1057,11 @@ bool DX8Wrapper::Create_Device(void)
 
 	if (Render_Failed(hr))
 	{
+#if defined(ZH_RENDERER_SDL_GPU)
+		Note_Device_Failure("SDL adapter %d: CreateDevice %s (0x%08X)", CurRenderDevice,
+			Get_D3D_Error_String(hr), (unsigned)hr);
+		return false;
+#else
 		// the retries and whether the Direct3D 11 swap chain already holds the window tell a display
 		// held by another program from one this start keeps for itself
 		Note_Device_Failure("adapter %d '%s': CreateDevice %s (0x%08X), %ux%u back buffer format %d depth %d behaviour 0x%X, %d retries, dx11 %s",
@@ -1059,6 +1076,7 @@ bool DX8Wrapper::Create_Device(void)
 		if ((_PresentParameters.BackBufferFormat==D3DFMT_R5G6B5 ||
 			_PresentParameters.BackBufferFormat==D3DFMT_X1R5G5B5 ||
 			_PresentParameters.BackBufferFormat==D3DFMT_A1R5G5B5) &&
+			Test_Z_Mode(DisplayFormat, _PresentParameters.BackBufferFormat, D3DFMT_D16) &&
 			(_PresentParameters.AutoDepthStencilFormat==D3DFMT_D32 ||
 			_PresentParameters.AutoDepthStencilFormat==D3DFMT_D24S8 ||
 			_PresentParameters.AutoDepthStencilFormat==D3DFMT_D24X8)) 
@@ -1085,6 +1103,7 @@ bool DX8Wrapper::Create_Device(void)
 		{
 				return false;
 		}
+#endif
 	}
 
 	DepthBufferEpsilon=_Depth_Buffer_Epsilon(_PresentParameters.AutoDepthStencilFormat);
@@ -1691,7 +1710,7 @@ bool DX8Wrapper::Set_Render_Device(int dev, int width, int height, int bits, int
 	const bool device_windowed = IsWindowed || LegacyNativeRendererPresents();
 #endif
 #if defined(_WIN32)
-	if (::GetForegroundWindow() == _Hwnd) {
+	if (_Hwnd && (IsWindowed || ::GetForegroundWindow() == _Hwnd)) {
 		Apply_Fullscreen_Display(true);
 	}
 #else
@@ -1726,79 +1745,48 @@ bool DX8Wrapper::Set_Render_Device(int dev, int width, int height, int bits, int
 		: D3DPRESENT_INTERVAL_IMMEDIATE;
 	_PresentParameters.FullScreen_RefreshRateInHz = D3DPRESENT_RATE_DEFAULT;
 
-	/*
-	** Set up the buffer formats.  Several issues here:
-	** - if in windowed mode, the backbuffer must use the current display format.
-	** - the depth buffer must use 
-	*/
-	if (device_windowed) {
-
-		D3DDISPLAYMODE desktop_mode;
-		memset(&desktop_mode,0, sizeof(D3DDISPLAYMODE));
-		D3DInterface->GetAdapterDisplayMode( CurRenderDevice, &desktop_mode );
-
-		DisplayFormat=_PresentParameters.BackBufferFormat = desktop_mode.Format;
-
-		// In windowed mode, define the bitdepth from desktop mode (as it can't be changed)
-		switch (_PresentParameters.BackBufferFormat) {
-		case D3DFMT_X8R8G8B8:
-		case D3DFMT_A8R8G8B8:
-		case D3DFMT_R8G8B8: BitDepth=32; break;
-		case D3DFMT_A4R4G4B4:
-		case D3DFMT_A1R5G5B5:
-		case D3DFMT_R5G6B5: BitDepth=16; break;
-		case D3DFMT_L8:
-		case D3DFMT_A8:
-		case D3DFMT_P8: BitDepth=8; break;
-		default:
-			// Unknown backbuffer format probably means the device can't do windowed
-			Note_Device_Failure("adapter %d '%s': desktop format %d is none the game draws in", CurRenderDevice,
-				Render_Device_Name(CurRenderDevice), (int)desktop_mode.Format);
-			return false;
-		}
-
-		if (BitDepth==32 && D3DInterface->CheckDeviceType(CurRenderDevice,D3DDEVTYPE_HAL,desktop_mode.Format,D3DFMT_A8R8G8B8, true) == D3D_OK)
-		{	//promote 32-bit modes to include destination alpha
-			_PresentParameters.BackBufferFormat = D3DFMT_A8R8G8B8;
-		}
-
-		/*
-		** Find a appropriate Z buffer
-		*/
-		if (!Find_Z_Mode(DisplayFormat,_PresentParameters.BackBufferFormat,&_PresentParameters.AutoDepthStencilFormat))
-		{
-			// If opening 32 bit mode failed, try 16 bit, even if the desktop happens to be 32 bit
-			if (BitDepth==32) {
-				BitDepth=16;
-				_PresentParameters.BackBufferFormat=D3DFMT_R5G6B5;
-				if (!Find_Z_Mode(_PresentParameters.BackBufferFormat,_PresentParameters.BackBufferFormat,&_PresentParameters.AutoDepthStencilFormat)) {
-					_PresentParameters.AutoDepthStencilFormat=D3DFMT_UNKNOWN;
-				}
-			}
-			else {
-				_PresentParameters.AutoDepthStencilFormat=D3DFMT_UNKNOWN;
-			}
-		}
-
-	} else {
-
-		/*
-		** Try to find a mode that matches the user's desired bit-depth.
-		*/
-		Find_Color_And_Z_Mode(ResolutionWidth,ResolutionHeight,BitDepth,&DisplayFormat,
-			&_PresentParameters.BackBufferFormat,&_PresentParameters.AutoDepthStencilFormat);
+	// Neither backend switches the monitor's display mode. SDL fullscreen still
+	// has its own presentation flags and buffer count, but like a window it can
+	// render any size. Only the formats depend on the adapter's desktop mode.
+	D3DDISPLAYMODE desktop_mode = {};
+	const RenderResult desktop = D3DInterface->GetAdapterDisplayMode(CurRenderDevice, &desktop_mode);
+	DisplayFormat = _PresentParameters.BackBufferFormat = desktop_mode.Format;
+	if (Render_Failed(desktop)) {
+		Note_Device_Failure("adapter %d: GetAdapterDisplayMode failed (0x%08X)", CurRenderDevice, (unsigned)desktop);
+		return false;
 	}
 
-	/*
-	** Time to actually create the device.
-	*/
-	if (_PresentParameters.AutoDepthStencilFormat==D3DFMT_UNKNOWN) {
-		if (BitDepth==32) {
-			_PresentParameters.AutoDepthStencilFormat=D3DFMT_D32;
+	switch (DisplayFormat) {
+	case D3DFMT_X8R8G8B8:
+	case D3DFMT_A8R8G8B8:
+	case D3DFMT_R8G8B8: BitDepth=32; break;
+	case D3DFMT_A4R4G4B4:
+	case D3DFMT_A1R5G5B5:
+	case D3DFMT_R5G6B5: BitDepth=16; break;
+	case D3DFMT_L8:
+	case D3DFMT_A8:
+	case D3DFMT_P8: BitDepth=8; break;
+	default:
+		Note_Device_Failure("adapter %d '%s': unsupported desktop format %d", CurRenderDevice,
+			Render_Device_Name(CurRenderDevice), (int)DisplayFormat);
+		return false;
+	}
+
+	// Keep destination alpha when available. The 16-bit retry must also
+	// pass both the colour and depth checks before it reaches CreateDevice.
+	if (BitDepth == 32 && D3DInterface->CheckDeviceType(CurRenderDevice, WW3D_DEVTYPE,
+			DisplayFormat, D3DFMT_A8R8G8B8, true) == D3D_OK) {
+		_PresentParameters.BackBufferFormat = D3DFMT_A8R8G8B8;
+	}
+	if (!Find_Z_Mode(DisplayFormat, _PresentParameters.BackBufferFormat, &_PresentParameters.AutoDepthStencilFormat)) {
+		if (BitDepth != 32 || D3DInterface->CheckDeviceType(CurRenderDevice, WW3D_DEVTYPE,
+				DisplayFormat, D3DFMT_R5G6B5, true) != D3D_OK ||
+				!Find_Z_Mode(DisplayFormat, D3DFMT_R5G6B5, &_PresentParameters.AutoDepthStencilFormat)) {
+			Note_Device_Failure("adapter %d: no compatible depth/stencil format", CurRenderDevice);
+			return false;
 		}
-		else {
-			_PresentParameters.AutoDepthStencilFormat=D3DFMT_D16;
-		}
+		BitDepth = 16;
+		_PresentParameters.BackBufferFormat = D3DFMT_R5G6B5;
 	}
 
 	/*
@@ -1825,13 +1813,7 @@ bool DX8Wrapper::Set_Render_Device(int dev, int width, int height, int bits, int
 	}
 #endif
 
-	StringClass displayFormat;
-	StringClass backbufferFormat;
-
-	Get_Format_Name(DisplayFormat,&displayFormat);
-	Get_Format_Name(_PresentParameters.BackBufferFormat,&backbufferFormat);
-
-	WWDEBUG_SAY(("Using Display/BackBuffer Formats: %s/%s\n",displayFormat,backbufferFormat));
+	WWDEBUG_SAY(("Using %s\n", Get_Device_Formats()));
 	
 	bool ret;
 
@@ -2358,120 +2340,6 @@ bool DX8Wrapper::Registry_Load_Render_Device( const char * sub_key, char *device
 #endif // _WIN32
 
 
-bool DX8Wrapper::Find_Color_And_Z_Mode(int resx,int resy,int bitdepth,D3DFORMAT * set_colorbuffer,D3DFORMAT * set_backbuffer,D3DFORMAT * set_zmode)
-{
-	static D3DFORMAT _formats16[] =
-	{
-		D3DFMT_R5G6B5,
-		D3DFMT_X1R5G5B5,
-		D3DFMT_A1R5G5B5
-	};
-
-	static D3DFORMAT _formats32[] =
-	{
-		D3DFMT_A8R8G8B8,
-		D3DFMT_X8R8G8B8,
-		D3DFMT_R8G8B8,
-	};
-
-	/*
-	** Select the table that we're going to use to search for a valid backbuffer format
-	*/
-	D3DFORMAT * format_table = NULL;
-	int format_count = 0;
-
-	if (BitDepth == 16) {
-		format_table = _formats16;
-		format_count = sizeof(_formats16) / sizeof(D3DFORMAT);
-	} else {
-		format_table = _formats32;
-		format_count = sizeof(_formats32) / sizeof(D3DFORMAT);
-	}
-
-	/*
-	** now search for a valid format
-	*/
-	bool found = false;
-	unsigned int mode = 0;
-
-	int format_index;
-	for (format_index =0; format_index < format_count; format_index++) {
-		found |= Find_Color_Mode(format_table[format_index],resx,resy,&mode);
-		if (found) break;
-	}
-
-	if (!found) {
-		return false;
-	} else {
-		*set_backbuffer=*set_colorbuffer = format_table[format_index];
-	}
-
-	if (bitdepth==32 && *set_colorbuffer == D3DFMT_X8R8G8B8 && D3DInterface->CheckDeviceType(0,D3DDEVTYPE_HAL,*set_colorbuffer,D3DFMT_A8R8G8B8, true) == D3D_OK)
-	{	//promote 32-bit modes to include destination alpha when supported
-		*set_backbuffer = D3DFMT_A8R8G8B8;
-	}
-
-	/*
-	** We found a backbuffer format, now find a zbuffer format
-	*/
-	return Find_Z_Mode(*set_colorbuffer,*set_backbuffer, set_zmode);
-};
-
-
-// find the resolution mode with at least resx,resy with the highest supported
-// refresh rate
-bool DX8Wrapper::Find_Color_Mode(D3DFORMAT colorbuffer, int resx, int resy, UINT *mode)
-{
-	UINT i,j,modemax;
-	UINT rx,ry;
-	D3DDISPLAYMODE dmode;
-	memset(&dmode,0, sizeof(D3DDISPLAYMODE));
-
-	rx=(unsigned int) resx;
-	ry=(unsigned int) resy;
-
-	bool found=false;
-
-	modemax=D3DInterface->GetAdapterModeCount(D3DADAPTER_DEFAULT,colorbuffer);
-
-	i=0;
-
-	while (i<modemax && !found)
-	{
-		D3DInterface->EnumAdapterModes(D3DADAPTER_DEFAULT, colorbuffer, i, &dmode);
-		if (dmode.Width==rx && dmode.Height==ry && dmode.Format==colorbuffer) {
-			WWDEBUG_SAY(("Found valid color mode.  Width = %d Height = %d Format = %d\r\n",dmode.Width,dmode.Height,dmode.Format));
-			found=true;
-		}
-		i++;
-	}
-
-	i--; // this is the first valid mode
-
-	// no match
-	if (!found) {
-		WWDEBUG_SAY(("Failed to find a valid color mode\r\n"));
-		return false;
-	}
-
-	// go to the highest refresh rate in this mode
-	bool stillok=true;
-
-	j=i;
-	while (j<modemax && stillok)
-	{
-		D3DInterface->EnumAdapterModes(D3DADAPTER_DEFAULT, colorbuffer, j, &dmode);
-		if (dmode.Width==rx && dmode.Height==ry && dmode.Format==colorbuffer)
-			stillok=true; else stillok=false;
-		j++;
-	}
-
-	if (stillok==false) *mode=j-2;
-	else *mode=i;
-
-	return true;
-}
-
 // Helper function to find a Z buffer mode for the colorbuffer
 // Will look for greatest Z precision
 bool DX8Wrapper::Find_Z_Mode(D3DFORMAT colorbuffer,D3DFORMAT backbuffer, D3DFORMAT *zmode)
@@ -2527,7 +2395,7 @@ bool DX8Wrapper::Find_Z_Mode(D3DFORMAT colorbuffer,D3DFORMAT backbuffer, D3DFORM
 bool DX8Wrapper::Test_Z_Mode(D3DFORMAT colorbuffer,D3DFORMAT backbuffer, D3DFORMAT zmode)
 {
 	// See if we have this mode first
-	if (Render_Failed(D3DInterface->CheckDeviceFormat(D3DADAPTER_DEFAULT,WW3D_DEVTYPE,
+	if (Render_Failed(D3DInterface->CheckDeviceFormat(CurRenderDevice,WW3D_DEVTYPE,
 		colorbuffer,D3DUSAGE_DEPTHSTENCIL,D3DRTYPE_SURFACE,zmode)))
 	{
 		WWDEBUG_SAY(("CheckDeviceFormat failed.  Colorbuffer format = %d  Zbufferformat = %d\n",colorbuffer,zmode));
@@ -2535,7 +2403,7 @@ bool DX8Wrapper::Test_Z_Mode(D3DFORMAT colorbuffer,D3DFORMAT backbuffer, D3DFORM
 	}
 
 	// Then see if it matches the color buffer
-	if(Render_Failed(D3DInterface->CheckDepthStencilMatch(D3DADAPTER_DEFAULT, WW3D_DEVTYPE,
+	if(Render_Failed(D3DInterface->CheckDepthStencilMatch(CurRenderDevice, WW3D_DEVTYPE,
 		colorbuffer,backbuffer,zmode)))
 	{
 		WWDEBUG_SAY(("CheckDepthStencilMatch failed.  Colorbuffer format = %d  Backbuffer format = %d Zbufferformat = %d\n",colorbuffer,backbuffer,zmode));

@@ -41,6 +41,44 @@
 #endif
 #include <stdlib.h>
 #include <string.h>
+#include "WindowMode.h"
+
+// The early window and GameData must apply the same launch override before
+// sizing. In particular, -win must bypass a saved borderless desktop size.
+struct WindowModeRequest
+{
+	int mode = -1;
+	bool headless = false;
+
+	void read( const char *argument )
+	{
+		if (::strcasecmp( argument, "-headless" ) == 0)
+			headless = true;
+		else if (::strcasecmp( argument, "-win" ) == 0)
+			mode = WINDOW_MODE_WINDOWED;
+		else if (::strcasecmp( argument, "-fullscreen" ) == 0)
+			mode = WINDOW_MODE_FULLSCREEN;
+		else if (::strcasecmp( argument, "-borderless" ) == 0)
+			mode = WINDOW_MODE_BORDERLESS;
+	}
+
+	int resolve( int preference ) const
+	{
+		if (headless)
+			return WINDOW_MODE_WINDOWED;
+		return mode < 0 ? preference : mode;
+	}
+};
+
+#if defined(_WIN32)
+inline WindowModeRequest startupWindow;
+#endif
+
+#if defined(_WIN32) && defined(ZH_RENDERER_SDL_GPU)
+constexpr WindowModeType DEFAULT_WINDOW_MODE = WINDOW_MODE_WINDOWED;
+#else
+constexpr WindowModeType DEFAULT_WINDOW_MODE = WINDOW_MODE_FULLSCREEN;
+#endif
 
 /* Where a monitor sits, and how long its device name can be: Windows' own RECT and CCHDEVICENAME
 	 there, so WinMain can keep taking a RECT; the same shape and the same 32 elsewhere. */
@@ -64,6 +102,9 @@ struct MonitorEntry
 	char	name[128];							///< what the monitor calls itself, "Lenovo Y27-30"; can be empty
 	int		number;									///< the 2 in DISPLAY2, and what the options menu shows first
 	MonitorRect	rect;							///< where it sits on the desktop, in pixels
+#if defined(_WIN32)
+	MonitorRect	work;							///< usable desktop, excluding the taskbar and other app bars
+#endif
 	bool	primary;
 };
 
@@ -86,6 +127,33 @@ enum
 	MIN_DISPLAY_MODE_HEIGHT = 600,
 	MIN_DISPLAY_MODE_BITS = 24,
 };
+
+// Fit the preferred client area inside the available desktop. Keep the game's
+// layout minimum where it fits, even if that means departing from 16:9.
+inline DisplayModeEntry initialWindowSize( const MonitorRect &work, int frameWidth, int frameHeight )
+{
+	const int availableWidth = int(work.right - work.left) - frameWidth;
+	const int availableHeight = int(work.bottom - work.top) - frameHeight;
+	if (availableWidth <= 0 || availableHeight <= 0)
+		return { MIN_DISPLAY_MODE_WIDTH, MIN_DISPLAY_MODE_HEIGHT };
+
+	int width = availableWidth < 1280 ? availableWidth : 1280;
+	int height = availableHeight < 720 ? availableHeight : 720;
+	if (width * 9 > height * 16)
+		width = height * 16 / 9;
+	else
+		height = width * 9 / 16;
+	if (height < MIN_DISPLAY_MODE_HEIGHT)
+		height = availableHeight < MIN_DISPLAY_MODE_HEIGHT ? availableHeight : MIN_DISPLAY_MODE_HEIGHT;
+	return { width, height };
+}
+
+inline MonitorRect centeredWindow( const MonitorRect &work, int width, int height )
+{
+	const long x = work.left + (work.right - work.left - width) / 2;
+	const long y = work.top + (work.bottom - work.top - height) / 2;
+	return { x, y, x + width, y + height };
+}
 
 #if defined(_WIN32)
 struct MonitorCollection
@@ -111,6 +179,7 @@ inline BOOL CALLBACK collectMonitor( HMONITOR monitor, HDC, LPRECT, LPARAM colle
 	entry.device[sizeof( entry.device ) - 1] = 0;
 	entry.number = ::atoi( entry.device + ::strcspn( entry.device, "0123456789" ) );
 	entry.rect = info.rcMonitor;
+	entry.work = info.rcWork;
 	entry.primary = (info.dwFlags & MONITORINFOF_PRIMARY) != 0;
 
 	// Device 0 under an adapter is the monitor plugged into it.  A monitor Windows has no driver
@@ -166,9 +235,35 @@ inline MonitorEntry findMonitor( const char *device )
 	::ZeroMemory( &screen, sizeof( screen ) );
 	screen.rect.right = ::GetSystemMetrics( SM_CXSCREEN );
 	screen.rect.bottom = ::GetSystemMetrics( SM_CYSCREEN );
+	if (!::SystemParametersInfoA( SPI_GETWORKAREA, 0, &screen.work, 0 ))
+		screen.work = screen.rect;
 	screen.primary = true;
 	return screen;
 }
+
+#if defined(ZH_RENDERER_SDL_GPU)
+// WinMain already put the splash on the selected monitor. Measure its frame
+// at that window's DPI, including when changing from a frameless window.
+inline RECT windowFrame( HWND window )
+{
+	const DWORD style = WS_POPUP | WS_VISIBLE | WS_DLGFRAME | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
+	RECT frame = {};
+	using GetDpi = UINT (WINAPI *)(HWND);
+	using Adjust = BOOL (WINAPI *)(LPRECT, DWORD, BOOL, DWORD, UINT);
+	HMODULE user = ::GetModuleHandleW( L"user32.dll" );
+	const auto dpi = reinterpret_cast<GetDpi>( ::GetProcAddress( user, "GetDpiForWindow" ) );
+	const auto adjust = reinterpret_cast<Adjust>( ::GetProcAddress( user, "AdjustWindowRectExForDpi" ) );
+	if (!window || !dpi || !adjust || !adjust( &frame, style, FALSE, 0, dpi( window ) ))
+		::AdjustWindowRect( &frame, style, FALSE );
+	return frame;
+}
+
+inline DisplayModeEntry initialWindowSize( const MonitorEntry &monitor, HWND window )
+{
+	const RECT frame = windowFrame( window );
+	return initialWindowSize( monitor.work, frame.right - frame.left, frame.bottom - frame.top );
+}
+#endif
 
 /** The sizes this monitor can be set to, smallest first and each once, whatever refresh rates and
 	* colour depths Windows lists it under.  Only the modes the monitor itself accepts: without

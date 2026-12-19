@@ -47,9 +47,8 @@ unsigned int PosixDirect3D9::GetAdapterCount()
 	return 1;
 }
 
-// The display modes the options screen offers and Set_Render_Device checks a full-screen request
-// against.  Fixed until the window (C2) and A3's swap chain report what the display really has; a
-// windowed request, which is what -headless makes, is not checked against this list.
+// Legacy enumeration only. SDL presents to a window in every mode, so this
+// list imposes no restriction on the size of the game's back buffer.
 struct PosixMode
 {
 	unsigned int Width;
@@ -94,7 +93,7 @@ RenderResult PosixDirect3D9::GetAdapterDisplayMode(unsigned int adapter, D3DDISP
 	if (adapter != 0 || mode == NULL) {
 		return D3DERR_INVALIDCALL;
 	}
-	// The desktop: a windowed back buffer takes its format.
+	// All SDL modes use the desktop format. The caller supplies the actual size.
 	mode->Width = 1920;
 	mode->Height = 1080;
 	mode->RefreshRate = REFRESH_RATE;
