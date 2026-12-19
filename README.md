@@ -17,7 +17,7 @@ Get the [latest release](https://github.com/Shin-Aska/Command-and-Conquer-Genera
 
 Each platform has a full download with HD portraits and a smaller download that uses the portraits from your installed games.
 
-[Release notes for 1.2.0](https://github.com/Shin-Aska/Command-and-Conquer-Generals-Modernized/releases/tag/v1.2.0-classic)
+[Release notes for 1.2.1](https://github.com/Shin-Aska/Command-and-Conquer-Generals-Modernized/releases/tag/v1.2.1-classic)
 
 ### Windows (x64)
 
