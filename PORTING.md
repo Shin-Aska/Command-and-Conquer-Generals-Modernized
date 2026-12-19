@@ -514,9 +514,9 @@ structure, so a disagreement stops the build instead of desynchronising a game.
   platform. `Lib/DetRound.h` does the same for the rounding conversions.
 - D3DX's vector maths on the simulation path goes through the portable implementation on Windows too, because
   `d3dx9_43.dll` picks a different summation order on Intel and AMD CPUs (port defect 7).
-- The multiplayer compatibility CRC hashes a **build fingerprint**, a CRC-32 over the tracked sources listed in
-  `GeneralsMD/Code/BuildFingerprint.manifest`, instead of the executable's bytes, so identical sources agree
-  across compilers and platforms.
+- The multiplayer compatibility CRC uses a **build fingerprint** over tracked files under `GeneralsMD/Code`.
+  CMake writes `generated/fingerprint/BuildFingerprint.manifest` in the build directory and refreshes it when
+  the Git index changes. Source archives use the shipped files and exclude downloaded dependencies.
 
 **E1**, the replay check (`Tools/replay-check.sh`, `replay-check.ps1` on Windows), plays a headless skirmish,
 plays its replay back and plays the seed again, and compares the three runs' world CRCs. The pinned results

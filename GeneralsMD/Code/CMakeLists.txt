@@ -1213,13 +1213,13 @@ endif()
 
 # N1 (decision 5): the build fingerprint GlobalData.cpp folds into m_exeCRC in place of the executable's
 # own bytes, on every platform, so two builds of the same source agree whatever compiled them.  CRC-32 over
-# the files BuildFingerprint.manifest lists (the tracked sources: Tools/fingerprint-manifest.sh writes it,
-# build_fingerprint_manifest checks it), line endings normalised.  The header is rewritten only when the
-# value changes, so a rebuild with nothing changed runs nothing and recompiles nothing.
+# the tracked sources in the generated BuildFingerprint.manifest, line endings normalised.
+# Only rewrite the manifest and header when their contents change.
 add_executable(build_fingerprint ${CMAKE_CURRENT_SOURCE_DIR}/Tools/fingerprint/build_fingerprint.cpp)
-set(ZH_FINGERPRINT_MANIFEST ${CMAKE_CURRENT_SOURCE_DIR}/BuildFingerprint.manifest)
 set(ZH_FINGERPRINT_DIR ${CMAKE_CURRENT_BINARY_DIR}/generated/fingerprint)
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${ZH_FINGERPRINT_MANIFEST})
+set(ZH_FINGERPRINT_MANIFEST ${ZH_FINGERPRINT_DIR}/BuildFingerprint.manifest)
+include(cmake/BuildFingerprint.cmake)
+zh_fingerprint_manifest("${CMAKE_CURRENT_SOURCE_DIR}" "${ZH_FINGERPRINT_MANIFEST}")
 file(STRINGS ${ZH_FINGERPRINT_MANIFEST} ZH_FINGERPRINT_FILES)
 list(TRANSFORM ZH_FINGERPRINT_FILES PREPEND ${CMAKE_CURRENT_SOURCE_DIR}/)
 add_custom_command(
@@ -1252,13 +1252,14 @@ if(ZH_PLATFORM_POSIX)		# bash and perl: the value itself is the same tool on eve
   # the fingerprint: LF and CRLF copies of the tree agree, one byte or a rename changes it, the header holds it
   add_test(NAME build_fingerprint_check
            COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/Tools/fingerprint-check.sh $<TARGET_FILE:build_fingerprint>
-                   ${ZH_FINGERPRINT_DIR}/BuildFingerprint.h)
-  # the manifest still lists exactly the tracked files (skipped without git: a tarball uses it as shipped)
-  add_test(NAME build_fingerprint_manifest COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/Tools/fingerprint-manifest.sh --check)
+                   ${ZH_FINGERPRINT_DIR}/BuildFingerprint.h ${ZH_FINGERPRINT_MANIFEST} ${CMAKE_COMMAND})
+  # Independently compare the actual build input with the index when Git is available.
+  add_test(NAME build_fingerprint_manifest
+           COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/Tools/fingerprint-manifest.sh --check ${ZH_FINGERPRINT_MANIFEST})
   set_tests_properties(build_fingerprint_manifest PROPERTIES SKIP_RETURN_CODE 77)
-  # the manifest script on itself, in a scratch repository: a line twice fails --check with its name, and
-  # a merge stopped on a conflict (git ls-files then names a path once per stage) is refused
-  add_test(NAME fingerprint_manifest_selfcheck COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/Tests/test_fingerprint_manifest.sh)
+  # Exercise incremental builds, source archives and invalid lists in a scratch repository.
+  add_test(NAME fingerprint_manifest_selfcheck
+           COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/Tests/test_fingerprint_manifest.sh ${CMAKE_COMMAND})
   set_tests_properties(fingerprint_manifest_selfcheck PROPERTIES SKIP_RETURN_CODE 77)
 endif()
 if(ZH_PLATFORM_POSIX)
@@ -1683,6 +1684,14 @@ if(ZH_GAME_RENDERER STREQUAL "SDL_GPU")
   if(ZH_PLATFORM_WINDOWS)
     set_tests_properties(test_renderer_startup test_renderer_startup_gpu PROPERTIES
       ENVIRONMENT "ZH_USER_DATA_DIR=${CMAKE_BINARY_DIR}/test-renderer-startup")
+  elseif(ZH_PLATFORM_LINUX)
+    # Only the recovery test needs a window surface. Leave other GPU tests
+    # offscreen and let local desktop runs use SDL's usual driver selection.
+    set(ZH_TEST_WINDOW_DRIVER "" CACHE STRING "SDL video driver for windowed GPU tests")
+    if(ZH_TEST_WINDOW_DRIVER)
+      set_property(TEST test_renderer_startup_gpu APPEND PROPERTY ENVIRONMENT
+        "SDL_VIDEO_DRIVER=${ZH_TEST_WINDOW_DRIVER}")
+    endif()
   endif()
 
   add_executable(test_renderer_lighting ${CMAKE_CURRENT_SOURCE_DIR}/Tests/test_renderer_lighting.cpp)

@@ -18,7 +18,7 @@
 # N1's check: the build fingerprint is the same for two checkouts of one commit that differ only in
 # line endings, changes with any one byte of a source, and is what the build put in its header.
 #
-#   fingerprint-check.sh <build_fingerprint> <generated BuildFingerprint.h>
+#   fingerprint-check.sh <build_fingerprint> <generated BuildFingerprint.h> [manifest] [cmake]
 #
 #   1. the header the build generated holds the value --print gives over this source tree;
 #   2. a copy of every listed file with its text converted to CRLF, as a Windows checkout with
@@ -33,7 +33,7 @@
 set -u
 TOOL="$1"; HEADER="$2"
 CODE="$(cd "$(dirname "$0")/.." && pwd)"
-MANIFEST="$CODE/BuildFingerprint.manifest"
+MANIFEST="${3:-$(dirname "$HEADER")/BuildFingerprint.manifest}"
 # A work folder that could not be made is the end of the run: going on with WORK empty would put
 # "$WORK/..." at the file system's root.
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/fingerprint-check.XXXXXX")" || WORK=""
@@ -74,6 +74,16 @@ perl -e '
 			print $o $out; close $o;
 		}
 	}' "$CODE" "$WORK" "$MANIFEST" || { echo "FAIL: could not copy the tree"; exit 1; }
+# Reuse the LF copy as a source archive. It has no index, so verify the
+# complete archive file list independently of the Git discovery path.
+"${4:-cmake}" -DCMAKE_DISABLE_FIND_PACKAGE_Git=ON -DROOT="$WORK/lf" \
+	-DOUTPUT="$WORK/archive.manifest" -P "$CODE/cmake/BuildFingerprint.cmake" || exit 1
+if ! cmp -s "$MANIFEST" "$WORK/archive.manifest"; then
+	echo "FAIL: the archive and checkout disagree on fingerprint inputs"
+	diff -u "$MANIFEST" "$WORK/archive.manifest" | sed -n '1,20p'
+	exit 1
+fi
+echo "ok: the source archive and checkout have identical fingerprint inputs"
 lf=$(value "$WORK/lf"); crlf=$(value "$WORK/crlf")
 if [ "$lf" = "$here" ] && [ "$crlf" = "$here" ]; then
 	echo "ok: an LF copy and a CRLF copy (as autocrlf makes it) of all $(wc -l < "$MANIFEST" | tr -d ' ') files give the same value"

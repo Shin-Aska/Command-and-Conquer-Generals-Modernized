@@ -143,9 +143,19 @@ struct RestrictedDepthAdapter : PosixDirect3D9
 // able to claim the same window immediately, without reinitializing SDL.
 static int checkWindowRecovery()
 {
-	if (!SDL_Init(SDL_INIT_VIDEO)) return 77;
+	if (!SDL_Init(SDL_INIT_VIDEO))
+	{
+		std::printf("SDL video unavailable: %s\n", SDL_GetError());
+		return 77;
+	}
+	std::printf("Window recovery using SDL video driver: %s\n", SDL_GetCurrentVideoDriver());
 	SDL_Window *window = SDL_CreateWindow("Renderer startup test", 800, 600, SDL_WINDOW_HIDDEN);
-	if (!window) { SDL_Quit(); return 77; }
+	if (!window)
+	{
+		std::printf("SDL window unavailable: %s\n", SDL_GetError());
+		SDL_Quit();
+		return 77;
+	}
 #if defined(_WIN32)
 	auto handle = static_cast<HWND>(SDL_GetPointerProperty(SDL_GetWindowProperties(window),
 		SDL_PROP_WINDOW_WIN32_HWND_POINTER, nullptr));

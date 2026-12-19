@@ -16,9 +16,6 @@ GeneralsMD/Code/Libraries/Source/sdl3-*.patch text eol=lf
 GeneralsMD/Code/Libraries/Source/FFmpeg/dist/** -text
 GeneralsMD/Code/Libraries/Source/FFmpeg/dist-arm64/** -text
 
-# The build fingerprint's list of tracked files (N1): one form everywhere, whatever autocrlf does.
-GeneralsMD/Code/BuildFingerprint.manifest text eol=lf
-
 # Finished portrait source pixels are identical on every checkout; the BIG is assembled at staging.
 GeneralsMD/Code/Portraits/Art/Textures/** -text
 GeneralsMD/Code/Portraits/Compact/Art/Textures/** -text

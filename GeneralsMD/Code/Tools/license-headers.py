@@ -98,7 +98,6 @@ ADAPTED_UPSTREAM = {
 # Added files that take no header: generated data a test compares whole, and patches of third-party code
 # (whose own licences govern them; their added lines are marked "Zero Hour Reforged:").
 SKIP = {
-	CODE + "BuildFingerprint.manifest",
 	CODE + "Tests/binkvideo_golden.inc",
 	CODE + "Tests/glyph_rasteriser_golden.inc",
 	CODE + "Tests/w3d_view/shaders/model_shaders.h",

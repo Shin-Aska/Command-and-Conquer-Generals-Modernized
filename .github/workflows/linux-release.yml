@@ -95,7 +95,7 @@ jobs:
           echo "ZH_SNIPER_SDK=$sdk" >> "$GITHUB_ENV"
           echo "SDK: \`$sdk\`" >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Check filesystem compatibility before the full engine build
+      - name: Check the source manifest and filesystem before the full engine build
         run: |
           sdk_args=(--rm --platform linux/amd64 -u "$(id -u):$(id -g)" -e HOME=/tmp
             -v "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE"
@@ -116,7 +116,7 @@ jobs:
             2>&1 | tee "$RUNNER_TEMP/reports/filesystem-build.log"
           "$(dirname "$ZH_CMAKE")/ctest" --test-dir "$RUNNER_TEMP/build" \
             --no-tests=error --timeout 60 --output-on-failure \
-            -R '^(test_posixpath|test_install_root|test_posixlocalfilesystem)$' \
+            -R '^(build_fingerprint_manifest|fingerprint_manifest_selfcheck|test_posixpath|test_install_root|test_posixlocalfilesystem)$' \
             2>&1 | tee "$RUNNER_TEMP/reports/filesystem-tests.log"
 
       - name: Build and audit the engine-only portable folder
@@ -154,8 +154,11 @@ jobs:
             -w "$RUNNER_TEMP/build")
           # CTest runs on Ubuntu after compilation in Sniper. Use an interpreter
           # path present in both, rather than Sniper's versioned python3.9 path.
+          # The window recovery test must claim an Xvfb window. Ubuntu 22.04's
+          # Lavapipe lacks VK_EXT_headless_surface on SDL's offscreen driver.
           docker run "${sdk_args[@]}" "$ZH_SNIPER_SDK" \
             "$ZH_CMAKE" -S "$GITHUB_WORKSPACE/GeneralsMD/Code" -B "$RUNNER_TEMP/build" \
+            -DZH_TEST_WINDOW_DRIVER=x11 \
             -DPython3_EXECUTABLE=/usr/bin/python3 -DZH_GAME_DATA= -DZH_SPIRV_VAL=/usr/bin/spirv-val
           docker run "${sdk_args[@]}" "$ZH_SNIPER_SDK" \
             "$ZH_CMAKE" --build "$RUNNER_TEMP/build" --parallel "$ZH_BUILD_JOBS" \

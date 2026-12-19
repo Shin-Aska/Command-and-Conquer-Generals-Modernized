@@ -21,10 +21,9 @@
  * under GeneralsMD/Code, which GlobalData.cpp folds into m_exeCRC in place of the executable's own bytes,
  * so that two builds of the same source agree whatever compiled them.
  *
- * "Tracked" is the committed list GeneralsMD/Code/BuildFingerprint.manifest: paths relative to
- * GeneralsMD/Code, '/' separators, sorted bytewise.  It needs no git at build time (a release tarball has
- * none); Tools/fingerprint-manifest.sh writes it from `git ls-files`, and ctest's
- * build_fingerprint_manifest checks it still matches wherever git is at hand.
+ * CMake generates BuildFingerprint.manifest in the build directory from the Git index or a
+ * source archive. Paths are relative to GeneralsMD/Code, with '/' separators, sorted bytewise.
+ * CTest's build_fingerprint_manifest independently checks the list against Git.
  *
  * The value: CRC-32 (IEEE 802.3, reflected polynomial 0xEDB88320, initial and final XOR 0xFFFFFFFF, as
  * zlib's crc32) over, for each listed file in order, its path, a NUL, its content with every run of CRs

@@ -15,72 +15,93 @@
 #	You should have received a copy of the GNU General Public License
 #	along with this program.  If not, see <http://www.gnu.org/licenses/>.
 #
-# Tools/fingerprint-manifest.sh checked on itself, in a scratch git repository laid out as the real one
-# (a copy of the script at Code/Tools/, which finds its Code folder from its own place):
-#   1. the control: the manifest it writes passes its own --check;
-#   2. a line written twice fails --check (so build_fingerprint_manifest) with a message naming it;
-#   3. during a merge stopped on a conflict, where `git ls-files` names the unmerged path once per
-#      stage (shown first, so the refusal guards a real case), both writing and --check refuse with a
-#      message naming the path, and the manifest is left as it was.
-# What it cannot see: the real tree's manifest (build_fingerprint_manifest checks that one).
-# Exit status: 0 all hold, 1 one does not, 77 without git.
-set -u
+# Configure a small checkout, then change its index without reconfiguring by
+# hand. Also exercise the no-Git source archive and failure paths.
+set -euo pipefail
 if ! command -v git >/dev/null 2>&1; then
 	echo "skip: no git"
 	exit 77
 fi
-SCRIPT="$(cd "$(dirname "$0")/../Tools" && pwd)/fingerprint-manifest.sh"
-T="$(mktemp -d "${TMPDIR:-/tmp}/fingerprint-manifest-check.XXXXXX")" || T=""
-if [ -z "$T" ] || [ ! -d "$T" ]; then
-	echo "test_fingerprint_manifest: cannot make a work folder under ${TMPDIR:-/tmp}" >&2
-	exit 2
-fi
-trap 'rm -rf -- "${T:?}"' EXIT
-failed=0
-check() { if eval "$1"; then echo "ok: $2"; else echo "FAIL: $2"; failed=1; fi; }
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
+source_dir="$(cd "$(dirname "$0")/.." && pwd)"
+tmp="$(mktemp -d "${TMPDIR:-/tmp}/fingerprint-manifest-check.XXXXXX")"
+trap 'rm -rf -- "${tmp:?}"' EXIT
+tree="$tmp/checkout"
+code="$tree/GeneralsMD/Code"
+build="$tmp/build"
+manifest="$build/BuildFingerprint.manifest"
+check="$code/Tools/fingerprint-manifest.sh"
+cmake="${1:-cmake}"
 
-mkdir -p "$T/Code/Tools"
-cp "$SCRIPT" "$T/Code/Tools/fingerprint-manifest.sh"
 g() {
-	git -C "$T" -c user.name=check -c user.email=check@invalid \
+	git -C "$tree" -c user.name=check -c user.email=check@invalid \
 		-c init.defaultBranch=main -c commit.gpgsign=false "$@"
 }
+expect_failure() {
+	if "$@" >"$tmp/message" 2>&1; then
+		echo "FAIL: unexpected success: $*"
+		exit 1
+	fi
+}
+
+mkdir -p "$code"/{Tools,cmake,Libraries/Source/FFmpeg/{dist,dist-arm64},Libraries/Source/SDL3}
+cp "$source_dir/Tools/fingerprint-manifest.sh" "$check"
+cp "$source_dir/cmake/BuildFingerprint.cmake" "$code/cmake/"
+cat > "$code/CMakeLists.txt" <<'CMAKE'
+cmake_minimum_required(VERSION 3.20)
+project(fingerprint NONE)
+include(cmake/BuildFingerprint.cmake)
+zh_fingerprint_manifest("${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/BuildFingerprint.manifest")
+CMAKE
+printf 'one\n' > "$code/a.txt"
+printf '*\n!.gitignore\n!shipped.h\n' > "$code/Libraries/Source/SDL3/.gitignore"
+touch "$code/Libraries/Source/SDL3/shipped.h" "$code/Libraries/Source/FFmpeg/"{dist,dist-arm64}/rebuilt.dll
 g init -q
-printf 'one\n' > "$T/Code/a.txt"
-printf 'two\n' > "$T/Code/b.txt"
-g add -A && g commit -q -m base
-M="$T/Code/BuildFingerprint.manifest"
+g add -A
+g commit -q -m base
+touch "$code/local.txt" "$code/Libraries/Source/SDL3/download.h"
+"$cmake" -S "$code" -B "$build"
+bash "$check" --check "$manifest"
+grep -Fxq 'Libraries/Source/SDL3/shipped.h' "$manifest"
+if grep -E 'local.txt|download.h|rebuilt.dll' "$manifest"; then exit 1; fi
+test ! -e "$code/BuildFingerprint.manifest"
 
-# 1. the control
-out="$(bash "$T/Code/Tools/fingerprint-manifest.sh" 2>&1)"; status=$?
-check '[ $status -eq 0 ] && [ -s "$M" ]' "it writes a manifest ($out)"
-out="$(bash "$T/Code/Tools/fingerprint-manifest.sh" --check 2>&1)"; status=$?
-check '[ $status -eq 0 ]' "and that manifest passes --check (exit $status: $out)"
+# A brand new file may already exist in the working tree before git add.
+g add GeneralsMD/Code/local.txt
+expect_failure bash "$check" --check "$manifest"
+grep -q 'local.txt' "$tmp/message"
+"$cmake" --build "$build"
+bash "$check" --check "$manifest"
+g mv GeneralsMD/Code/{local.txt,"renamed file.txt"}
+"$cmake" --build "$build"
+bash "$check" --check "$manifest"
+g rm -qf "GeneralsMD/Code/renamed file.txt"
+"$cmake" --build "$build"
+bash "$check" --check "$manifest"
 
-# 2. a line twice
-cp "$M" "$T/manifest.good"
-printf 'a.txt\n' >> "$M"
-LC_ALL=C sort -o "$M" "$M"
-out="$(bash "$T/Code/Tools/fingerprint-manifest.sh" --check 2>&1)"; status=$?
-check '[ $status -eq 1 ] && printf "%s" "$out" | grep -q "more than once" && printf "%s" "$out" | grep -qx "a.txt"' \
-	"a line written twice fails --check and is named (exit $status: $out)"
-cp "$T/manifest.good" "$M"
+# The same files, including the locally unpacked SDK, without a Git index.
+cp -R "$tree/GeneralsMD" "$tmp/archive"
+"$cmake" -S "$tmp/archive/Code" -B "$tmp/archive-build"
+cmp "$manifest" "$tmp/archive-build/BuildFingerprint.manifest"
 
-# 3. a merge stopped on a conflict
-g add -A && g commit -q -m manifest
-g checkout -q -b other
-printf 'other\n' > "$T/Code/a.txt"; g commit -q -am other
+cp "$manifest" "$tmp/duplicate"
+printf 'a.txt\n' >> "$tmp/duplicate"
+expect_failure bash "$check" --check "$tmp/duplicate"
+grep -q 'more than once' "$tmp/message"
+grep -qx 'a.txt' "$tmp/message"
+
+# Refuse conflicted entries in both the generator and the independent check.
+g checkout -qb other
+printf 'other\n' > "$code/a.txt"
+g commit -qam other
 g checkout -q main
-printf 'main\n' > "$T/Code/a.txt"; g commit -q -am main
-g merge -q other >/dev/null 2>&1
-stages="$(git -C "$T" ls-files | grep -c '^Code/a.txt$')"
-check '[ "$stages" -ge 2 ]' "mid-merge, git ls-files names the conflicted path $stages times (the case the refusal guards)"
-cp "$M" "$T/manifest.before"
-out="$(bash "$T/Code/Tools/fingerprint-manifest.sh" 2>&1)"; status=$?
-check '[ $status -eq 1 ] && printf "%s" "$out" | grep -q "unmerged" && printf "%s" "$out" | grep -qx "a.txt"' \
-	"writing refuses during the conflict and names the path (exit $status: $out)"
-check 'cmp -s "$M" "$T/manifest.before"' "and leaves the manifest as it was"
-out="$(bash "$T/Code/Tools/fingerprint-manifest.sh" --check 2>&1)"; status=$?
-check '[ $status -eq 1 ] && printf "%s" "$out" | grep -q "unmerged"' "--check refuses during the conflict too (exit $status)"
-
-exit $failed
+printf 'main\n' > "$code/a.txt"
+g commit -qam main
+expect_failure g merge -q other
+cp "$manifest" "$tmp/before"
+expect_failure "$cmake" -S "$code" -B "$build"
+grep -q 'unmerged' "$tmp/message"
+cmp "$manifest" "$tmp/before"
+expect_failure bash "$check" --check "$manifest"
+grep -q 'unmerged' "$tmp/message"
+grep -qx 'a.txt' "$tmp/message"
