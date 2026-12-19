@@ -41,23 +41,38 @@
   },
   {
     "label": "Linux: Publish thin executable",
-    "command": "CC=gcc-16 CXX=g++-16 \"$ZED_WORKTREE_ROOT/build-linux.sh\" Release generals && exec bash \"$ZED_WORKTREE_ROOT/GeneralsMD/Code/Tools/publish-linux-executable.sh\" \"$ZED_WORKTREE_ROOT/build-linux/generals\" \"$HOME/Games/GeneralsModernized/bin/generals\"",
+    "command": "exec bash ./GeneralsMD/Code/Tools/publish-linux-executable.sh --build \"$HOME/Games/GeneralsModernized/bin/generals\"",
     "cwd": "$ZED_WORKTREE_ROOT",
+    "env": {
+      "CC": "gcc-16",
+      "CXX": "g++-16",
+      "ZH_BUILD_JOBS": "1"
+    },
     "hide": "on_success"
   },
   {
     "label": "Generals Modernized: Publish thin executable (only)",
-    "command": "CC=gcc-16 CXX=g++-16 \"$ZED_WORKTREE_ROOT/build-linux.sh\" Release generals && exec bash \"$ZED_WORKTREE_ROOT/GeneralsMD/Code/Tools/publish-linux-executable.sh\" \"$ZED_WORKTREE_ROOT/build-linux/generals\" \"$HOME/Games/GeneralsModernized/bin/generals\"",
-    "cwd": "$ZED_WORKTREE_ROOT"
+    "command": "exec bash ./GeneralsMD/Code/Tools/publish-linux-executable.sh --build \"$HOME/Games/GeneralsModernized/bin/generals\"",
+    "cwd": "$ZED_WORKTREE_ROOT",
+    "env": {
+      "CC": "gcc-16",
+      "CXX": "g++-16",
+      "ZH_BUILD_JOBS": "1"
+    }
   },
   {
     "label": "Generals Modernized: Publish and Play (thin executable)",
-    "command": "CC=gcc-16 CXX=g++-16 \"$ZED_WORKTREE_ROOT/build-linux.sh\" Release generals && bash \"$ZED_WORKTREE_ROOT/GeneralsMD/Code/Tools/publish-linux-executable.sh\" \"$ZED_WORKTREE_ROOT/build-linux/generals\" \"$HOME/Games/GeneralsModernized/bin/generals\" && cd \"$HOME/Games/GeneralsModernized\" && exec \"$HOME/Games/GeneralsModernized/bin/generals\" -quickstart -noshellmap -multiInstance",
-    "cwd": "$ZED_WORKTREE_ROOT"
+    "command": "exec bash ./GeneralsMD/Code/Tools/publish-linux-executable.sh --build \"$HOME/Games/GeneralsModernized/bin/generals\" --play",
+    "cwd": "$ZED_WORKTREE_ROOT",
+    "env": {
+      "CC": "gcc-16",
+      "CXX": "g++-16",
+      "ZH_BUILD_JOBS": "1"
+    }
   },
   {
     "label": "Generals Modernized: Play (no debugger)",
-    "command": "CC=gcc-16 CXX=g++-16 \"$ZED_WORKTREE_ROOT/build-linux.sh\" Release && exec \"$ZED_WORKTREE_ROOT/build-linux/GeneralsModernized/bin/generals\" -root \"$ZED_WORKTREE_ROOT/build-linux/play-root\" -quickstart -noshellmap -multiInstance",
+    "command": "CC=gcc-16 CXX=g++-16 \"$ZED_WORKTREE_ROOT/build-linux.sh\" Release && exec \"$ZED_WORKTREE_ROOT/build-linux/GeneralsModernized/bin/generals\" -root \"$ZED_WORKTREE_ROOT/build-linux/play-root\" -nosizzle -noshellmap -multiInstance",
     "cwd": "$ZED_WORKTREE_ROOT",
     "env": {
       "ZH_USER_DATA_DIR": "$ZED_WORKTREE_ROOT/build-linux/vscode-user"
@@ -70,5 +85,41 @@
     "env": {
       "ZH_USER_DATA_DIR": "$ZED_WORKTREE_ROOT/build-linux/vscode-user"
     }
+  },
+  {
+    "label": "Windows: Build Release",
+    "command": "powershell.exe",
+    "args": ["-NoLogo", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "./windows-game.ps1", "Build"],
+    "cwd": "$ZED_WORKTREE_ROOT"
+  },
+  {
+    "label": "Windows: Publish thin executable (only)",
+    "command": "powershell.exe",
+    "args": ["-NoLogo", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "./windows-game.ps1", "Publish"],
+    "cwd": "$ZED_WORKTREE_ROOT"
+  },
+  {
+    "label": "Windows: Publish and Play (thin executable)",
+    "command": "powershell.exe",
+    "args": ["-NoLogo", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "./windows-game.ps1", "PublishAndPlay"],
+    "cwd": "$ZED_WORKTREE_ROOT"
+  },
+  {
+    "label": "Windows: Publish standalone executable",
+    "command": "powershell.exe",
+    "args": ["-NoLogo", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "./windows-game.ps1", "PublishStandalone"],
+    "cwd": "$ZED_WORKTREE_ROOT"
+  },
+  {
+    "label": "Windows: Play (no debugger)",
+    "command": "powershell.exe",
+    "args": ["-NoLogo", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "./windows-game.ps1", "Play"],
+    "cwd": "$ZED_WORKTREE_ROOT"
+  },
+  {
+    "label": "Windows: AI skirmish (no debugger)",
+    "command": "powershell.exe",
+    "args": ["-NoLogo", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "./windows-game.ps1", "Skirmish"],
+    "cwd": "$ZED_WORKTREE_ROOT"
   }
 ]

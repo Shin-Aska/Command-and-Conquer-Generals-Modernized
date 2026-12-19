@@ -7,7 +7,7 @@
     "args": [
       "-root",
       "$ZED_WORKTREE_ROOT/build-linux/play-root",
-      "-quickstart",
+      "-nosizzle",
       "-noshellmap",
       "-multiInstance"
     ],

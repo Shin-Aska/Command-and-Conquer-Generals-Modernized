@@ -361,19 +361,20 @@ the repository root. For example:
 }
 ```
 
-Select **Windows: Publish and Play (thin executable)** in VS Code's **Run and Debug** menu
-or in CLion's run configurations. Both run
-`powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\windows-game.ps1 PublishAndPlay`.
+The six Windows profiles are available in VS Code's **Run and Debug** menu, CLion's
+run configurations and Zed's **task: spawn** picker.
+Select **Windows: Publish and Play (thin executable)** to run
+`powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File .\windows-game.ps1 PublishAndPlay`.
 This incrementally builds the game with one Ninja job, refreshes the staged Windows overlays,
 strips a copy of the executable, and launches it. Windows and Linux share the same release
 overlay filter. Stock menus, gameplay rooms, and cursors come from the installed games. **Publish thin executable (only)** stops after
 publishing. **Play (no debugger)** and **AI skirmish (no debugger)** launch the staged executable
 with the same profile. **Build Release** builds the full executable in the configured tree.
 
-For a single file to share, run **Windows: Publish standalone executable** from VS Code's
-**Run and Debug** or **Run Task** menu, or from CLion's run configurations.
+For a single file to share, run **Windows: Publish standalone executable**.
+VS Code also lists this profile under **Run Task**.
 The PowerShell equivalent is
-`powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\windows-game.ps1 PublishStandalone`.
+`powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File .\windows-game.ps1 PublishStandalone`.
 Publishing requires NSIS 3. Install it in its default location, add it to PATH, or set
 `nsisCompiler` in `windows-game.local.json` to the full path to `makensis.exe`. The publisher writes `GeneralsModernized.exe` with HD portraits and
 `GeneralsModernized-OriginalPortraits.exe` with the installed games' portraits in the `Standalone` folder under
