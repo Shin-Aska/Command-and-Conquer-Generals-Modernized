@@ -2249,32 +2249,30 @@ void W3DModelDraw::unregisterModelShadow(void)
 		TheTerrainRenderObject->removeModelShadow(draw->getID());
 }
 
+Shadow *W3DModelDraw::createModelShadow(const ThingTemplate *tmplate, RenderObjClass *model, Drawable *draw)
+{
+	Shadow::ShadowTypeInfo info;
+	if (!model || !TheW3DShadowManager || !fillShadowInfoFromTemplate(tmplate, model, &info))
+		return NULL;
+
+	// A projectile's automatic decal stays a decal. Skins and props promoted
+	// to a volume can fall back to their decal if the geometry is unusable.
+	const Bool promoted = tmplate->getShadowType() == SHADOW_NONE
+		? info.m_type == SHADOW_VOLUME
+		: promoteSkinShadowToVolume(model, &info);
+	Shadow *shadow = TheW3DShadowManager->addShadow(model, &info, draw);
+	if (!shadow && promoted && fillShadowInfoFromTemplate(tmplate, model, &info, FALSE))
+		shadow = TheW3DShadowManager->addShadow(model, &info, draw);
+	return shadow;
+}
+
 /** Create shadow resources if not already present. This is used to dynamically enable/disable shadows by the options screen*/
 void W3DModelDraw::allocateShadows(void)
 {
-	const ThingTemplate *tmplate=getDrawable()->getTemplate();
-
-	//Check if we don't already have a shadow but need one for this type of model.
-	//A tree the buffer casts for us wants no decal of its own under it.
-	Shadow::ShadowTypeInfo shadowInfo;
-	if (!registerModelShadow() &&
-			m_shadow == NULL && m_renderObject && TheW3DShadowManager && fillShadowInfoFromTemplate(tmplate, m_renderObject, &shadowInfo))
+	// A tree the buffer casts for us wants no decal of its own under it.
+	if (!registerModelShadow() && !m_shadow)
 	{
-		//a projectile's decal is ours rather than the template's - never trade it for a volume
-		Bool promotedToVolume = tmplate->getShadowType() != SHADOW_NONE &&
-														promoteSkinShadowToVolume(m_renderObject, &shadowInfo);
-		//a prop we handed a volume the template never asked for falls back the same way
-		if (tmplate->getShadowType() == SHADOW_NONE && shadowInfo.m_type == SHADOW_VOLUME)
-			promotedToVolume = TRUE;
-
-  		m_shadow = TheW3DShadowManager->addShadow(m_renderObject, &shadowInfo);
-
-		if (m_shadow == NULL && promotedToVolume &&
-				fillShadowInfoFromTemplate(tmplate, m_renderObject, &shadowInfo, FALSE))
-		{
-			m_shadow = TheW3DShadowManager->addShadow(m_renderObject, &shadowInfo);
-		}
-
+		m_shadow = createModelShadow(getDrawable()->getTemplate(), m_renderObject);
 		if (m_shadow)
 		{	m_shadow->enableShadowInvisible(isShadowHiddenByShroud());
 			if (m_renderObject->Is_Hidden() || !m_shadowEnabled)
@@ -2403,30 +2401,16 @@ void W3DModelDraw::getRenderCostRecursive(RenderCost & rc,RenderObjClass * robj)
 #endif //_DEBUG || _INTERNAL
 
 //-------------------------------------------------------------------------------------------------
-/** Does this thing keep its shadow when the fog closes over it?
-
-	Anything fixed in place does.  A building you have already walked past is still standing there and
-	still standing in the same light, and the fog draws it from the snapshot the ghost took: leaving
-	the shadow out gave a town in the fog rows of buildings sitting on flat ground with nothing under
-	them.  Trees, walls and the rest of the scenery are the same case.
-
-	Anything that moves does not, and this is not a detail: a shadow crawling across fogged ground
-	is the position of a unit you are not allowed to see.
-
-	What decides it is whether the snapshot is standing there for whoever's fog is drawn, not the
-	shroud status.  Never-seen ground has no snapshot, and neither has a building an observer's
-	newly picked player saw before his fog was being remembered: there the building is not drawn,
-	and a kept shadow was a building-shaped hole in the light on empty ground. */
+/** Only fixed scenery can keep its live shadow in fog. A building's
+		shadow belongs to the viewer's snapshot, so an unseen sale, damage or
+		destruction cannot change the lighting on the remembered building. */
 static Bool keepsShadowInFog(const Drawable *draw)
 {
 	if (draw == NULL || TheGlobalData->m_classicGraphics)
 		return FALSE;
 
 	const Object *obj = draw->getObject();
-	if (obj == NULL)
-		return FALSE;
-
-	if (!obj->isKindOf(KINDOF_IMMOBILE) || obj->isKindOf(KINDOF_PROJECTILE))
+	if (!obj || !obj->isKindOf(KINDOF_IMMOBILE) || obj->isKindOf(KINDOF_PROJECTILE) || obj->isKindOf(KINDOF_STRUCTURE))
 		return FALSE;
 
 	const PartitionData *partition = obj->friend_getPartitionData();
@@ -4553,27 +4537,10 @@ void W3DModelDraw::setModelState(const ModelConditionInfo* newState)
 				m_trackRenderObject->setOwnerDrawable(draw);
 		}
 
-		// set up shadows
-		Shadow::ShadowTypeInfo shadowInfo;
-		//a tree the buffer casts for us wants no decal of its own under it
-		if (!registerModelShadow() &&
-				m_renderObject && TheW3DShadowManager && fillShadowInfoFromTemplate(tmplate, m_renderObject, &shadowInfo))
+		// A tree the buffer casts for us wants no decal of its own under it.
+		if (!registerModelShadow())
 		{
-			//a projectile's decal is ours rather than the template's - never trade it for a volume
-			Bool promotedToVolume = tmplate->getShadowType() != SHADOW_NONE &&
-															promoteSkinShadowToVolume(m_renderObject, &shadowInfo);
-			//a prop we handed a volume the template never asked for falls back the same way
-			if (tmplate->getShadowType() == SHADOW_NONE && shadowInfo.m_type == SHADOW_VOLUME)
-				promotedToVolume = TRUE;
-
-  			m_shadow = TheW3DShadowManager->addShadow(m_renderObject, &shadowInfo, draw);
-
-			if (m_shadow == NULL && promotedToVolume &&
-					fillShadowInfoFromTemplate(tmplate, m_renderObject, &shadowInfo, FALSE))
-			{
-				m_shadow = TheW3DShadowManager->addShadow(m_renderObject, &shadowInfo, draw);
-			}
-
+			m_shadow = createModelShadow(tmplate, m_renderObject, draw);
 			if (m_shadow)
 			{	m_shadow->enableShadowInvisible(isShadowHiddenByShroud());
 				m_shadow->enableShadowRender(m_shadowEnabled);

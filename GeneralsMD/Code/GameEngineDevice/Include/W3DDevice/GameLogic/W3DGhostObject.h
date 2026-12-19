@@ -42,6 +42,7 @@
 #include <vector>
 
 class Object;
+class ThingTemplate;
 class W3DGhostObjectManager;
 class W3DRenderObjectSnapshot;
 class PartitionData;
@@ -69,7 +70,8 @@ protected:
 	void freeAllSnapShots(void);				///< used to free all snapshots from all players.
 	void freeSnapShotNow(int playerIndex);	///< freeSnapShot's body, never queued: the manager's own teardown
 	W3DRenderObjectSnapshot *m_parentSnapshots[MAX_PLAYER_COUNT];
-	Bool m_structure = FALSE;	///< retained when the building dies out of sight
+	Bool isStructure() const;
+	const ThingTemplate *m_parentTemplate = NULL;	///< retained when the building dies out of sight
 	DrawableInfo	m_drawableInfo;
 
 	///@todo this list should really be part of the device independent base class (CBD 12-3-2002)
@@ -96,7 +98,7 @@ public:
 	void forEachRememberedStructure(Visit visit) const
 	{
 		for (const W3DGhostObject *ghost = m_usedModules; ghost; ghost = ghost->m_nextSystem)
-			if (ghost->m_structure && ghost->hasSnapShot(m_localPlayer))
+			if (ghost->hasSnapShot(m_localPlayer) && ghost->isStructure())
 				visit(*ghost);
 	}
 
