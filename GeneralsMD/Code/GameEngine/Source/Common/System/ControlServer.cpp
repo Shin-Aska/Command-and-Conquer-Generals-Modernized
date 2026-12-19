@@ -1095,6 +1095,19 @@ static void describeUiWindow( std::string &out, GameWindow *window, Int parent, 
 		appendJsonString( out, text );
 		snprintf( piece, sizeof( piece ), ",\"tw\":%d,\"th\":%d,\"wh\":%d", lineW, lineH, wrapH );
 		out += piece;
+		// A checkbox can wrap its caption within only part of the window.
+		// Report the actual rendered lines as well as the single-line metrics.
+		if (window->winGetStyle() & GWS_CHECK_BOX)
+		{
+			DisplayString *caption = window->winGetInstanceData()->getTextDisplayString();
+			if (caption && caption->getFont())
+			{
+				Int cw, ch;
+				caption->getSize(&cw, &ch);
+				snprintf(piece, sizeof(piece), ",\"cw\":%d,\"ch\":%d", cw, ch);
+				out += piece;
+			}
+		}
 	}
 
 	piece[ 0 ] = 0;

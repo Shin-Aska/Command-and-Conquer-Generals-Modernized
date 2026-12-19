@@ -157,38 +157,27 @@ void Mouse::moveMouse( Int x, Int y, Int relOrAbs )
 void Mouse::updateMouseData( )
 {
 	static Bool busy = FALSE;
-	Int index = 0;
-	UnsignedByte result;
+	if( busy )
+		return;
+	busy = TRUE;
 
-	// prevent reentrancy in the event we make this mouse multi-threaded
-	if( busy == FALSE )
+	// Count successful reads. A full batch ends without a trailing MOUSE_NONE.
+	m_eventsThisFrame = 0;
+	while( m_eventsThisFrame < NUM_MOUSE_EVENTS )
 	{
-
-		busy = TRUE;
-
-		// Get latest mouse events from DirectX
+		UnsignedByte result;
 		do
 		{
-			do
-			{
-				result = getMouseEvent( &m_mouseEvents[ index ], TRUE );
-			}
-			while( result == MOUSE_LOST );
-			index++;
+			result = getMouseEvent( &m_mouseEvents[ m_eventsThisFrame ], TRUE );
 		}
-		while( (result != MOUSE_NONE) &&
-					 (index < sizeof( m_mouseEvents ) / sizeof( MouseIO )) );
+		while( result == MOUSE_LOST );
+		if( result != MOUSE_OK )
+			break;
+		++m_eventsThisFrame;
+	}
+	busy = FALSE;
 
-		busy = FALSE;
-
-	}  // end if
-
-	if( index > 0 )
-		m_eventsThisFrame = index - 1;
-	else
-		m_eventsThisFrame = 0;
-
-	if( index != 0 )
+	if( m_eventsThisFrame != 0 )
 		m_deadInputFrame = m_inputFrame;
 
 }  // end updateMouseData

@@ -174,6 +174,36 @@ TEST( room_layout_a_team_change_moves_the_seat_to_its_group )
 	CHECK_EQ( group[ 5 ], 0 );
 }
 
+TEST(skirmish_speed_label_leaves_the_track_clickable_on_ultrawide_screens)
+{
+	CHECK(bootOnce());
+	CameraInputFixture engine;
+	ProductionInputWindows windows;
+	TheWindowManager = &windows;
+	for (Int width : {1920, 2560, 3840})
+	{
+		GameWindow *room = windows.winCreate(NULL, WIN_STATUS_ENABLED, 0, 0, width, 1080, NULL);
+		GameWindow *panel = windows.winCreate(room, WIN_STATUS_ENABLED, (width-1920)/2, 0, 1920, 1080, NULL);
+		// The mod's 800x600 widgets, scaled into the middle 1920 pixels.
+		GameWindow *track = windows.winCreate(panel, WIN_STATUS_ENABLED, 422, 613, 216, 49, NULL);
+		track->winSetWindowId(NAMEKEY("SkirmishGameOptionsMenu.wnd:SliderGameSpeed"));
+		GameWindow *label = windows.winCreate(panel, WIN_STATUS_ENABLED | WIN_STATUS_NO_INPUT, 173, 604, 324, 44, NULL);
+		label->winGetInstanceData()->m_style = GWS_STATIC_TEXT;
+		GameWindow *value = windows.winCreate(panel, WIN_STATUS_ENABLED, 679, 608, 77, 38, NULL);
+		value->winSetWindowId(NAMEKEY("SkirmishGameOptionsMenu.wnd:StaticTextGameSpeed"));
+		GameWindow *page = windows.winCreate(room, WIN_STATUS_HIDDEN, 0, 0, width, 1080, NULL);
+		page->winSetWindowId(NAMEKEY("SkirmishGameOptionsMenu.wnd:PageAdvancedRules"));
+		CreateClassicLobbyControls(room, "SkirmishGameOptionsMenu.wnd");
+		IRegion2D readout;
+		value->winGetRegion(&readout);
+		CHECK_EQ(readout.width(), 168);
+		CHECK(readout.hi.x < 864); // Starting Cash
+		for (Int x : {422, 450, 635})
+			CHECK(room->winPointInChild((width-1920)/2+x, 637) == track);
+		windows.winDestroyAll();
+	}
+}
+
 TEST(advanced_lobby_tabs_work_after_returning_from_the_score_screen)
 {
 	CHECK(bootOnce());

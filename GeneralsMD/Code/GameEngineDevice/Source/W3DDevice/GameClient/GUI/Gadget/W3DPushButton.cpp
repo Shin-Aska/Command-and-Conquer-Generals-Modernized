@@ -893,6 +893,14 @@ void W3DGadgetPushButtonImageDrawThree(GameWindow *window, WinInstanceData *inst
 			leftImage					= GadgetButtonGetLeftEnabledSelectedImage( window );
 			rightImage				= GadgetButtonGetRightEnabledSelectedImage( window );
 			centerImage				= GadgetButtonGetMiddleEnabledSelectedImage( window );
+			// A press can grab the button before its first hover event. Menu
+			// layouts often supply pressed art only in the highlighted state.
+			if( !leftImage || !centerImage || !rightImage )
+			{
+				leftImage = GadgetButtonGetLeftHiliteSelectedImage( window );
+				centerImage = GadgetButtonGetMiddleHiliteSelectedImage( window );
+				rightImage = GadgetButtonGetRightHiliteSelectedImage( window );
+			}
 		}
 		else
 		{

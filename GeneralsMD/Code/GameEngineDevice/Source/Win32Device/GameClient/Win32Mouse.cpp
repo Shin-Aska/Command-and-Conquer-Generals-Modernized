@@ -65,25 +65,10 @@ HCURSOR cursorResources[Mouse::NUM_MOUSE_CURSORS][MAX_2D_CURSOR_DIRECTIONS];
 UnsignedByte Win32Mouse::getMouseEvent( MouseIO *result, Bool flush )
 {
 
-	// if there is nothing here there is no event data to do
-	if( m_eventBuffer[ m_nextGetIndex ].msg == 0 )
+	if( m_eventBuffer.empty() )
 		return MOUSE_NONE;
-
-	// translate the win32 mouse message to our own system
-	translateEvent( m_nextGetIndex, result );
-
-	// remove this event from the buffer by setting msg to zero
-	m_eventBuffer[ m_nextGetIndex ].msg = 0;
-
-	//
-	// our next get index will now be advanced to the next index, wrapping at
-	// the mad
-	//
-	m_nextGetIndex++;
-	if( m_nextGetIndex >= Mouse::NUM_MOUSE_EVENTS )
-		m_nextGetIndex = 0;
-
-	// got event OK and all done with this one
+	translateEvent( m_eventBuffer.front(), result );
+	m_eventBuffer.pop_front();
 	return MOUSE_OK;
 
 }  // end getMouseEvent
@@ -125,11 +110,11 @@ static void gameToWindow( Int &x, Int &y )
 //-------------------------------------------------------------------------------------------------
 /** Translate a win32 mouse event to our own event info */
 //-------------------------------------------------------------------------------------------------
-void Win32Mouse::translateEvent( UnsignedInt eventIndex, MouseIO *result )
+void Win32Mouse::translateEvent( const Win32MouseEvent &event, MouseIO *result )
 {
-	UINT msg = m_eventBuffer[ eventIndex ].msg;
-	WPARAM wParam = m_eventBuffer[ eventIndex ].wParam;
-	LPARAM lParam = m_eventBuffer[ eventIndex ].lParam;
+	UINT msg = event.msg;
+	WPARAM wParam = event.wParam;
+	LPARAM lParam = event.lParam;
 	UnsignedInt frame;
 
 	//
@@ -148,7 +133,7 @@ void Win32Mouse::translateEvent( UnsignedInt eventIndex, MouseIO *result )
 	result->pos.x = result->pos.y = result->wheelPos = result->sideButton = 0;
 
 	// Time is the same for all events
-	result->time = m_eventBuffer[ eventIndex ].time;
+	result->time = event.time;
 	
 	switch( msg )
 	{
@@ -310,7 +295,7 @@ void Win32Mouse::translateEvent( UnsignedInt eventIndex, MouseIO *result )
 
 		}  // end default
 
-	}  // end switch on message at event index in buffer
+	}  // end switch on message
 
 	windowToGame( result->pos.x, result->pos.y );
 
@@ -325,11 +310,6 @@ void Win32Mouse::translateEvent( UnsignedInt eventIndex, MouseIO *result )
 Win32Mouse::Win32Mouse( void )
 {
 
-	// zero our event list
-	memset( &m_eventBuffer, 0, sizeof( m_eventBuffer ) );
-
-	m_nextFreeIndex = 0;
-	m_nextGetIndex = 0;
 	m_nativeCursor = NULL;
 	for (Int i=0; i<NUM_MOUSE_CURSORS; i++)
 		for (Int j=0; j<MAX_2D_CURSOR_DIRECTIONS; j++)
@@ -466,28 +446,20 @@ void Win32Mouse::update( void )
 void Win32Mouse::addWin32Event( UINT msg, WPARAM wParam, LPARAM lParam, DWORD time )
 {
 
-	//
-	// we can only add this event if our next free index does not already
-	// have an event in it, if it does ... our buffer is full and this input
-	// event will be lost
-	//
-	if( m_eventBuffer[ m_nextFreeIndex ].msg != 0 )
+	if( msg == WM_NULL )
 		return;
 
 	// every one of these carries a position, so from here on the event stream owns where the
 	// pointer is and update() stops seeding it from the OS
 	m_positionReported = TRUE;
 
-	// add to this index
-	m_eventBuffer[ m_nextFreeIndex ].msg = msg;
-	m_eventBuffer[ m_nextFreeIndex ].wParam = wParam;
-	m_eventBuffer[ m_nextFreeIndex ].lParam = lParam;
-	m_eventBuffer[ m_nextFreeIndex ].time = time;
-
-	// wrap index at max
-	m_nextFreeIndex++;
-	if( m_nextFreeIndex >= Mouse::NUM_MOUSE_EVENTS )
-		m_nextFreeIndex = 0;
+	// As in SdlMouse, leave room for a click by merging only consecutive moves
+	// near the batch limit. Keep all button and wheel events in order.
+	const Win32MouseEvent event = { msg, wParam, lParam, time };
+	if( msg == WM_MOUSEMOVE && m_eventBuffer.size() >= NUM_MOUSE_EVENTS - 2 && m_eventBuffer.back().msg == WM_MOUSEMOVE )
+		m_eventBuffer.back() = event;
+	else
+		m_eventBuffer.push_back( event );
 
 }  // end addWin32Event
 

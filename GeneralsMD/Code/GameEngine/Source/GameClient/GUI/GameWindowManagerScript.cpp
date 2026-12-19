@@ -72,6 +72,7 @@
 #include "Common/FunctionLexicon.h"
 #include "Common/OptionsCatalog.h"
 #include "GameClient/ClassicHudLayout.h"
+#include "GameClient/SkirmishLayout.h"
 #include "GameClient/Display.h"
 #include "GameClient/WindowLayout.h"
 #include "GameClient/Gadget.h"
@@ -527,6 +528,7 @@ static Bool parseTooltip( char *token, WinInstanceData *instData,
 enum LayoutPlacement
 {
 	LAYOUT_STRETCH,		///< stretched to the whole screen, x and y apart, as EA shipped every layout
+	LAYOUT_SKIRMISH,	///< stock Skirmish controls stay together on ultrawide displays
 	LAYOUT_FIT,				///< one scale, the smaller, its 800x600 standing at theLayoutAnchor
 	LAYOUT_RETAIL_BAR,	///< ControlBar.wnd sets the viewport shared with the scheme
 	LAYOUT_RETAIL_HUD	///< promotions and power shortcuts use the bar's viewport
@@ -635,9 +637,11 @@ Bool MainMenuUsesOriginalLayout()
 	}
 	return theLiveOriginalMainMenu;
 }
-/// a shell screen: stretched when authored at 4:3 as EA's were, fitted when authored wider (the
-/// staging rooms at 1920x1080), so a crest, a map preview and its start spots keep their shape
+/// Shell screens use the root's design resolution. Wide screens fit as one
+/// panel, and stock Skirmish limits the width of the controls on ultrawide.
 static Bool theLayoutIsShellScreen = FALSE;
+static ICoord2D theShellCreationRes;	///< The root chooses how its entire shell layout fits the screen.
+static Bool theShellHasClassicControls = FALSE;
 /// for a wide shell screen being fitted, what its lettering is multiplied by: the window's own scale
 /// in 800x600 terms, which is what every point size in a .wnd was picked at.  0 for every other layout.
 static Real theWideFontScale = 0.0f;
@@ -728,7 +732,14 @@ static LayoutPlacement layoutPlacement( const char *filename )
 		filename += 7;
 	theLayoutIsShellScreen = layoutIsShellScreen( filename );
 	if( theLayoutIsShellScreen )
+	{
+		// The map picker replaces the player rows inside the same panel.
+		const char *menu = filename + strlen("Menus/");
+		if( strcasecmp( menu, "SkirmishGameOptionsMenu.wnd" ) == 0 ||
+				strcasecmp( menu, "SkirmishMapSelectMenu.wnd" ) == 0 )
+			return LAYOUT_SKIRMISH;
 		return LAYOUT_STRETCH;
+	}
 	if( isControlBarLayout( filename ) )
 	{
 		if( !TheGlobalData || TheGlobalData->m_hudLayout != HUD_LAYOUT_RETAIL )
@@ -741,7 +752,61 @@ static LayoutPlacement layoutPlacement( const char *filename )
 	return LAYOUT_FIT;
 }
 
-static Bool parseScreenRect( char *token, char *buffer,
+// Some widescreen conversions widen the frame but retain 800x600 controls.
+// Check before placing the frame, since it also clips its children's input.
+static Bool hasClassicControls( File *file )
+{
+	const Int start = file->position(), end = file->size();
+	Bool found = FALSE;
+	char line[256];
+	while( !found && file->position() < end )
+	{
+		file->nextLine( line, sizeof(line) - 1 );
+		const char *field = strstr( line, "CREATIONRESOLUTION" );
+		Int w, h;
+		found = field && sscanf( field, "CREATIONRESOLUTION : %d %d", &w, &h ) == 2 && w == 800 && h == 600;
+	}
+	file->seek( start, File::START );
+	return found;
+}
+
+static Bool fillsCanvas( const IRegion2D &rect, ICoord2D canvas )
+{
+	return rect.lo.x <= 1 && rect.lo.y <= 1 &&
+		rect.hi.x >= canvas.x - 2 && rect.hi.y >= canvas.y - 2;
+}
+
+// A WND can mix design resolutions within one panel. Fit the root's canvas to
+// the display, then map each rectangle from its own units into that same area.
+// The full-screen root still covers the margins behind the fitted controls.
+Real WindowScript_fitScreenRect( IRegion2D &rect, ICoord2D display, ICoord2D canvas,
+	ICoord2D creationRes, Coord2D anchor, Bool root, Bool classicControls )
+{
+	const Real scale = min( (Real)display.x / canvas.x, (Real)display.y / canvas.y );
+	const Real width = canvas.x * scale;
+	// A converted panel can use the available height down to its original
+	// 4:3 aspect. A native widescreen panel always keeps its authored aspect.
+	const Real height = classicControls ? min( (Real)display.y, width * 0.75f ) : canvas.y * scale;
+	if( root && fillsCanvas( rect, canvas ) )
+	{
+		rect.lo = { 0, 0 };
+		rect.hi = display;
+	}
+	else
+	{
+		const Real left = (display.x - width) * anchor.x;
+		const Real top = (display.y - height) * anchor.y;
+		const Real sx = creationRes.x == canvas.x ? scale : width / creationRes.x;
+		const Real sy = classicControls || creationRes.y != canvas.y ? height / creationRes.y : scale;
+		rect.lo.x = (Int)(rect.lo.x * sx + left);
+		rect.lo.y = (Int)(rect.lo.y * sy + top);
+		rect.hi.x = (Int)(rect.hi.x * sx + left);
+		rect.hi.y = (Int)(rect.hi.y * sy + top);
+	}
+	return height;
+}
+
+static Bool parseScreenRect( File *file,
 														 Int *x, Int *y, Int *width, Int *height )
 {
 	GameWindow *parent = peekWindow();
@@ -768,66 +833,50 @@ static Bool parseScreenRect( char *token, char *buffer,
 	c = strtok( NULL, seps );  // y creation resolution
 	scanInt( c, createRes.y );
 
-	//
-	// shrink or expand the screen region by the ratio of the current
-	// resolution divided by the creation resolution
-	//
-	Real xScale = (Real)TheDisplay->getWidth() / (Real)createRes.x;
-	Real yScale = (Real)TheDisplay->getHeight() / (Real)createRes.y;
-	Int xOffset = 0, yOffset = 0;
-	if( theLayoutPlacement == LAYOUT_RETAIL_BAR || theLayoutPlacement == LAYOUT_RETAIL_HUD )
+	if( theLayoutIsShellScreen && !parent )
 	{
-		if( theLayoutPlacement == LAYOUT_RETAIL_BAR && !parent )
-			theControlBarCreationRes = createRes;
-		const UIRect viewport = ClassicHudLayoutForDisplay().viewport;
-		xScale = (Real)viewport.w / createRes.x;
-		yScale = (Real)viewport.h / createRes.y;
-		xOffset = viewport.x;
-		yOffset = (Int)(viewport.y * theLayoutAnchor.y);
+		theShellCreationRes = createRes;
+		theShellHasClassicControls = createRes.y == 600 && createRes.x > 800 && hasClassicControls( file );
 	}
-
-	//
-	// Fit: one scale both ways, the smaller, with the layout's 4:3 area centred, so a
-	// panel, a logo or a medal keeps the shape it was drawn in.  A root authored as the
-	// whole 800x600 is the veil behind that panel: stretch it to the display so a wide
-	// screen is covered, while the children stay fitted.  At 4:3 the scales are equal
-	// and the offsets nothing, and this is the stretch to the pixel.  A shell screen authored wider
-	// than 4:3 is fitted the same way: on a 16:9 display it is exact, on 4:3 or 16:10 it stands
-	// centred between bands of its own veil instead of being squashed.
-	//
-	const Bool wideShellScreen = theLayoutIsShellScreen && createRes.x * 3 > createRes.y * 4;
-	// The lettering has to shrink and grow with the fitted window, not with the 800x600 rule
-	// adjustFontSize applies: on 4:3 that rule made the text a third too big for its boxes, and its 2x
-	// cap left 4K text at half the size of the panel.  Below 1080 it shrinks with the boxes too.
-	// 1.4 is the lettering the 1080-high rooms are drawn for: a 10 point face comes out 19 pixels
-	// tall at 1080p, as the stretched rooms had it, and the columns are measured for that.
-	theWideFontScale = wideShellScreen
-		? min( xScale, yScale ) * (Real)createRes.y / 1080.0f * 1.4f : 0.0f;
-	if( theLayoutPlacement == LAYOUT_FIT || wideShellScreen )
+	const Bool wideShellScreen = theLayoutIsShellScreen && theShellCreationRes.x * 3 > theShellCreationRes.y * 4;
+	theWideFontScale = 0.0f;
+	// Use exact display bounds for the Skirmish backdrop too. Multiplying by
+	// a rounded scale can lose a pixel (800 * 2.1f at 1680x1050).
+	const Bool skirmishBackdrop = theLayoutPlacement == LAYOUT_SKIRMISH && !parent &&
+		fillsCanvas( screenRegion, createRes );
+	if( theLayoutPlacement == LAYOUT_FIT || wideShellScreen || skirmishBackdrop )
 	{
-		const Bool fullAuthored = parent == NULL
-			&& screenRegion.lo.x <= 1 && screenRegion.lo.y <= 1
-			&& screenRegion.hi.x >= createRes.x - 2 && screenRegion.hi.y >= createRes.y - 2;
-		if( fullAuthored )
-		{
-			screenRegion.lo.x = 0;
-			screenRegion.lo.y = 0;
-			screenRegion.hi.x = TheDisplay->getWidth();
-			screenRegion.hi.y = TheDisplay->getHeight();
-		}
-		else
-		{
-			const Real scale = min( xScale, yScale );
-			const Real left = ((Real)TheDisplay->getWidth() - (Real)createRes.x * scale) * theLayoutAnchor.x;
-			const Real top = ((Real)TheDisplay->getHeight() - (Real)createRes.y * scale) * theLayoutAnchor.y;
-			screenRegion.lo.x = (Int)((Real)screenRegion.lo.x * scale + left);
-			screenRegion.lo.y = (Int)((Real)screenRegion.lo.y * scale + top);
-			screenRegion.hi.x = (Int)((Real)screenRegion.hi.x * scale + left);
-			screenRegion.hi.y = (Int)((Real)screenRegion.hi.y * scale + top);
-		}
+		const ICoord2D display = { (Int)TheDisplay->getWidth(), (Int)TheDisplay->getHeight() };
+		const Real fittedHeight = WindowScript_fitScreenRect( screenRegion, display,
+			wideShellScreen ? theShellCreationRes : createRes, createRes, theLayoutAnchor, !parent,
+			wideShellScreen && theShellHasClassicControls );
+		// Keep retail lettering on 800x600 controls. A wide control in the
+		// same file (e.g. Select Map) has less horizontal room at 4:3.
+		const Bool classicControl = theShellHasClassicControls && createRes.x == 800 && createRes.y == 600;
+		if( wideShellScreen && !classicControl )
+			theWideFontScale = fittedHeight / 1080.0f * 1.4f;
 	}
 	else
 	{
+		Real xScale = (Real)TheDisplay->getWidth() / (Real)createRes.x;
+		Real yScale = (Real)TheDisplay->getHeight() / (Real)createRes.y;
+		Int xOffset = 0, yOffset = 0;
+		if( theLayoutPlacement == LAYOUT_SKIRMISH )
+		{
+			const SkirmishLayout layout( TheDisplay->getWidth(), TheDisplay->getHeight() );
+			xScale = (Real)layout.controls.width() / createRes.x;
+			xOffset = layout.controls.lo.x;
+		}
+		else if( theLayoutPlacement == LAYOUT_RETAIL_BAR || theLayoutPlacement == LAYOUT_RETAIL_HUD )
+		{
+			if( theLayoutPlacement == LAYOUT_RETAIL_BAR && !parent )
+				theControlBarCreationRes = createRes;
+			const UIRect viewport = ClassicHudLayoutForDisplay().viewport;
+			xScale = (Real)viewport.w / createRes.x;
+			yScale = (Real)viewport.h / createRes.y;
+			xOffset = viewport.x;
+			yOffset = (Int)(viewport.y * theLayoutAnchor.y);
+		}
 		screenRegion.lo.x = xOffset + (Int)((Real)screenRegion.lo.x * xScale);
 		screenRegion.lo.y = yOffset + (Int)((Real)screenRegion.lo.y * yScale);
 		screenRegion.hi.x = xOffset + (Int)((Real)screenRegion.hi.x * xScale);
@@ -1565,6 +1614,19 @@ static Bool parseTabControlData( char *token, WinInstanceData *instData,
 	return TRUE;
 }
 
+// Some menu layouts ship without their alternate right caps. A missing cap
+// suppresses the whole three-piece button, including its label. Keep the
+// requested art when present, otherwise use the same state's standard cap.
+const Image *WindowScript_findDrawImage( ImageCollection &images, const AsciiString &name, Bool shell )
+{
+	const Image *image = images.findImageByName( name );
+	if( image || !shell || !name.startsWithNoCase( "Buttons-" ) || !name.endsWithNoCase( "-Right-Alt" ) )
+		return image;
+
+	const std::string standard( name.str(), name.getLength() - strlen( "-Alt" ) );
+	return images.findImageByName( standard.c_str() );
+}
+
 // parseDrawData ==============================================================
 /** Parse set of draw data elements */
 //=============================================================================
@@ -1648,7 +1710,7 @@ static Bool parseDrawData( char *token, WinInstanceData *instData,
 	
 		c = strtok( NULL, seps );  // value
 		if( strcmp( c, "NoImage" ) )
-			drawData->image = TheMappedImageCollection->findImageByName( AsciiString( c ) );
+			drawData->image = WindowScript_findDrawImage( *TheMappedImageCollection, c, theLayoutIsShellScreen );
 		else
 			drawData->image = NULL;
 		// COLOR: R G B A
@@ -2719,7 +2781,7 @@ static GameWindow *parseWindow( File *inFile, char *buffer )
 	readUntilSemicolon( inFile, buffer, WIN_BUFFER_LENGTH );	
 	c = strtok( buffer, seps );
 	assert( strcmp( c, "SCREENRECT" ) == 0 );
-	if( parseScreenRect( c, buffer, &x, &y, &width, &height ) == FALSE )
+	if( parseScreenRect( inFile, &x, &y, &width, &height ) == FALSE )
 		goto cleanupAndExit;
 
 	// parse all the field definitions

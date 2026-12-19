@@ -18,7 +18,7 @@
 
 // SdlMouse.h: the mouse off Windows, from SDL3's mouse events (C3, decision 3).
 //
-// Win32Mouse's counterpart, and meant to be read beside it: the same ring of events the window
+// Win32Mouse's counterpart, and meant to be read beside it: the same queue of events the window
 // procedure fills (here SdlInput_dispatch), the same translation into MouseIO, the same update() that
 // asks where the pointer really is until an event says, and the same confinement of the pointer to a
 // window that covers the screen.  The differences, each on purpose:
@@ -42,6 +42,7 @@
 #define __SDLMOUSE_H
 
 #include "GameClient/Mouse.h"
+#include <deque>
 
 struct AniCursor;
 struct SDL_Cursor;
@@ -82,20 +83,18 @@ public:
 
 protected:
 	virtual UnsignedByte getMouseEvent( MouseIO *result, Bool flush );
-	void translateEvent( UnsignedInt eventIndex, MouseIO *result );
 
 	struct SdlMouseEvent
 	{
-		EventKind kind;			///< EVENT_NONE marks a free slot, as msg == 0 does in Win32Mouse's
+		EventKind kind;
 		Int x, y;
 		Button button;
 		Int clicks;
 		Int wheelDelta;
 		UnsignedInt time;
 	};
-	SdlMouseEvent m_eventBuffer[ Mouse::NUM_MOUSE_EVENTS ];
-	UnsignedInt m_nextFreeIndex;
-	UnsignedInt m_nextGetIndex;
+	void translateEvent( const SdlMouseEvent &event, MouseIO *result );
+	std::deque<SdlMouseEvent> m_eventBuffer;
 
 	MouseCursor m_currentSdlCursor;
 	Int m_directionFrame;				///< current frame of a directional cursor, as Win32Mouse's (W3DMouse sets it)

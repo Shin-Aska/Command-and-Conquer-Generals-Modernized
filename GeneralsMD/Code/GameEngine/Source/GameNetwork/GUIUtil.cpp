@@ -52,6 +52,7 @@
 #include "GameNetwork/Online/OnlineQueues.h"
 #include "GameClient/Mouse.h"
 #include "GameClient/UIStyle.h"
+#include "GameClient/SkirmishLayout.h"
 #include "GameClient/GameFont.h"
 #include "GameLogic/GameLogic.h" // SUPERWEAPON_RESTRICT_COUNT
 #include "GameLogic/AI.h" // AIPersonality, for the personality column
@@ -1137,6 +1138,28 @@ static void drawClassicRuleBody(GameWindow *window, WinInstanceData *)
           r.hi.x-r.lo.x-2, ADV_SEAT_PITCH*sy, GameMakeColor(255, 255, 255, 9));
 }
 
+static void placeSkirmishSpeedControls(GameWindow *slider, GameWindow *readout, Real sx)
+{
+  if (readout)
+    readout->winSetSize((Int)(70*sx), classicWindowRect(readout).height());
+  if (!slider || !slider->winGetParent()) return;
+
+  // The speed caption is unnamed in some WNDs. Even a NO_INPUT label can
+  // intercept a click before it reaches the slider. Hit tests include both edges.
+  IRegion2D track;
+  slider->winGetRegion(&track);
+  for (GameWindow *label = slider->winGetParent()->winGetChild(); label; label = label->winGetNext())
+  {
+    if (!(label->winGetStyle() & GWS_STATIC_TEXT) || !(label->winGetStatus() & WIN_STATUS_NO_INPUT))
+      continue;
+    IRegion2D box;
+    label->winGetRegion(&box);
+    if (box.lo.x < track.lo.x && box.hi.x >= track.lo.x &&
+        box.lo.y < track.hi.y && box.hi.y > track.lo.y)
+      label->winSetSize(track.lo.x-box.lo.x-1, box.height());
+  }
+}
+
 // The stock forms put the checkbox at the far right in Skirmish, mid-row on LAN, and before cash
 // online. Use the measured caption and the adjacent stock widgets to reserve two distinct hit areas.
 static void placeClassicAdvancedButton(GameWindow *button, GameWindow *limit, GameWindow *cash,
@@ -1144,8 +1167,11 @@ static void placeClassicAdvancedButton(GameWindow *button, GameWindow *limit, Ga
 {
   if (!limit) return;
   const IRegion2D box = classicWindowRect(limit), parent = classicWindowRect(limit->winGetParent());
-  Int left = parent.lo.x + 4*sx, right = map ? classicWindowRect(map).hi.x : parent.hi.x - 4*sx;
-  const Int gap = max(4, (Int)(7*sx));
+  Int left = parent.lo.x + 4*sx, right = parent.hi.x - 4*sx;
+  // A mod can center a narrower Select Map button above this row. Keep the
+  // space originally reserved for the checkbox in that case.
+  if (map) right = min(right, max(box.hi.x, classicWindowRect(map).hi.x));
+  const Int gap = max(4, (Int)(5*sx));
   if (cash && classicWindowRect(cash).hi.x <= box.lo.x)
     left = max(left, classicWindowRect(cash).hi.x + gap);
   if (cashLabel && classicWindowRect(cashLabel).lo.x > box.lo.x)
@@ -1155,14 +1181,33 @@ static void placeClassicAdvancedButton(GameWindow *button, GameWindow *limit, Ga
   caption->setFont(limit->winGetFont());
   DisplayString *buttonCaption = button->winGetInstanceData()->getTextDisplayString();
   buttonCaption->setFont(button->winGetFont());
-  const Int labelWidth = caption->getWidth();
-  const Int buttonWidth = max((Int)(58*sx), buttonCaption->getWidth() + (Int)(14*sx));
-  const Int checkWidth = min(labelWidth + height + 2, right-left-gap-buttonWidth);
-  if (checkWidth < labelWidth + height)
-    caption->setWordWrap(max(1, checkWidth-height));
+  // Use rendered extents, including glyph overhang at large point sizes.
+  Int labelWidth, buttonTextWidth;
+  caption->getSize(&labelWidth, NULL);
+  buttonCaption->getSize(&buttonTextWidth, NULL);
+  const Int buttonWidth = max((Int)(58*sx), buttonTextWidth + (Int)(8*sx));
+  const Int checkWidth = max(1, min(labelWidth + height + 2, right-left-gap-buttonWidth));
+  Int checkHeight = height;
+  if (checkWidth < labelWidth + height + 2)
+  {
+    // The checkbox renderer reserves its full height before the first glyph.
+    // Wrapping alone can still leave a long word under the Advanced button.
+    caption->setWordWrap(max(1, checkWidth-height-2));
+    GameFont *font = limit->winGetFont();
+    while (font)
+    {
+      Int w, h;
+      caption->getSize(&w, &h);
+      checkHeight = max(height, h);
+      if (w + checkHeight + 2 <= checkWidth || font->pointSize <= 8)
+        break;
+      font = TheFontLibrary->getFont(font->nameString, font->pointSize-1, font->bold);
+      if (font) limit->winSetFont(font);
+    }
+  }
   const Int x = max(left, min(box.lo.x, right-checkWidth-gap-buttonWidth));
-  limit->winSetPosition(x-parent.lo.x, box.lo.y-parent.lo.y);
-  limit->winSetSize(checkWidth, height);
+  limit->winSetPosition(x-parent.lo.x, box.lo.y-parent.lo.y - (checkHeight-height)/2);
+  limit->winSetSize(checkWidth, checkHeight);
   const IRegion2D owner = classicWindowRect(button->winGetParent());
   button->winSetPosition(x+checkWidth+gap-owner.lo.x, box.lo.y-owner.lo.y);
   button->winSetSize(buttonWidth, height);
@@ -1179,12 +1224,15 @@ void CreateClassicLobbyControls(GameWindow *parent, const char *layoutFilename)
   const auto find = [&](const char *name) {
     return TheWindowManager->winGetWindowFromId(parent, NAMEKEY(windowID(name)));
   };
-  const Bool peaceTime = strcmp(layoutFilename, "SkirmishGameOptionsMenu.wnd") != 0;
-  classicMatchRows = peaceTime ? 6 : 5;
-  if (find("PageAdvancedRules")) return;
+  const Bool skirmish = strcmp(layoutFilename, "SkirmishGameOptionsMenu.wnd") == 0;
+  classicMatchRows = skirmish ? 5 : 6;
   Int width, height;
   parent->winGetSize(&width, &height);
-  const Real sx = width / 800.0f, sy = height / 600.0f;
+  const Real sx = skirmish ? SkirmishLayout(width, height).scaleX : width / 800.0f;
+  if (skirmish)
+    placeSkirmishSpeedControls(find("SliderGameSpeed"), find("StaticTextGameSpeed"), sx);
+  if (find("PageAdvancedRules")) return;
+  const Real sy = height / 600.0f;
   const Real scale = min(sx, sy);
   const auto container = [&](GameWindow *owner, const char *name, Int x, Int y, Int w, Int h) {
     WinInstanceData data;
@@ -1323,7 +1371,7 @@ void CreateClassicLobbyControls(GameWindow *parent, const char *layoutFilename)
   heading(RULES_MATCH, "LabelAdvancedLogistics", "GUI:AdvancedLogistics", right);
   choice("GameSpeed", "GUI:GameSpeed", left, matchY(0));
   choice("Superweapons", "GUI:Superweapons", left, matchY(1));
-  if (peaceTime) choice("PeaceTime", "GUI:PeaceTimeLabel", left, matchY(2));
+  if (!skirmish) choice("PeaceTime", "GUI:PeaceTimeLabel", left, matchY(2));
   check(RULES_MATCH, "UnitLimit", left, matchY(classicMatchRows-3), inner);
   check(RULES_MATCH, "DayNight", left, matchY(classicMatchRows-2), inner);
   check(RULES_MATCH, "ProRules", left, matchY(classicMatchRows-1), inner);

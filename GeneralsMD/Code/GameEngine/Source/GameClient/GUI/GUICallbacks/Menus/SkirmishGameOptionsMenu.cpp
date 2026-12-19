@@ -565,13 +565,7 @@ static void updateClassicGameSpeedSlider(void)
   GameWindow *label = TheWindowManager->winGetWindowFromId(parentSkirmishGameOptions,
       NAMEKEY("SkirmishGameOptionsMenu.wnd:StaticTextGameSpeed"));
   if (label)
-  {
-    Int w, h, rootWidth, rootHeight;
-    label->winGetSize(&w, &h);
-    parentSkirmishGameOptions->winGetSize(&rootWidth, &rootHeight);
-    label->winSetSize(70*rootWidth/800, h);
     GadgetStaticTextSetText(label, GameSpeedText(PLAYER_GAME_SPEED_PERCENTS[selected]));
-  }
 }
 
 static void populateGameSpeedComboBox( Int percent )
