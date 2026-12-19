@@ -13,7 +13,7 @@ It is a fork of [Zero Hour Reforged](https://github.com/olcayseygan/CnCGeneralsZ
 
 ## Download
 
-Get the [latest release](https://github.com/Shin-Aska/Command-and-Conquer-Generals-Modernized/releases/latest) from GitHub or [ModDB](https://www.moddb.com/mods/command-conquer-generals-modernized).
+Get the [latest release](https://github.com/Shin-Aska/Command-and-Conquer-Generals-Modernized/releases/latest) from GitHub or our [official ModDB page](https://www.moddb.com/mods/command-conquer-generals-modernized).
 
 Each platform has a full download with HD portraits and a smaller download that uses the portraits from your installed games.
 
