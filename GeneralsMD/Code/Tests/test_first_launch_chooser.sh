@@ -28,8 +28,9 @@
 #       Zero Hour alone is followed by the Generals question; a folder that is not Generals is refused and it
 #       is asked again; the Generals folder is accepted, both are remembered (InstallPath and Generals'
 #       InstallPath), and the game runs its frames from them.
+#   (e) the games in separate Steam libraries: the game runs without a dialog or saving either path.
 #
-# The root is always a farm of ZH_DATA_DIR's zerohour (rule 9), HOME an empty folder (no known place can answer),
+# The root is always a farm of ZH_DATA_DIR's zerohour (rule 9), HOME an empty folder until (e),
 # the user data folder a scratch one.  Skipped (77) without ZH_DATA_DIR.  What it cannot see: the SDL panel
 # itself, which was checked by hand on a MacBook Air on 2026-09-27; this is everything around it.
 #
@@ -105,6 +106,8 @@ check '[ "$(grep -c "refused, asking again" "$T/b.err")" -eq 1 ] && grep -q "cho
 check 'grep -q "No Zero Hour folder was chosen, so the game will close" "$T/b.err" && [ $STATUS -ne 0 ]' \
 	"(b) the \"will close\" message, and the start fails (exit $STATUS)"
 check '[ -z "$(installPath "$T/user-b")" ] && ! ran b' "(b) nothing remembered, no game"
+check 'grep -a -q "No Zero Hour folder was chosen" "$EXEDIR/${TAG}bDebugLogFile.txt"' \
+	"(b) the reason is also in the log for launches without a terminal"
 
 # (c)
 : > "$T/c.answers"
@@ -124,6 +127,18 @@ check '[ "$(installPath "$T/user-d")" = "$ZHONLY" ] && [ "$(generalsPath "$T/use
 	"(d) both remembered: InstallPath = $(installPath "$T/user-d"), Generals InstallPath = $(generalsPath "$T/user-d")"
 check '[ $STATUS -eq 0 ] && ran d' "(d) the game ran its frames with Generals from its own folder (exit $STATUS)"
 
-[ $failures -eq 0 ] || { echo "--- (a) stderr"; head -20 "$T/a.err"; echo "--- (b) stderr"; head -10 "$T/b.err"; echo "--- (d) stderr"; head -10 "$T/d.err"; }
+# (e)
+STEAM="$T/home/.local/share/Steam/steamapps"
+SECOND="$T/second drive"
+mkdir -p "$STEAM/common" "$SECOND/steamapps/common" "$T/user-e"
+ln -s "$ZHONLY" "$STEAM/common/Command & Conquer Generals - Zero Hour"
+ln -s "$GENONLY" "$SECOND/steamapps/common/Command and Conquer Generals"
+printf '"path" "%s"\n' "$SECOND" > "$STEAM/libraryfolders.vdf"
+start e "$T/user-e" "$T/c.answers"
+check '! grep -q "chooser (test answers)" "$T/e.err"' "(e) no dialog for separate Steam libraries"
+check '[ -z "$(installPath "$T/user-e")" ] && [ -z "$(generalsPath "$T/user-e")" ]' "(e) neither path saved"
+check '[ $STATUS -eq 0 ] && ran e' "(e) the game runs from both Steam libraries (exit $STATUS)"
+
+[ $failures -eq 0 ] || { echo "--- (a) stderr"; head -20 "$T/a.err"; echo "--- (b) stderr"; head -10 "$T/b.err"; echo "--- (d) stderr"; head -10 "$T/d.err"; echo "--- (e) stderr"; head -10 "$T/e.err"; }
 echo "$failures failure(s)"
 [ $failures -eq 0 ]

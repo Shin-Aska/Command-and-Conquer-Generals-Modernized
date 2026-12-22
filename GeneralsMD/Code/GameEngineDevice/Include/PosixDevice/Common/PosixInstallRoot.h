@@ -24,7 +24,8 @@
 	   1. "-root <dir>": used as given, never validated (harnesses root at farms and test folders);
 	   2. Registry.ini's Zero Hour InstallPath, if it still validates (an install can move);
 	   3. packaged only (an app bundle, or a Linux package, P3): the known places (~/Games, /Applications,
-	      the Steam libraries, CrossOver and Whisky bottles), the first that validates;
+	      the Steam libraries, CrossOver and Whisky bottles), the first that validates. If none does,
+	      try pairing Steam's Zero Hour with Generals from another Steam library;
 	   4. packaged only: the player's own choice, through the chooser PosixMain passes (SDL's native
 	      folder dialog; none in the Steam Deck's Game Mode, which is told to use -root instead).  An
 	      invalid choice is said why and asked again; cancelling ends the start.  The chosen folder is
@@ -113,7 +114,7 @@ struct PosixInstallChoice
 	std::string root;
 	PosixInstallSource source;
 	bool writeInstallPath;		///< the player chose it: PosixMain writes Registry.ini's InstallPath
-	std::string generals;		///< the base folder paired with root, when chosen explicitly or from the list
+	std::string generals;		///< the base folder paired with root, when chosen separately or found on Steam
 	bool writeGeneralsInstallPath;	///< PosixMain writes `generals` as Registry.ini's Generals InstallPath
 	std::string problem;		///< why there is no root, when the answer is FALSE
 };

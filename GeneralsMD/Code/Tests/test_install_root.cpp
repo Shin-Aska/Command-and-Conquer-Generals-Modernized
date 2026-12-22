@@ -455,6 +455,46 @@ TEST(install_known_places_include_the_steam_libraries)
 		CHECK( plain[i].find( "steamapps" ) == std::string::npos );
 }
 
+TEST(install_known_places_pair_split_steam_libraries_without_a_dialog)
+{
+	const std::string steam = at( "split-home/.local/share/Steam/steamapps" );
+	const std::string second = at( "second library" );
+	const std::string zh = steam + "/common/Command & Conquer Generals - Zero Hour";
+	const std::string base = second + "/steamapps/common/Command and Conquer Generals";
+	// A manual copy encountered first must not borrow the Steam base game.
+	file( at( "split-home/Games/Zero Hour/INIZH.big" ) );
+	file( zh + "/INIZH.big" );
+	file( base + "/textures.big" );
+	file( steam + "/libraryfolders.vdf", ("\"path\" \"" + second + "\"\n").c_str() );
+
+	Stub stub;
+	PosixInstallRequest r = request( {}, true, "split-home", "" );
+	r.chooser = stubChooser;
+	r.chooserContext = &stub;
+	PosixInstallChoice choice;
+	CHECK( PosixChooseInstallRoot( r, choice ) );
+	CHECK( choice.source == ROOT_FROM_KNOWN_PLACE );
+	CHECK( choice.root == zh && choice.generals == base );
+	CHECK( stub.questions.empty() );
+	CHECK( !choice.writeInstallPath && !choice.writeGeneralsInstallPath );
+
+	// Do not borrow data from the app itself, even via a Steam library.
+	r.forbidden.push_back( second );
+	CHECK( !PosixChooseInstallRoot( r, choice ) );
+	CHECK_EQ( stub.questions.size(), (size_t)1 );
+	r.forbidden.pop_back();
+	r.forbidden.push_back( zh );
+	CHECK( !PosixChooseInstallRoot( r, choice ) );
+	CHECK_EQ( stub.questions.size(), (size_t)2 );
+	r.forbidden.pop_back();
+
+	// A complete installation in a later library still wins.
+	const std::string whole = second + "/steamapps/common/Command & Conquer Generals - Zero Hour";
+	file( whole + "/INIZH.big" );
+	CHECK( PosixChooseInstallRoot( r, choice ) );
+	CHECK( choice.root == whole && choice.generals.empty() );
+}
+
 TEST(install_chooser_asks_for_generals_when_zero_hour_has_no_base_game)
 {
 	// Zero Hour alone (a CD or First Decade install with Generals elsewhere, or a Flatpak, which sees only the

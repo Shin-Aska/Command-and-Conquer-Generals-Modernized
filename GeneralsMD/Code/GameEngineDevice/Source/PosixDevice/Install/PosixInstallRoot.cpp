@@ -21,6 +21,7 @@
 
 #include "PosixDevice/Common/PosixInstallRoot.h"
 
+#include <algorithm>
 #include <glob.h>
 #include <limits.h>
 #include <stdio.h>
@@ -196,6 +197,20 @@ std::string archiveFolder( const std::string &folder, const char *archive )
 	return realOf( resolved );
 }
 
+std::string steamGenerals( const std::vector<std::string> &libraries, const std::vector<std::string> &forbidden )
+{
+	for (const auto &library : libraries)
+	{
+		const auto base = archiveFolder( join( library, "steamapps/common/Command and Conquer Generals" ), BASE_GAME_ARCHIVE );
+		if (!base.empty() && std::none_of( forbidden.begin(), forbidden.end(),
+			[&]( const std::string &dir ) { return isInside( base, realOf( dir ) ); } ))
+			return base;
+	}
+	return {};
+}
+
+std::vector<std::string> knownInstallPlaces( const std::string &home, const std::vector<std::string> &libraries );
+
 std::vector<PosixInstallation> installationList( const PosixInstallRequest &request, const std::string &registered )
 {
 	std::vector<PosixInstallation> installs;
@@ -243,14 +258,7 @@ std::vector<PosixInstallation> installationList( const PosixInstallRequest &requ
 		if (base.empty())
 			base = archiveFolder( join( root, "../Generals" ), BASE_GAME_ARCHIVE );
 		if (base.empty() && steam)
-		{
-			for (const auto &library : libraries)
-			{
-				base = archiveFolder( join( library, "steamapps/common/Command and Conquer Generals" ), BASE_GAME_ARCHIVE );
-				if (!base.empty())
-					break;
-			}
-		}
+			base = steamGenerals( libraries, request.forbidden );
 		if (allowed( base, portable ))
 			installs.push_back( {root, base} );
 	};
@@ -259,7 +267,7 @@ std::vector<PosixInstallation> installationList( const PosixInstallRequest &requ
 	add( registered, true );
 	if (!request.insideAppBundle)
 		add( request.executableDirectory );
-	for (const auto &place : PosixKnownInstallPlaces( request.home ))
+	for (const auto &place : knownInstallPlaces( request.home, libraries ))
 		add( place );
 
 	// Look for manual copies and Wine installations only on opt-in launches.
@@ -340,7 +348,9 @@ std::string PosixInstallCheckMessage( PosixInstallCheck check, const std::string
 	return std::string();
 }
 
-std::vector<std::string> PosixKnownInstallPlaces( const std::string &home )
+namespace {
+
+std::vector<std::string> knownInstallPlaces( const std::string &home, const std::vector<std::string> &libraries )
 {
 	std::vector<std::string> places;
 	const size_t names = sizeof( ZERO_HOUR_FOLDER_NAMES ) / sizeof( ZERO_HOUR_FOLDER_NAMES[0] );
@@ -349,9 +359,7 @@ std::vector<std::string> PosixKnownInstallPlaces( const std::string &home )
 	for (size_t i = 0; i < names; ++i)
 		places.push_back( join( "/Applications", ZERO_HOUR_FOLDER_NAMES[i] ) );
 
-	// Steam's own libraries (Linux, the Steam Deck): Zero Hour as Steam installs it for Proton, its base game
-	// in a "Command & Conquer Generals" folder beside it, where the check looks
-	const std::vector<std::string> libraries = steamLibraries( home );
+	// Steam's own libraries, including external drives listed in libraryfolders.vdf.
 	for (size_t l = 0; l < libraries.size(); ++l)
 		for (size_t i = 0; i < names; ++i)
 			places.push_back( join( join( libraries[l], "steamapps/common" ), ZERO_HOUR_FOLDER_NAMES[i] ) );
@@ -380,6 +388,13 @@ std::vector<std::string> PosixKnownInstallPlaces( const std::string &home )
 				globfree( &found );
 			}
 	return places;
+}
+
+}  // namespace
+
+std::vector<std::string> PosixKnownInstallPlaces( const std::string &home )
+{
+	return knownInstallPlaces( home, steamLibraries( home ) );
 }
 
 bool PosixChooseInstallRoot( const PosixInstallRequest &request, PosixInstallChoice &choice )
@@ -444,14 +459,32 @@ bool PosixChooseInstallRoot( const PosixInstallRequest &request, PosixInstallCho
 	// 3. the known places, silently: nothing is written for a folder the player did not choose
 	if (!list)
 	{
-		const std::vector<std::string> places = PosixKnownInstallPlaces( request.home );
-		for (size_t i = 0; i < places.size(); ++i)
-			if (PosixCheckInstallFolderWith( places[i], request.forbidden, request.registryFile ) == INSTALL_OK)
+		const auto libraries = steamLibraries( request.home );
+		std::string steamRoot;
+		for (const auto &place : knownInstallPlaces( request.home, libraries ))
+		{
+			const auto check = PosixCheckInstallFolderWith( place, request.forbidden, request.registryFile );
+			if (check == INSTALL_OK)
 			{
-				choice.root = realOf( places[i] );
+				choice.root = realOf( place );
 				choice.source = ROOT_FROM_KNOWN_PLACE;
 				return true;
 			}
+			// Prefer any complete installation before pairing games on separate Steam drives.
+			if (check == INSTALL_NO_BASE_GAME && steamRoot.empty() && std::any_of( libraries.begin(), libraries.end(),
+				[&]( const std::string &library ) { return isInside( place, join( library, "steamapps/common" ) ); } ))
+				steamRoot = archiveFolder( place, ZERO_HOUR_ARCHIVE );
+		}
+		if (!steamRoot.empty())
+		{
+			choice.generals = steamGenerals( libraries, request.forbidden );
+			if (!choice.generals.empty())
+			{
+				choice.root = steamRoot;
+				choice.source = ROOT_FROM_KNOWN_PLACE;
+				return true;
+			}
+		}
 	}
 
 	// 4. the player's choice, asked again with the reason until it validates or they cancel

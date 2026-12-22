@@ -1216,11 +1216,11 @@ void ReleaseCrashLocalized(const AsciiString& p, const AsciiString& m)
 
 	hideFullScreenWindowForMessage();
 
+#if defined(_WIN32)
 	if (isUnattendedRun())
 	{
 		// nobody to read it; the log below is the report - see ReleaseCrash above
 	}
-#if defined(_WIN32)
 	else if (TheSystemIsUnicode)
 	{
 		// Win32's W API: WideChar and WCHAR are the same two bytes on Windows, which makes the cast honest.
@@ -1236,12 +1236,6 @@ void ReleaseCrashLocalized(const AsciiString& p, const AsciiString& m)
 		//Make sure main window is not TOP_MOST
 		::SetWindowPos(ApplicationHWnd, HWND_NOTOPMOST, 0, 0, 0, 0,SWP_NOSIZE |SWP_NOMOVE);
 		::MessageBoxA(NULL, mesgA.str(), promptA.str(), MB_OK|MB_TASKMODAL|MB_ICONERROR);
-	}
-#else
-	else
-	{
-		// No window to own a box until C2: the localised text, as UTF-8, where someone can read it.
-		fprintf(stderr, "%s: %s\n", WideCharAsUtf8(prompt.str()).str(), WideCharAsUtf8(mesg.str()).str());
 	}
 #endif
 
@@ -1280,5 +1274,12 @@ void ReleaseCrashLocalized(const AsciiString& p, const AsciiString& m)
 	}
 	FileWriteQueue::flushAll();
 
+#if !defined(_WIN32)
+	// SDL can show an error before the renderer presents its first frame. As in
+	// ReleaseCrash, save the report first and fall back to stderr without a dialog.
+	if (!isUnattendedRun())
+		MessageBoxWrapper(WideCharAsUtf8(mesg.str()).str(), WideCharAsUtf8(prompt.str()).str(),
+			MSGBOX_OK | MSGBOX_ICONERROR | MSGBOX_TASKMODAL);
+#endif
 	_exit(1);
 }

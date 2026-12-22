@@ -189,6 +189,13 @@ static const char GAME_MODE_NO_ROOT[] =
 	"with the path of your own Zero Hour folder (the one with INIZH.big in it) between the quotes. Or start "
 	"the game once from Desktop Mode to choose the folder there; it is remembered after that.";
 
+// Desktop launches may have neither a terminal nor a working native dialog.
+static void reportStartupError( const std::string &problem )
+{
+	fprintf( stderr, "generals: %s\n", problem.c_str() );
+	DEBUG_LOG(( "Startup failed: %.4096s\n", problem.c_str() ));
+}
+
 /** PosixInstallChooser over SDL: the reason the last choice was refused, if any, in a message box, then
 	* the folder dialog.  FALSE when the player cancels, or when the dialog cannot be shown; then the reason
 	* goes into the std::string the context points at, for the message the caller shows. */
@@ -429,15 +436,23 @@ static Bool chooseInstallRoot( int argc, char *argv[], const std::vector<std::st
 		// the dialog's own failure, when it failed, says more than "none was chosen"; Game Mode has no dialog
 		std::string problem = dialogFailure.empty() ? choice.problem
 			: dialogFailure + "\n\nStart the game with -root <folder> to name the Zero Hour folder instead.";
+#ifdef __linux__
+		if (!dialogFailure.empty() && choice.source != ROOT_FROM_INSTALL_LIST)
+			problem += "\nOr use -chooseInstall to search for installed copies.";
+#endif
 		if (choice.source == ROOT_FROM_INSTALL_LIST && dialogFailure.empty())
+		{
+			DEBUG_LOG(( "Installation selection cancelled.\n" ));
 			return FALSE;	// Cancel or window close
+		}
 		if (gameMode && !unattended && !scripted && dialogFailure.empty())
 			problem = GAME_MODE_NO_ROOT;
-		fprintf( stderr, "generals: %s\n", problem.c_str() );
+		reportStartupError( problem );
 		if (request.insideAppBundle && !unattended && !scripted)
 		{
 			activateThisApp();
-			SDL_ShowSimpleMessageBox( SDL_MESSAGEBOX_ERROR, "Generals Modernized", problem.c_str(), NULL );
+			if (!SDL_ShowSimpleMessageBox( SDL_MESSAGEBOX_ERROR, "Generals Modernized", problem.c_str(), NULL ))
+				DEBUG_LOG(( "Could not display the startup error: %.2048s\n", SDL_GetError() ));
 		}
 		return FALSE;
 	}
@@ -448,8 +463,12 @@ static Bool chooseInstallRoot( int argc, char *argv[], const std::vector<std::st
 			AsciiString( "InstallPath" ) ), AsciiString( choice.generals.c_str() ) ))
 		fprintf( stderr, "generals: could not remember %s in Registry.ini; it will be asked for again\n", choice.generals.c_str() );
 	if (choice.root.size() + 1 > outSize)
+	{
+		reportStartupError( "The Zero Hour folder path is too long." );
 		return FALSE;
-	if (choice.source == ROOT_FROM_INSTALL_LIST)
+	}
+	// A split Steam installation and a selection from -chooseInstall are both for this launch only.
+	if (!choice.generals.empty() && !choice.writeGeneralsInstallPath)
 	{
 		PosixPath_Set_Generals_Root( choice.generals );
 		fprintf( stderr, "generals: using Zero Hour in %s and Generals in %s for this launch\n",
@@ -477,7 +496,8 @@ static Bool chooseOverlays( int argc, char *argv[], std::vector<std::string> &ov
 		struct stat status;
 		if (realpath( argv[i + 1], real ) == NULL || stat( real, &status ) != 0 || !S_ISDIR( status.st_mode ))
 		{
-			fprintf( stderr, "generals: cannot use '%s' as an overlay: %s\n", argv[i + 1], strerror( errno ? errno : ENOTDIR ) );
+			const char *reason = strerror( errno ? errno : ENOTDIR );
+			reportStartupError( std::string( "cannot use '" ) + argv[i + 1] + "' as an overlay: " + reason );
 			return FALSE;
 		}
 		overlays.push_back( real );
@@ -563,6 +583,7 @@ int main( int argc, char *argv[] )
 		TheMemoryPoolCriticalSection = &critSec4;
 		TheDebugLogCriticalSection = &critSec5;
 
+		DEBUG_INIT(DEBUG_FLAGS_DEFAULT);
 		std::vector<std::string> overlays;
 		if (!chooseOverlays( argc, argv, overlays ))
 			return 1;
@@ -572,7 +593,8 @@ int main( int argc, char *argv[] )
 			return 1;		// it has said why
 		if (chdir( root ) != 0)
 		{
-			fprintf( stderr, "generals: cannot use '%s' as the install root: %s\n", root, strerror( errno ) );
+			const char *reason = strerror( errno );
+			reportStartupError( std::string( "cannot use '" ) + root + "' as the install root: " + reason );
 			return 1;
 		}
 		PosixPath_Set_Overlays( overlays );
@@ -591,7 +613,10 @@ int main( int argc, char *argv[] )
 
 		// Protect catalog recovery and pending removals before mounting any content.
 		if (!findEarlyCommandLineOption(L"-multiInstance") && !takeOneCopyLock())
+		{
+			DEBUG_LOG(( "Another copy of Generals Modernized is already running. Exiting.\n" ));
 			return 0;
+		}
 		bool vanillaOnly = false;
 		for (int i = 1; i < argc; ++i)
 			if (!strcasecmp(argv[i], "-vanilla")) vanillaOnly = true;
@@ -683,8 +708,6 @@ int main( int argc, char *argv[] )
 			}
 		}
 
-		// start the log
-		DEBUG_INIT(DEBUG_FLAGS_DEFAULT);
 		DEBUG_ASSERTCRASH( GameSpeed_readsBeforeMain() == 0, ( "%d reads of the game speed before main: a dynamic initialiser caches it", GameSpeed_readsBeforeMain() ) );
 		initMemoryManager();
 
