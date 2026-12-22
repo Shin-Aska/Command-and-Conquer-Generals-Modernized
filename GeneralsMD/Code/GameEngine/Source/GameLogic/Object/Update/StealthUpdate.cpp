@@ -693,14 +693,16 @@ UpdateSleepTime StealthUpdate::update( void )
 			}
 			if( factor >= 0.5f && !m_disguiseHalfpointReached )
 			{
-				//Switch models at the halfway point
+				// Both disguise and reveal replace the drawable. Apply this frame's fade and look to the new one.
 				changeVisualDisguise();
+				draw = self->getDrawable();
 				m_disguiseHalfpointReached = true;
 			}
 			//Opacity ranges from full to none at midpoint and full again at the end
 			Real opacity = fabs( 1.0f - (factor * 2.0f) );
 			Real overrideOpacity = opacity < 1.0f ? 0.0f : 1.0f;
-			draw->setEffectiveOpacity( opacity, overrideOpacity );
+			if( draw )
+				draw->setEffectiveOpacity( opacity, overrideOpacity );
 			if( !m_disguiseTransitionFrames && !m_transitioningToDisguise )
 			{
 				//We're finished removing disguise so turn off stealth update.

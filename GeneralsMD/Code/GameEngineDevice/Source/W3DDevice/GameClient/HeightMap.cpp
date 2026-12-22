@@ -1897,11 +1897,11 @@ void HeightMapRenderObjClass::spreadLightingChanged( void )
 	m_needFullUpdate = wholeWanted;
 	if (wholeWanted)
 		return;
-	// a spread already under way goes on from its row and wraps, so steps closer than eight frames
-	// still reach every row; every row is owed again from here, in this step's light
-	if (m_spreadRelightRow < 0 || m_spreadRelightRow >= m_y)
+	// m_y counts vertices. A full update covers the cell rows [0, m_y - 1).
+	// Keep the cursor when another light change arrives mid-pass, then wrap to cover every row.
+	m_spreadRowsLeft = max(0, m_y - 1);
+	if (m_spreadRelightRow < 0 || m_spreadRelightRow >= m_spreadRowsLeft)
 		m_spreadRelightRow = 0;
-	m_spreadRowsLeft = m_y;
 }
 
 #define CENTER_LIMIT 2
@@ -2036,18 +2036,20 @@ void HeightMapRenderObjClass::updateCenter(CameraClass *camera , RefRenderObjLis
 
 	// a spread relight (spreadLightingChanged): an eighth of the rows this frame, from where the last
 	// slice stopped and round past the last row, until every row has been redone since the last step
-	if (m_spreadRowsLeft > 0 && m_y > 0)
+	const Int cellRows = m_y - 1;
+	if (m_spreadRowsLeft > 0 && cellRows > 0)
 	{
 		const UnsignedInt sliceStart = Clock_Milliseconds();
-		if (m_spreadRelightRow < 0 || m_spreadRelightRow >= m_y)
+		if (m_spreadRelightRow < 0 || m_spreadRelightRow >= cellRows)
 			m_spreadRelightRow = 0;
-		const Int rows = min((m_y + 7) / 8, m_spreadRowsLeft);
+		const Int rows = min((cellRows + 7) / 8, m_spreadRowsLeft);
 		const Int y0 = m_spreadRelightRow;
-		const Int y1 = min(y0 + rows - 1, m_y - 1);
+		// updateBlock excludes y1. Skipping it on the next slice left a stripe of daylight.
+		const Int y1 = min(y0 + rows, cellRows);
 		updateBlock(0, y0, m_x-1, y1, m_map, pLightsIterator);
-		m_spreadRowsLeft -= y1 - y0 + 1;
-		m_spreadRelightRow = y1 + 1 < m_y ? y1 + 1 : 0;
-		DEBUG_LOG(("TERRAIN SPREAD UPDATE: rows %d to %d of %d in %d ms at frame %d, %d rows left\n", y0, y1, m_y,
+		m_spreadRowsLeft -= y1 - y0;
+		m_spreadRelightRow = y1 < cellRows ? y1 : 0;
+		DEBUG_LOG(("TERRAIN SPREAD UPDATE: rows %d to %d of %d in %d ms at frame %d, %d rows left\n", y0, y1-1, cellRows,
 							 (Int)(Clock_Milliseconds() - sliceStart), TheGameLogic ? TheGameLogic->getFrame() : 0, m_spreadRowsLeft));
 	}
 

@@ -1,0 +1,30 @@
+# On Flash Effect, each Bomb Truck copies a vehicle from the opposite side.
+# Select the left truck and click either truck during and after the changes.
+# Our truck should keep its orders and selection across each model change.
+# The new models should fade in without flashing at full opacity, including
+# when the radar vans reveal both trucks. The tallies check that both survive.
+#
+#   generals.exe -quickstart -noshellmap -map "Maps\Flash Effect\Flash Effect.map"
+#     -autoskirmish 2 -takeover -side 0 FactionGLA -side 1 FactionGLADemolitionGeneral
+#     -seed 5 -camera 1620 1510 -scenario bombtruck_disguise -maxframes 550
+#
+# For a frame comparison, add -turbo -screenshot 78. The first two model
+# changes should be at the low point of the fade between frames 77 and 79.
+
+10   spawn       0  GLAVehicleBombTruck       1  1545 1515
+10   spawn       0  ChinaVehicleSupplyTruck   1  1675 1635
+10   spawn       1  Demo_GLAVehicleBombTruck  1  1680 1515
+10   spawn       1  ChinaVehicleDozer         1  1545 1635
+
+45   shiftpower  0  GLAVehicleBombTruck       1  ChinaVehicleDozer         SpecialAbilityDisguiseAsVehicle
+45   shiftpower  1  Demo_GLAVehicleBombTruck  0  ChinaVehicleSupplyTruck   SpecialAbilityDisguiseAsVehicle
+150  shiftpower  0  GLAVehicleBombTruck       1  Demo_GLAVehicleBombTruck  SpecialAbilityDisguiseAsVehicle
+235  shiftpower  0  GLAVehicleBombTruck       0  ChinaVehicleSupplyTruck   SpecialAbilityDisguiseAsVehicle
+235  shiftpower  1  Demo_GLAVehicleBombTruck  1  ChinaVehicleDozer         SpecialAbilityDisguiseAsVehicle
+320  shiftpower  0  GLAVehicleBombTruck       1  ChinaVehicleDozer         SpecialAbilityDisguiseAsVehicle
+320  shiftpower  1  Demo_GLAVehicleBombTruck  0  GLAVehicleBombTruck       SpecialAbilityDisguiseAsVehicle
+
+410  spawn       0  GLAVehicleRadarVan        1  1670 1575
+410  spawn       1  GLAVehicleRadarVan        1  1540 1575
+505  tally       0  GLAVehicleBombTruck       1
+505  tally       1  Demo_GLAVehicleBombTruck  1
