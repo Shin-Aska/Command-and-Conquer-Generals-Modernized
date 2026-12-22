@@ -322,6 +322,143 @@ static float depth_at(const std::vector<uint8_t> &bytes, unsigned int width, uns
 	return value;
 }
 
+// Encode raster coordinates in RG and sample a known depth into B. Readback then distinguishes
+// real reduced-rate shading from a full-rate draw that merely reports the requested setting.
+static void check_water_shading_resolution(SdlGpuFrame *frame)
+{
+	if (!frame->Supports_Scene_Depth()) return;
+	DepthObject object(frame);
+	SdlPipelineCache cache(frame->Device());
+	std::string error;
+	std::vector<unsigned char> spirv;
+	const char *material = R"HLSL(
+Texture2D<float> Depth : register(t0, space2);
+SamplerState PointClamp : register(s0, space2);
+float4 main(float4 p : SV_Position) : SV_Target {
+    return float4(p.xy / float2(64,48), Depth.SampleLevel(PointClamp, float2(0,0), 0), 0.5);
+}
+)HLSL";
+	CHECK(SDL3_Compile_HLSL_To_SPIRV(material, false, spirv, error));
+	SDL_GPUShader *pixel = SDL3_Create_Shader(frame->Device(), spirv, false, error);
+	const char *openSea = R"HLSL(
+Texture2D<float> Depth : register(t0, space2);
+SamplerState PointClamp : register(s0, space2);
+float4 main() : SV_Target {
+    return float4(1, 0, Depth.SampleLevel(PointClamp, float2(0,0), 0), 0.5);
+}
+)HLSL";
+	CHECK(SDL3_Compile_HLSL_To_SPIRV(openSea, false, spirv, error));
+	SDL_GPUShader *openPixel = SDL3_Create_Shader(frame->Device(), spirv, false, error);
+	CHECK(openPixel);
+	SDL_GPUSamplerCreateInfo info = {};
+	info.address_mode_u = info.address_mode_v = info.address_mode_w = SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE;
+	SDL_GPUSampler *sampler = SDL_CreateGPUSampler(frame->Device(), &info);
+	CHECK(pixel && sampler);
+	RenderUInt32 states[256] = {};
+	states[D3DRS_FILLMODE] = D3DFILL_SOLID;
+	states[D3DRS_CULLMODE] = D3DCULL_NONE;
+	states[D3DRS_ZENABLE] = states[D3DRS_ALPHABLENDENABLE] = 1;
+	states[D3DRS_ZFUNC] = D3DCMP_LESSEQUAL;
+	states[D3DRS_SRCBLEND] = D3DBLEND_SRCALPHA;
+	states[D3DRS_DESTBLEND] = D3DBLEND_INVSRCALPHA;
+	states[D3DRS_BLENDOP] = D3DBLENDOP_ADD;
+	states[D3DRS_COLORWRITEENABLE] = 7;
+	SdlPipelineKey key = {};
+	CHECK(Sdl_Pipeline_Key(states, D3DPT_TRIANGLELIST, object.Vertex, pixel, D3DFVF_XYZ,
+		frame->Target_Format(), frame->Depth_Format(), key, error));
+	SDL_GPUGraphicsPipeline *native = cache.Pipeline(key);
+	CHECK(native);
+	const auto saved = WaterPerformanceSettings::Applied();
+	for (unsigned attempt = 0; attempt < 4; ++attempt) {
+		if (attempt == 1) CHECK(frame->Resize(WIDTH + 1, HEIGHT + 1));
+		const auto output = frame->Back_Buffer_Target();
+		const unsigned percent = attempt < 2 ? 100 : attempt == 2 ? 75 : 50;
+		frame->Set_Scene_Scale(percent);
+		const SdlTarget scene = frame->Scene_Target();
+		CHECK(scene.Width == (output.Width * percent + 50) / 100);
+		CHECK(scene.Height == (output.Height * percent + 50) / 100);
+		const unsigned cx = scene.Width / 2, cy = scene.Height / 2;
+		frame->Set_Target(scene);
+		for (unsigned level : {0u, 1u, 2u, 0u}) {
+			WaterPerformanceSettings::Apply(true, 2, WaterPerformanceSettings::Full, 1, level);
+			const unsigned divisor = WaterPerformanceSettings::Applied().shadingDivisor;
+			CHECK(divisor == (1u << level));
+			frame->Clear_Back_Buffer(true, true, true, 0xff000000, 0.9f, 0);
+			// A foreground feature narrower than a single shading pixel must still occlude water.
+			frame->Clear_Rect(cx, cy, 1, 1, false, true, false, 0, 0.1f, 0);
+			SDL_GPUTexture *depth = frame->Water_Depth(scene);
+			CHECK(depth);
+			if (!depth || !native || !sampler) continue;
+			SdlRecordedDraw draw = {};
+			draw.Pipeline = native;
+			draw.ModernWaterMaterial = true;
+			draw.Count = 3;
+			memset(frame->Stage(36, draw.VertexOffset), 0, 36);
+			const float z[4] = { 0.5f, 0, 0, 0 };
+			draw.VertexConstants = frame->Constants(0, z, sizeof(z));
+			draw.VertexConstantsSize = sizeof(z);
+			draw.SamplerCount = 1;
+			draw.Samplers[0] = sampler;
+			draw.Textures[0] = depth;
+			draw.Viewport[2] = draw.Scissor[2] = scene.Width;
+			draw.Viewport[3] = draw.Scissor[3] = scene.Height;
+			draw.Viewport[5] = 1;
+			CHECK(!frame->Prepare_Water_Shading(scene, cache, key, draw, nullptr, divisor));
+			CHECK(draw.Pipeline == native && !draw.WaterCompositePipeline);
+			const SdlTarget *scaled = frame->Prepare_Water_Shading(scene, cache, key, draw, depth, divisor);
+			CHECK((scaled != nullptr) == (level != 0));
+			const unsigned w = (scene.Width + divisor - 1) / divisor, h = (scene.Height + divisor - 1) / divisor;
+			if (scaled) CHECK(scaled->Width == w && scaled->Height == h);
+			// Split a mesh between open-sea and local shaders at an exact texel
+			// boundary for both rates. Also exercise two independent overlapping meshes.
+			const unsigned splitX = cx - 4;
+			const bool split = scaled && openPixel && attempt == 0;
+			const bool overlap = scaled && openPixel && attempt == 1;
+			if (split || overlap) {
+				SdlPipelineKey openKey = key;
+				openKey.PixelShader = openPixel;
+				SdlRecordedDraw open = draw;
+				open.Scissor[2] = splitX;
+				if (overlap) memset(frame->Stage(36, open.VertexOffset), 0, 36);
+				CHECK(frame->Prepare_Water_Shading(scene, cache, openKey, open, depth, divisor) == scaled);
+				CHECK(open.Pipeline != draw.Pipeline && open.WaterCompositePipeline == draw.WaterCompositePipeline);
+				frame->Record_Draw(open);
+				if (split) {
+					draw.Scissor[0] = splitX;
+					draw.Scissor[2] -= splitX;
+				}
+			}
+			frame->Record_Draw(draw);
+			std::vector<uint8_t> pixels;
+			CHECK(frame->Read_Back(scene.Colour, scene.Width, scene.Height, pixels));
+			if (pixels.size() != scene.Width * scene.Height * 4) { CHECK(false); continue; }
+			const auto *center = &pixels[4 * (cy * scene.Width + cx)];
+			const auto *row = &pixels[4 * cy * scene.Width];
+			if (split) {
+				// Blue must keep half opacity on both sides. Red identifies the open-sea shader.
+				for (unsigned x : {splitX - 1, splitX}) CHECK(fabs(row[4 * x] - 0.9 * 127.5) <= 2);
+				CHECK(fabs(row[4 * (splitX - 3) + 2] - 127.5) <= 2);
+			}
+			if (overlap) {
+				// Independent meshes must blend in order, retaining the first mesh's red.
+				const unsigned x = splitX - 3;
+				const double red = (x + 0.5) * w / scene.Width / 64;
+				CHECK(fabs(row[4 * x + 2] - (0.5 + red) * 127.5) <= 2);
+			}
+			CHECK(!center[0] && !center[1] && !center[2]);
+			CHECK(fabs(center[4] - 0.9 * 127.5) <= 2);
+			CHECK(fabs(center[5] - (cy + 0.5) * h / scene.Height / 48 * 127.5) <= 2);
+			CHECK(fabs(center[6] - (cx + 1.5) * w / scene.Width / 64 * 127.5) <= 2);
+			CHECK(center[7] == 255 && frame->Width() == output.Width && frame->Height() == output.Height);
+		}
+	}
+	WaterPerformanceSettings::Applied() = saved;
+	CHECK(frame->Resize(WIDTH, HEIGHT));
+	if (sampler) SDL_ReleaseGPUSampler(frame->Device(), sampler);
+	if (openPixel) SDL_ReleaseGPUShader(frame->Device(), openPixel);
+	if (pixel) SDL_ReleaseGPUShader(frame->Device(), pixel);
+}
+
 static void check_scene_depth(SdlGpuFrame *frame)
 {
 	if (!(frame->Depth_Usage() & SDL_GPU_TEXTUREUSAGE_SAMPLER)) {
@@ -522,7 +659,7 @@ static void check_gpu_ocean_wave_model(SdlGpuFrame *frame)
 		{-80,43,19.4f,.8f, .011f,.007f,0,0}, {1938,736,4.2f,.5f, .008f,-.012f,0,0},
 		{4100,3700,13.8f,.5f, -.009f,.004f,0,0}, {736,1938,431.2f,.9f, .002f,-.003f,0,0}
 	};
-	const unsigned int count=sizeof(fixtures)/sizeof(fixtures[0]), columns=38;
+	const unsigned int count=sizeof(fixtures)/sizeof(fixtures[0]), columns=46;
 	const float epsilon=.03125f;
 	const char *vertex_source=
 		"float4 main(uint id : SV_VertexID) : SV_Position {\n"
@@ -539,6 +676,10 @@ static void check_gpu_ocean_wave_model(SdlGpuFrame *frame)
 		"float main(float4 position : SV_Position) : SV_Target0 {\n"
 		"uint row=(uint)position.y,column=(uint)position.x;\n"
 		"float4 f=Fixtures[row*2]; float2 gradient=Fixtures[row*2+1].xy;\n"
+		// Two rings of height samples for the fourth-order swell Laplacian.
+		"if(column>=38) { float4 swell; float h=column<42?0.25:0.5; uint side=(column-38)%4;\n"
+		"float2 offset=side==0?float2(h,0):side==1?float2(-h,0):side==2?float2(0,h):float2(0,-h);\n"
+		"waterOceanSurface(f.xy+offset,f.z,swell); return swell.x; }\n"
 		// Eliding the nonswell ocean modes must preserve every swell component,
 		// including the derivative inputs consumed by crest filtering across FFT seams.
 		"if(column>=30) { float4 swell;float4 reduced=waterOceanSurface(f.xy,f.z,swell,false);\n"
@@ -663,8 +804,17 @@ static void check_gpu_ocean_wave_model(SdlGpuFrame *frame)
 		if (fabsf(f[0])<128 && fabsf(f[1])<128 && f[2]<100) {
 			const float swell_x=(depth_at(bytes,columns,22,i)-depth_at(bytes,columns,23,i))/.25f;
 			const float swell_y=(depth_at(bytes,columns,24,i)-depth_at(bytes,columns,25,i))/.25f;
-			const float swell_laplacian=(depth_at(bytes,columns,22,i)+depth_at(bytes,columns,23,i)
-				+depth_at(bytes,columns,24,i)+depth_at(bytes,columns,25,i)-4*depth_at(bytes,columns,18,i))/.015625f;
+			// The broad swell permits a wider step than the full ocean. At h=.125,
+			// cancellation in the second difference amplifies GPU height roundoff.
+			// Keep the slope samples above and accumulate both Laplacians in double.
+			auto gpu_height_sum=[&](unsigned first) {
+				return double(depth_at(bytes,columns,first,i))+depth_at(bytes,columns,first+1,i)
+					+depth_at(bytes,columns,first+2,i)+depth_at(bytes,columns,first+3,i);
+			};
+			auto laplacian=[](double near_sum,double far_sum,double center,double h) {
+				return float((16.0*near_sum-far_sum-60.0*center)/(12.0*h*h));
+			};
+			const float swell_laplacian=laplacian(gpu_height_sum(38),gpu_height_sum(42),depth_at(bytes,columns,18,i),.25);
 			const float slope_error=fmaxf(fabsf(swell_x-depth_at(bytes,columns,19,i)),fabsf(swell_y-depth_at(bytes,columns,20,i)));
 			const float curvature_error=fabsf(swell_laplacian-depth_at(bytes,columns,21,i));
 			max_swell_gradient_error=fmaxf(max_swell_gradient_error,slope_error);
@@ -682,15 +832,12 @@ static void check_gpu_ocean_wave_model(SdlGpuFrame *frame)
 					+EvaluateOcean(f[0],f[1]-h,f[2]).height;
 			};
 			const double cpu_near=cpu_height_sum(step),cpu_far=cpu_height_sum(2*step);
-			const double gpu_near=double(depth_at(bytes,columns,14,i))+depth_at(bytes,columns,15,i)
-				+depth_at(bytes,columns,16,i)+depth_at(bytes,columns,17,i);
-			const double gpu_far=double(depth_at(bytes,columns,26,i))+depth_at(bytes,columns,27,i)
-				+depth_at(bytes,columns,28,i)+depth_at(bytes,columns,29,i);
+			const double gpu_near=gpu_height_sum(14),gpu_far=gpu_height_sum(26);
 			const double gpu_center=depth_at(bytes,columns,7,i);
 			const float coarse_cpu=float((cpu_near-4.0*ocean.height)/(step*step));
 			const float coarse_gpu=float((gpu_near-4.0*gpu_center)/(step*step));
-			const float numeric_cpu=float((16.0*cpu_near-cpu_far-60.0*ocean.height)/(12.0*step*step));
-			const float numeric_gpu=float((16.0*gpu_near-gpu_far-60.0*gpu_center)/(12.0*step*step));
+			const float numeric_cpu=laplacian(cpu_near,cpu_far,ocean.height,step);
+			const float numeric_gpu=laplacian(gpu_near,gpu_far,gpu_center,step);
 			const float cpu_error=fabsf(numeric_cpu-surface.laplacian);
 			const float gpu_error=fabsf(numeric_gpu-gpu_curvature);
 			const float cpu_coarse_error=fabsf(coarse_cpu-surface.laplacian);
@@ -5330,7 +5477,7 @@ static void check_gpu_vessel_wave_model(SdlGpuFrame *frame)
 	for(const auto &invalid:invalidInputs) {
 		Fixture f={{2,3,0,0},{0,invalid[0],invalid[1],1}};fixtures.push_back(f);
 	}
-	const unsigned columns=24,count=unsigned(fixtures.size());
+	const unsigned columns=26,count=unsigned(fixtures.size());
 	std::string ps="cbuffer FixturesBlock : register(b0,space3) { float4 HullData[80]; float4 Fixtures[";
 	ps+=std::to_string(count*2)+"]; };\nstatic const float4 HullParameters=float4(0,0,0,0);\n";
 	ps+=WaterFftSampling::CommonSource()+WaterVesselWaves::Source(false,false); // Independent Gaussian fallback oracle below.
@@ -5351,6 +5498,11 @@ float4 main(float4 pixel:SV_Position):SV_Target0 {
         if(col==7) queryPoint=float2(parameters.x*halfCoordinate,0);
         if(col==8) queryPoint=float2(-.6*parameters.x*(sqrt(1.0+halfCoordinate*halfCoordinate)-1.0),parameters.y*halfCoordinate);
         return float4(vesselBowPressureField(float3(queryPoint.x,1,0),float3(queryPoint.y,0,1),parameters),0);
+    }
+    if(col>=24) {
+        // Height and slopes must also stay finite at either saturation limit.
+        float z=col==24?1000.0:-1000.0;
+        return float4(fftLimitDerivative(float3(z,-z,z)),fftLimitHeight(z));
     }
     if(col>=20) {
         // All four asymptotic component-limit corners. This fails if the emitter
@@ -5503,6 +5655,11 @@ float4 main(float4 pixel:SV_Position):SV_Target0 {
 				CHECK(std::abs(value(row,col,1)-((col&2)?1:-1)*horizontalBound)<.000002);
 				CHECK(value(row,col,2)<=8.000002 && value(row,col,2)>7.999998);
 			}
+		}
+		for(unsigned col=24;col<26;++col) {
+			for(unsigned c=0;c<3;++c) CHECK(std::abs(value(0,col,c))<.000002);
+			const double limit=WaterFftGeometry::MaxVerticalDisplacement;
+			CHECK(std::abs(value(0,col,3)-(col==24?limit:-limit))<.000002);
 		}
 		double peakParameters[3];vessel_test_pressure_parameters(6,12,peakParameters);
 		CHECK(std::abs(value(translatedPeak,18,0)-peakParameters[2])<.000003);
@@ -10208,6 +10365,13 @@ int main(int argc,char **argv)
 		return 77;
 	}
 	printf("sdl_gpu_frame_selfcheck: %s\n", SDL_GetGPUDeviceDriver(frame->Device()));
+	const bool shadingOnly = argc == 2 && strcmp(argv[1], "--water-shading-only") == 0;
+	if (argc == 1 || shadingOnly) check_water_shading_resolution(frame);
+	if (shadingOnly) {
+		delete frame;
+		SDL_Quit();
+		return failures ? 1 : 0;
+	}
 	const bool rotorReturnOnly = argc == 2 && strcmp(argv[1], "--water-rotor-return-only") == 0;
 	if (argc == 1 || rotorReturnOnly) check_gpu_water_rotor_return(frame);
 	if (rotorReturnOnly) {

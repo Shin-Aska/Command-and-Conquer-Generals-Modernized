@@ -175,12 +175,20 @@ inline std::string CommonSource()
 // Smooth limits make culling/floor bounds independent of the random spectrum's extrema.
 // Each XY component is bounded by the radial limit / sqrt(2), preserving the hull-clearance
 // proof even for diagonal crests. Keep the derivative in the same model as displacement.
+static const float3 fftDisplacementBound=float3(fftHorizontalBound,fftHorizontalBound,fftVerticalBound);
+float3 fftLimitFraction(float3 d) {
+    // tanh(10) rounds to 1 in float. Larger inputs can overflow the GPU's
+    // exponential approximation even though the result is already saturated.
+    return tanh(clamp(d/fftDisplacementBound,-10.0,10.0));
+}
 float3 fftLimit(float3 d) {
-    float3 bound=float3(fftHorizontalBound,fftHorizontalBound,fftVerticalBound);
-    return bound*tanh(d/bound);
+    return fftDisplacementBound*fftLimitFraction(d);
+}
+float fftLimitHeight(float height) {
+    return fftLimit(float3(0,0,height)).z;
 }
 float3 fftLimitDerivative(float3 d) {
-    float3 q=tanh(d/float3(fftHorizontalBound,fftHorizontalBound,fftVerticalBound));
+    float3 q=fftLimitFraction(d);
     return 1.0-q*q;
 }
 // Shared physical coordinate map: generated bow pressure changes only Z, so all
@@ -941,7 +949,7 @@ FftSurface fftComposeSwellSurface(FftSurface medium,FftSurface fine,FftSwell swe
     breakingX*=limit;breakingY*=limit;
     FftSurface value=(FftSurface)0;
     value.incidentCompression=(1+breakingX.x)*(1+breakingY.y)-breakingX.y*breakingY.x;
-    float height=fftVerticalBound*tanh((medium.displacement.z+swell.displacement.z)/fftVerticalBound);
+    float height=fftLimitHeight(medium.displacement.z+swell.displacement.z);
     float2 slope=medium.contactIncident.yz+float2(swell.derivativeX.z,swell.derivativeY.z);
     value.contactIncident=float3(height,slope*(1-(height/fftVerticalBound)*(height/fftVerticalBound)));
     value.displacement=medium.displacement+fine.displacement+swell.displacement;
@@ -1474,7 +1482,7 @@ FftSurface fftDecodeSamples(FftMapSamples samples) {
     // Contact wash responds to the incident swell/wind waves. Reflected or generated
     // vessel fields and fine ripples must not regenerate stationary propulsion foam.
     // Reuse these physical samples; no extra texture fetch or vertex displacement.
-    float contactHeight=fftVerticalBound*tanh((a.y+b.y)*fftWorldScale/fftVerticalBound);
+    float contactHeight=fftLimitHeight((a.y+b.y)*fftWorldScale);
     float contactDerivative=1.0-(contactHeight/fftVerticalBound)*(contactHeight/fftVerticalBound);
     value.contactIncident=float3(contactHeight,(ad.xy+bd.xy)*contactDerivative);
     return value;
@@ -1576,10 +1584,10 @@ FftSurface fftSurface(float2 p,float level,float footprint,float3 horizontalScal
         }
     }
     float3 derivative=fftLimitDerivative(value.displacement);
-    float withoutGenerated=fftVerticalBound*tanh((value.displacement.z-value.generatedRaw)/fftVerticalBound);
+    float withoutGenerated=fftLimitHeight(value.displacement.z-value.generatedRaw);
 )HLSL"+(bowLift?R"HLSL(    // Same physical sample and phase, removing only the registered bow contribution.
     // This diagnostic excludes the extra floor lift, which is applied with mesh damping below.
-    float withoutBow=fftVerticalBound*tanh((value.displacement.z-value.bow.x)/fftVerticalBound);
+    float withoutBow=fftLimitHeight(value.displacement.z-value.bow.x);
 )HLSL":std::string())+R"HLSL(
     value.displacement=fftLimit(value.displacement);
 )HLSL"+(bowLift?R"HLSL(    value.bowLimitedDelta=value.displacement.z-withoutBow;
@@ -1618,7 +1626,7 @@ float3 fftPressureRetentionDebug(FftSurface surface,float weight,float damping,f
     // Gaussian tails smaller than this raw height are below meaningful float subtraction
     // resolution at the limiter. Do not mislabel their cancellation as a large red footprint.
     if(surface.generatedRaw<=0.0001) return 0;
-    float isolated=fftVerticalBound*tanh(surface.generatedRaw/fftVerticalBound);
+    float isolated=fftLimitHeight(surface.generatedRaw);
     return float3(1.0-saturate(surface.generatedHeight/max(isolated,0.000001)),
         weight*damping,generatedFoam);
 }

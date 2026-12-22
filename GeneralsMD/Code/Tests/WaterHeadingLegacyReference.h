@@ -629,7 +629,10 @@ float4 main(float4 position:SV_Position):SV_Target0 {
     }
     float variance=b.localInfluence>0.0?b.localVariance:(fftShadingVariance(float3(0,levels.yz))+b.unresolvedSlopeVariance);
     float referenceVariance=fftShadingVariance(float3(0,levels.yz))+rb.unresolvedSlopeVariance;
-    return float4(variance-referenceVariance,b.unresolvedSlopeVariance-rb.unresolvedSlopeVariance,0,0);
+    // Sea identity is exact. Prevent contraction from rounding only one
+    // side of the comparison before the final subtraction.
+    precise float2 delta=float2(variance-referenceVariance,b.unresolvedSlopeVariance-rb.unresolvedSlopeVariance);
+    return float4(delta,0,0);
 }
 )HLSL";
     return source;

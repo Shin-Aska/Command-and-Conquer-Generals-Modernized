@@ -280,10 +280,13 @@ float waterFoamHistoryRemnants(float2 p,float coverage,float footprint,float age
 // These moments come from the recorded path. At crossing paths the axial tensor loses
 // coherence, so no arbitrary heading is imposed. Filtering is opacity-weighted, as for age.
 float4 waterFoamRecordedDirection(float4 packed) {
-    if(packed.a<=0.0001) return 0;
+    // Enforce the zero endpoint before division. A lowered smoothstep can
+    // otherwise leave a tiny positive confidence exactly at the cutoff.
+    const float minOpacity=0.02;
+    if(packed.a<=minOpacity) return 0;
     float2 moment=clamp(2.0*packed.rg/packed.a-1.0,-1.0,1.0);
     float coherence=length(moment);
-    float confidence=smoothstep(0.20,0.65,coherence)*smoothstep(0.02,0.08,packed.a);
+    float confidence=smoothstep(0.20,0.65,coherence)*smoothstep(minOpacity,0.08,packed.a);
     if(confidence<=0.0) return 0;
     float angle=0.5*atan2(moment.y,moment.x);
     float width=clamp(packed.b/packed.a*32.0,0.0,32.0);
