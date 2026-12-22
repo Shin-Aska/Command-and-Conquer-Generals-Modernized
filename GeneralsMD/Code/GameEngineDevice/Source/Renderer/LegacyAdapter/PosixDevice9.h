@@ -691,7 +691,9 @@ protected:
 	RenderUInt32 TextureStageStates[TEXTURE_STAGE_COUNT][TEXTURE_STAGE_STATE_COUNT];
 	RenderUInt32 SamplerStates[SAMPLER_COUNT][SAMPLER_STATE_COUNT];
 	D3DMATRIX Transforms[TRANSFORM_COUNT];
-	D3DVIEWPORT9 Viewport;
+	D3DVIEWPORT9 Viewport;		// physical raster used by draws, depth and scene captures
+	D3DVIEWPORT9 LogicalViewport = {};	// unchanged coordinates reported to game and UI
+	void Update_Raster_Viewport();
 	D3DMATERIAL9 Material;
 	struct TerrainLightPolicy {
 		bool Committed = false, Pixel = false;

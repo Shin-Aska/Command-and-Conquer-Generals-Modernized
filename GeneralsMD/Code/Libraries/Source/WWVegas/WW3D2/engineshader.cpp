@@ -918,8 +918,17 @@ float terrainSun(float3 world, float3 light)
     }
     return visible;
 }
+// The scene captures, viewport and optical offsets remain in scene pixels. Leave the
+// wave filters' derivatives in raster pixels so they also filter the coarser shading grid.
+float2 waterPixelScale()
+{
+    return CameraPosition.w > 0.0 ? float2(CameraPosition.w, SunDirection.w) : float2(1.0, 1.0);
+}
 float2 pixelOffset(float2 offset, float2 dx, float2 dy)
 {
+    float2 scale = waterPixelScale();
+    dx /= scale.x;
+    dy /= scale.y;
     float determinant = dx.x * dy.y - dx.y * dy.x;
     float inverse = abs(determinant) > 0.00001 ? 1.0 / determinant : 0.0;
     return float2(offset.x * dy.y - offset.y * dy.x, dx.x * offset.y - dx.y * offset.x) * inverse;
@@ -1308,6 +1317,7 @@ float4 oceanMeshHullDiagnostic(float3 world,float level,float time,float offshor
 	hlsl += R"HLSL(
 float4 main(Input input) : SV_Target
 {
+    input.Position.xy *= waterPixelScale();
     float2 screenUV = (input.Position.xy - Viewport.xy) / max(Viewport.zw, float2(1.0, 1.0));
     float4 worldH = mul(float4(screenUV * float2(2.0, -2.0) + float2(-1.0, 1.0), input.Position.z, 1.0), WorldFromClip);
     float3 world = worldH.xyz / worldH.w;

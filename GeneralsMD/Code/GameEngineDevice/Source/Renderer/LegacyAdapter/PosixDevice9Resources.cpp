@@ -406,12 +406,8 @@ RenderResult PosixDevice9::SetRenderTarget( RenderUInt32 index, IDirect3DSurface
 	{
 		// D3D9: a new render target 0 resets the viewport to all of it.
 		const PosixImage &image = imageOf( surface );
-		Viewport.X = 0;
-		Viewport.Y = 0;
-		Viewport.Width = image.width();
-		Viewport.Height = image.height();
-		Viewport.MinZ = 0.0f;
-		Viewport.MaxZ = 1.0f;
+		LogicalViewport = {0, 0, image.width(), image.height(), 0.0f, 1.0f};
+		Update_Raster_Viewport();
 	}
 	return D3D_OK;
 }

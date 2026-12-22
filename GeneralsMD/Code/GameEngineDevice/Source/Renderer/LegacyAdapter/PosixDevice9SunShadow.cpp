@@ -25,7 +25,7 @@
 
 // One list for declaration, capture and restoration, including shader register banks.
 #define SUN_VALUES(X) \
-    X(RenderStates) X(TextureStageStates) X(SamplerStates) X(Transforms) X(Viewport) \
+    X(RenderStates) X(TextureStageStates) X(SamplerStates) X(Transforms) X(Viewport) X(LogicalViewport) \
     X(Material) X(Lights) X(LightsEnabled) X(ClipPlanes) X(StreamOffsets) X(StreamStrides) \
     X(DeclarationIsCurrent) X(FVF) X(VertexShaderConstants) X(PixelShaderConstants) X(SmokeGlow) \
     X(Headlights) X(HeadlightGain) X(HeadlightCount) X(BlastLights) X(BlastLightCount) \
@@ -112,6 +112,7 @@ bool PosixDevice9::Begin_Sun_Shadow(unsigned size)
     SunCasterEffect = DRAW_EFFECT_NONE;
     SunFailed = false;
     Viewport = {0, 0, size, size, 0.0f, 1.0f};
+    LogicalViewport = Viewport;
     Gpu->Set_Target(target);
     Gpu->Clear_Back_Buffer(false, true, false, 0, 1.0f, 0);
     return true;

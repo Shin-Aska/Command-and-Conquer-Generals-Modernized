@@ -29,6 +29,7 @@
 #include "Platform/WaterFftSpectrum.h"
 #include "Platform/WaterVesselBuoyancy.h"
 #include "Platform/WaterPerformanceSettings.h"
+#include "Platform/RenderScale.h"
 #include "Platform/WaterCoastalSurf.h"
 #include "Platform/WaterCoastalIncident.h"
 #include "Platform/WaterCoastalView.h"
@@ -99,6 +100,40 @@ static const char SCENE_DEPTH_PIXEL_HLSL[] =
 	"SamplerState DepthSampler : register(s0, space2);\n"
 	"float main([[vk::location(0)]] float2 uv : TEXCOORD0) : SV_Target0\n"
 	"{ return SceneDepth.SampleLevel(DepthSampler, uv, 0.0); }\n";
+
+// Load the farthest covered scene depth. A single foreground pixel must not reject
+// the entire water footprint. The composite repeats the exact, native depth test.
+static const char WATER_DEPTH_HLSL[] = R"HLSL(
+Texture2D<float> SceneDepth : register(t0, space2);
+SamplerState PointClamp : register(s0, space2);
+cbuffer Dimensions : register(b0, space3) { float2 Texel; float2 Scale; };
+float main(float4 position : SV_Position) : SV_Depth
+{
+    float2 uv = round(position.xy * Scale) * Texel;
+    float4 z;
+    if (any(Scale > 2.0)) {
+        float2 d = float2(Texel.x, -Texel.y);
+        z = max(max(SceneDepth.GatherRed(PointClamp, uv - Texel), SceneDepth.GatherRed(PointClamp, uv + Texel)),
+                max(SceneDepth.GatherRed(PointClamp, uv - d), SceneDepth.GatherRed(PointClamp, uv + d)));
+    } else {
+        z = SceneDepth.GatherRed(PointClamp, uv);
+    }
+    return min(1.0, max(max(z.x, z.y), max(z.z, z.w)) + 0.00002);
+}
+)HLSL";
+
+// Filter premultiplied colour across shoreline texels, then restore straight alpha
+// for the material's original blend state. Keep highlights above 1 in the HDR scene.
+static const char WATER_COMPOSITE_HLSL[] = R"HLSL(
+Texture2D<float4> Water : register(t0, space2);
+SamplerState LinearClamp : register(s0, space2);
+cbuffer Dimensions : register(b0, space3) { float2 Texel; float2 Scale; };
+float4 main(float4 position : SV_Position) : SV_Target
+{
+    float4 c = Water.SampleLevel(LinearClamp, position.xy * Texel, 0);
+    return float4(c.rgb / max(c.a, 0.0001), c.a);
+}
+)HLSL";
 
 // A preceding sky, clear, or post pass can have changed either attachment. Start each
 // contiguous run of geometry with those values in every sample, without reading a resolve target.
@@ -395,6 +430,9 @@ SdlGpuFrame::~SdlGpuFrame()
 	if (GammaPixel != NULL) SDL_ReleaseGPUShader(GpuDevice, GammaPixel);
 	if (RampTexture != NULL) SDL_ReleaseGPUTexture(GpuDevice, RampTexture);
 	if (PointSampler != NULL) SDL_ReleaseGPUSampler(GpuDevice, PointSampler);
+	if (WaterDepthPixel) SDL_ReleaseGPUShader(GpuDevice, WaterDepthPixel);
+	if (WaterCompositePixel) SDL_ReleaseGPUShader(GpuDevice, WaterCompositePixel);
+	if (WaterLinearSampler) SDL_ReleaseGPUSampler(GpuDevice, WaterLinearSampler);
 	if (SceneDepthPipeline != NULL) SDL_ReleaseGPUGraphicsPipeline(GpuDevice, SceneDepthPipeline);
 	if (SceneDepthVertex != NULL) SDL_ReleaseGPUShader(GpuDevice, SceneDepthVertex);
 	if (SceneDepthPixel != NULL) SDL_ReleaseGPUShader(GpuDevice, SceneDepthPixel);
@@ -436,14 +474,66 @@ bool SdlGpuFrame::Create_Targets(unsigned int width, unsigned int height)
 	return true;
 }
 
-void SdlGpuFrame::Release_Targets()
+void SdlGpuFrame::Set_Scene_Scale(int percent)
 {
+	percent = RenderScale::Normalize(percent);
+	if (percent == SceneScale) return;
+	// A scale change is committed between scenes. Queued draws still own the previous
+	// colour, MSAA, water and depth attachments until the batch has been submitted.
+	if (!Commands.empty() && !Flush()) return;
+	TargetSet = false;
+	Release_Scene_Targets();
+	SceneScale = percent;
+	if (percent != RenderScale::Native) {
+		SDL_GPUTextureCreateInfo info = {};
+		info.type = SDL_GPU_TEXTURETYPE_2D;
+		info.format = BACK_BUFFER_FORMAT;
+		info.usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER;
+		info.width = RenderScale::Dimension(BackWidth, percent);
+		info.height = RenderScale::Dimension(BackHeight, percent);
+		info.layer_count_or_depth = info.num_levels = 1;
+		info.sample_count = SDL_GPU_SAMPLECOUNT_1;
+		SDL_GPUTexture *colour = SDL_CreateGPUTexture(GpuDevice, &info);
+		info.format = (SDL_GPUTextureFormat)DepthFormat;
+		info.usage = Depth_Usage();
+		SDL_GPUTexture *depth = colour ? SDL_CreateGPUTexture(GpuDevice, &info) : nullptr;
+		if (depth) {
+			ScaledScene = {colour, depth, info.width, info.height, DepthFormat};
+		} else {
+			// Keep the native target usable. Retry on resize or the next scale change.
+			fprintf(stderr, "SdlGpuFrame: cannot create %ux%u scene, using native resolution: %s\n",
+				info.width, info.height, SDL_GetError());
+			if (colour) SDL_ReleaseGPUTexture(GpuDevice, colour);
+		}
+	}
+	Set_Scene_Samples(RequestedSamples);
+	SceneGeneration = next_scene_generation();
+	if (std::getenv("ZH_WATER_PROFILE") || std::getenv("ZH_GPU_TIMING")) {
+		const SdlTarget scene = Scene_Target();
+		fprintf(stderr, "[render-scale] display=%ux%u scene=%ux%u percent=%d msaa=%u\n",
+			BackWidth, BackHeight, scene.Width, scene.Height, SceneScale, SceneSamples);
+	}
+}
+
+void SdlGpuFrame::Release_Scene_Targets()
+{
+	if (ScaledScene.Colour) SDL_ReleaseGPUTexture(GpuDevice, ScaledScene.Colour);
+	if (ScaledScene.Depth) SDL_ReleaseGPUTexture(GpuDevice, ScaledScene.Depth);
+	ScaledScene = {};
+	SceneScale = RenderScale::Native;
+	for (auto &size : WaterShadingTargets)
+		for (auto &target : size) Release_Water_Shading_Target(target);
 	Release_Multisample_Targets();
 	for (size_t i = 0; i < WaterSnapshots.size(); ++i) {
 		if (WaterSnapshots[i].Colour) SDL_ReleaseGPUTexture(GpuDevice, WaterSnapshots[i].Colour);
 		if (WaterSnapshots[i].Depth) SDL_ReleaseGPUTexture(GpuDevice, WaterSnapshots[i].Depth);
 	}
 	WaterSnapshots.clear();
+}
+
+void SdlGpuFrame::Release_Targets()
+{
+	Release_Scene_Targets();
 	for (size_t i = 0; i < ScratchDepths.size(); ++i) SDL_ReleaseGPUTexture(GpuDevice, ScratchDepths[i].Texture);
 	ScratchDepths.clear();
 	if (BackBuffer != NULL) SDL_ReleaseGPUTexture(GpuDevice, BackBuffer);
@@ -495,8 +585,9 @@ void SdlGpuFrame::Set_Scene_Samples(unsigned requested)
 	info.type = SDL_GPU_TEXTURETYPE_2D;
 	info.format = (SDL_GPUTextureFormat)DepthFormat;
 	info.usage = SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET;
-	info.width = BackWidth;
-	info.height = BackHeight;
+	const SdlTarget scene = Scene_Target();
+	info.width = scene.Width;
+	info.height = scene.Height;
 	info.layer_count_or_depth = info.num_levels = 1;
 	for (unsigned samples : {8u, 4u, 2u}) {
 		if (samples > requested) continue;
@@ -514,6 +605,127 @@ void SdlGpuFrame::Set_Scene_Samples(unsigned requested)
 	Release_Multisample_Targets();
 }
 
+SdlGpuFrame::WaterShadingTarget &SdlGpuFrame::Water_Shading_Target(const SdlTarget &target, unsigned divisor)
+{
+	return WaterShadingTargets[divisor == 4][Target_Colour_Format(target) != BACK_BUFFER_FORMAT];
+}
+
+void SdlGpuFrame::Release_Water_Shading_Target(WaterShadingTarget &target)
+{
+	if (target.Surface.Colour) SDL_ReleaseGPUTexture(GpuDevice, target.Surface.Colour);
+	if (target.Surface.Depth) SDL_ReleaseGPUTexture(GpuDevice, target.Surface.Depth);
+	if (target.LoadDepth) SDL_ReleaseGPUGraphicsPipeline(GpuDevice, target.LoadDepth);
+	target = {};
+}
+
+bool SdlGpuFrame::Create_Water_Shading_Target(WaterShadingTarget &target, unsigned format, unsigned divisor)
+{
+	if (!Create_Scene_Depth_Pipeline()) return false;
+	auto pixel = [&](SDL_GPUShader *&shader, const char *source) {
+		if (shader) return true;
+		std::string error;
+		std::vector<unsigned char> spirv;
+		if (SDL3_Compile_HLSL_To_SPIRV(source, false, spirv, error)
+			&& (shader = SDL3_Create_Shader(GpuDevice, spirv, false, error))) return true;
+		fprintf(stderr, "SdlGpuFrame: water shading shader: %s\n", error.c_str());
+		return false;
+	};
+	if (!pixel(WaterDepthPixel, WATER_DEPTH_HLSL) || !pixel(WaterCompositePixel, WATER_COMPOSITE_HLSL))
+		return false;
+	if (!WaterLinearSampler) {
+		SDL_GPUSamplerCreateInfo sampler = {};
+		sampler.min_filter = sampler.mag_filter = SDL_GPU_FILTER_LINEAR;
+		sampler.mipmap_mode = SDL_GPU_SAMPLERMIPMAPMODE_NEAREST;
+		sampler.address_mode_u = sampler.address_mode_v = sampler.address_mode_w = SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE;
+		WaterLinearSampler = SDL_CreateGPUSampler(GpuDevice, &sampler);
+		if (!WaterLinearSampler) return false;
+	}
+
+	SdlTarget &surface = target.Surface;
+	const SdlTarget scene = Scene_Target();
+	surface.Width = (scene.Width + divisor - 1) / divisor;
+	surface.Height = (scene.Height + divisor - 1) / divisor;
+	surface.ColourFormat = format;
+	surface.DepthFormat = DepthFormat;
+	SDL_GPUTextureCreateInfo texture = {};
+	texture.type = SDL_GPU_TEXTURETYPE_2D;
+	texture.width = surface.Width;
+	texture.height = surface.Height;
+	texture.layer_count_or_depth = texture.num_levels = 1;
+	texture.format = (SDL_GPUTextureFormat)format;
+	texture.usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER;
+	surface.Colour = SDL_CreateGPUTexture(GpuDevice, &texture);
+	texture.format = (SDL_GPUTextureFormat)DepthFormat;
+	texture.usage = SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET;
+	surface.Depth = SDL_CreateGPUTexture(GpuDevice, &texture);
+	if (!surface.Colour || !surface.Depth) return false;
+
+	SDL_GPUColorTargetDescription colour = {};
+	colour.format = (SDL_GPUTextureFormat)format;
+	colour.blend_state.enable_color_write_mask = true;
+	colour.blend_state.color_write_mask = 0;
+	SDL_GPUGraphicsPipelineCreateInfo info = {};
+	info.vertex_shader = SceneDepthVertex;
+	info.fragment_shader = WaterDepthPixel;
+	info.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
+	info.depth_stencil_state.enable_depth_test = info.depth_stencil_state.enable_depth_write = true;
+	info.depth_stencil_state.compare_op = SDL_GPU_COMPAREOP_ALWAYS;
+	info.target_info.color_target_descriptions = &colour;
+	info.target_info.num_color_targets = 1;
+	info.target_info.has_depth_stencil_target = true;
+	info.target_info.depth_stencil_format = texture.format;
+	target.LoadDepth = SDL_CreateGPUGraphicsPipeline(GpuDevice, &info);
+	return target.LoadDepth != nullptr;
+}
+
+const SdlTarget *SdlGpuFrame::Prepare_Water_Shading(const SdlTarget &target, SdlPipelineCache &cache,
+	const SdlPipelineKey &key, SdlRecordedDraw &draw, SDL_GPUTexture *sceneDepth, unsigned divisor)
+{
+	// Leave unrelated captures and unusual depth/stencil states on the native path.
+	const SdlTarget scene = Scene_Target();
+	if ((divisor != 2 && divisor != 4) || !sceneDepth || !target.Colour || target.Depth != scene.Depth
+		|| target.Width != scene.Width || target.Height != scene.Height || key.StencilEnable || key.DepthWrite
+		|| !key.DepthTest || (key.DepthCompare != SDL_GPU_COMPAREOP_LESS && key.DepthCompare != SDL_GPU_COMPAREOP_LESS_OR_EQUAL))
+		return nullptr;
+	const unsigned format = Target_Colour_Format(target);
+	if (format != BACK_BUFFER_FORMAT && format != SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT) return nullptr;
+	unsigned slot = 0;
+	while (slot < draw.SamplerCount && draw.Textures[slot] != sceneDepth) ++slot;
+	if (slot == draw.SamplerCount) return nullptr;
+
+	auto &layer = Water_Shading_Target(target, divisor);
+	if (layer.Failed) return nullptr;
+	const bool firstUse = !layer.LoadDepth;
+	if (firstUse && !Create_Water_Shading_Target(layer, format, divisor)) {
+		fprintf(stderr, "SdlGpuFrame: using full water shading for format %u: %s\n", format, SDL_GetError());
+		Release_Water_Shading_Target(layer);
+		layer.Failed = true;
+		return nullptr;
+	}
+
+	SdlPipelineKey shade = key, composite = key;
+	shade.BlendEnable = true;
+	shade.SourceColour = SDL_GPU_BLENDFACTOR_SRC_ALPHA;
+	shade.SourceAlpha = SDL_GPU_BLENDFACTOR_ONE;
+	shade.DestinationColour = shade.DestinationAlpha = SDL_GPU_BLENDFACTOR_ZERO;
+	shade.ColourOperation = shade.AlphaOperation = SDL_GPU_BLENDOP_ADD;
+	shade.WriteMask = 0xf;
+	composite.PixelShader = WaterCompositePixel;
+	auto *material = cache.Pipeline(shade);
+	auto *resolve = cache.Pipeline(composite);
+	if (!material || !resolve) return nullptr;
+
+	if (firstUse && std::getenv("ZH_WATER_PROFILE"))
+		fprintf(stderr, "[water-profile-shading] scene=%ux%u water=%ux%u divisor=%u\n",
+			target.Width, target.Height, layer.Surface.Width, layer.Surface.Height, divisor);
+	layer.LastFrame = WaterFrame;
+	draw.Pipeline = material;
+	draw.WaterCompositePipeline = resolve;
+	draw.WaterShadingDivisor = (uint8_t)divisor;
+	draw.WaterDepthSlot = (uint8_t)slot;
+	return &layer.Surface;
+}
+
 bool SdlGpuFrame::Prepare_Multisample_Target(unsigned slot)
 {
 	auto &target = MultisampleTargets[slot];
@@ -522,8 +734,9 @@ bool SdlGpuFrame::Prepare_Multisample_Target(unsigned slot)
 	texture.type = SDL_GPU_TEXTURETYPE_2D;
 	texture.format = slot ? SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT : BACK_BUFFER_FORMAT;
 	texture.usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET;
-	texture.width = BackWidth;
-	texture.height = BackHeight;
+	const SdlTarget scene = Scene_Target();
+	texture.width = scene.Width;
+	texture.height = scene.Height;
 	texture.layer_count_or_depth = texture.num_levels = 1;
 	texture.sample_count = sample_count(SceneSamples);
 	target.Colour = SDL_CreateGPUTexture(GpuDevice, &texture);
@@ -573,8 +786,9 @@ void SdlGpuFrame::Prepare_Multisample_Draw(const SdlTarget &target, SdlPipelineC
 	const SdlPipelineKey &key, SdlRecordedDraw &draw, SDL_GPUShader *coveragePixel)
 {
 	// Stencil volumes need the original stencil plane. SDL cannot sample or resolve it.
-	if (!SceneSamples || !key.DepthTest || key.StencilEnable || !target.Colour || target.Depth != DepthStencil
-		|| target.Width != BackWidth || target.Height != BackHeight) return;
+	const SdlTarget scene = Scene_Target();
+	if (!SceneSamples || !key.DepthTest || key.StencilEnable || !target.Colour || target.Depth != scene.Depth
+		|| target.Width != scene.Width || target.Height != scene.Height) return;
 	const unsigned format = Target_Colour_Format(target);
 	if (format != BACK_BUFFER_FORMAT && format != SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT) return;
 	if (!Prepare_Multisample_Target(format != BACK_BUFFER_FORMAT)) return;

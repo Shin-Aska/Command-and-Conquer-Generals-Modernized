@@ -38,6 +38,7 @@
 
 #include "PosixDevice9.h"
 #include "SdlGpuFrame.h"
+#include "SdlSceneContext.h"
 #include "SdlResourceMirror.h"
 #include "Platform/SunShadow.h"
 #include "Platform/SunSmoke.h"
@@ -210,6 +211,118 @@ static void check_scene_multisampling(PosixDevice9 *device)
 	CHECK_PIXEL(16, 16, RED);
 	CHECK_PIXEL(4, 16, GREEN);
 	device->SetRenderState(D3DRS_ZENABLE, D3DZB_FALSE);
+}
+
+// A world clear, geometry and depth use the smaller target. UI quads submitted
+// after Finish_Post must still land on exact output pixels.
+static void check_render_scale(PosixDevice9 *device)
+{
+	auto *frame = device->Get_Gpu();
+	const SdlTarget native = frame->Back_Buffer_Target();
+	const D3DVIEWPORT9 full = {0, 0, 32, 32, 0, 1}, inset = {4, 8, 24, 16, 0, 1};
+	frame->Set_Scene_Samples(4);
+	const unsigned samples = frame->Scene_Samples();
+	for (bool classic : {false, true}) {
+		for (unsigned percent : {75u, 50u, 100u}) {
+			RenderPost::Settings settings;
+			settings.RenderScalePercent = percent;
+			settings.Chain = "copy";
+			settings.Classic = classic;
+			device->Begin_Post(settings);
+			CHECK(device->Post_Active() == !classic);
+			CHECK(frame->Scene_Samples() == samples);
+			CHECK(frame->Back_Buffer() == native.Colour && frame->Width() == TARGET_SIZE);
+			const auto scene = frame->Scene_Target();
+			CHECK(scene.Width == TARGET_SIZE * percent / 100 && scene.Height == scene.Width);
+			CHECK((scene.Depth == native.Depth) == (percent == 100));
+			CHECK((scene.Colour == native.Colour) == (percent == 100));
+			const uint64_t generation = frame->Scene_Generation();
+			frame->Set_Scene_Scale(percent);
+			CHECK(frame->Scene_Generation() == generation && frame->Scene_Target().Colour == scene.Colour);
+
+			begin(device, BLUE);
+			device->SetViewport(&inset);
+			D3DVIEWPORT9 read = {};
+			CHECK(device->GetViewport(&read) == D3D_OK);
+			CHECK(!memcmp(&read, &inset, sizeof(read)));
+			const unsigned token = device->Begin_Post_View(true, 1, 1000);
+			SdlMainViewSnapshot view;
+			CHECK(token && device->Read_Main_View(view, false, SdlSceneCapturePhase::OpaqueScene));
+			CHECK(view.Target.Depth == scene.Depth && view.Target.Width == scene.Width);
+			CHECK(view.Viewport[0] == 4 * percent / 100 && view.Viewport[1] == 8 * percent / 100);
+			CHECK(view.Viewport[2] == 24 * percent / 100 && view.Viewport[3] == 16 * percent / 100);
+			device->End_Post_View(token);
+			device->SetViewport(&full);
+
+			const D3DRECT region = {4, 4, 12, 12};
+			CHECK(device->Clear(1, &region, D3DCLEAR_TARGET, GREEN, 1, 0) == D3D_OK);
+			ScreenVertex v[6];
+			device->SetRenderState(D3DRS_ZENABLE, D3DZB_TRUE);
+			device->SetRenderState(D3DRS_ZWRITEENABLE, 1);
+			quad(v, 12, 12, 28, 28, 0.25f, RED);
+			CHECK(device->DrawPrimitiveUP(D3DPT_TRIANGLELIST, 2, v, sizeof(ScreenVertex)) == D3D_OK);
+			// A reflection the same size as the world must have its own depth plane.
+			// Clearing it cannot erase the red quad's depth or rescale its viewport.
+			if (percent == 50) {
+				IDirect3DTexture9 *texture = nullptr;
+				IDirect3DSurface9 *back = nullptr, *mirror = nullptr;
+				CHECK(device->CreateTexture(16, 16, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A8R8G8B8,
+					D3DPOOL_DEFAULT, &texture, nullptr) == D3D_OK);
+				CHECK(texture->GetSurfaceLevel(0, &mirror) == D3D_OK);
+				CHECK(device->GetRenderTarget(0, &back) == D3D_OK);
+				CHECK(device->SetRenderTarget(0, mirror) == D3D_OK);
+				CHECK(device->GetViewport(&read) == D3D_OK && read.Width == 16 && read.Height == 16);
+				SdlTarget other;
+				std::string refusal;
+				CHECK(device->Current_Gpu_Target(other, refusal));
+				CHECK(other.Depth != scene.Depth && other.Width == scene.Width);
+				CHECK(device->Clear(0, nullptr, D3DCLEAR_ZBUFFER, 0, 1, 0) == D3D_OK);
+				CHECK(device->SetRenderTarget(0, back) == D3D_OK);
+				CHECK(device->GetViewport(&read) == D3D_OK && read.Width == 32 && read.Height == 32);
+				back->Release();
+				mirror->Release();
+				texture->Release();
+			}
+			quad(v, 12, 12, 28, 28, 0.75f, YELLOW);
+			CHECK(device->DrawPrimitiveUP(D3DPT_TRIANGLELIST, 2, v, sizeof(ScreenVertex)) == D3D_OK);
+			device->SetRenderState(D3DRS_ZENABLE, D3DZB_FALSE);
+			device->Finish_Post(false);
+			device->Finish_Post(true); // the display's fallback must never upscale a second time
+			SdlTarget restored = {};
+			std::string error;
+			CHECK(device->Current_Gpu_Target(restored, error));
+			CHECK(restored.Colour == native.Colour && restored.Depth == native.Depth);
+			quad(v, 15.25f, 14.25f, 16.25f, 23.25f, 0.5f, WHITE);
+			CHECK(device->DrawPrimitiveUP(D3DPT_TRIANGLELIST, 2, v, sizeof(ScreenVertex)) == D3D_OK);
+			read_back(device);
+			CHECK_PIXEL(2, 2, BLUE);
+			CHECK_PIXEL(8, 8, GREEN);
+			CHECK_PIXEL(21, 21, RED);
+			CHECK_PIXEL(15, 18, RED);
+			CHECK_PIXEL(16, 18, WHITE);
+			CHECK_PIXEL(17, 18, RED);
+			// At half resolution, filtering the last partially covered MSAA texel
+			// reaches pixel 30. Pixel 31 is entirely clear of the quad.
+			CHECK_PIXEL(31, 31, BLUE);
+			if (percent == 50) {
+				const unsigned red = (at(12, 18) >> 16) & 255;
+				CHECK(red > 0 && red < 255); // world edge is filtered, unlike the white HUD line
+			}
+		}
+	}
+	frame->Set_Scene_Samples(0);
+	// No eligible view was rendered. Copy the scene through and restore native coordinates.
+	RenderPost::Settings settings;
+	settings.Chain = "copy";
+	for (int percent = 50; percent <= 100; percent += 5) {
+		settings.RenderScalePercent = percent;
+		device->Begin_Post(settings);
+		CHECK(frame->Scene_Target().Width == (TARGET_SIZE * percent + 50) / 100);
+		begin(device, GREEN);
+		device->Finish_Post(true);
+		read_back(device);
+		CHECK_PIXEL(31, 31, GREEN);
+	}
 }
 
 static void check_transformed(PosixDevice9 *device)
@@ -2343,6 +2456,7 @@ int main()
 	CHECK(RenderEffects::WorldEffectsAvailable(device));
 	check_half_pixel_and_winding(device);
 	check_scene_multisampling(device);
+	check_render_scale(device);
 	check_transformed(device);
 	check_textures(device);
 	check_fans_and_buffers(device);

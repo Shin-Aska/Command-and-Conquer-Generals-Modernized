@@ -11,6 +11,7 @@ struct Settings {
     float BloomSaturation = 1, Clarity = 0;
     float ClearAlpha = 1; // main-scene clear alpha
     unsigned BlurPasses = 2;
+    int RenderScalePercent = 100; // Only the world, before health bars and other UI.
 };
 struct GroundHazeSettings {
     float Colour[3] = {}, Top = 0, Thickness = 1, Strength = 0, Reach = 1, WaterHeight = -1.0e6f;

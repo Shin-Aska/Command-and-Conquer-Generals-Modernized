@@ -81,8 +81,8 @@ struct SdlWaterPixelConstants
 {
 	SdlPixelConstants Combiner;
 	float WorldFromClip[16];
-	float CameraPosition[4];
-	float SunDirection[4];
+	float CameraPosition[4]; // w = scene pixels per water pixel along X, zero for native shading
+	float SunDirection[4];   // w = corresponding Y scale when CameraPosition.w is set
 	float SunColour[4];
 	float Viewport[4];
 	float ReflectionArea[4];

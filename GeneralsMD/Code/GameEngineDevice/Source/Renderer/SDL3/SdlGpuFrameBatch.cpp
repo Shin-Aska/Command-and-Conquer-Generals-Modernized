@@ -355,6 +355,10 @@ void SdlGpuFrame::End_Batch()
 	ConstantBytes.clear();
 	memset(LastConstants,0,sizeof(LastConstants));memset(LastConstantsSize,0,sizeof(LastConstantsSize));
 	Uploads.clear();
+	// Release the old size once a complete frame has gone by without using it.
+	for (auto &size : WaterShadingTargets)
+		for (auto &layer : size)
+			if (layer.LoadDepth && layer.LastFrame + 1 < WaterFrame) Release_Water_Shading_Target(layer);
 	// The batch that could use these has been submitted: SDL keeps each until the GPU is done with it.
 	for (auto *texture : DeadTextures) {
 		if (!WaterTimingMirrors.empty()) {
@@ -624,8 +628,11 @@ bool SdlGpuFrame::Record_Passes(SDL_GPUCommandBuffer * commands, SDL_GPUBuffer *
 	auto *indirectState = ordered_indirect_state(this);
 	size_t nextIndirect = 0;
 	SDL_GPUGraphicsPipeline *lastPipeline = nullptr;
-	auto recordDraw = [&](uint32_t drawIndex, SDL_GPUGraphicsPipeline *pipeline) {
+	const SdlTarget world = Scene_Target();
+	auto recordDraw = [&](uint32_t drawIndex, SDL_GPUGraphicsPipeline *pipeline, const SdlTarget *water = nullptr) {
 		const SdlRecordedDraw & draw = Draws[drawIndex];
+		const bool composite = water && pipeline == draw.WaterCompositePipeline;
+		const bool shade = water && !composite;
 		const OrderedIndirectRecord *indirect = nullptr;
 		if (indirectState && nextIndirect < indirectState->Records.size()
 			&& indirectState->Records[nextIndirect].DrawIndex == drawIndex)
@@ -638,10 +645,25 @@ bool SdlGpuFrame::Record_Passes(SDL_GPUCommandBuffer * commands, SDL_GPUBuffer *
 		if (last == NULL || memcmp(last->Viewport, draw.Viewport, sizeof(draw.Viewport)) != 0) {
 			SDL_GPUViewport viewport = { draw.Viewport[0], draw.Viewport[1], draw.Viewport[2], draw.Viewport[3],
 				draw.Viewport[4], draw.Viewport[5] };
+			if (shade) {
+				const float sx = float(water->Width) / world.Width, sy = float(water->Height) / world.Height;
+				viewport.x *= sx;
+				viewport.y *= sy;
+				viewport.w *= sx;
+				viewport.h *= sy;
+			}
 			SDL_SetGPUViewport(pass, &viewport);
 		}
 		if (last == NULL || memcmp(last->Scissor, draw.Scissor, sizeof(draw.Scissor)) != 0) {
 			SDL_Rect scissor = { draw.Scissor[0], draw.Scissor[1], draw.Scissor[2], draw.Scissor[3] };
+			if (shade) {
+				const int right = ((scissor.x + scissor.w) * water->Width + world.Width - 1) / world.Width;
+				const int bottom = ((scissor.y + scissor.h) * water->Height + world.Height - 1) / world.Height;
+				scissor.x = scissor.x * water->Width / world.Width;
+				scissor.y = scissor.y * water->Height / world.Height;
+				scissor.w = right - scissor.x;
+				scissor.h = bottom - scissor.y;
+			}
 			SDL_SetGPUScissor(pass, &scissor);
 		}
 		if (last == NULL || last->StencilReference != draw.StencilReference) {
@@ -670,7 +692,12 @@ bool SdlGpuFrame::Record_Passes(SDL_GPUCommandBuffer * commands, SDL_GPUBuffer *
 			SDL_BindGPUIndexBuffer(pass, &binding,
 				draw.IndexSize == 4 ? SDL_GPU_INDEXELEMENTSIZE_32BIT : SDL_GPU_INDEXELEMENTSIZE_16BIT);
 		}
-		if (draw.SamplerCount > 0 && (last == NULL || last->SamplerCount != draw.SamplerCount
+		if (composite) {
+			if (!last) {
+				const SDL_GPUTextureSamplerBinding binding = { water->Colour, WaterLinearSampler };
+				SDL_BindGPUFragmentSamplers(pass, 0, &binding, 1);
+			}
+		} else if (draw.SamplerCount > 0 && (last == NULL || last->SamplerCount != draw.SamplerCount
 			|| memcmp(last->Textures, draw.Textures, sizeof(draw.Textures[0]) * draw.SamplerCount) != 0
 			|| memcmp(last->Samplers, draw.Samplers, sizeof(draw.Samplers[0]) * draw.SamplerCount) != 0)) {
 			SDL_GPUTextureSamplerBinding bindings[SdlRecordedDraw::MAXIMUM_SAMPLERS];
@@ -702,17 +729,17 @@ bool SdlGpuFrame::Record_Passes(SDL_GPUCommandBuffer * commands, SDL_GPUBuffer *
 			SDL_PushGPUVertexUniformData(commands, 1, &ConstantBytes[draw.VertexWaterConstants], draw.VertexWaterConstantsSize);
 			pushed_water_vertex = draw.VertexWaterConstants;
 		}
-		if (draw.PixelConstantsSize != 0 && draw.PixelConstants != pushed_pixel) {
+		if (!composite && draw.PixelConstantsSize != 0 && draw.PixelConstants != pushed_pixel) {
 			SDL_PushGPUFragmentUniformData(commands, 0, &ConstantBytes[draw.PixelConstants], draw.PixelConstantsSize);
 			pushed_pixel = draw.PixelConstants;
 		}
-		for(unsigned block=0;block<SdlRecordedDraw::WATER_PIXEL_BLOCKS;++block) {
+		for (unsigned block = 0; !composite && block < SdlRecordedDraw::WATER_PIXEL_BLOCKS; ++block) {
 			if(draw.PixelWaterConstantsSize[block]!=0 && draw.PixelWaterConstants[block]!=pushed_water_pixel[block]) {
 				SDL_PushGPUFragmentUniformData(commands,block+1,&ConstantBytes[draw.PixelWaterConstants[block]],draw.PixelWaterConstantsSize[block]);
 				pushed_water_pixel[block]=draw.PixelWaterConstants[block];
 			}
 		}
-		const bool modernWater=draw.ModernWaterMaterial;
+		const bool modernWater = draw.ModernWaterMaterial && !water;
 		if(modernWater) SDL_PushGPUDebugGroup(commands,"Modern water material");
 		const unsigned timestamp = modernWater
 			? Begin_Water_Timestamps(commands, SdlWaterGpuTiming::Material) : NoWaterTimestamp;
@@ -807,6 +834,69 @@ bool SdlGpuFrame::Record_Passes(SDL_GPUCommandBuffer * commands, SDL_GPUBuffer *
 			if (command->Stencil) { clear_stencil = true; stencil_value = command->StencilValue; }
 			pending = true;
 			pending_target = command->Target;
+			continue;
+		}
+		if (command->IsDraw && Draws[command->Draw].ModernWaterMaterial &&
+			Draws[command->Draw].WaterCompositePipeline) {
+			if (pass) endPass();
+			const auto &target = Targets[command->Target];
+			const auto &first = Draws[command->Draw];
+			auto &layer = Water_Shading_Target(target, first.WaterShadingDivisor);
+			const auto &surface = layer.Surface;
+			const auto *depth = first.Textures[first.WaterDepthSlot];
+			const float dimensions[] = { 1.f / target.Width, 1.f / target.Height,
+				float(target.Width) / surface.Width, float(target.Height) / surface.Height };
+
+			// Open sea and local water can use different pixel shaders on one projected
+			// mesh. Shade both before filtering so the join never samples cleared texels.
+			// The composite pipeline still requires the same vertex, depth and blend state.
+			size_t next = i + 1;
+			for (; next < Commands.size(); ++next) {
+				const auto &item = Commands[next];
+				if (!item.IsDraw || item.Target != command->Target) break;
+				const auto &draw = Draws[item.Draw];
+				if (!draw.ModernWaterMaterial || draw.WaterCompositePipeline != first.WaterCompositePipeline ||
+					draw.WaterShadingDivisor != first.WaterShadingDivisor ||
+					draw.Textures[draw.WaterDepthSlot] != depth) break;
+				const auto &previous = Draws[Commands[next - 1].Draw];
+				if (draw.Pipeline != previous.Pipeline &&
+					(draw.VertexBuffer != previous.VertexBuffer || draw.VertexOffset != previous.VertexOffset ||
+					 draw.BaseVertex != previous.BaseVertex || draw.VertexConstants != previous.VertexConstants)) break;
+			}
+
+			if (!Begin_Pass(commands, surface, true, true, true, 0, 1.f, 0, &pass)) return false;
+			SDL_PushGPUDebugGroup(commands, "Modern water shading and composite");
+			const unsigned timestamp = Begin_Water_Timestamps(commands, SdlWaterGpuTiming::Material);
+			SDL_BindGPUGraphicsPipeline(pass, layer.LoadDepth);
+			const SDL_GPUTextureSamplerBinding scene = { first.Textures[first.WaterDepthSlot], SceneDepthSampler };
+			SDL_BindGPUFragmentSamplers(pass, 0, &scene, 1);
+			SDL_PushGPUFragmentUniformData(commands, 0, dimensions, sizeof(dimensions));
+			SDL_DrawGPUPrimitives(pass, 3, 1, 0, 0);
+			pushed_pixel = 0xFFFFFFFFu;
+			last = nullptr;
+			for (size_t j = i; j < next; ++j) {
+				const auto index = Commands[j].Draw;
+				recordDraw(index, Draws[index].Pipeline, &surface);
+			}
+			endPass();
+
+			// Reuse the exact geometry, vertex displacement, native depth test and blend.
+			if (!Begin_Pass(commands, target, pending && clear_colour, pending && clear_depth,
+				pending && clear_stencil, argb, z, stencil_value, &pass)) {
+				SDL_PopGPUDebugGroup(commands);
+				return false;
+			}
+			pending = clear_colour = clear_depth = clear_stencil = false;
+			pass_target = command->Target;
+			SDL_PushGPUFragmentUniformData(commands, 0, dimensions, sizeof(dimensions));
+			pushed_pixel = 0xFFFFFFFFu;
+			last = nullptr;
+			for (size_t j = i; j < next; ++j)
+				recordDraw(Commands[j].Draw, first.WaterCompositePipeline, &surface);
+			last = nullptr;
+			End_Water_Timestamps(commands, timestamp);
+			SDL_PopGPUDebugGroup(commands);
+			i = next - 1;
 			continue;
 		}
 		if (multisample) {

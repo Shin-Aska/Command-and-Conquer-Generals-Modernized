@@ -135,9 +135,11 @@ struct SdlRecordedDraw
 	uint32_t BlendFactor;				///< D3DCOLOR
 	bool FloatBlendFactor = false; ///< HDR additive gain cannot be represented by packed UNORM
 	bool ModernWaterMaterial = false;
+	uint8_t WaterShadingDivisor = 1, WaterDepthSlot = 0;
 	float BlendConstants[4] = {};
 	SDL_GPUGraphicsPipeline *MultisamplePipeline = nullptr;
 	SDL_GPUGraphicsPipeline *DepthReplayPipeline = nullptr;
+	SDL_GPUGraphicsPipeline *WaterCompositePipeline = nullptr;
 };
 
 struct SdlNativeDrawPacket
@@ -187,6 +189,9 @@ public:
 	/// Where the clears and draws recorded from now on go (A3d); the back buffer until told otherwise.
 	void Set_Target(const SdlTarget & target);
 	SdlTarget Back_Buffer_Target() const;
+	// Main world only. Changing the scale leaves the swapchain and UI attachments intact.
+	void Set_Scene_Scale(int percent);
+	SdlTarget Scene_Target() const { return ScaledScene.Colour ? ScaledScene : Back_Buffer_Target(); }
 	// Only scene geometry is multisampled. Public targets remain readable by the post and capture passes.
 	void Set_Scene_Samples(unsigned requested);
 	unsigned Scene_Samples() const { return SceneSamples; }
@@ -195,6 +200,9 @@ public:
 	static SdlPipelineKey Depth_Replay_Key(const SdlPipelineKey &key);
 	void Prepare_Multisample_Draw(const SdlTarget &, class SdlPipelineCache &, const SdlPipelineKey &, SdlRecordedDraw &,
 		SDL_GPUShader *coveragePixel = nullptr);
+	// On success the material uses a smaller raster. Geometry and compositing stay at scene resolution.
+	const SdlTarget *Prepare_Water_Shading(const SdlTarget &, SdlPipelineCache &, const SdlPipelineKey &,
+		SdlRecordedDraw &, SDL_GPUTexture *sceneDepth, unsigned divisor);
 	/// Scene capture owners use these independent identities, never the water snapshot serial.
 	uint64_t Scene_Frame() const { return SceneFrame; }
 	uint64_t Scene_Generation() const { return SceneGeneration; }
@@ -559,6 +567,16 @@ private:
 	SdlGpuFrame();
 	bool Create_Targets(unsigned int width, unsigned int height);
 	void Release_Targets();
+	void Release_Scene_Targets();
+	struct WaterShadingTarget {
+		SdlTarget Surface = {};
+		SDL_GPUGraphicsPipeline *LoadDepth = nullptr;
+		uint64_t LastFrame = 0;
+		bool Failed = false;
+	};
+	WaterShadingTarget &Water_Shading_Target(const SdlTarget &, unsigned divisor);
+	bool Create_Water_Shading_Target(WaterShadingTarget &, unsigned format, unsigned divisor);
+	void Release_Water_Shading_Target(WaterShadingTarget &);
 	void Release_Multisample_Targets();
 	bool Prepare_Multisample_Target(unsigned slot);
 	struct SDL_GPURenderPass *Begin_Multisample_Pass(SDL_GPUCommandBuffer *, const SdlTarget &);
@@ -584,6 +602,8 @@ private:
 	bool PresentationKnown;		///< a failed backend change must be retried, never treated as a cache hit
 	SDL_GPUTexture * BackBuffer;
 	SDL_GPUTexture * DepthStencil;
+	SdlTarget ScaledScene = {};
+	int SceneScale = 100;
 	SDL_GPUTexture * FrontCopy;			///< the last presented picture
 	SDL_GPUTexture * SunShadowTexture = NULL;
 	SDL_GPUGraphicsPipeline *SunMergePipeline = nullptr;
@@ -621,6 +641,10 @@ private:
 	SDL_GPUShader *SceneDepthVertex = NULL, *SceneDepthPixel = NULL;
 	SDL_GPUGraphicsPipeline *SceneDepthPipeline = NULL;
 	SDL_GPUSampler *SceneDepthSampler = NULL;
+	SDL_GPUShader *WaterCompositePixel = nullptr, *WaterDepthPixel = nullptr;
+	SDL_GPUSampler *WaterLinearSampler = nullptr;
+	// Retain each size until its last batch is submitted, including mid-frame settings changes.
+	WaterShadingTarget WaterShadingTargets[2][2]; // Full / 2 and Full / 4, BGRA8 and FP16
 	unsigned RequestedSamples = 0, SceneSamples = 0;
 	SDL_GPUTexture *MultisampleDepth = nullptr;
 	SDL_GPUShader *MultisampleLoadPixel = nullptr;

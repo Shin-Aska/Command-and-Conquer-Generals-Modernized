@@ -598,8 +598,9 @@ void PosixDevice9::Build_Constants(SdlVertexConstants &vertex, SdlPixelConstants
 	memcpy(&vertex.FogParameters[0], &RenderStates[D3DRS_FOGSTART], sizeof(float));
 	memcpy(&vertex.FogParameters[1], &RenderStates[D3DRS_FOGEND], sizeof(float));
 	memcpy(&vertex.FogParameters[2], &RenderStates[D3DRS_FOGDENSITY], sizeof(float));
-	vertex.ViewportInverse[0] = Viewport.Width != 0 ? 1.0f / (float)Viewport.Width : 0.0f;
-	vertex.ViewportInverse[1] = Viewport.Height != 0 ? 1.0f / (float)Viewport.Height : 0.0f;
+	// Pretransformed vertices are authored in the game's logical screen coordinates.
+	vertex.ViewportInverse[0] = LogicalViewport.Width ? 1.0f / (float)LogicalViewport.Width : 0.0f;
+	vertex.ViewportInverse[1] = LogicalViewport.Height ? 1.0f / (float)LogicalViewport.Height : 0.0f;
 
 	// The enabled lights in the order Build_Vertex_Description packed them.  The attenuation and the
 	// spot cone as DX8Wrapper hands them to the Direct3D 11 backend: {a0, a1, a2, range} and
@@ -950,7 +951,8 @@ bool PosixDevice9::Resolve_Target(SdlTarget &target, std::string &refusal)
 			return target.Depth != NULL;
 		}
 	}
-	target.Depth = Gpu->Depth_For(target.Width, target.Height);
+	// The main scene owns its depth even when an unrelated render target has the same size.
+	if (!target.Depth) target.Depth = Gpu->Depth_For(target.Width, target.Height);
 	if (target.Depth == NULL) {
 		refusal = "no depth-stencil of the target's size";
 		return false;
@@ -2239,15 +2241,23 @@ RenderResult PosixDevice9::Gpu_Draw(const DrawCall &call, bool allowTerrainRelie
 	}
     uint32_t idleWaterConstants = 0, idleWaterConstantsSize = 0;
     float aircraftClipFromWorld[16] = {};
-    // River strips are short draws: partitioning each into up to five submissions
-    // costs more than their shader's packet/union rejection. Keep the screen split
-    // for standing water, and do not prepare its extra idle layout for rivers.
-    const bool aircraftSplitEligible = aircraftRipples && hasAircraftEvents && !aircraftDiagnostic
+    const SdlTarget *scaledWater = water_draw && !SunActive && water_settings.shadingDivisor > 1
+        && pixel_program->UniformBuffers != 0
+        ? Gpu->Prepare_Water_Shading(target, *Pipelines, key, draw, water_depth, water_settings.shadingDivisor)
+        : nullptr;
+    // River strips are too short to benefit from the aircraft scissor partition. On the
+    // reduced grid its rounded rectangles would overlap, so use the regular ripple shader.
+    const bool aircraftSplitEligible = !scaledWater && aircraftRipples && hasAircraftEvents && !aircraftDiagnostic
         && pixel_engine == ENGINE_SHADER_WATER_TRAPEZOID;
 	if (pixel_program->UniformBuffers != 0 &&
 		(pixel_engine == ENGINE_SHADER_WATER_TRAPEZOID || pixel_engine == ENGINE_SHADER_WATER_RIVER)) {
 		SdlWaterPixelConstants water;
 		Build_Water_Constants(pixel_constants, water);
+        if (scaledWater) {
+            // The final row/column must remain aligned even for odd scene dimensions.
+            water.CameraPosition[3] = float(target.Width) / scaledWater->Width;
+            water.SunDirection[3] = float(target.Height) / scaledWater->Height;
+        }
         if (aircraftSplitEligible)
             std::memcpy(aircraftClipFromWorld, water.ClipFromWorld, sizeof(aircraftClipFromWorld));
         if (waterRayLayout)

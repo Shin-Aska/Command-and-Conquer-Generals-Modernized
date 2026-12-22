@@ -111,6 +111,7 @@ struct PosixDevice9::PostSession {
     unsigned ViewDepth = 0;
     uint64_t Serial = 0;
     bool Routed = false, InView = false, Entered = false, WorldAO = false, RequestedChain = false;
+    bool Scaled = false; // Classic and direct views can be scaled without activating post effects.
     float Near = 1, Far = 1200, WorldFromClip[16] = {}, ProjectionScale[2] = {};
     IDirect3DBaseTexture9 *StandInTexture = nullptr;
     IDirect3DSurface9 *StandInSurface = nullptr;
@@ -238,7 +239,7 @@ void PosixDevice9::Prewarm_Post(const RenderWarmupOptions &options)
     if (!options.ModernEffects || !Gpu) return;
     if (!Post) Post = std::make_shared<PostSession>(*Gpu);
     PostSession &s = *Post;
-    if (s.Routed || s.InView) return;
+    if (s.Routed || s.Scaled || s.InView) return;
     if (options.SmokeShadows) Gpu->Prewarm_Sun_Smoke();
 #if defined(ZH_SDL_GPU_VULKAN_SIDECAR)
     if (options.ShadowMap && (HardwareRaySun::Requested() || HardwareRayTracing::Requested()) &&
@@ -248,7 +249,7 @@ void PosixDevice9::Prewarm_Post(const RenderWarmupOptions &options)
         Gpu->Prepare_Sun_Merge(SDL_GPU_TEXTUREFORMAT_D32_FLOAT, merge, error);
     }
 #endif
-    SdlTarget scene = Gpu->Back_Buffer_Target();
+    SdlTarget scene = Gpu->Scene_Target();
     if (options.HdrScene) scene.ColourFormat = SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT;
     if (supports_shroud(this))
         s.SceneEffects.Prewarm(*Gpu, SdlGpuFrame::Target_Colour_Format(scene), options.SunShafts && supports_shafts(this),
@@ -262,7 +263,8 @@ void PosixDevice9::Begin_Post(const RenderPost::Settings &settings)
     if (!Gpu) return;
     if (!Post) Post = std::make_shared<PostSession>(*Gpu);
     PostSession &s = *Post;
-    if (s.Routed) Finish_Post(true);
+    if (s.Routed || s.Scaled) Finish_Post(true);
+    Gpu->Set_Scene_Scale(settings.RenderScalePercent);
     s.Atmosphere.Abandon(); s.EnvironmentReady = false;
     s.Distortion.Abandon(); s.HeatPending = s.BlastPending = false;
     s.InView = s.Entered = s.Routed = false;
@@ -294,10 +296,11 @@ void PosixDevice9::Begin_Post(const RenderPost::Settings &settings)
         s.Settings.AdditiveGain = settings.AdditiveGain; s.Settings.BlurPasses = settings.BlurPasses;
         s.Settings.Grade = settings.Grade; s.Settings.InternalHDR = settings.InternalHDR;
     }
-    s.Presentation = Gpu->Back_Buffer_Target();
-    if (!s.Processor.Prepare(*Gpu, s.Presentation, s.Settings, s.Scene)) return;
-    s.Routed = s.Processor.Active();
-    if (s.Routed) Gpu->Set_Target(s.Scene);
+    s.Presentation = Gpu->Scene_Target();
+    s.Scaled = s.Presentation.Colour != Gpu->Back_Buffer();
+    s.Routed = s.Processor.Prepare(*Gpu, s.Presentation, s.Settings, s.Scene) && s.Processor.Active();
+    if (s.Routed || s.Scaled) Gpu->Set_Target(s.Scene);
+    if (s.Scaled) Update_Raster_Viewport();
 }
 
 unsigned PosixDevice9::Begin_Post_View(bool eligible, float nearPlane, float farPlane, bool reflection)
@@ -409,11 +412,12 @@ void PosixDevice9::Post_Stand_In(IDirect3DBaseTexture9 *texture, IDirect3DSurfac
         // endRenderToTexture still samples the stand-in during its default-filter copy/bloom.
         if (texture) Post->StandInTexture = texture;
         Post->StandInSurface = surface;
+        if (Post->Scaled) Update_Raster_Viewport();
     }
 }
 bool PosixDevice9::Post_Target(IDirect3DSurface9 *surface, SdlTarget &target) const
 {
-    if (!Post_Active() || (surface != BackBuffer && surface != Post->StandInSurface)) return false;
+    if (!Post || (!Post->Routed && !Post->Scaled) || (surface != BackBuffer && surface != Post->StandInSurface)) return false;
     target = Post->Scene; return true;
 }
 bool PosixDevice9::Post_Texture(IDirect3DBaseTexture9 *texture, SDL_GPUTexture *&result)
@@ -421,7 +425,7 @@ bool PosixDevice9::Post_Texture(IDirect3DBaseTexture9 *texture, SDL_GPUTexture *
     if (Post && texture && texture==Post->ShroudSource && Post->SceneEffects.Soft_Shroud()) {
         result=Post->SceneEffects.Soft_Shroud(); return true;
     }
-    if (!Post_Active() || !texture || texture != Post->StandInTexture) return false;
+    if (!Post || (!Post->Routed && !Post->Scaled) || !texture || texture != Post->StandInTexture) return false;
     PostSession &s = *Post; result = nullptr;
     const unsigned format = Gpu->Target_Colour_Format(s.Scene);
     if (!s.StandInCopy || s.CopyWidth != s.Scene.Width || s.CopyHeight != s.Scene.Height || s.CopyFormat != format) {
@@ -547,29 +551,46 @@ void PosixDevice9::Post_Before_Transparent()
 }
 void PosixDevice9::Finish_Post(bool fallback)
 {
-    if (!Post_Active()) return;
+    if (!Post || (!Post->Routed && !Post->Scaled)) return;
     PostSession &s = *Post;
-    SdlPostSceneInputs inputs;
-    const SdlPostSceneInputs *depth = !fallback && s.Entered && (s.Processor.Needs_BeforePost_Depth() || s.HeatPending) &&
-        s.inputs(*this, *Gpu, SdlSceneCapturePhase::BeforePost, inputs) ? &inputs : nullptr;
-    const bool normal = !fallback && s.Entered;
-    if (normal && s.HeatPending) {
-        // No earlier snapshot stands in for BeforePost. A missing capture refuses
-        // this effect and consumes its records, while the normal chain still runs.
-        s.Distortion.Apply_Heat(*Gpu, s.Scene, inputs);
-        s.HeatPending = false;
+    if (s.Routed) {
+        SdlPostSceneInputs inputs;
+        const SdlPostSceneInputs *depth = !fallback && s.Entered && (s.Processor.Needs_BeforePost_Depth() || s.HeatPending) &&
+            s.inputs(*this, *Gpu, SdlSceneCapturePhase::BeforePost, inputs) ? &inputs : nullptr;
+        const bool normal = !fallback && s.Entered;
+        if (normal && s.HeatPending) {
+            // No earlier snapshot stands in for BeforePost. A missing capture refuses
+            // this effect and consumes its records, while the normal chain still runs.
+            s.Distortion.Apply_Heat(*Gpu, s.Scene, inputs);
+            s.HeatPending = false;
+        }
+        bool finished = !normal ? s.Processor.Copy_Through(*Gpu, s.Scene, s.Presentation) :
+            s.Processor.Finish(*Gpu, s.Scene, s.Presentation, depth);
+        const bool normalFinished = normal && finished;
+        if (!finished && normal) finished = s.Processor.Copy_Through(*Gpu, s.Scene, s.Presentation);
+        if (!finished)
+            std::fprintf(stderr, "PosixDevice9: cannot finish main scene: %s\n", s.Processor.Error().c_str());
+        if (normalFinished && s.BlastPending) s.Distortion.Apply_Blast_Warp(*Gpu, s.Scene, s.Presentation);
     }
-    bool finished = !normal ? s.Processor.Copy_Through(*Gpu, s.Scene, s.Presentation) :
-        s.Processor.Finish(*Gpu, s.Scene, s.Presentation, depth);
-    const bool normalFinished = normal && finished;
-    if (!finished && normal) finished = s.Processor.Copy_Through(*Gpu, s.Scene, s.Presentation);
-    if (!finished)
-        std::fprintf(stderr, "PosixDevice9: cannot finish main scene: %s\n", s.Processor.Error().c_str());
-    if (normalFinished && s.BlastPending) s.Distortion.Apply_Blast_Warp(*Gpu, s.Scene, s.Presentation);
+
+    // Scale once, after heat, bloom and any blast warps. From this point on even
+    // the first health bar is a native-resolution draw, including the no-view path.
+    const SdlTarget output = Gpu->Back_Buffer_Target();
+    if (s.Scaled) {
+        const int32_t from[] = {0, 0, int32_t(s.Presentation.Width), int32_t(s.Presentation.Height)};
+        const int32_t to[] = {0, 0, int32_t(output.Width), int32_t(output.Height)};
+        Gpu->Record_Blit(s.Presentation.Colour, from, output.Colour, to, true);
+    }
     s.Routed = s.InView = false;
     s.Atmosphere.Abandon(); s.EnvironmentReady = false;
     s.Distortion.Abandon(); s.HeatPending = s.BlastPending = false;
-    Gpu->Set_Target(s.Presentation);
+    Gpu->Set_Target(output);
+    if (s.Scaled) {
+        s.Scaled = false;
+        Update_Raster_Viewport();
+        // The initial depth clear went to the scene. UI models need a fresh native plane.
+        Gpu->Clear_Back_Buffer(false, true, true, 0, 1.0f, 0);
+    }
 }
 void PosixDevice9::Release_Post()
 {
@@ -605,7 +626,7 @@ void PosixDevice9::Invalidate_Post_Route()
     Post->Atmosphere.Abandon(); Post->EnvironmentReady = false;
     Post->Distortion.Abandon(); Post->HeatPending = Post->BlastPending = false;
     Post->ModelColour = {}; Post->ModelColourRefusedKey = 0; Post->FoamView = {}; Post->FoamRefusedKey = 0;
-    Post->Routed = Post->InView = Post->Entered = false;
+    Post->Scaled = Post->Routed = Post->InView = Post->Entered = false;
     Post->CurrentView = {}; Post->LastView = {}; Post->ViewDepth = 0;
     Post->StandInSurface = nullptr; Post->StandInTexture = nullptr;
 }
@@ -881,7 +902,7 @@ bool PosixDevice9::Effect_Main_View(SdlMainViewSnapshot &view)
     multiply(&Transforms[D3DTS_VIEW]._11, &Transforms[D3DTS_PROJECTION]._11, viewProjection);
     if (std::memcmp(view.Viewport, viewport, sizeof(viewport)) ||
         std::memcmp(view.ViewProjection, viewProjection, sizeof(viewProjection))) return false;
-    const auto direct = Gpu->Back_Buffer_Target();
+    const auto direct = Gpu->Scene_Target();
     const bool main = (view.Target.Colour == direct.Colour && view.Target.Depth == direct.Depth) ||
         (Post_Active() && view.Target.Colour == Post->Scene.Colour && view.Target.Depth == Post->Scene.Depth) ||
         (Post && Post->StandInSurface && RenderTargets[0] == Post->StandInSurface);

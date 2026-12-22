@@ -154,6 +154,7 @@ PosixDevice9::PosixDevice9(PosixDirect3D9 *adapter, RenderWindow window, const D
 	Viewport.Height = Parameters.BackBufferHeight;
 	Viewport.MinZ = 0.0f;
 	Viewport.MaxZ = 1.0f;
+	LogicalViewport = Viewport;
 	memset(&Material, 0, sizeof(Material));
 	memset(Lights, 0, sizeof(Lights));
 	memset(LightsEnabled, 0, sizeof(LightsEnabled));
@@ -310,6 +311,25 @@ void PosixDevice9::Present_Offscreen(unsigned int hz)
 	}
 }
 
+// Both ends of adjoining rectangles must round to the same pixel, including on odd-sized windows.
+static unsigned raster_edge(unsigned edge, unsigned nativeSize, unsigned sceneSize)
+{
+	return unsigned((uint64_t(edge) * sceneSize + nativeSize / 2) / nativeSize);
+}
+
+void PosixDevice9::Update_Raster_Viewport()
+{
+	Viewport = LogicalViewport;
+	SdlTarget scene;
+	if (SunActive || !Post_Target(RenderTargets[0], scene)
+		|| (scene.Width == Gpu->Width() && scene.Height == Gpu->Height())) return;
+	const auto &v = LogicalViewport;
+	Viewport.X = raster_edge(v.X, Gpu->Width(), scene.Width);
+	Viewport.Y = raster_edge(v.Y, Gpu->Height(), scene.Height);
+	Viewport.Width = raster_edge(v.X + v.Width, Gpu->Width(), scene.Width) - Viewport.X;
+	Viewport.Height = raster_edge(v.Y + v.Height, Gpu->Height(), scene.Height) - Viewport.Y;
+}
+
 RenderResult PosixDevice9::Gpu_Clear(RenderUInt32 count, const D3DRECT *rects, RenderUInt32 flags, D3DCOLOR color,
 	float z, RenderUInt32 stencil)
 {
@@ -335,15 +355,26 @@ RenderResult PosixDevice9::Gpu_Clear(RenderUInt32 count, const D3DRECT *rects, R
 	// covers the whole target is the next pass's load operation; anything less is a clear draw.
 	const int target_width = (int)target.Width;
 	const int target_height = (int)target.Height;
+	SdlTarget scene;
+	const bool scaled = count && rects && !SunActive && Post_Target(RenderTargets[0], scene) &&
+		(scene.Width != Gpu->Width() || scene.Height != Gpu->Height());
 	const RenderUInt32 passes = (count == 0 || rects == NULL) ? 1 : count;
 	for (RenderUInt32 index = 0; index < passes; ++index) {
 		int left = (int)Viewport.X, top = (int)Viewport.Y;
 		int right = left + (int)Viewport.Width, bottom = top + (int)Viewport.Height;
 		if (count != 0 && rects != NULL) {
-			if (rects[index].x1 > left) left = rects[index].x1;
-			if (rects[index].y1 > top) top = rects[index].y1;
-			if (rects[index].x2 < right) right = rects[index].x2;
-			if (rects[index].y2 < bottom) bottom = rects[index].y2;
+			D3DRECT rect = rects[index];
+			if (scaled) {
+				if (rect.x2 <= 0 || rect.y2 <= 0) continue;
+				rect.x1 = rect.x1 > 0 ? raster_edge(rect.x1, Gpu->Width(), target.Width) : 0;
+				rect.y1 = rect.y1 > 0 ? raster_edge(rect.y1, Gpu->Height(), target.Height) : 0;
+				rect.x2 = raster_edge(rect.x2, Gpu->Width(), target.Width);
+				rect.y2 = raster_edge(rect.y2, Gpu->Height(), target.Height);
+			}
+			if (rect.x1 > left) left = rect.x1;
+			if (rect.y1 > top) top = rect.y1;
+			if (rect.x2 < right) right = rect.x2;
+			if (rect.y2 < bottom) bottom = rect.y2;
 		}
 		if (left < 0) left = 0;
 		if (top < 0) top = 0;
@@ -644,6 +675,7 @@ RenderResult PosixDevice9::Reset(D3DPRESENT_PARAMETERS *parameters)
 	Viewport.Height = Parameters.BackBufferHeight;
 	Viewport.MinZ = 0.0f;
 	Viewport.MaxZ = 1.0f;
+	LogicalViewport = Viewport;
 	BackBuffer = back;
 	Posix_Bind(RenderTargets[0], BackBuffer);
 	DepthSurface = depth;
@@ -794,7 +826,8 @@ RenderResult PosixDevice9::SetViewport(const D3DVIEWPORT9 *viewport)
 	if (viewport == NULL) {
 		return D3DERR_INVALIDCALL;
 	}
-	Viewport = *viewport;
+	LogicalViewport = *viewport;
+	Update_Raster_Viewport();
 	return D3D_OK;
 }
 
@@ -803,7 +836,7 @@ RenderResult PosixDevice9::GetViewport(D3DVIEWPORT9 *viewport)
 	if (viewport == NULL) {
 		return D3DERR_INVALIDCALL;
 	}
-	*viewport = Viewport;
+	*viewport = LogicalViewport;
 	return D3D_OK;
 }
 
