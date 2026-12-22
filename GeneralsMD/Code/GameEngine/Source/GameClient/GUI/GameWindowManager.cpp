@@ -2559,6 +2559,7 @@ GameWindow *GameWindowManager::gogoGadgetSlider( GameWindow *parent,
 
 	data = NEW SliderData;
 	memcpy( data, sliderData, sizeof(SliderData) );
+	data->step = 0;
 
 	// Add the slider data struct to the window's class data
 	slider->winSetUserData( data );

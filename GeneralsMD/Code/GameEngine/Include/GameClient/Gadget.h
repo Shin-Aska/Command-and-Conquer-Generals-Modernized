@@ -271,6 +271,7 @@ typedef struct _SliderData
 	// should not be initialized by the user
 	Real				numTicks;					// Number of ticks between min and max
 	Int					position;					// Current position of the slider
+	Int					step;						// Optional horizontal snap interval, zero for the original continuous track
 
 } SliderData;
 

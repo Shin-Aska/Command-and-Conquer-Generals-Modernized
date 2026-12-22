@@ -83,6 +83,12 @@ inline void GadgetSliderGetMinMax( GameWindow *g, Int *min, Int *max )
 }
 inline GameWindow *GadgetSliderGetThumb( GameWindow *g ) { return g->winGetChild(); }
 
+inline void GadgetSliderSetStep( GameWindow *win, Int step )
+{
+	SliderData *data = (SliderData *)win->winGetUserData();
+	if (data) data->step = step;
+}
+
 inline void GadgetSliderSetPosition( GameWindow *win, Int pos )
 {
 	TheWindowManager->winSendSystemMsg( win,

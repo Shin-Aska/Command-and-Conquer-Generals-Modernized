@@ -85,7 +85,14 @@ WindowMsgHandledType GadgetHorizontalSliderInput( GameWindow *window, UnsignedIn
 	WinInstanceData *instData = window->winGetInstanceData();
 	ICoord2D size, childSize, childCenter;
 	window->winGetSize( &size.x, &size.y );
-	switch( msg ) 
+	// The track is much wider than the thumb at high resolutions. Let a drag
+	// start anywhere along a stepped track and use the thumb's snapping path.
+	if (s && s->step > 0 && (msg == GWM_LEFT_DOWN || msg == GWM_LEFT_DRAG || msg == GWM_LEFT_UP))
+	{
+		TheWindowManager->winSendSystemMsg(window, GGM_LEFT_DRAG, 0, mData1);
+		return MSG_HANDLED;
+	}
+	switch( msg )
 	{
 		// ------------------------------------------------------------------------
 		case GWM_MOUSE_ENTERING:
@@ -206,6 +213,17 @@ WindowMsgHandledType GadgetHorizontalSliderInput( GameWindow *window, UnsignedIn
 		// ------------------------------------------------------------------------
 		case GWM_CHAR:
 		{
+			if (s->step > 0 && TheWindowManager->isHidden(window)) return MSG_IGNORED;
+			if (s->step > 0 && (mData1 == KEY_LEFT || mData1 == KEY_RIGHT))
+			{
+				if (BitTest(mData2, KEY_STATE_DOWN))
+				{
+					GadgetSliderSetPosition(window, s->position + (mData1 == KEY_RIGHT ? s->step : -s->step));
+					TheWindowManager->winSendSystemMsg(window->winGetOwner(), GSM_SLIDER_TRACK,
+						(WindowMsgData)window, s->position);
+				}
+				return MSG_HANDLED;
+			}
 
 			switch( mData1 )
 			{
@@ -309,6 +327,8 @@ WindowMsgHandledType GadgetHorizontalSliderSystem( GameWindow *window, UnsignedI
 		// ------------------------------------------------------------------------
 		case GGM_LEFT_DRAG:
 		{
+			if (s->step > 0 && TheWindowManager->winGetFocus() != window)
+				TheWindowManager->winSetFocus(window);
 			Int mousex = mData2 & 0xFFFF;
 //			Int mousey = mData2 >> 16;
 			Int x, y, delta;
@@ -354,7 +374,14 @@ WindowMsgHandledType GadgetHorizontalSliderSystem( GameWindow *window, UnsignedI
 
 			}  // end else if
 
-			if( childCenter.x < x + childSize.x / 2 )
+			if (s->step > 0 && s->numTicks > 0)
+			{
+				// Read the pointer directly. The thumb snaps each event, so accumulating
+				// small mouse deltas against its snapped position would lose slow drags.
+				delta = mousex - x - childSize.x / 2;
+				GadgetSliderSetPosition(window, s->minVal + (Int)(delta / s->numTicks + 0.5f));
+			}
+			else if( childCenter.x < x + childSize.x / 2 )
 			{
 				child->winSetPosition( 0,HORIZONTAL_SLIDER_THUMB_POSITION );
 				s->position = s->minVal;
@@ -410,6 +437,11 @@ WindowMsgHandledType GadgetHorizontalSliderSystem( GameWindow *window, UnsignedI
 			else if( newPos > s->maxVal )
 				newPos = s->maxVal;
 
+			if (s->step > 0 && newPos < s->maxVal)
+			{
+				const Int tick = (newPos - s->minVal + s->step / 2) / s->step;
+				newPos = min(s->maxVal, s->minVal + tick * s->step);
+			}
 			s->position = newPos;
 
 			// Translate to window coords
