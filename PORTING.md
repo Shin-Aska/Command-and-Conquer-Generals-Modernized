@@ -425,14 +425,14 @@ Decade) with the original Generals it builds on. The engine finds the install in
 1. `-root <dir>` on the command line, used as given;
 2. `InstallPath` in `Registry.ini` (the port's stand-in for the Windows registry, in the user data folder),
    if it still holds the game;
-3. packaged builds only: the usual places (`~/Games`, `/Applications`, every Steam library, CrossOver and
-   Whisky bottles), the first that holds the game;
-4. packaged builds only: a folder chooser (SDL's native dialog) on the first launch. A folder without
-   `INIZH.big` and the base game's archives is refused with the reason, and the choice is saved to
-   `Registry.ini`, so the chooser appears once. A Zero Hour whose original Generals is not inside or beside
-   it is followed by a second question, for the Generals folder, saved as `Registry.ini`'s Generals
-   `InstallPath`. In the Flatpak the chooser is the desktop portal's, which shares only the folder chosen.
-   The Steam Deck's Game Mode has no dialog, so the game asks for `-root` in Steam's launch options instead;
+3. Packaged builds look for a complete installation in `~/Games`, `/Applications`, Steam libraries,
+   CrossOver and Whisky bottles. If none is available, the game can pair Zero Hour with Generals
+   in a different Steam library for this launch without writing either path to `Registry.ini`.
+4. If the search fails, packaged builds ask for the Zero Hour folder containing `INIZH.big`.
+   If the game still cannot find Generals, choose the folder containing `Textures.big` when prompted.
+   The picker explains invalid choices and saves valid paths in `Registry.ini`. Flatpak's desktop
+   portal shares only the selected folder. Steam Deck Game Mode has no picker, so use `-root` in
+   Steam's launch options or select the folders once in Desktop Mode.
 5. unpackaged builds: the executable's directory, as on Windows.
 
 On Linux, `-chooseInstall` lists distinct installations for the current launch, including
@@ -449,6 +449,10 @@ written to: every root is read-only to the engine, and a write into it is refuse
 Settings, saves, replays and logs go to the user data folder: `~/Library/Application Support/Command and
 Conquer Generals Zero Hour Data` on macOS, `$XDG_DATA_HOME` or `~/.local/share/Command and Conquer Generals
 Zero Hour Data` on Linux. `ZH_USER_DATA_DIR` overrides it.
+
+If a Linux package closes before the game window appears, check `Logs/DebugLogFile.txt` in the
+user data folder. Logging starts before folder selection. Look for `Startup failed` if the
+desktop could not display the error.
 
 New switches, all platforms unless noted: `-hiddenwindow` (POSIX: windowed, never shown), `-offscreen` (POSIX: no
 window at all), `-writableRoot` (POSIX, a test

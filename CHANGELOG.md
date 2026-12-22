@@ -9,6 +9,29 @@ tracks which Linux features were accepted upstream.
 
 ## Windows and Linux unreleased
 
+- Bomb Trucks now fade smoothly without a brief flash when they change
+  disguise or a detector reveals them.
+
+- With **Day/Night** enabled, Classic lighting no longer leaves a bright
+  stripe across the ground as night falls.
+
+- Switching to Classic graphics no longer resets your Modern settings.
+
+- **Heat Haze** now includes the old Heat Effects setting. It stays on if
+  either setting was enabled. Both graphics modes show microwave distortion.
+  Fires, lasers and missile exhaust also shimmer in Modern graphics.
+
+- **Options → Display → Render scale** adjusts the 3D resolution from 50%
+  to 100% in steps of five percentage points. Menus, text and the HUD stay
+  at the display resolution.
+
+- **Options → Water → Water shading** lets you choose Full, Half or Quarter
+  resolution for Modern water independently of the rest of the scene.
+  Adjoining water surfaces meet without visible seams at lower settings.
+
+- Modern water now limits extreme wave heights before they can cause
+  rendering errors. Wake foam loses its directional streaks as it fades.
+
 - Windows now finds EA app and disc installations that used to prompt players
   to install both games through Steam. On Windows and Linux, players with
   multiple installations can choose one for a single launch without changing
@@ -32,11 +55,18 @@ tracks which Linux features were accepted upstream.
 
 ## Linux unreleased
 
+- The AppImage and other Linux packages now find Generals and Zero Hour
+  automatically when the two games are in separate Steam libraries.
+
+- The game now logs folder selection errors before the main window opens.
+  If the folder picker fails to open, a desktop message explains how to
+  find the game files with `-root` or `-chooseInstall`.
+
 - Debian, RPM and Arch packages now register as `generals-modernized`. The launcher,
   desktop entry and icons use the same name. The game still reads the data folder
   in older portable installations.
 
-- With Heat Effects on, the ground around an idle Microwave Tank shimmers again
+- With Heat Haze on, the ground around an idle Microwave Tank shimmers again
   in both Classic and Modern graphics. The orange glow behind the dish also
   stays visible in Modern graphics while the tank is idle or moving.
 
