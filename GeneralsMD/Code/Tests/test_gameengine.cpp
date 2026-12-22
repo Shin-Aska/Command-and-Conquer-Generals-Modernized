@@ -152,6 +152,7 @@ static int GetSystemMetrics( int which )
 #include "Platform/HardwareRaySun.h"
 #endif
 #include "Platform/ModernWaterBuild.h"
+#include "Platform/RenderScale.h"
 #include "Platform/WaterScreenReflection.h"
 #include "Common/SubsystemInterface.h"
 #include "GameClient/GameText.h"
@@ -24470,6 +24471,99 @@ TEST(order_lines_are_a_live_check_box_that_starts_off)
 	TheWritableGlobalData = saved;
 }
 
+TEST(classic_graphics_disables_modern_effects_but_keeps_shared_controls)
+{
+#if defined(ZH_RENDERER_SDL_VULKAN)
+    const bool wasRequested = HardwareRayTracing::Requested();
+#endif
+    GlobalData *saved = TheWritableGlobalData;
+    GlobalData *data = NEW GlobalData;
+    TheWritableGlobalData = data;
+    UserPreferences pref;
+    const char *modern[] = {
+        "Bloom", "CloudStyle", "LightingStyle", "InternalHdr", "ShadowQuality", "SunShafts",
+        "UseShadowVolumesForSkins", "ShadowsForProjectiles", "ShadowsForProps", "ShadowsForParticles",
+        "VolumetricSmokeShadows", "Smoke", "ParticleBounce", "SmokeFireLighting", "DebrisTrails",
+        "MapLight", "TeamGlow", "Firelight", "GroundMarks", "Weather", "GroundFoliage", "TerrainRelief",
+        "EnhancedGrass", "EnhancedTrees", "LeafLightingMotion", "FullDetailAtDistance", "WaterStyle",
+        "WaterFoam", "WaterSplashes", "WaterShadingResolution", "WaterReflectionEnabled",
+        "WaterReflection", "WaterReflectionDetail", "WaterRefractionQuality", "UnderwaterClarity",
+        "WaterShoreWaveTurning", "WaterWaveFiltering", "WaterFftResolution", "StructureCollapse",
+        "Atmosphere", "HemiAmbient", "AmbientOcclusion", "Ragdoll",
+#if defined(__linux__) || defined(ZH_RENDERER_SDL_VULKAN)
+        "UseHardwareRayTracing",
+#endif
+    };
+    for (const char *key : modern) {
+        const OptionDef *def = findOptionDef(key);
+        CHECK(def && classicGraphicsValue(*def) == 0);
+        if (def) pref[key] = formatOptionValue(*def, def->hi);
+    }
+    for (const char *key : {"HeatHaze", "AircraftSurfaceEffects", "UseCloudMap", "HDPortraits",
+            "MSAA", "TextureFilter", "Anisotropy", "ClassicGraphics", "SmoothMotion"}) {
+        const OptionDef *def = findOptionDef(key);
+        CHECK(def && classicGraphicsValue(*def) < 0);
+    }
+    pref["ClassicGraphics"] = "yes";
+    pref["HeatHaze"] = "yes";
+    loadOptionsFromPreferences(pref);
+    data->applyGraphicsMode();
+    CHECK(data->m_useHeatEffects);
+#if defined(ZH_RENDERER_SDL_VULKAN)
+    CHECK(!HardwareRayTracing::Requested());
+#endif
+    for (const char *key : modern) {
+        const OptionDef *def = findOptionDef(key);
+        if (!def) continue;
+        const bool dormant = isModernWaterOption(*def) || strcmp(key, "WaterStyle") == 0;
+        CHECK_EQ(def->get(), dormant ? def->hi : 0);
+        CHECK_EQ(savedOptionValue(pref, *def, -1), def->hi);
+    }
+    pref["ClassicGraphics"] = "no";
+    loadOptionsFromPreferences(pref);
+    data->applyGraphicsMode();
+    CHECK_EQ(data->m_waterStyle, 1);
+    CHECK_EQ(data->m_waterShadingResolution, 2);
+    CHECK(data->m_enhancedTrees && data->m_smokeFireLighting);
+    CHECK(data->m_useHeatEffects);
+#if defined(ZH_RENDERER_SDL_VULKAN)
+    CHECK(HardwareRayTracing::Requested());
+    HardwareRayTracing::SetRequested(wasRequested);
+#endif
+    delete data;
+    TheWritableGlobalData = saved;
+}
+
+TEST(heat_haze_unifies_legacy_effects_in_both_modes)
+{
+    GlobalData *saved = TheWritableGlobalData;
+    auto *data = NEW GlobalData;
+    TheWritableGlobalData = data;
+    const auto *row = findGraphicsQualityRow("CheckHeatHaze");
+    CHECK(row && !graphicsQualityRowIsReforged(*row));
+    CHECK(!findGraphicsQualityRow("CheckHeatEffects"));
+    CHECK(data->m_useHeatEffects);
+    for (int classic : {0, 1}) for (int original : {-1, 0, 1}) for (int extra : {-1, 0, 1}) {
+        if (original < 0 && extra < 0) continue;
+        UserPreferences pref;
+        pref["ClassicGraphics"] = classic ? "yes" : "no";
+        if (original >= 0) pref["HeatEffects"] = original ? "yes" : "no";
+        if (extra >= 0) pref["HeatHaze"] = extra ? "yes" : "no";
+        loadOptionsFromPreferences(pref);
+        data->applyGraphicsMode();
+        const bool enabled = original == 1 || extra == 1;
+        CHECK_EQ(data->m_useHeatEffects != FALSE, enabled);
+        saveOptionsToPreferences(pref);
+        CHECK(pref.find(AsciiString("HeatEffects")) == pref.end());
+        CHECK_STR(pref["HeatHaze"].str(), enabled ? "yes" : "no");
+        data->m_useHeatEffects = !enabled;
+        loadOptionsFromPreferences(pref);
+        CHECK_EQ(data->m_useHeatEffects != FALSE, enabled);
+    }
+    delete data;
+    TheWritableGlobalData = saved;
+}
+
 TEST(classic_graphics_defaults_on_and_retains_individual_style_selectors)
 {
     GlobalData *saved = TheWritableGlobalData;
@@ -24655,6 +24749,7 @@ TEST(modern_water_performance_defaults_preserve_existing_appearance)
     CHECK(scratch->m_waterShoreWaveTurning);
     CHECK(scratch->m_waterWaveFiltering);
     CHECK_EQ(scratch->m_waterFftResolution, 2);
+    CHECK_EQ(scratch->m_waterShadingResolution, 0);
     CHECK_EQ(scratch->m_waterRefractionQuality, 0);
     CHECK_EQ(scratch->m_waterReflectionDetail, 1);
     UserPreferences missing;
@@ -24663,6 +24758,7 @@ TEST(modern_water_performance_defaults_preserve_existing_appearance)
     CHECK(scratch->m_waterShoreWaveTurning);
     CHECK(scratch->m_waterWaveFiltering);
     CHECK_EQ(scratch->m_waterFftResolution, 2);
+    CHECK_EQ(scratch->m_waterShadingResolution, 0);
     CHECK_EQ(scratch->m_waterRefractionQuality, 0);
     CHECK_EQ(scratch->m_waterReflectionDetail, 1);
     CHECK_EQ(scratch->m_waterReflection, 2); // existing Hybrid value is unchanged
@@ -24682,11 +24778,13 @@ TEST(modern_water_performance_choices_round_trip_without_device_or_modern_style)
     scratch->m_waterStyle = 0;
     scratch->m_waterReflection = 3;
 
-    const char *const keys[] = { "WaterReflectionEnabled", "WaterShoreWaveTurning", "WaterWaveFiltering", "WaterFftResolution", "WaterRefractionQuality", "WaterReflectionDetail" };
+    const char *const keys[] = { "WaterReflectionEnabled", "WaterShoreWaveTurning", "WaterWaveFiltering", "WaterFftResolution", "WaterShadingResolution", "WaterRefractionQuality", "WaterReflectionDetail" };
     const char *const widgets[] = { "OptionsMenu.wnd:CheckWaterReflectionEnabled",
-        "OptionsMenu.wnd:CheckWaterShoreWaveTurning", "OptionsMenu.wnd:CheckWaterWaveFiltering", "OptionsMenu.wnd:ComboBoxWaterFftResolution", "OptionsMenu.wnd:ComboBoxWaterRefractionQuality",
+        "OptionsMenu.wnd:CheckWaterShoreWaveTurning", "OptionsMenu.wnd:CheckWaterWaveFiltering", "OptionsMenu.wnd:ComboBoxWaterFftResolution",
+        "OptionsMenu.wnd:ComboBoxWaterShadingResolution", "OptionsMenu.wnd:ComboBoxWaterRefractionQuality",
         "OptionsMenu.wnd:ComboBoxWaterReflectionDetail" };
-    const Int maxValues[] = { 1, 1, 1, WATER_FFT_RESOLUTION_COUNT - 1, WATER_REFRACTION_QUALITY_COUNT - 1, WATER_REFLECTION_DETAIL_COUNT - 1 };
+    const Int maxValues[] = { 1, 1, 1, WATER_FFT_RESOLUTION_COUNT - 1, WATER_SHADING_RESOLUTION_COUNT - 1,
+        WATER_REFRACTION_QUALITY_COUNT - 1, WATER_REFLECTION_DETAIL_COUNT - 1 };
     for (Int i = 0; i < (Int)(sizeof(keys) / sizeof(keys[0])); ++i) {
         const OptionDef *def = findOptionDef(keys[i]);
         CHECK(def != NULL);
@@ -24718,12 +24816,98 @@ TEST(modern_water_performance_choices_round_trip_without_device_or_modern_style)
     TheWritableGlobalData = saved;
 }
 
+TEST(render_scale_is_a_live_display_setting_independent_of_graphics_and_water)
+{
+    GlobalData *saved = TheWritableGlobalData;
+    GlobalData *data = NEW GlobalData;
+    TheWritableGlobalData = data;
+    const OptionDef *scale = findOptionDef("RenderScale");
+    CHECK(scale != NULL);
+    if (scale) {
+        CHECK_STR(scale->widgetName, "OptionsMenu.wnd:SliderRenderScale");
+        CHECK_EQ(scale->kind, OPTION_INT);
+        CHECK_EQ(scale->apply, APPLY_LIVE);
+        CHECK_EQ(scale->lo, RenderScale::Minimum);
+        CHECK_EQ(scale->hi, RenderScale::Native);
+        CHECK_EQ(scale->get(), 100);
+        CHECK(!findGraphicsQualityRow("SliderRenderScale"));
+        CHECK_EQ(classicGraphicsValue(*scale), -1);
+        CHECK_EQ(RenderScale::Dimension(2880, 75), 2160u);
+        CHECK_EQ(RenderScale::Dimension(1920, 75), 1440u);
+        CHECK_EQ(RenderScale::Dimension(1365, 50), 683u);
+        CHECK_EQ(RenderScale::Dimension(911, 75), 683u);
+        data->m_xResolution = 2880;
+        data->m_yResolution = 1920;
+        UserPreferences pref;
+        pref["Resolution"] = "2880 1920";
+        pref["WaterShadingResolution"] = "1";
+        for (int percent = 50; percent <= 100; percent += 5) {
+            AsciiString stored;
+            stored.format("%d", percent);
+            pref["RenderScale"] = stored;
+            loadOptionsFromPreferences(pref);
+            CHECK_EQ(scale->get(), percent);
+            CHECK_EQ(data->m_waterShadingResolution, 1);
+            CHECK_EQ(data->m_xResolution, 2880);
+            CHECK_EQ(data->m_yResolution, 1920);
+            CHECK_EQ(RenderScale::Dimension(2880, percent), (unsigned)(2880 * percent / 100));
+            saveOptionsToPreferences(pref);
+            CHECK_STR(pref["RenderScale"].str(), stored.str());
+            CHECK_STR(pref["Resolution"].str(), "2880 1920");
+            CHECK_STR(pref["WaterShadingResolution"].str(), "1");
+            Int value = -1;
+            CHECK(parseOptionText(*scale, stored.str(), &value));
+            CHECK_EQ(value, percent);
+        }
+        struct Example { const char *text; Int normalized; };
+        for (const Example &test : {Example{"42",50}, {"72",70}, {"73",75}, {"105",100}, {"none",100}}) {
+            pref["RenderScale"] = test.text;
+            loadOptionsFromPreferences(pref);
+            CHECK_EQ(scale->get(), test.normalized);
+            Int value = -1;
+            CHECK(!parseOptionText(*scale, test.text, &value));
+        }
+    }
+    delete data;
+    TheWritableGlobalData = saved;
+}
+
+TEST(water_shading_is_independent_of_wave_detail_and_game_resolution)
+{
+    GlobalData *saved = TheWritableGlobalData;
+    auto *data = NEW GlobalData;
+    TheWritableGlobalData = data;
+    CHECK(!findGraphicsQualityRow("ComboBoxWaterShadingResolution"));
+    data->m_xResolution = 2880;
+    data->m_yResolution = 1920;
+    UserPreferences pref;
+    pref["Resolution"] = "2880 1920";
+    for (const char *wave : {"64", "128", "256"}) {
+        pref["WaterFftResolution"] = wave;
+        for (Int level = 0; level < WATER_SHADING_RESOLUTION_COUNT; ++level) {
+            AsciiString value;
+            value.format("%d", level);
+            pref["WaterShadingResolution"] = value;
+            loadOptionsFromPreferences(pref);
+            CHECK_EQ(data->m_waterShadingResolution, level);
+            CHECK_EQ(data->m_xResolution, 2880);
+            CHECK_EQ(data->m_yResolution, 1920);
+            saveOptionsToPreferences(pref);
+            CHECK_STR(pref["WaterFftResolution"].str(), wave);
+            CHECK_STR(pref["WaterShadingResolution"].str(), value.str());
+            CHECK_STR(pref["Resolution"].str(), "2880 1920");
+        }
+    }
+    delete data;
+    TheWritableGlobalData = saved;
+}
+
 TEST(modern_water_performance_invalid_values_are_bounded_and_console_input_is_strict)
 {
     GlobalData *saved = TheWritableGlobalData;
     GlobalData *scratch = NEW GlobalData;
     TheWritableGlobalData = scratch;
-    const char *const keys[] = { "WaterFftResolution", "WaterRefractionQuality", "WaterReflectionDetail" };
+    const char *const keys[] = { "WaterFftResolution", "WaterShadingResolution", "WaterRefractionQuality", "WaterReflectionDetail" };
     for (Int i = 0; i < (Int)(sizeof(keys) / sizeof(keys[0])); ++i) {
         const OptionDef *def = findOptionDef(keys[i]);
         CHECK(def != NULL);
@@ -25865,7 +26049,7 @@ TEST(graphics_quality_slider_only_ever_turns_settings_up)
 	// the looks of 2026-10-31 rise above High, which stays the picture the Classic box's untick gives,
 	// and every one is on at Ultra and a fork's row, so a Classic page keeps them off
 	static const char *const aboveHigh[] = { "CheckInternalHdr", "CheckHemiAmbient", "CheckGroundMarks", "CheckStructureCollapse",
-		"CheckWaterSplashes", "CheckAtmosphere", "CheckAmbientOcclusion", "CheckFirelight", "CheckWeather", "CheckHeatHaze", "CheckGroundFoliage",
+		"CheckWaterSplashes", "CheckAtmosphere", "CheckAmbientOcclusion", "CheckFirelight", "CheckWeather", "CheckGroundFoliage",
 		"CheckEnhancedGrass", "CheckEnhancedTrees", "CheckLeafLightingMotion" };
 	for( Int i = 0; i < (Int)( sizeof( aboveHigh ) / sizeof( aboveHigh[ 0 ] ) ); ++i )
 	{
@@ -25939,7 +26123,7 @@ TEST(no_options_file_uses_classic_graphics_and_maximum_start_zoom)
 		"ShadowsForProjectiles", "ShadowsForProps", "ShadowsForParticles", "VolumetricSmokeShadows", "SmokeFireLighting",
 		"DebrisTrails", "MapLight", "TeamGlow", "WaterFoam", "GroundMarks", "Firelight", "HemiAmbient", "AmbientOcclusion",
 		"Weather", "WaterSplashes", "Atmosphere", "StructureCollapse", "InternalHdr", "Smoke", "ParticleBounce",
-		"HeatHaze", "GroundFoliage", "EnhancedGrass", "EnhancedTrees", "LeafLightingMotion", "Ragdoll", "UnderwaterClarity", "FullDetailAtDistance",
+		"GroundFoliage", "EnhancedGrass", "EnhancedTrees", "LeafLightingMotion", "Ragdoll", "UnderwaterClarity", "FullDetailAtDistance",
 		"SunShafts", NULL
 	};
 	for( Int i = 0; off[ i ] != NULL; ++i )

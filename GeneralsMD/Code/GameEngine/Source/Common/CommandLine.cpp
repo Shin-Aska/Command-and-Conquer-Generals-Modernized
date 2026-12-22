@@ -1172,7 +1172,7 @@ Int parseSmoothMotion(char *args[], int)
 Int parseHeatHaze(char *args[], int)
 {
 	if (TheWritableGlobalData)
-		TheWritableGlobalData->m_heatHaze = TRUE;
+		TheWritableGlobalData->m_useHeatEffects = TRUE;
 	return 1;
 }
 

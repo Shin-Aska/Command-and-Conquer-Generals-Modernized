@@ -890,6 +890,7 @@ void W3DShaderManager::beginMainPostScene(void)
 	const GlowTuning tuning = glowTuning();
 	RenderPost::Settings settings;
 	settings.Chain = TheGlobalData->m_direct3D11PostChain.str();
+	settings.RenderScalePercent = TheGlobalData->m_renderScale;
 	settings.Classic = TheGlobalData->m_classicGraphics != FALSE;
 	settings.ClearAlpha = TheWaterTransparency->m_minWaterOpacity;
 	settings.WorldAO = TheGlobalData->m_ambientOcclusion != FALSE;

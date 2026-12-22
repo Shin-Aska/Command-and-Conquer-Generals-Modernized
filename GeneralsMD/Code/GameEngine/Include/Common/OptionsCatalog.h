@@ -158,12 +158,13 @@ enum { WATER_STYLE_COUNT = 2 };
 // Modern water reflection modes; experimental path tracing is optional.
 enum { WATER_REFLECTION_COUNT = 4 };
 
-// Linux Modern water performance choices. Stored indices are independent of reflection mode.
+// Modern water performance choices. Stored indices are independent of reflection mode.
+enum { WATER_SHADING_RESOLUTION_COUNT = 3 }; // Full, Half, Quarter
 enum { WATER_FFT_RESOLUTION_COUNT = 3 }; // Low (64), Medium (128), High (256)
 enum { WATER_REFRACTION_QUALITY_COUNT = 2 }; // Standard, Undistorted
 enum { WATER_REFLECTION_DETAIL_COUNT = 2 }; // Low/High planar and Path resolution; SSR unchanged
 
-/** Linux Modern water controls which must retain their preference when the device is unsupported. */
+/** Modern water controls which must retain their preference when the device is unsupported. */
 extern Bool isModernWaterOption( const OptionDef& def );
 
 // Classic is the original hazard effect; Volumetric is the SDL toxin/radiation cloud.
@@ -279,9 +280,12 @@ extern const Int TheGraphicsQualityAnchors[];
 /** The row for this control, or NULL. */
 extern const GraphicsQualityRow *findGraphicsQualityRow( const char *control );
 
-/** A row the fork added to the picture, as against one of EA's detail settings.  While Classic
-	* Graphics is ticked the slider and the presets move only EA's, and unticking it fills these in. */
+/** The effective value of a Modern effect under Classic, or -1 for a shared setting. */
+extern Int classicGraphicsValue( const OptionDef& def );
 extern Bool graphicsQualityRowIsReforged( const GraphicsQualityRow &row );
+
+/** Read a previously saved choice without applying it to the running renderer. */
+extern Int savedOptionValue( const UserPreferences &pref, const OptionDef &def, Int fallback );
 
 /** Options.ini -> TheWritableGlobalData, for every row.  A key that is absent leaves the field at
 	* whatever GlobalData's constructor put there, which is off for everything the fork added: a detail

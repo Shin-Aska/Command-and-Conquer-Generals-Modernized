@@ -519,6 +519,18 @@ GUI:GraphicsDeviceRemovedHint
 "Your graphics card could not keep up with the current graphics settings. Start the game again, open Options > Graphics, move Performance / Quality to Low and turn off Ambient Occlusion. If it happens again, update your graphics driver."
 END
 
+GUI:RenderScale
+"Render scale"
+END
+
+GUI:RenderScaleNote0
+"3D resolution %d x %d"
+END
+
+TOOLTIP:RenderScale
+"Lower the 3D resolution to improve performance. Menus, text and the HUD stay at the display resolution."
+END
+
 GUI:FullscreenScaling
 "Fullscreen Fit"
 END
@@ -648,7 +660,7 @@ GUI:ClassicGraphics
 END
 
 TOOLTIP:ClassicGraphics
-"Original shadows and lighting, without bump detail, glow or sharpening. Untick for the High modern rendering preset. HD Artwork choices stay independent. Some particle effects need a restart."
+"Use the original shadows and lighting. Modern effects are disabled until you switch back. Your Modern settings and HD artwork choices are kept. Some particle changes require a restart."
 END
 
 GUI:FullDetailAtDistance
@@ -2118,6 +2130,26 @@ TOOLTIP:WaterFftResolution
 "Higher settings add finer wave detail. Lower settings improve performance."
 END
 
+GUI:WaterShadingResolution
+"Water shading"
+END
+
+GUI:WaterShadingResolution0
+"Full"
+END
+
+GUI:WaterShadingResolution1
+"Half"
+END
+
+GUI:WaterShadingResolution2
+"Quarter"
+END
+
+TOOLTIP:WaterShadingResolution
+"Half and Quarter reduce the width and height used to shade Modern water. Lower settings improve performance but soften fine ripples. Game resolution stays the same."
+END
+
 GUI:WaterRefractionQuality
 "Refraction"
 END
@@ -2403,7 +2435,7 @@ GUI:HeatHaze
 END
 
 TOOLTIP:HeatHaze
-"The air shimmers over fires, along laser beams and behind missile exhaust. Off under Original Graphics. Applies when you press Accept."
+"Heat distortion around microwave beams. Modern graphics also adds shimmer over fires, along lasers and behind missile exhaust."
 END
 
 GUI:SunShafts
@@ -10099,6 +10131,10 @@ OPTIONTIP:WaterSplashes
 "With Modern graphics, Air Wash/Crash under Effects adds impact spray and foam on either water style. Shells and debris also splash on Original water."
 END
 
+OPTIONTIP:WaterShadingResolution
+"Lower settings shade fewer water pixels. Game resolution stays the same."
+END
+
 OPTIONTIP:WaterFftResolution
 "Fine ripples on Modern water waves. High draws the finest."
 END
@@ -10144,7 +10180,7 @@ OPTIONTIP:Firelight
 END
 
 OPTIONTIP:HeatHaze
-"Air shimmers over fires, along lasers and microwave beams and behind missile exhaust."
+"Heat distortion around microwave beams. Modern graphics also adds shimmer over fires, along lasers and behind missile exhaust."
 END
 
 OPTIONTIP:SmokeFireLighting

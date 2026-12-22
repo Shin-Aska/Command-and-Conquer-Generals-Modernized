@@ -16121,6 +16121,18 @@ GUI:ResolutionNote0
 "Le moniteur prend en charge ce mode"
 END
 
+GUI:RenderScale
+"Échelle 3D"
+END
+
+GUI:RenderScaleNote0
+"Résolution 3D %d x %d"
+END
+
+TOOLTIP:RenderScale
+"Réduit la résolution 3D pour améliorer les performances. Les menus, le texte et l’interface gardent la résolution de l’écran."
+END
+
 GUI:FullscreenScaling
 "Ajust. écran"
 END
@@ -16242,7 +16254,7 @@ GUI:ClassicGraphics
 END
 
 TOOLTIP:ClassicGraphics
-"Ombres et éclairage d’origine, sans relief détaillé, halo ni netteté accrue. Désactivez pour le préréglage moderne Élevé. Les choix HD restent indépendants. Certains effets de particules nécessitent un redémarrage."
+"Utilisez les ombres et l’éclairage d’origine. Les effets modernes restent désactivés jusqu’au retour au mode moderne. Les réglages modernes et les choix HD sont conservés. Certains effets de particules nécessitent un redémarrage."
 END
 
 GUI:InfantryShadows
@@ -19101,6 +19113,26 @@ TOOLTIP:WaterFftResolution
 "Les réglages élevés rendent les vagues plus détaillées. Les réglages bas améliorent les performances."
 END
 
+GUI:WaterShadingResolution
+"Résol. de l’eau"
+END
+
+GUI:WaterShadingResolution0
+"Pleine"
+END
+
+GUI:WaterShadingResolution1
+"Moitié"
+END
+
+GUI:WaterShadingResolution2
+"Quart"
+END
+
+TOOLTIP:WaterShadingResolution
+"Les options Moitié et Quart réduisent la largeur et la hauteur du rendu de l’eau moderne. Les performances augmentent, mais les fines ondulations sont moins nettes. La résolution du jeu reste inchangée."
+END
+
 GUI:WaterRefractionQuality
 "Réfraction"
 END
@@ -19370,7 +19402,7 @@ GUI:HeatHaze
 END
 
 TOOLTIP:HeatHaze
-"L'air ondoie au-dessus des incendies, le long des rayons laser et derrière les réacteurs des missiles. Option désactivée avec le Rendu d’origine. S'applique quand vous cliquez sur Accepter."
+"L’air ondoie près des faisceaux micro-ondes. En mode moderne, cet effet apparaît aussi sur les feux, les lasers et les traînées de missiles."
 END
 
 GUI:HemiAmbient

@@ -87,6 +87,7 @@
 #include "Platform/HazardCloud.h"
 #include "Platform/ModernWaterBuild.h"
 #include "Platform/RendererCapabilities.h"
+#include "Platform/RenderScale.h"
 #include "Platform/WaterScreenReflection.h"
 #if defined(__linux__) || defined(ZH_RENDERER_SDL_VULKAN)
 #include "Platform/HardwareRaySun.h"
@@ -96,6 +97,7 @@
 #include "GameClient/MessageBox.h"
 
 #include <set>
+#include <vector>
 
 // This is for non-RC builds only!!!
 #define VERBOSE_VERSION u"Release"
@@ -222,8 +224,6 @@ static GameWindow *   checkNoDynamicLod   = NULL;
 static NameKeyType    checkUnlockFpsID = NAMEKEY_INVALID;
 static GameWindow *   checkUnlockFps   = NULL;
 
-static NameKeyType    checkHeatEffectsID = NAMEKEY_INVALID;
-static GameWindow *   checkHeatEffects   = NULL;
 
 static NameKeyType    checkTreeSwayID = NAMEKEY_INVALID;
 static GameWindow *   checkTreeSway   = NULL;
@@ -313,10 +313,13 @@ static Bool optionsMoreShown[OPTIONS_PAGE_COUNT] = { FALSE };
 
 // Capability and match locks are distinct from dependencies on another pending setting.
 static std::set<GameWindow *> lockedOptionsControls;
+static std::vector<Int> pendingModernValues;
 static Bool optionsLocksBuilt = FALSE;
 static Bool firewallTested = FALSE;
 static Bool pendingFirewallRefresh = FALSE;
 static UnsignedInt firewallBehaviorBeforeRefresh = 0;
+static GameWindow *classicGraphicsCheckBox( void );
+static void showClassicGraphicsChoice( void );
 static Bool optionsControlLocked( GameWindow *control );
 static void refreshOptionsDependencies( void );
 static void forgetOptionsControls( void );
@@ -915,18 +918,6 @@ Bool OptionPreferences::getTreeSwayEnabled(void)
 	return strcasecmp(it->second.str(), "yes") == 0;
 }
 
-Bool OptionPreferences::getUseHeatEffects(void)
-{
-	OptionPreferences::const_iterator it = find("HeatEffects");
-	if (it == end())
-		return TheGlobalData->m_useHeatEffects;
-
-	if (strcasecmp(it->second.str(), "yes") == 0) {
-		return TRUE;
-	}
-	return FALSE;
-}
-
 Bool OptionPreferences::getDynamicLODEnabled(void)
 {
 	OptionPreferences::const_iterator it = find("DynamicLOD");
@@ -1207,11 +1198,6 @@ static void setDefaults( void )
 		GadgetCheckBoxSetChecked( checkUnlockFps, !TheGlobalData->m_useFpsLimit);
 
 		//-------------------------------------------------------------------------------------------------
- 		// Heat Effects
-		//
-		GadgetCheckBoxSetChecked( checkHeatEffects, TheGlobalData->m_useHeatEffects);
-
-		//-------------------------------------------------------------------------------------------------
  		// Building Occlusion checkbox
 		//
 		GadgetCheckBoxSetChecked( checkBuildingOcclusion, TheGlobalData->m_enableBehindBuildingMarkers);
@@ -1275,7 +1261,6 @@ static Bool nativeRendererOptionAvailable(const OptionDef &def, Bool &supported)
         {"WaterSplashes", RendererFeature::ClassicWaterSplashes},
         {"Atmosphere", RendererFeature::AtmosphereHaze},
         {"StructureCollapse", RendererFeature::BuildingCollapse},
-        {"HeatHaze", RendererFeature::HeatBlastDistortion},
         {"GroundFoliage", RendererFeature::GroundFoliage},
         {"EnhancedGrass", RendererFeature::GroundFoliage},
         {"EnhancedTrees", RendererFeature::GroundFoliage},
@@ -1310,6 +1295,7 @@ static void fillCatalogWidgets( void )
 {
 	const Color entryColor = GameMakeColor( 255, 255, 255, 255 );
 
+	pendingModernValues.clear();
 	const Bool waterSettingsSupported = modernWaterSettingsSupported();
 
 	for( Int i = 0; i < TheOptionCatalogCount; ++i )
@@ -1331,10 +1317,24 @@ static void fillCatalogWidgets( void )
             widget->winEnable(nativeSupported); // match/preset locks are applied after this fill
 #endif
 
+		if (strcmp(def.iniKey, "RenderScale") == 0)
+		{
+			GadgetSliderSetStep(widget, RenderScale::Step);
+#if !defined(ZH_RENDERER_SDL_GPU)
+			widget->winEnable(FALSE);
+#endif
+		}
+
 		if (isModernWaterOption(def))
 		{
 			// Hidden as well as unfilled, so the quality slider leaves them with their page.
 			widget->winHide(!waterSettingsSupported);
+			if (strcmp(def.iniKey, "WaterShadingResolution") == 0)
+			{
+				GameWindow *label = TheWindowManager->winGetWindowFromId(
+					NULL, NAMEKEY("OptionsMenu.wnd:LabelWaterShadingResolution"));
+				if (label) label->winHide(!waterSettingsSupported);
+			}
 			if (!waterSettingsSupported) continue;
 		}
 
@@ -1359,7 +1359,9 @@ static void fillCatalogWidgets( void )
 			if (!supported) continue;
 		}
 
-		const Int value = strcmp(def.iniKey, "UseOriginalMainMenu") == 0 && !OriginalMainMenuAvailable() ? 0 :
+		const Int classicValue = TheGlobalData->m_classicGraphics ? classicGraphicsValue( def ) : -1;
+		const Int value = classicValue >= 0 ? classicValue :
+			strcmp(def.iniKey, "UseOriginalMainMenu") == 0 && !OriginalMainMenuAvailable() ? 0 :
 			clampOptionValue( def, isHDPortraitChoice(def) ? getEarlyHDPortraitsEnabled() : def.get() );
 
 		switch( def.kind )
@@ -1421,6 +1423,7 @@ void ShowOptionsRestartNotice()
 static Bool readCatalogWidgets( OptionPreferences &out )
 {
 	const Bool wasClassic = TheGlobalData->m_classicGraphics;
+	const Bool classic = GadgetCheckBoxIsChecked( classicGraphicsCheckBox() );
 	Bool rendererChanged = FALSE;
 	const auto saveValue = [&]( const OptionDef &def, Int value )
 	{
@@ -1429,7 +1432,9 @@ static Bool readCatalogWidgets( OptionPreferences &out )
 		const Bool portraits = isHDPortraitChoice( def );
 		const Int previous = portraits ? getEarlyHDPortraitsEnabled() : def.get();
 		restartNotice.record( def, previous, value );
-		if( value == previous ) return;
+		// A restored effect may have been turned off again while its live Classic value was already off.
+		if( value == previous && !(wasClassic && classicGraphicsValue(def) >= 0 &&
+			savedOptionValue(out, def, previous) != value) ) return;
 		if( def.apply == APPLY_RENDERER ) rendererChanged = TRUE;
 		if( !portraits ) def.set( value );
 		out[ AsciiString( def.iniKey ) ] = formatOptionValue( def, value );
@@ -1440,6 +1445,18 @@ static Bool readCatalogWidgets( OptionPreferences &out )
 	for( Int i = 0; i < TheOptionCatalogCount; ++i )
 	{
 		const OptionDef& def = TheOptionCatalog[ i ];
+		// Disabled controls show Classic values. Save any edits made before the switch
+		// without activating them or replacing an untouched Modern preference.
+		if( classic && classicGraphicsValue(def) >= 0 )
+		{
+			if( optionsControlLocked(findOptionWidget(def)) ) continue;
+			const Int pending = pendingModernValues.empty() ? -1 : pendingModernValues[i];
+			if( pending >= 0 && pending != savedOptionValue(out, def, def.get()) )
+				out[ AsciiString(def.iniKey) ] = formatOptionValue(def, pending);
+			else if( defaultsPressed && pending < 0 )
+				out[ AsciiString(def.iniKey) ] = formatOptionValue(def, optionDefaultValue(def));
+			continue;
+		}
 		// An unavailable feature retains its saved choice through Accept and Defaults,
 		// including custom layouts that omit its widget. Reinstallation restores it.
 		if (strcmp(def.iniKey, "UseOriginalMainMenu") == 0 && !OriginalMainMenuAvailable())
@@ -1499,6 +1516,8 @@ static Bool readCatalogWidgets( OptionPreferences &out )
 		// These valid, supported controls may still have legacy keys on disk even when
 		// their selected values have not changed. Preserve every other row's dirty-only save.
 		saveAcceptedWaterPreference( out, def, value );
+		if( strcmp( def.iniKey, "HeatHaze" ) == 0 && out.erase( AsciiString( "HeatEffects" ) ) )
+			out[ AsciiString( def.iniKey ) ] = formatOptionValue( def, value );
 
 		// a layout read as the menus were built shows only once they are built again
 		if( def.apply == APPLY_SHELL_REBUILD && value != def.get() )
@@ -1600,11 +1619,8 @@ static void fillMonitorList( void )
 	* windowed both hand it back.  Read off the control rather than off GlobalData, so it follows the
 	* dropdown while the screen is open instead of waiting for Accept. */
 //-------------------------------------------------------------------------------------------------
-static void updateResolutionEnabled( void )
+static Int selectedWindowMode( void )
 {
-	if( comboBoxResolution == NULL )
-		return;
-
 	const OptionDef *mode = findOptionDef( "WindowMode" );
 	GameWindow *modeWidget = mode ? findOptionWidget( *mode ) : NULL;
 
@@ -1612,8 +1628,44 @@ static void updateResolutionEnabled( void )
 	if( modeWidget )
 		GadgetComboBoxGetSelectedPos( modeWidget, &selected );
 
-	const Int value = ( selected >= 0 && mode ) ? mode->lo + selected : TheGlobalData->m_windowMode;
-	comboBoxResolution->winEnable( value != WINDOW_MODE_BORDERLESS );
+	return ( selected >= 0 && mode ) ? mode->lo + selected : TheGlobalData->m_windowMode;
+}
+
+static void updateResolutionEnabled( void )
+{
+	if( comboBoxResolution )
+		comboBoxResolution->winEnable( selectedWindowMode() != WINDOW_MODE_BORDERLESS );
+}
+
+// Preview the pending settings without reallocating render targets during a drag.
+static void updateRenderScaleNote( void )
+{
+	GameWindow *note = TheWindowManager->winGetWindowFromId( NULL, NAMEKEY("OptionsMenu.wnd:RenderScaleNote") );
+	GameWindow *slider = findOptionWidget( *findOptionDef("RenderScale") );
+	if( !note || !slider || !comboBoxResolution || !comboBoxMonitor ) return;
+
+	Int width = TheDisplay->getWidth(), height = TheDisplay->getHeight();
+	if( selectedWindowMode() == WINDOW_MODE_BORDERLESS )
+	{
+		const MonitorEntry monitor = selectedMonitor();
+		width = monitor.rect.right - monitor.rect.left;
+		height = monitor.rect.bottom - monitor.rect.top;
+	}
+	else
+	{
+		Int index = -1;
+		GadgetComboBoxGetSelectedPos( comboBoxResolution, &index );
+		if( index >= 0 && index < menuModeCount )
+		{
+			width = menuModes[index].width;
+			height = menuModes[index].height;
+		}
+	}
+	const Int percent = GadgetSliderGetPosition(slider);
+	UnicodeString text;
+	text.format( TheGameText->fetch("GUI:RenderScaleNote0"),
+		(Int)RenderScale::Dimension(width, percent), (Int)RenderScale::Dimension(height, percent) );
+	GadgetStaticTextSetText( note, text );
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -1902,9 +1954,6 @@ static void saveOptions( void )
 
 		TheWritableGlobalData->m_enableDynamicLOD = !GadgetCheckBoxIsChecked( checkNoDynamicLod );
 		(*pref)["DynamicLOD"] = TheGlobalData->m_enableDynamicLOD ? AsciiString("yes") : AsciiString("no");
-
-		TheWritableGlobalData->m_useHeatEffects = GadgetCheckBoxIsChecked( checkHeatEffects );
-		(*pref)["HeatEffects"] = TheGlobalData->m_useHeatEffects ? AsciiString("yes") : AsciiString("no");
 
 		// Never write this out
 		//TheWritableGlobalData->m_useFpsLimit = !GadgetCheckBoxIsChecked( checkUnlockFps );
@@ -2480,7 +2529,7 @@ static GameWindow **const TheGraphicsDetailControls[] =
 {
 	&sliderTextureResolution, &sliderParticleCap,
 	&check3DShadows, &check2DShadows, &checkCloudShadows, &checkGroundLighting, &checkSmoothWater,
-	&checkProps, &checkExtraAnimations, &checkTreeSway, &checkHeatEffects, &checkNoDynamicLod,
+	&checkProps, &checkExtraAnimations, &checkTreeSway, &checkNoDynamicLod,
 };
 enum { GRAPHICS_DETAIL_CONTROL_COUNT = sizeof( TheGraphicsDetailControls ) / sizeof( TheGraphicsDetailControls[ 0 ] ) };
 
@@ -2544,31 +2593,7 @@ static GameWindow *classicGraphicsCheckBox( void )
 	return findOptionWidget( *findOptionDef( "ClassicGraphics" ) );
 }
 
-/** Sun shafts follow the implemented renderer provider and the pending Classic choice. */
-static void showSunShaftsAvailable( void )
-{
-	GameWindow *control = findOptionWidget( *findOptionDef( "SunShafts" ) );
-	if( control != NULL )
-#if !defined(ZH_RENDERER_SDL_GPU)
-		control->winEnable( TheGlobalData->m_direct3D11 && !GadgetCheckBoxIsChecked( classicGraphicsCheckBox() ) );
-#else
-        control->winEnable(TheDisplay && TheDisplay->supportsRendererFeature(RendererFeature::SunShafts) &&
-            !GadgetCheckBoxIsChecked(classicGraphicsCheckBox()));
-#endif
-}
-
-static void showWaterRefractionAvailable( void )
-{
-	GameWindow *refraction = findOptionWidget( *findOptionDef( "WaterRefractionQuality" ) );
-	GameWindow *clarity = findOptionWidget( *findOptionDef( "UnderwaterClarity" ) );
-	if( refraction != NULL )
-		refraction->winEnable( clarity != NULL && modernWaterSettingsSupported() && GadgetCheckBoxIsChecked( clarity ) );
-}
-
-/** The row's control when the quality slider sets it, otherwise NULL.  It leaves a control the player
-	* cannot change during a match or on the current device and,
-	* while Classic Graphics is ticked, every row the fork added: under it a preset is EA's detail
-	* settings alone, so the box can read High with the Reforged boxes off, which is what a first run is. */
+/** Presets skip unavailable controls and Modern effects while Classic graphics is selected. */
 static GameWindow *graphicsQualityDrivenWidget( const GraphicsQualityRow &row )
 {
 	GameWindow *control = graphicsQualityWidget( row );
@@ -2654,6 +2679,7 @@ struct SliderReadout
 
 static const SliderReadout TheSliderReadouts[] =
 {
+	{ "OptionsMenu.wnd:SliderRenderScale",		"OptionsMenu.wnd:ValueRenderScale",			READOUT_PERCENT },
 	{ "OptionsMenu.wnd:SliderGamma",				"OptionsMenu.wnd:ValueGamma",							READOUT_NUMBER },
 	{ "OptionsMenu.wnd:SliderGraphicsQuality",	"OptionsMenu.wnd:ValueGraphicsQuality",	READOUT_QUALITY },
 	{ "OptionsMenu.wnd:LowResSlider",				"OptionsMenu.wnd:ValueTextureResolution",	READOUT_TEXTURE },
@@ -2722,6 +2748,7 @@ static void updateSliderReadouts( void )
 		}
 		GadgetStaticTextSetText( value, text );
 	}
+	updateRenderScaleNote();
 }
 
 static void updateDetailNote( void );
@@ -2746,8 +2773,13 @@ static void showGraphicsQualityStep( Int step, Bool explicitChoice = TRUE )
 	// Only a deliberate trip to Ultra opts into Modern. Loading preferences
 	// or resetting defaults must keep the player's graphics mode.
 	if (explicitChoice && step == TheGraphicsQualityAnchors[STATIC_GAME_LOD_ULTRA]
-		&& !optionsControlLocked(classicGraphicsCheckBox()))
+		&& !optionsControlLocked(classicGraphicsCheckBox()) && GadgetCheckBoxIsChecked(classicGraphicsCheckBox()))
+	{
 		GadgetCheckBoxSetChecked(classicGraphicsCheckBox(), FALSE);
+		// Restore choices outside the preset, including water shading resolution.
+		showClassicGraphicsChoice();
+		ignoreSelected = TRUE;
+	}
 	for( Int row = 0; row < TheGraphicsQualityTableCount; ++row )
 	{
 		const GraphicsQualityRow &quality = TheGraphicsQualityTable[row];
@@ -2781,34 +2813,59 @@ static void showDetailPreset( Int index, Bool explicitChoice = TRUE )
 	showGraphicsQualityStep( step, explicitChoice );
 }
 
-/** The Classic Graphics box clicked, outside a match.  Unticked, the page shows the High preset, which
-	* is the Reforged picture in one click, and Accept saves it.  Ticked, the fork's rows go back to the
-	* slider's first step, where every one of them is off, so no glow or filter stays behind under Classic. */
+// Changing modes must not replace a custom Modern setup with a preset. Keep pending edits
+// during this menu visit and restore saved choices when returning from a previous Classic run.
 static void showClassicGraphicsChoice( void )
 {
-	if( !comboBoxDetail->winGetEnabled() )
-		return;
-
-	if( !GadgetCheckBoxIsChecked( classicGraphicsCheckBox() ) )
-	{
-		showSunShaftsAvailable();
-		showDetailPreset( HIGHDETAIL );
-		return;
-	}
-
+	const Bool classic = GadgetCheckBoxIsChecked( classicGraphicsCheckBox() );
+	if( classic ) pendingModernValues.assign( TheOptionCatalogCount, -1 );
+	Bool restored = FALSE;
 	ignoreSelected = TRUE;
-	for( Int row = 0; row < TheGraphicsQualityTableCount; ++row )
+	for( Int i = 0; i < TheOptionCatalogCount; ++i )
 	{
-		GameWindow *control = graphicsQualityWidget( TheGraphicsQualityTable[ row ] );
-		if( TheGraphicsQualityTable[row].values[0] >= 0 && graphicsQualityRowIsReforged( TheGraphicsQualityTable[ row ] ) && !optionsControlLocked( control ) )
-			setGraphicsQualityControl( control, TheGraphicsQualityTable[ row ].values[ 0 ] );
+		const OptionDef &def = TheOptionCatalog[i];
+		const Int off = classicGraphicsValue( def );
+		if( off < 0 ) continue;
+		GameWindow *control = findOptionWidget( def );
+		if( optionsControlLocked( control ) ) continue;
+		if( classic )
+		{
+			pendingModernValues[i] = graphicsQualityShownValue( control );
+			setGraphicsQualityControl( control, off );
+		}
+		else
+		{
+			Int value = pendingModernValues.empty() ? -1 : pendingModernValues[i];
+			if( value < 0 && !defaultsPressed ) value = savedOptionValue( *pref, def, -1 );
+			if( value >= 0 ) restored = TRUE;
+			else value = isModernWaterOption(def) && !defaultsPressed ? def.get() : optionDefaultValue(def);
+			if( rayTracedShadowsHidden(def) ) value = min( value, (Int)SHADOW_QUALITY_HIGH );
+			setGraphicsQualityControl( control, value );
+		}
 	}
-	// Ultra always describes a Modern configuration.
-	Int index = CUSTOMDETAIL;
-	GadgetComboBoxGetSelectedPos(comboBoxDetail, &index);
-	if (index == ULTRADETAIL) GadgetComboBoxSetSelectedPos(comboBoxDetail, CUSTOMDETAIL);
+	if( !classic && !restored && comboBoxDetail->winGetEnabled() )
+	{
+		// First switch to Modern. Start its effects at High without changing any shared
+		// preference such as Heat Haze, texture filtering or anti-aliasing.
+		const Int high = TheGraphicsQualityAnchors[STATIC_GAME_LOD_HIGH];
+		for( Int row = 0; row < TheGraphicsQualityTableCount; ++row )
+		{
+			const GraphicsQualityRow &quality = TheGraphicsQualityTable[row];
+			if( !graphicsQualityRowIsReforged(quality) ) continue;
+			GameWindow *control = graphicsQualityDrivenWidget(quality);
+			if( control ) setGraphicsQualityControl( control, graphicsQualityValue(quality, high) );
+		}
+	}
 	ignoreSelected = FALSE;
-	showSunShaftsAvailable();
+	Int index = CUSTOMDETAIL;
+	GadgetComboBoxGetSelectedPos( comboBoxDetail, &index );
+	if( index >= ULTRADETAIL && index < CUSTOMDETAIL &&
+		!graphicsQualityStepShown(TheGraphicsQualityAnchors[detailLevel(index)]) )
+	{
+		ignoreSelected = TRUE;
+		GadgetComboBoxSetSelectedPos( comboBoxDetail, CUSTOMDETAIL );
+		ignoreSelected = FALSE;
+	}
 	updateDetailNote();
 	updateSliderReadouts();
 	refreshOptionsDependencies();
@@ -2826,11 +2883,10 @@ static Bool defaultsKeepsRow( const OptionDef& def )
 	return FALSE;
 }
 
-/** Defaults is the Classic game, as a first run has it: the box ticked and every catalog row on its
-	* default, the preset the machine was rated for.  Accept saves what moved, so a Reforged player is one
-	* untick away from High again. A hidden or disabled control keeps what it shows. */
+/** Defaults restores Classic and the machine's detail preset, respecting permanent locks. */
 static void showClassicDefaults( void )
 {
+	pendingModernValues.clear();
 	if( comboBoxDetail->winGetEnabled() )
 	{
 		GadgetCheckBoxSetChecked( classicGraphicsCheckBox(), TRUE );
@@ -2843,12 +2899,13 @@ static void showClassicDefaults( void )
 		const OptionDef& def = TheOptionCatalog[ i ];
 		GameWindow *control = findOptionWidget( def );
 		if( control != NULL && !defaultsKeepsRow( def ) && !optionsControlLocked( control ) )
-			setGraphicsQualityControl( control, optionDefaultValue( def ) );
+		{
+			const Int off = classicGraphicsValue( def );
+			setGraphicsQualityControl( control, off >= 0 ? off : optionDefaultValue( def ) );
+		}
 	}
 	GadgetCheckBoxSetChecked( checkCloudShadows, optionDefaultValue( *findOptionDef( "UseCloudMap" ) ) != 0 );
 	ignoreSelected = FALSE;
-	showSunShaftsAvailable();
-	showWaterRefractionAvailable();
 
 	defaultsPressed = TRUE;
 	updateSliderReadouts();
@@ -2904,23 +2961,16 @@ static void buildOptionsLocks( void )
 {
 	lockedOptionsControls.clear();
 	optionsLocksBuilt = FALSE;
-	GameWindow *sunShafts = findOptionWidget( *findOptionDef( "SunShafts" ) );
-	GameWindow *refraction = findOptionWidget( *findOptionDef( "WaterRefractionQuality" ) );
 	for( Int i = 0; i < TheOptionCatalogCount; ++i )
 	{
 		GameWindow *control = findOptionWidget( TheOptionCatalog[i] );
 		if( control == NULL ) continue;
-		Bool locked = optionsControlLocked( control );
-		if( control == sunShafts )
-			locked = !(TheDisplay && TheDisplay->supportsRendererFeature(RendererFeature::SunShafts));
-		else if( control == refraction )
-			locked = !modernWaterSettingsSupported();
-		if( locked ) lockedOptionsControls.insert( control );
+		if( optionsControlLocked(control) ) lockedOptionsControls.insert( control );
 	}
 	for( Int row = 0; row < TheGraphicsQualityTableCount; ++row )
 	{
 		GameWindow *control = graphicsQualityWidget( TheGraphicsQualityTable[row] );
-		if( control && control != sunShafts && control != refraction && optionsControlLocked(control) )
+		if( control && optionsControlLocked(control) )
 			lockedOptionsControls.insert( control );
 	}
 	optionsLocksBuilt = TRUE;
@@ -2941,18 +2991,30 @@ static void refreshOptionsDependencies( void )
 {
 	if( !optionsLocksBuilt ) return;
 	const Bool classic = GadgetCheckBoxIsChecked( classicGraphicsCheckBox() );
-	static const char *const modernRows[] = {
-		"ShadowQuality", "VolumetricSmokeShadows", "LightingStyle",
-		"FullDetailAtDistance", "SunShafts", "AmbientOcclusion", "HemiAmbient",
-		"InternalHdr", "Atmosphere", "Weather", "GroundFoliage", "EnhancedGrass", "EnhancedTrees", "LeafLightingMotion", "TerrainRelief",
-		"Firelight", "GroundMarks", "StructureCollapse", "Ragdoll",
-		"MapLight", "TeamGlow", "HeatHaze", "CloudStyle"
-	};
-	for( Int i = 0; i < ARRAY_SIZE(modernRows); ++i )
+	const Bool originalWater = optionsControlValue(findOptionWidget(*findOptionDef("WaterStyle"))) == 0;
+	const Bool clarity = optionsControlValue(findOptionWidget(*findOptionDef("UnderwaterClarity"))) != 0;
+	const Bool reflections = optionsControlValue(findOptionWidget(*findOptionDef("WaterReflectionEnabled"))) != 0;
+	for( Int i = 0; i < TheOptionCatalogCount; ++i )
 	{
-		const OptionDef *def = findOptionDef(modernRows[i]);
-		GameWindow *control = def ? findOptionWidget(*def) : NULL;
-		if( !optionsControlLocked(control) ) control->winEnable(!classic);
+		const OptionDef &def = TheOptionCatalog[i];
+		if( classicGraphicsValue(def) < 0 ) continue;
+		GameWindow *control = findOptionWidget(def);
+		if( optionsControlLocked(control) ) continue;
+		Bool enabled = !classic;
+		if( isModernWaterOption(def) )
+		{
+			enabled = enabled && !originalWater && modernWaterSettingsSupported();
+			if( strcmp(def.iniKey, "WaterRefractionQuality") == 0 ) enabled = enabled && clarity;
+			if( strcmp(def.iniKey, "WaterReflection") == 0 || strcmp(def.iniKey, "WaterReflectionDetail") == 0 )
+				enabled = enabled && reflections;
+		}
+		else if( strcmp(def.iniKey, "UseShadowVolumesForSkins") == 0 )
+			enabled = enabled && check3DShadows && GadgetCheckBoxIsChecked(check3DShadows);
+		else if( strcmp(def.iniKey, "WaterFoam") == 0 )
+			enabled = enabled && originalWater;
+		else if( strcmp(def.iniKey, "WaterSplashes") == 0 )
+			enabled = enabled && (originalWater || modernWaterSettingsSupported());
+		control->winEnable(enabled);
 	}
 	struct Dependency { const char *setting; const char *prerequisite; Int value; };
 	static const Dependency dependencies[] = {
@@ -2968,23 +3030,10 @@ static void refreshOptionsDependencies( void )
 		if( !optionsControlLocked(control) && prerequisite )
 			control->winEnable(optionsControlValue(prerequisite) == dependencies[i].value);
 	}
-	GameWindow *infantryShadows = findOptionWidget(*findOptionDef("UseShadowVolumesForSkins"));
-	if( !optionsControlLocked(infantryShadows) )
-		infantryShadows->winEnable(check3DShadows && GadgetCheckBoxIsChecked(check3DShadows));
 	GameWindow *edgeScroll = findOptionWidget(*findOptionDef("EdgeScrollInWindowedMode"));
 	GameWindow *windowMode = findOptionWidget(*findOptionDef("WindowMode"));
 	if( !optionsControlLocked(edgeScroll) )
 		edgeScroll->winEnable(optionsControlValue(windowMode) != WINDOW_MODE_BORDERLESS);
-	const Bool originalWater = optionsControlValue(findOptionWidget(*findOptionDef("WaterStyle"))) == 0;
-	GameWindow *foam = findOptionWidget(*findOptionDef("WaterFoam"));
-	if( !optionsControlLocked(foam) )
-		foam->winEnable(!classic && originalWater);
-	// Original water uses splashes for general impacts. SDL Modern water uses them for aircraft.
-	GameWindow *splashes = findOptionWidget(*findOptionDef("WaterSplashes"));
-	if( !optionsControlLocked(splashes) )
-		splashes->winEnable(!classic && (originalWater || modernWaterSettingsSupported()));
-	showSunShaftsAvailable();
-	showWaterRefractionAvailable();
 }
 
 static void cancelFirewallRefresh( void )
@@ -3119,9 +3168,6 @@ void OptionsMenuInit( WindowLayout *layout, void *userData )
 
 	checkNoDynamicLodID = TheNameKeyGenerator->nameToKey( AsciiString( "OptionsMenu.wnd:CheckNoDynamicLOD" ) );
 	checkNoDynamicLod   = TheWindowManager->winGetWindowFromId( NULL, checkNoDynamicLodID);
-
-	checkHeatEffectsID = TheNameKeyGenerator->nameToKey( AsciiString( "OptionsMenu.wnd:CheckHeatEffects" ) );
-	checkHeatEffects   = TheWindowManager->winGetWindowFromId( NULL, checkHeatEffectsID);
 
 	checkTreeSwayID = TheNameKeyGenerator->nameToKey( AsciiString( "OptionsMenu.wnd:CheckTreeSway" ) );
 	checkTreeSway   = TheWindowManager->winGetWindowFromId( NULL, checkTreeSwayID);
@@ -3336,8 +3382,6 @@ void OptionsMenuInit( WindowLayout *layout, void *userData )
 
 	GadgetCheckBoxSetChecked( checkNoDynamicLod, !TheGlobalData->m_enableDynamicLOD);
 
-	GadgetCheckBoxSetChecked( checkHeatEffects, TheGlobalData->m_useHeatEffects);
-
 	GadgetCheckBoxSetChecked( checkUnlockFps, !TheGlobalData->m_useFpsLimit);
 
 	GadgetCheckBoxSetChecked( checkBuildingOcclusion, TheGlobalData->m_enableBehindBuildingMarkers);
@@ -3525,8 +3569,6 @@ void OptionsMenuInit( WindowLayout *layout, void *userData )
 			findOptionWidget( *findOptionDef( TheDirect3D11OnlyRows[ i ] ) )->winEnable( FALSE );
 	}
 #endif
-	showSunShaftsAvailable();
-	showWaterRefractionAvailable();
 
 #if defined(ZH_RENDERER_SDL_GPU)
 	// This existing next-map option has an actual native HDR provider as well.
@@ -3756,6 +3798,7 @@ WindowMsgHandledType OptionsMenuSystem( GameWindow *window, UnsignedInt msg,
 				// picking borderless greys the resolution list out, the other two hand it back
 				updateResolutionEnabled();
 				updateResolutionNote();
+				updateRenderScaleNote();
 				// a choice another row waits on: window mode, water style
 				refreshOptionsDependencies();
 			break;
@@ -3897,11 +3940,6 @@ WindowMsgHandledType OptionsMenuSystem( GameWindow *window, UnsignedInt msg,
 			else if( control == classicGraphicsCheckBox() )
 			{
 				showClassicGraphicsChoice();
-			}
-			else if( controlID == NAMEKEY( "OptionsMenu.wnd:CheckUnderwaterClarity" ) )
-			{
-				showWaterRefractionAvailable();
-				markDetailCustom();
 			}
 			else if( isGraphicsDetailControl( control ) || isGraphicsQualityControl( control ) )
 			{

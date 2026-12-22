@@ -126,7 +126,6 @@ public:
 	Bool getTreesEnabled(void);
 	Bool getExtraAnimationsDisabled(void);
 	Bool getTreeSwayEnabled(void);
-	Bool getUseHeatEffects(void);
 	Bool getDynamicLODEnabled(void);
 	Bool getFPSLimitEnabled(void);
 	Bool getNoDynamicLODEnabled(void);

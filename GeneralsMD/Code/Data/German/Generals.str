@@ -14538,7 +14538,7 @@ GUI:ClassicGraphics
 END
 
 TOOLTIP:ClassicGraphics
-"Originale Schatten und Beleuchtung ohne Bump-Details, Leuchten oder Schärfung. Für die moderne Stufe Hoch deaktivieren. HD-Grafiken bleiben unabhängig. Einige Partikeleffekte erfordern einen Neustart."
+"Verwendet die ursprünglichen Schatten und die ursprüngliche Beleuchtung. Moderne Effekte bleiben bis zum Zurückwechseln deaktiviert. Moderne Einstellungen und HD-Auswahl bleiben erhalten. Einige Partikeleffekte erfordern einen Neustart."
 END
 
 GUI:InfantryShadows
@@ -15843,6 +15843,26 @@ END
 
 TOOLTIP:WaterFftResolution
 "Höhere Einstellungen zeigen feinere Wellendetails. Niedrigere Einstellungen verbessern die Leistung."
+END
+
+GUI:WaterShadingResolution
+"Wasserauflösung"
+END
+
+GUI:WaterShadingResolution0
+"Voll"
+END
+
+GUI:WaterShadingResolution1
+"Halb"
+END
+
+GUI:WaterShadingResolution2
+"Viertel"
+END
+
+TOOLTIP:WaterShadingResolution
+"Halb und Viertel verringern die Breite und Höhe der Wasserberechnung im modernen Modus. Das erhöht die Leistung, macht aber feine Wellen unschärfer. Die Spielauflösung bleibt gleich."
 END
 
 GUI:WaterRefractionQuality
@@ -17653,6 +17673,18 @@ GUI:FullDetailAtDistance
 "Ferndetails"
 END
 
+GUI:RenderScale
+"3D-Skalierung"
+END
+
+GUI:RenderScaleNote0
+"3D-Auflösung %d x %d"
+END
+
+TOOLTIP:RenderScale
+"Eine niedrigere 3D-Auflösung erhöht die Bildrate. Menüs, Text und die Benutzeroberfläche behalten die Bildschirmauflösung."
+END
+
 GUI:FullscreenScaling
 "Vollbild-Format"
 END
@@ -17870,7 +17902,7 @@ TOOLTIP:GroundMarks
 END
 
 TOOLTIP:HeatHaze
-"Die Luft flimmert über Feuern, entlang von Laserstrahlen und hinter Raketenabgasen. Bei Originalgrafik deaktiviert. Gilt, sobald du Annehmen drückst."
+"Die Luft flimmert an Mikrowellenstrahlen. Im modernen Modus flimmert sie auch über Feuer, an Laserstrahlen und hinter Raketen."
 END
 
 TOOLTIP:HemiAmbient

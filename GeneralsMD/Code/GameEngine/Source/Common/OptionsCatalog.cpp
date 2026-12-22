@@ -25,6 +25,7 @@
 
 #include "Common/OptionsCatalog.h"
 #include "Platform/ModernWaterBuild.h"
+#include "Platform/RenderScale.h"
 #if defined(__linux__) || defined(ZH_RENDERER_SDL_VULKAN)
 #include "Platform/HardwareRaySun.h"
 #endif
@@ -136,6 +137,7 @@ OPTION_INT_ACCESSORS( m_textureFilterMode )
 OPTION_INT_ACCESSORS( m_anisotropyLevel )
 OPTION_INT_ACCESSORS( m_windowMode )
 OPTION_INT_ACCESSORS( m_fullscreenScaling )
+OPTION_INT_ACCESSORS( m_renderScale )
 OPTION_INT_ACCESSORS( m_msaaLevel )
 OPTION_BOOL_ACCESSORS( m_vsync )
 OPTION_INT_ACCESSORS( m_frameRateLimit )
@@ -155,6 +157,7 @@ OPTION_BOOL_ACCESSORS( m_waterReflectionEnabled )
 OPTION_BOOL_ACCESSORS( m_waterShoreWaveTurning )
 OPTION_BOOL_ACCESSORS( m_waterWaveFiltering )
 OPTION_INT_ACCESSORS( m_waterFftResolution )
+OPTION_INT_ACCESSORS( m_waterShadingResolution )
 OPTION_INT_ACCESSORS( m_waterRefractionQuality )
 OPTION_INT_ACCESSORS( m_waterReflectionDetail )
 OPTION_INT_ACCESSORS( m_cloudStyle )
@@ -221,7 +224,7 @@ OPTION_BOOL_ACCESSORS( m_atmosphere )
 OPTION_BOOL_ACCESSORS( m_structureCollapse )
 OPTION_BOOL_ACCESSORS( m_smoothMotion )
 OPTION_BOOL_ACCESSORS( m_internalHdr )
-OPTION_BOOL_ACCESSORS( m_heatHaze )
+OPTION_BOOL_ACCESSORS( m_useHeatEffects )
 OPTION_BOOL_ACCESSORS( m_fullDetailAtDistance )
 OPTION_INT_ACCESSORS( m_shadowQuality )
 OPTION_INT_ACCESSORS( m_graphicsQuality )
@@ -596,6 +599,11 @@ const OptionDef TheOptionCatalog[] =
 		OPTION_ENUM, APPLY_DEVICE_RESET, 0, FULLSCREEN_SCALING_COUNT - 1,
 		get_m_fullscreenScaling, set_m_fullscreenScaling },
 
+	// Per-axis 3D scale. The HUD, window and quality presets are independent of it.
+	{ "RenderScale", OPT_WND( "SliderRenderScale" ), "GUI:RenderScale",
+		OPTION_INT, APPLY_LIVE, 50, 100,
+		get_m_renderScale, set_m_renderScale },
+
 	// The menu and saved preferences share the same limit. Older 16x selections
 	// load as 8x on SDL GPU through the normal option clamp.
 	{ "MSAA",											OPT_WND( "ComboBoxMSAA" ), "GUI:MSAA",
@@ -656,6 +664,10 @@ const OptionDef TheOptionCatalog[] =
 	{ "WaterFftResolution", OPT_WND( "ComboBoxWaterFftResolution" ), "GUI:WaterFftResolution",
 		OPTION_ENUM, APPLY_LIVE, 0, WATER_FFT_RESOLUTION_COUNT - 1,
 		get_m_waterFftResolution, set_m_waterFftResolution },
+
+	{ "WaterShadingResolution", OPT_WND( "ComboBoxWaterShadingResolution" ), "GUI:WaterShadingResolution",
+		OPTION_ENUM, APPLY_LIVE, 0, WATER_SHADING_RESOLUTION_COUNT - 1,
+		get_m_waterShadingResolution, set_m_waterShadingResolution },
 
 	{ "WaterRefractionQuality", OPT_WND( "ComboBoxWaterRefractionQuality" ), "GUI:WaterRefractionQuality",
 		OPTION_ENUM, APPLY_LIVE, 0, WATER_REFRACTION_QUALITY_COUNT - 1,
@@ -1013,13 +1025,10 @@ const OptionDef TheOptionCatalog[] =
 		OPTION_BOOL, APPLY_LIVE, 0, 1,
 		get_m_internalHdr, set_m_internalHdr },
 
-	// The air over fire, along laser beams and behind missile exhaust shimmers, at the strength the
-	// HEAT_HAZE_*, HEAT_BEAM_* and HEAT_EXHAUST_* constants in W3DParticleSys.cpp give.  The particle draw
-	// reads it every frame, and no sim reads it. Off under Classic graphics. -heathaze turns it
-	// on for a run.  On Options > Display, under Picture: every column of Graphics and Effects is full.
+	// One shared switch. Classic keeps the original heat smudges and Modern adds particle distortion.
 	{ "HeatHaze",									OPT_WND( "CheckHeatHaze" ), "GUI:HeatHaze",
 		OPTION_BOOL, APPLY_LIVE, 0, 1,
-		get_m_heatHaze, set_m_heatHaze },
+		get_m_useHeatEffects, set_m_useHeatEffects },
 
 	// The rebuilt models switch to lighter levels of detail as they grow small on the screen
 	// (chooseLODByScreenSize in W3DScene.cpp, every frame); on, every model draws its full level at any
@@ -1098,7 +1107,6 @@ const GraphicsQualityRow TheGraphicsQualityTable[] =
 	{ "CheckSmoothWater",				0.0f,  {    0,    1,    1,    1,    1,    1,    1,    1,    1,    1,    1 } },
 	{ "CheckCloudShadows",			0.0f,  {    0,    1,    1,    1,    1,    1,    1,    1,    1,    1,    1 } },
 	{ "CheckExtraAnimations",		0.0f,  {    0,    1,    1,    1,    1,    1,    1,    1,    1,    1,    1 } },
-	{ "CheckHeatEffects",				0.0f,  {    0,    1,    1,    1,    1,    1,    1,    1,    1,    1,    1 } },
 	{ "CheckTreeSway",					0.0f,  {    0,    1,    1,    1,    1,    1,    1,    1,    1,    1,    1 } },
 	{ "Check2DShadows",					0.0f,  {    0,    0,    1,    1,    1,    1,    1,    1,    1,    1,    1 } },
 	{ "CheckProjectileShadows",	0.0f,  {    0,    0,    1,    1,    1,    1,    1,    1,    1,    1,    1 } },
@@ -1139,7 +1147,7 @@ const GraphicsQualityRow TheGraphicsQualityTable[] =
 	{ "ComboBoxShadowQuality",	0.25f, {    0,    0,    0,    0,    0,    0,    1,    1,    1,    2,    SHADOW_QUALITY_COUNT - 1 } },
 	// from the DX11 GPU frame lines at 1920x1080 with -noFPSLimit, on against off: about 0.1 ms in a
 	// normal match (0.08 to 0.13), 0.2 to 0.4 in a fire-heavy one (0.07 to 0.55 at the ends)
-	{ "CheckHeatHaze",					0.25f, {    0,    0,    0,    0,    0,    0,    0,    0,    1,    1,    1 } },
+	{ "CheckHeatHaze",				0.25f, {    0,    1,    1,    1,    1,    1,    1,    1,    1,    1,    1 } },
 	{ "CheckAmbientOcclusion",	0.3f,  {    0,    0,    0,    0,    0,    0,    0,    0,    1,    1,    1 } },
 	{ "CheckMapLight",					0.35f, {    0,    0,    0,    0,    0,    0,    0,    0,    1,    1,    1 } },
 	// about 0.4 ms GPU at 1920x1080 in the filmed rounds of 2026-11-22, from the DX11 GPU frame
@@ -1206,6 +1214,7 @@ Bool isModernWaterOption( const OptionDef& def )
 		|| strcmp( def.iniKey, "WaterShoreWaveTurning" ) == 0
 		|| strcmp( def.iniKey, "WaterWaveFiltering" ) == 0
 		|| strcmp( def.iniKey, "WaterFftResolution" ) == 0
+		|| strcmp( def.iniKey, "WaterShadingResolution" ) == 0
 		|| strcmp( def.iniKey, "WaterRefractionQuality" ) == 0
 		|| strcmp( def.iniKey, "WaterReflectionDetail" ) == 0
 		|| strcmp( def.iniKey, "UnderwaterClarity" ) == 0;
@@ -1218,6 +1227,7 @@ Int clampOptionValue( const OptionDef& def, Int value )
 		return def.lo;
 	if( value > def.hi )
 		return def.hi;
+	if( strcmp( def.iniKey, "RenderScale" ) == 0 ) return RenderScale::Normalize(value);
 	return value;
 }
 
@@ -1241,6 +1251,14 @@ static Int parseOptionValue( const OptionDef& def, const AsciiString& stored )
 		return on ? 1 : 0;
 	}
 
+	if( strcmp( def.iniKey, "RenderScale" ) == 0 )
+	{
+		char *end;
+		const long percent = strtol( stored.str(), &end, 10 );
+		if( end == stored.str() || *end != '\0' ) return RenderScale::Native;
+		if( percent < def.lo || percent > def.hi ) return percent < def.lo ? def.lo : def.hi;
+		return RenderScale::Normalize((Int)percent);
+	}
 	if( strcmp( def.iniKey, "WaterFftResolution" ) == 0 )
 	{
 		// Old files stored 0=128 and 1=256. New files use explicit dimensions so
@@ -1283,6 +1301,7 @@ Bool parseOptionText( const OptionDef& def, const char *text, Int *value )
 	if( end == text || *end != '\0' || number < def.lo || number > def.hi )
 		return FALSE;
 
+	if( clampOptionValue( def, (Int)number ) != number ) return FALSE;
 	*value = (Int)number;
 	return TRUE;
 }
@@ -1341,9 +1360,33 @@ static Int graphicsQualityOptionIndex( const GraphicsQualityRow &row )
 }
 
 //-----------------------------------------------------------------------------
+Int classicGraphicsValue( const OptionDef &def )
+{
+	// The water surface is selected separately. Its additional settings are dormant
+	// in Classic, including the shading resolution which is independent of presets.
+	if( isModernWaterOption( def ) ) return 0;
+	if( !def.widgetName || !*def.widgetName ) return -1;
+	const char *name = strrchr( def.widgetName, ':' );
+	const GraphicsQualityRow *row = name ? findGraphicsQualityRow( name + 1 ) : NULL;
+	if( !row || row->values[0] < 0 ) return -1;
+
+	// These also affect the original renderer or the original particle systems.
+	if( strcmp( def.iniKey, "HeatHaze" ) == 0 || strcmp( def.iniKey, "AircraftSurfaceEffects" ) == 0
+		|| strcmp( def.iniKey, "MSAA" ) == 0 || strcmp( def.iniKey, "TextureFilter" ) == 0
+		|| strcmp( def.iniKey, "Anisotropy" ) == 0 ) return -1;
+	return row->values[0];
+}
+
 Bool graphicsQualityRowIsReforged( const GraphicsQualityRow &row )
 {
-	return graphicsQualityOptionIndex( row ) >= 0 && strcmp( row.control, "CheckCloudShadows" ) != 0;
+	const Int index = graphicsQualityOptionIndex( row );
+	return index >= 0 && classicGraphicsValue( TheOptionCatalog[index] ) >= 0;
+}
+
+Int savedOptionValue( const UserPreferences &pref, const OptionDef &def, Int fallback )
+{
+	const auto value = pref.find( AsciiString( def.iniKey ) );
+	return value == pref.end() ? fallback : parseOptionValue( def, value->second );
 }
 
 //-----------------------------------------------------------------------------
@@ -1396,6 +1439,17 @@ void loadOptionsFromPreferences( UserPreferences& pref )
 
 		def.set( parseOptionValue( def, it->second ) );
 	}
+	// Older profiles could enable either effect independently. Preserve either opt-in,
+	// and treat HeatEffects alone as the original player's preference.
+	const auto heat = pref.find( AsciiString( "HeatEffects" ) );
+	if( heat != pref.end() )
+	{
+		const OptionDef &def = *findOptionDef( "HeatHaze" );
+		const Int legacyHeat = parseOptionValue( def, heat->second );
+		if( legacyHeat || pref.find( AsciiString( "HeatHaze" ) ) == pref.end() )
+			def.set( legacyHeat );
+	}
+
     // Retired layout values normalise to the stock HUD before choosing implicit keys.
     // Keep archive keys unless an independent HotkeyScheme is explicitly saved; GridKeys
     // remains a separate opt-in command-button aid on that stock HUD.
@@ -1424,6 +1478,7 @@ void logOptionCatalog( void )
 //-----------------------------------------------------------------------------
 void saveOptionsToPreferences( UserPreferences& pref )
 {
+	pref.erase( AsciiString( "HeatEffects" ) );
 	pref.erase( AsciiString( "WaterMovementBehavior" ) );
 	pref.erase( AsciiString( "WaterQuality" ) );
 	for( Int i = 0; i < TheOptionCatalogCount; ++i )

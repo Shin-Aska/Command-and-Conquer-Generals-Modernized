@@ -377,7 +377,6 @@ void GameLODManager::init(void)
 		TheWritableGlobalData->m_useFpsLimit = optionPref.getFPSLimitEnabled();
 		TheWritableGlobalData->m_useLightMap = optionPref.getLightmapEnabled();
 		TheWritableGlobalData->m_showSoftWaterEdge = optionPref.getSmoothWaterEnabled();
-		TheWritableGlobalData->m_useHeatEffects = optionPref.getUseHeatEffects();
 		TheWritableGlobalData->m_useDrawModuleLOD = optionPref.getExtraAnimationsDisabled();
 		TheWritableGlobalData->m_useTreeSway = optionPref.getTreeSwayEnabled();
 		TheWritableGlobalData->m_useTrees = optionPref.getTreesEnabled();
@@ -627,7 +626,7 @@ void GameLODManager::applyStaticLODLevel(StaticGameLODLevel level)
 		TheWritableGlobalData->m_maxTankTrackFadeDelay=lodInfo->m_maxTankTrackFadeDelay;
 		TheWritableGlobalData->m_useTreeSway=lodInfo->m_useTreeSway;
 		TheWritableGlobalData->m_useDrawModuleLOD=!lodInfo->m_useBuildupScaffolds;
-		TheWritableGlobalData->m_useHeatEffects=lodInfo->m_useHeatEffects;
+		// Heat Haze is a live catalog option. Applying GameLOD must preserve it and -heathaze.
 		TheWritableGlobalData->m_enableDynamicLOD = lodInfo->m_enableDynamicLOD;
 		TheWritableGlobalData->m_useFpsLimit = lodInfo->m_useFpsLimit;
 		TheWritableGlobalData->m_useTrees = requestedTrees;
@@ -773,7 +772,7 @@ void applyGraphicsQualityStep( StaticGameLODInfo &info, Int step )
 	info.m_showSoftWaterEdge = graphicsQualityValue( "CheckSmoothWater", step ) != 0;
 	info.m_useBuildupScaffolds = graphicsQualityValue( "CheckExtraAnimations", step ) != 0;
 	info.m_useTreeSway = graphicsQualityValue( "CheckTreeSway", step ) != 0;
-	info.m_useHeatEffects = graphicsQualityValue( "CheckHeatEffects", step ) != 0;
+	info.m_useHeatEffects = graphicsQualityValue( "CheckHeatHaze", step ) != 0;
 	// the box is "never lower detail", which is dynamic LOD off
 	info.m_enableDynamicLOD = graphicsQualityValue( "CheckNoDynamicLOD", step ) == 0;
 }

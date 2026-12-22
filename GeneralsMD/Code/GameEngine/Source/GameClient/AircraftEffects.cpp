@@ -498,7 +498,7 @@ namespace
 				s.heatUntil = now + (UnsignedInt)( BARREL_COOL_SECONDS * LOGICFRAMES_PER_GAME_SECOND );
 		}
 		// heat only: nothing to place unless the Heat Haze option draws it
-		if( now < s.heatUntil && TheGlobalData->m_heatHaze )
+		if( now < s.heatUntil && TheGlobalData->m_useHeatEffects && !TheGlobalData->m_classicGraphics )
 		{
 			Coord3D muzzle;
 			if( draw->getPristineBonePositions( "MUZZLE", 1, &muzzle, NULL, 1 ) != 1 )

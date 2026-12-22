@@ -668,6 +668,7 @@ GlobalData::GlobalData()
 	m_chipSetType = 0;
 	m_windowMode = DEFAULT_WINDOW_MODE;
 	m_windowed = (m_windowMode != WINDOW_MODE_FULLSCREEN);
+	m_renderScale = 100;
 	m_fullscreenScaling = FULLSCREEN_SCALING_STRETCH;	// what EA's fullscreen mode change gave on most monitors
 	m_msaaLevel = 0;
 	m_vsync = FALSE;
@@ -718,6 +719,7 @@ GlobalData::GlobalData()
 	m_waterReflectionEnabled = TRUE;
 	m_waterShoreWaveTurning = TRUE; // Preserve the existing Modern water appearance.
 	m_waterWaveFiltering = TRUE;
+	m_waterShadingResolution = 0;
 	m_waterFftResolution = 2;
 	m_waterRefractionQuality = 0;
 	m_waterReflectionDetail = 1;
@@ -865,7 +867,6 @@ GlobalData::GlobalData()
 	m_ragdoll = FALSE;
 	m_groundMarks = FALSE;
 	m_firelight = FALSE;
-	m_heatHaze = FALSE;
 	m_fullDetailAtDistance = FALSE;
 	m_hemiAmbient = FALSE;
 	m_ambientOcclusion = FALSE;
@@ -1848,13 +1849,15 @@ void GlobalData::applyGraphicsMode()
 
 	if (m_classicGraphics)
 	{
-		m_volumetricSmokeShadows = FALSE;
-		m_groundFoliage = FALSE;
-		m_enhancedGrass = FALSE;
-		m_enhancedTrees = FALSE;
-		m_leafLightingMotion = FALSE;
-		m_terrainRelief = FALSE;
-		m_lightingStyle = LIGHTING_STYLE_CLASSIC;
+		// ModernWater::UsesOriginalGraphics() already forces the original surface. Leave
+		// its selector and detail settings intact for the return to Modern.
+		for (Int i = 0; i < TheOptionCatalogCount; ++i)
+		{
+			const OptionDef &def = TheOptionCatalog[i];
+			if (isModernWaterOption(def) || strcmp(def.iniKey, "WaterStyle") == 0) continue;
+			const Int classic = classicGraphicsValue(def);
+			if (classic >= 0) def.set(classic);
+		}
 	}
 }
 

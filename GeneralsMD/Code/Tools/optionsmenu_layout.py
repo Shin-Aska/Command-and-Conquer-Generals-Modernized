@@ -93,7 +93,7 @@ LOOSE = ["SliderMusicVolume", "SliderSFXVolume"]
 ADVANCED = "WinAdvancedDisplayOptions"
 GRAPHICS_CHECKS = [
     "Check3DShadows", "Check2DShadows", "CheckCloudShadows", "CheckGroundLighting",
-    "CheckSmoothWater", "CheckShowProps", "CheckExtraAnimations", "CheckHeatEffects",
+    "CheckSmoothWater", "CheckShowProps", "CheckExtraAnimations",
     "CheckBehindBuilding", "CheckNoDynamicLOD",
 ]
 ADVANCED_KEEP = GRAPHICS_CHECKS + ["CheckUnlockFPS", "LowResSlider", "ParticleCapSlider",
@@ -145,6 +145,8 @@ NEW_CONTROLS = [
     (COMBO,  "ComboBoxWindowMode",     None),
     (LABEL,  "LabelFullscreenScaling", "GUI:FullscreenScaling"),
     (COMBO,  "ComboBoxFullscreenScaling", None),
+    (LABEL,  "LabelRenderScale",       "GUI:RenderScale"),
+    (SLIDER, "SliderRenderScale",      None),
     (CHECK,  "CheckVSync",             "GUI:VSync"),
     (LABEL,  "LabelFrameRateLimit",    "GUI:FrameRateLimit"),
     (COMBO,  "ComboBoxFrameRateLimit", None),
@@ -163,6 +165,8 @@ NEW_CONTROLS = [
     (CHECK,  "CheckWaterWaveFiltering", "GUI:WaterWaveFiltering"),
     (LABEL,  "LabelWaterFftResolution", "GUI:WaterFftResolution"),
     (COMBO,  "ComboBoxWaterFftResolution", None),
+    (LABEL,  "LabelWaterShadingResolution", "GUI:WaterShadingResolution"),
+    (COMBO,  "ComboBoxWaterShadingResolution", None),
     (LABEL,  "LabelWaterRefractionQuality", "GUI:WaterRefractionQuality"),
     (COMBO,  "ComboBoxWaterRefractionQuality", None),
     (LABEL,  "LabelMSAA",              "GUI:MSAA"),
@@ -300,7 +304,7 @@ EA_PARKED = [
 # A slider on its own says nothing about where it stands, so each one has a readout beside it that
 # OptionsMenu.cpp writes.  Cloned from a label with its caption and tooltip taken off.
 READOUTS = [
-    "ValueGamma", "ValueTextureResolution", "ValueParticleCap", "ValueAnisotropy",
+    "ValueRenderScale", "ValueGamma", "ValueTextureResolution", "ValueParticleCap", "ValueAnisotropy",
     "ValueMusicVolume", "ValueSFXVolume", "ValueVoiceVolume", "ValueScrollSpeed",
     "ValueDragTolerance", "ValueAmbientVolume", "ValueZoomSpeed", "ValueMenuTransitionSpeed",
     "ValueMasterVolume", "ValueGraphicsQuality", "ValueMinimapSize",
@@ -311,9 +315,10 @@ READOUTS = [
 # and nothing on the shipped screen said that Accept is what applies them.
 #   (name, label key whose entries 0..count-1 it shows, count)
 # The resolution's line is one short sentence, shown only when the monitor lists the picked size.
-NOTES = [("DetailNote", "GUI:DetailNote", 5), ("ResolutionNote", "GUI:ResolutionNote", 1)]
+NOTES = [("DetailNote", "GUI:DetailNote", 5), ("ResolutionNote", "GUI:ResolutionNote", 1),
+         ("RenderScaleNote", "GUI:RenderScaleNote", 1)]
 NOTE_HEIGHT = 80
-NOTE_HEIGHTS = {"ResolutionNote": 20}
+NOTE_HEIGHTS = {"ResolutionNote": 20, "RenderScaleNote": 20}
 
 
 def note_height(name):
@@ -326,7 +331,7 @@ NOTE_COLOR = ("ENABLED:  164 170 190 255, ENABLEDBORDER:  0 0 0 255, "
 
 # a cloned slider keeps its template's range unless it is given one; selfcheck holds these to the
 # catalog row's own bounds
-SLIDER_RANGES = [("SliderAnisotropy", 0, 16), ("SliderDragTolerance", 2, 50),
+SLIDER_RANGES = [("SliderRenderScale", 50, 100), ("SliderAnisotropy", 0, 16), ("SliderDragTolerance", 2, 50),
                  ("SliderAmbientVolume", 0, 100), ("SliderZoomSpeed", 25, 300),
                  ("SliderMenuTransitionSpeed", 25, 400), ("SliderMasterVolume", 0, 100),
                  ("SliderGraphicsQuality", 0, 10), ("SliderMinimapSize", 100, 200)]
@@ -386,9 +391,10 @@ GROUP_LAYOUT = [
             setting("LabelFullscreenScaling", "ComboBoxFullscreenScaling"),
             ("check", "CheckVSync")]),
         ("GUI:OptionsGroupPicture", [
+            setting("LabelRenderScale", "SliderRenderScale", "ValueRenderScale"),
+            ("note", "RenderScaleNote"),
             setting("GammaLabel", "SliderGamma", "ValueGamma"),
             ("check", "CheckSmoothMotion"),
-            ("check", "CheckHeatHaze"),
             # beside Classic Graphics on the Graphics page if there were room
             # the Screen column is full with the monitor and the resolution note
             setting("LabelFrameRateLimit", "ComboBoxFrameRateLimit")]),
@@ -417,7 +423,7 @@ GROUP_LAYOUT = [
             setting("LabelLightingStyle", "ComboBoxLightingStyle"),
             setting("LabelBloom", "ComboBoxBloom"),
             ("check", "CheckGroundLighting"),
-            ("check", "CheckHeatEffects"),
+            ("check", "CheckHeatHaze"),
             ("check", "CheckHemiAmbient"),
             ("check", "CheckAmbientOcclusion"),
             ("check", "CheckInternalHdr"),
@@ -460,7 +466,8 @@ GROUP_LAYOUT = [
         ("GUI:OptionsGroupWaves", [
             ("check", "CheckWaterShoreWaveTurning"),
             ("check", "CheckWaterWaveFiltering"),
-            setting("LabelWaterFftResolution", "ComboBoxWaterFftResolution")]),
+            setting("LabelWaterFftResolution", "ComboBoxWaterFftResolution"),
+            setting("LabelWaterShadingResolution", "ComboBoxWaterShadingResolution")]),
         ("GUI:OptionsGroupReflectionsClarity", [
             ("check", "CheckWaterReflectionEnabled"),
             setting("LabelWaterReflection", "ComboBoxWaterReflection"),
@@ -1096,7 +1103,8 @@ def graphics_text_problems():
     data = Path(STRINGS).parent
     entries = re.compile(r'^([\w:]+)[ \t]*\n[ \t]*"(.*)"', re.MULTILINE)
     obsolete = re.compile(r'Direct\s*3D|DirectX|\b(?:D3D|DX)\s*(?:9|11)\b|SDL GPU', re.I)
-    required = ("TOOLTIP:Bloom", "TOOLTIP:ShadowQuality", "TOOLTIP:SunShafts",
+    required = ("GUI:RenderScale", "GUI:RenderScaleNote0", "TOOLTIP:RenderScale",
+                "TOOLTIP:Bloom", "TOOLTIP:ShadowQuality", "TOOLTIP:SunShafts",
                 "TOOLTIP:GroundFoliage", "TOOLTIP:EnhancedGrass", "TOOLTIP:EnhancedTrees", "TOOLTIP:LeafLightingMotion", "TOOLTIP:UseHardwareRayTracing",
                 "ERROR:VulkanFailurePrompt", "ERROR:VulkanFailureMessage")
     for path in [Path(STRINGS), *sorted(data.glob("*/Generals.str"))]:
@@ -1277,14 +1285,18 @@ def selfcheck():
                         % (os.path.basename(LAYOUT), ADVANCED))
     problems.extend(overlaps(layout))
 
+    if "CheckHeatEffects" in controls:
+        problems.append("Heat Haze must have just one checkbox on Graphics")
     if {"PageEffectsMore", "ButtonMoreEffects"} & controls:
         problems.append("Effects must fit on its first page")
     for page_name, column, names in (
-        ("PageGraphics", 2, ("CheckHemiAmbient", "CheckAmbientOcclusion", "CheckInternalHdr", "CheckFirelight")),
+        ("PageGraphics", 2, ("CheckHeatHaze", "CheckHemiAmbient", "CheckAmbientOcclusion", "CheckInternalHdr", "CheckFirelight")),
         ("PageEffects", 1, ("CheckTerrainRelief", "CheckGroundFoliage", "CheckEnhancedGrass", "CheckEnhancedTrees", "CheckLeafLightingMotion", "CheckStructureCollapse", "CheckRagdoll")),
         ("PageEffects", 2, ("ComboBoxSmoke", "LabelCloudStyle", "ComboBoxCloudStyle", "CheckAircraftSurfaceEffects")),
         ("PageWater", 0, ("LabelWaterStyle", "ComboBoxWaterStyle", "CheckSmoothWater", "CheckWaterFoam", "CheckWaterSplashes")),
-        ("PageWater", 1, ("CheckWaterShoreWaveTurning", "CheckWaterWaveFiltering", "LabelWaterFftResolution", "ComboBoxWaterFftResolution")),
+        ("PageWater", 1, ("CheckWaterShoreWaveTurning", "CheckWaterWaveFiltering",
+                          "LabelWaterFftResolution", "ComboBoxWaterFftResolution",
+                          "LabelWaterShadingResolution", "ComboBoxWaterShadingResolution")),
         ("PageWater", 2, ("CheckWaterReflectionEnabled", "LabelWaterReflection", "ComboBoxWaterReflection",
                           "LabelWaterReflectionDetail", "ComboBoxWaterReflectionDetail", "CheckUnderwaterClarity",
                           "LabelWaterRefractionQuality", "ComboBoxWaterRefractionQuality")),
@@ -1319,7 +1331,7 @@ def selfcheck():
         control = layout.find(name)
         if control and control.prop("WINDOWTYPE") != "WINDOWTYPE = CHECKBOX;":
             problems.append("%s must be a native checkbox" % name)
-    for stem in ("CloudStyle", "WaterStyle", "WaterFftResolution", "WaterRefractionQuality", "WaterReflection", "WaterReflectionDetail"):
+    for stem in ("CloudStyle", "WaterStyle", "WaterFftResolution", "WaterShadingResolution", "WaterRefractionQuality", "WaterReflection", "WaterReflectionDetail"):
         label, combo = layout.find("Label" + stem), layout.find("ComboBox" + stem)
         if label and combo and (label.rect[0] != combo.rect[0] - TEXT_NUDGE
                                 or label.rect[1] != combo.rect[1] - ROW_HEIGHT):

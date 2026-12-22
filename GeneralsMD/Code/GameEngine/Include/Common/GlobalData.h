@@ -201,7 +201,7 @@ public:
 	Bool m_useTrees;
 	Bool m_useTreeSway;
 	Bool m_useDrawModuleLOD;
-	Bool m_useHeatEffects;
+	Bool m_useHeatEffects;			///< Heat Haze controls the original smudges and, in Modern, particle and exhaust shimmer.
 	Bool m_useFpsLimit;
 	Bool m_dumpAssetUsage;
 	Int m_framesPerSecondLimit;
@@ -209,6 +209,7 @@ public:
 	Bool m_windowed;
 	Int m_windowMode;					///< WindowModeType: fullscreen, borderless or windowed.  m_windowed
 														///< is derived from it and is what the device layer reads.
+	Int m_renderScale;			///< 3D scene resolution in percent of each display dimension
 	Int m_fullscreenScaling;	///< FullscreenScalingType: a fullscreen picture of another shape stretched or barred
 	AsciiString m_monitor;		///< the monitor the game is on, as its GDI device name ("\\.\DISPLAY2");
 														///< empty is the primary.  See Common/Monitors.h.
@@ -264,6 +265,7 @@ public:
 	Bool m_waterReflectionEnabled; // "WaterReflectionEnabled": scene reflections on/off; remembers the selected mode
 	Bool m_waterShoreWaveTurning; // "WaterShoreWaveTurning": waves turn toward the shore
 	Bool m_waterWaveFiltering; // "WaterWaveFiltering": filter distant waves and sun glints
+	Int m_waterShadingResolution;	// Modern water shading per axis: 0 = Full, 1 = Half, 2 = Quarter
 	Int m_waterFftResolution;		// "WaterFftResolution": 0 = Low (64), 1 = Medium (128), 2 = High (256) wave simulation; saved as dimensions
 	Int m_waterRefractionQuality; // "WaterRefractionQuality": 0 = Full, 1 = Simple transmission, 2 = opaque Off
 	Int m_waterReflectionDetail; // "WaterReflectionDetail": 0 = Low, 1 = High scene reflection resolution
@@ -664,7 +666,6 @@ public:
 	Bool m_ragdoll;									///< "Ragdoll": a dying soldier goes limp instead of playing his death animation (W3DRagdoll; client only, never read by the logic; off under Classic graphics)
 	Bool m_groundMarks;							///< "GroundMarks": craters, stains and longer treads that fade over minutes (Linux SDL GPU / Windows DX11, client only)
 	Bool m_firelight;								///< "Firelight": flames light the ground, walls and units around them (Direct3D 11, client only)
-	Bool m_heatHaze;								///< "HeatHaze", "-heathaze": the air over fire, beams and exhausts shimmers (Direct3D 11, client only)
 	Bool m_fullDetailAtDistance;		///< "FullDetailAtDistance": a model with levels of detail draws its full one at every distance (client only)
 	Bool m_hemiAmbient;							///< "HemiAmbient": models take the ambient from the sky above and the ground below (Direct3D 11, client only)
 	Bool m_ambientOcclusion;				///< "AmbientOcclusion": corners and the ground under what stands on it darken, half size in world units (Direct3D 11, client only)

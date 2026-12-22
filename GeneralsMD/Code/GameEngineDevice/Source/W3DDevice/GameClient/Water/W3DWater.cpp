@@ -5082,7 +5082,7 @@ void WaterRenderObjClass::synchronizeWaterReflection(void)
 	if (TheGlobalData)
 		WaterPerformanceSettings::Apply(TheGlobalData->m_waterReflectionEnabled,
 			TheGlobalData->m_waterFftResolution, TheGlobalData->m_waterRefractionQuality,
-			TheGlobalData->m_waterReflectionDetail);
+			TheGlobalData->m_waterReflectionDetail, TheGlobalData->m_waterShadingResolution);
 	const WaterScreenReflection::Mode mode = WaterScreenReflection::ResolveRuntime(
 		TheGlobalData ? TheGlobalData->m_waterReflection : 2,
 		WaterPerformanceSettings::Applied().sceneReflections);

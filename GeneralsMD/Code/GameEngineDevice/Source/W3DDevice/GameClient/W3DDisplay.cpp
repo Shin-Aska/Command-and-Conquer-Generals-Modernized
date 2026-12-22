@@ -5945,7 +5945,7 @@ Bool W3DDisplay::preloadRenderPipelines(RenderWarmupPhase phase)
 			}
 		}
 		options.ModernEffects = modern;
-		options.Heat = modern && (TheGlobalData->m_heatHaze || TheGlobalData->m_useHeatEffects);
+		options.Heat = modern && TheGlobalData->m_useHeatEffects;
 		options.SunShafts = options.ShadowMap && TheGlobalData->m_sunShafts > 0;
 	}
 	auto &waterConfiguration = WaterPerformanceSettings::Applied();
@@ -5956,7 +5956,7 @@ Bool W3DDisplay::preloadRenderPipelines(RenderWarmupPhase phase)
 			TheWaterRenderObj->describeWaterPipelines(options);
 		options.AircraftRipples = TheGlobalData->m_aircraftSurfaceEffects;
 		WaterPerformanceSettings::Apply(TheGlobalData->m_waterReflectionEnabled, TheGlobalData->m_waterFftResolution,
-			TheGlobalData->m_waterRefractionQuality, TheGlobalData->m_waterReflectionDetail);
+			TheGlobalData->m_waterRefractionQuality, TheGlobalData->m_waterReflectionDetail, TheGlobalData->m_waterShadingResolution);
 		waterConfiguration.activeFftResolution = waterConfiguration.requestedFftResolution;
 		const auto reflection = WaterScreenReflection::ResolveRuntime(
 			TheGlobalData->m_waterReflection, waterConfiguration.sceneReflections);
@@ -5971,7 +5971,7 @@ Bool W3DDisplay::preloadRenderPipelines(RenderWarmupPhase phase)
 		prewarmMapView(modern ? 6 : 1);
 #else
 	if (phase == RenderWarmupPhase::BeginMapLoad) return FALSE;
-	const RenderWarmupStats stats = Preload_Render_Pipelines(TheGlobalData->m_waterStyle == 1);
+	const RenderWarmupStats stats = Preload_Render_Pipelines(!TheGlobalData->m_classicGraphics && TheGlobalData->m_waterStyle == 1);
 #endif
 	DEBUG_LOG(("RENDER PRELOAD%s: %u programs, %u pipelines, %u attempts, %u unavailable, %u pending, %.0f ms (%.0f ms waiting)%s\n",
 		phase == RenderWarmupPhase::BeginMapLoad ? " BEGIN" : "", stats.Programs, stats.Pipelines,

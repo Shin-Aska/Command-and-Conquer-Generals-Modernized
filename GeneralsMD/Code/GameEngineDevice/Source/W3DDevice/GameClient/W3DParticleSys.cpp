@@ -3294,7 +3294,7 @@ void W3DParticleSystemManager::doParticles(RenderInfoClass &rinfo)
 	fillJob.extentY = beY;
 	fillJob.extentZ = beZ;
 	fillJob.lightCount = 0;
-	const bool wantHaze = TheGlobalData->m_heatHaze && !TheGlobalData->m_classicGraphics;
+	const bool wantHaze = TheGlobalData->m_useHeatEffects && !TheGlobalData->m_classicGraphics;
 #if defined(ZH_RENDERER_SDL_GPU)
 	const bool wantSmudges = hasSmudges && TheGlobalData->m_useHeatEffects;
 	const bool nativeHeat = (wantHaze || wantSmudges) && !ShaderClass::Is_Backface_Culling_Inverted()
