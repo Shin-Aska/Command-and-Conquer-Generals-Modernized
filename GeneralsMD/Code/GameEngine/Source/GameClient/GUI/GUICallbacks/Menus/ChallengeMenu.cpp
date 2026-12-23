@@ -173,6 +173,25 @@ static Bool canPlayGeneral( Int index )
 	return s_playable[index];
 }
 
+// A mod may leave every general unavailable. Never use the unselected index as an array
+// subscript, including when a queued button or keyboard event arrives after the choice changed.
+static GameWindow *availableGeneralButton( Int index )
+{
+	if (index < 0 || index >= NUM_GENERALS || TheChallengeGenerals == NULL)
+		return NULL;
+	GameWindow *button = buttonGeneralPosition[index];
+	if (button == NULL || !button->winGetEnabled() || button->winIsHidden())
+		return NULL;
+	const GeneralPersona &general = TheChallengeGenerals->getChallengeGenerals()[index];
+	return general.isStartingEnabled() && canPlayGeneral(index) ? button : NULL;
+}
+
+static void syncPlayButton()
+{
+	if (buttonPlay)
+		buttonPlay->winEnable(TheChallengeGameInfo != NULL && availableGeneralButton(lastButtonIndex) != NULL);
+}
+
 //-------------------------------------------------------------------------------------------------
 // enable the appropriate buttons, make sure they aren't hidden, and set the correct images
 //-------------------------------------------------------------------------------------------------
@@ -588,6 +607,7 @@ void ChallengeMenuInit( WindowLayout *layout, void *userData )
 	// set defaults
 	bioParent->winHide(TRUE);
 	isAutoSelecting = FALSE;
+	lastButtonIndex = -1;
 	setEnabledButtons();
 
 	if( TheGlobalData->m_hudLayout != HUD_LAYOUT_RETAIL )
@@ -614,9 +634,10 @@ void ChallengeMenuInit( WindowLayout *layout, void *userData )
 	SinglePlayerParts::key( buttonBack, "GUI:Back", FALSE );
 	SinglePlayerParts::key( buttonPlay, "GUI:Start", TRUE );
 	buttonPlay->winHide( FALSE );
-	buttonPlay->winEnable( lastButtonIndex >= 0 );
 
 	}
+	// The retail layout also needs this: a mod's WND can initially enable Play with no choice.
+	syncPlayButton();
 
 	// show menu
 	layout->hide( FALSE );
@@ -697,6 +718,7 @@ void ChallengeMenuShutdown( WindowLayout *layout, void *userData )
 	wndVideoManager = NULL;
 
 	lastButtonIndex = -1;
+	syncPlayButton();
 	lastHilitedIndex = -1;
 	challengeText.clear();
 
@@ -826,6 +848,8 @@ WindowMsgHandledType ChallengeMenuSystem( GameWindow *window, UnsignedInt msg, W
 
 		case GBM_SELECTED:
 		{
+			if (TheChallengeGameInfo == NULL)
+				return MSG_HANDLED;
 			UnicodeString filename;
 			GameWindow *control = (GameWindow *)mData1;
 			Int controlID = control->winGetWindowId();
@@ -840,15 +864,19 @@ WindowMsgHandledType ChallengeMenuSystem( GameWindow *window, UnsignedInt msg, W
 			Int buttonIndex = findPositionButton(controlID);
 			if( buttonIndex != -1)
 			{
+				if (availableGeneralButton(buttonIndex) == NULL)
+				{
+					syncPlayButton();
+					return MSG_HANDLED;
+				}
 				// partial radio button behavior (I'm not using actual radio buttons
 				// because it limits options on how the interface can work, which is a
 				// bad thing when the design is constantly in flux.)
 				// ...basically this just makes you have exactly one button selected
 				// once the first choice has been made.
-				if (lastButtonIndex != -1)
+				if (GameWindow *lastControl = availableGeneralButton(lastButtonIndex))
 				{
 					isAutoSelecting = TRUE;
-					GameWindow *lastControl = TheWindowManager->winGetWindowFromId( NULL, buttonGeneralPositionID[lastButtonIndex]);
 					GadgetCheckBoxToggle(lastControl);
 				}
 
@@ -870,16 +898,18 @@ WindowMsgHandledType ChallengeMenuSystem( GameWindow *window, UnsignedInt msg, W
 
 				lastButtonIndex = buttonIndex;
 
-				buttonPlay->winEnable(TRUE);
+				syncPlayButton();
 
 				//@todo: outro transitions
 			}
 			else if( controlID == buttonPlayID )
  			{
-				if( TheChallengeGameInfo == NULL )
+				GameWindow *lastControl = availableGeneralButton(lastButtonIndex);
+				if( lastControl == NULL )
 				{
-					// If this is NULL, then we must be on the way back out of this menu.  
-					// Don't crash, just eat the button click message.
+					// Ignore stale activation or Play with no available general selected.
+					lastButtonIndex = -1;
+					syncPlayButton();
 					return MSG_HANDLED;
 				}
 
@@ -889,10 +919,9 @@ WindowMsgHandledType ChallengeMenuSystem( GameWindow *window, UnsignedInt msg, W
 
 				// turn off the last button so the screen will be pristine when the user returns
 				isAutoSelecting = TRUE;
-				GameWindow *lastControl = TheWindowManager->winGetWindowFromId( NULL, buttonGeneralPositionID[lastButtonIndex]);
 				GadgetCheckBoxSetChecked(lastControl, FALSE);
 				lastButtonIndex = -1;
-				buttonPlay->winEnable(FALSE);
+				syncPlayButton();
 //				introAudioHasPlayed = FALSE;
 
 				if (TheGameLogic->isInGame())

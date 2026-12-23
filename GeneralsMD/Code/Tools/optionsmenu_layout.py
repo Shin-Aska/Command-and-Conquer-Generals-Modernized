@@ -235,6 +235,10 @@ NEW_CONTROLS = [
     (COMBO,  "ComboBoxHealthBarColors", None),
     (LABEL,  "LabelHudPlacement",     "GUI:HudPlacement"),
     (COMBO,  "ComboBoxHudPlacement",  None),
+    (LABEL,  "LabelHudScale",          "GUI:HudScale"),
+    (SLIDER, "SliderHudScale",         None),
+    (LABEL,  "LabelHudAccent",         "GUI:HudAccent"),
+    (COMBO,  "ComboBoxHudAccent",      None),
     (LABEL,  "LabelHudWidth",          "GUI:HudWidth"),
     (COMBO,  "ComboBoxHudWidth",       None),
     (LABEL,  "LabelHotkeyScheme",      "GUI:HotkeyScheme"),
@@ -307,7 +311,7 @@ READOUTS = [
     "ValueRenderScale", "ValueGamma", "ValueTextureResolution", "ValueParticleCap", "ValueAnisotropy",
     "ValueMusicVolume", "ValueSFXVolume", "ValueVoiceVolume", "ValueScrollSpeed",
     "ValueDragTolerance", "ValueAmbientVolume", "ValueZoomSpeed", "ValueMenuTransitionSpeed",
-    "ValueMasterVolume", "ValueGraphicsQuality", "ValueMinimapSize",
+    "ValueMasterVolume", "ValueGraphicsQuality", "ValueMinimapSize", "ValueHudScale",
 ]
 
 # Lines of small grey text under a control that say what its current choice does, written by
@@ -334,7 +338,7 @@ NOTE_COLOR = ("ENABLED:  164 170 190 255, ENABLEDBORDER:  0 0 0 255, "
 SLIDER_RANGES = [("SliderRenderScale", 50, 100), ("SliderAnisotropy", 0, 16), ("SliderDragTolerance", 2, 50),
                  ("SliderAmbientVolume", 0, 100), ("SliderZoomSpeed", 25, 300),
                  ("SliderMenuTransitionSpeed", 25, 400), ("SliderMasterVolume", 0, 100),
-                 ("SliderGraphicsQuality", 0, 10), ("SliderMinimapSize", 100, 200)]
+                 ("SliderGraphicsQuality", 0, 10), ("SliderMinimapSize", 100, 200), ("SliderHudScale", 0, 6)]
 
 # EA's captions that do not fit the page: two popup headings written in capitals, and a check box
 # caption that ran 20 pixels past the panel's right edge once it stood in a 268 pixel column.
@@ -521,8 +525,8 @@ GROUP_LAYOUT = [
         ("GUI:OptionsGroupHud", [
             setting("LabelHudPlacement", "ComboBoxHudPlacement"),
             setting("LabelHudWidth", "ComboBoxHudWidth"),
-            setting("LabelHotkeyScheme", "ComboBoxHotkeyScheme"),
-            ("check", "CheckNetBox")]),
+            setting("LabelHudScale", "SliderHudScale", "ValueHudScale"),
+            setting("LabelHudAccent", "ComboBoxHudAccent")]),
         ("GUI:OptionsGroupMenus", [("check", "CheckUseOriginalMainMenu")]),
         ("GUI:OptionsGroupBattlefield", [
             setting("LabelHealthBars", "ComboBoxHealthBars"),
@@ -568,7 +572,9 @@ MORE_GROUP_LAYOUT = [
     ("PageInterfaceMore", [
         ("GUI:OptionsGroupHud", [("check", "CheckGridKeys"), ("check", "CheckAllyViews"),
                                 setting("LabelIncomeReadout", "ComboBoxIncomeReadout"),
-                                setting("LabelMinimapSize", "SliderMinimapSize", "ValueMinimapSize")]),
+                                setting("LabelMinimapSize", "SliderMinimapSize", "ValueMinimapSize"),
+                                setting("LabelHotkeyScheme", "ComboBoxHotkeyScheme"),
+                                ("check", "CheckNetBox")]),
         ("GUI:OptionsGroupBattlefield", [("check", "CheckHitFlash"), ("check", "CheckDamageNumbers")]),
         ("GUI:OptionsGroupMenus", [("check", "CheckSkipIntro"), ("check", "CheckSkipCutscenes")])]),
 ]
@@ -805,13 +811,13 @@ def make_list(templates, spec, columns):
 
 def build_mods_page(page, templates):
     for name, key, x, top, width in (("Library", "ModsLibrary", 40, HEADING_TOP, 366),
-                                     ("Priority", "ModsPriority", 426, HEADING_TOP, 334),
+                                     ("Priority", "ModsPriority", 426, HEADING_TOP, 180),
                                      ("Water", "ModsWater", 426, 230, 334),
                                      ("Clouds", "ModsClouds", 426, 330, 334)):
         heading = make_heading(templates, "GroupHeadingMods" + name, "GUI:" + key)
         heading.place(x - TEXT_NUDGE, top, width, ROW_HEIGHT)
         page.children.append(heading)
-    page.children.append(make_list(templates, ("ListboxMods", 40, 180, 366, 132), (65, 35)))
+    page.children.append(make_list(templates, ("ListboxMods", 40, 180, 366, 70), (65, 35)))
     for name, top in (("Priority", 174), ("Water", 254), ("Clouds", 354)):
         combo = clone(templates[COMBO], _named("ComboBoxMod" + name))
         combo.place(426, top, 334, 24)
@@ -846,6 +852,59 @@ def build_mods_page(page, templates):
         check.place(left, 315, 178, 28)
         set_hidden(check, name == "Erase")
         page.children.append(check)
+    # Package choices share the effects pane; runtime switches their visibility.
+    # Keep all list capacities within the gadget's signed 16-bit row limit.
+    def mod_button(name, text, x, y, width, height=24, hidden=True):
+        button = clone(templates["ButtonFirewallRefresh"], _named("ButtonMod" + name))
+        button.children = []
+        button.place(x, y, width, height)
+        button.put_prop("TEXT", '"GUI:Mods%s"' % text)
+        drop_prop(button, "TOOLTIPTEXT")
+        restyle(button, templates["ButtonDefaults"])
+        if height == 24:
+            button.set_prop("FONT", 'NAME: "Arial", SIZE: 10, BOLD: 0')
+        set_hidden(button, hidden)
+        page.children.append(button)
+
+    entry_source = wndlayout.load(LAYOUT).find("TextEntryFirewallPortOverride")
+    for name, x, y, width, hidden in (("Name", 40, 254, 366, False), ("Exclude", 426, 270, 334, True)):
+        entry = clone(entry_source, _named("TextEntryMod" + name))
+        entry.place(x, y, width, 24)
+        entry.put_prop("TEXT", '""')
+        drop_prop(entry, "TOOLTIPTEXT")
+        entry.set_prop("TEXTENTRYDATA", "MAXLEN: %d, SECRETTEXT: 0, NUMERICALONLY: 0, ALPHANUMERICALONLY: 0, ASCIIONLY: 0" % (96 if name == "Name" else 240))
+        set_hidden(entry, hidden)
+        page.children.append(entry)
+    for name, x, width in (("Rename", 40, 116), ("Clone", 164, 116), ("History", 288, 118)):
+        mod_button(name, name, x, 282, width, 30, False)
+    mod_button("Packages", "Packages", 620, 146, 140, 26, False)
+    parent = clone(templates[COMBO], _named("ComboBoxModParent"))
+    parent.place(426, 174, 334, 24)
+    drop_prop(parent, "TOOLTIPTEXT")
+    parent.set_prop("COMBOBOXDATA", "ISEDITABLE: 0, MAXCHARS: 96, MAXDISPLAY: 8, ASCIIONLY: 0, LETTERSANDNUMBERS: 0")
+    set_hidden(parent, True)
+    page.children.append(parent)
+    # During removal the affected profiles take the right pane. Keep long
+    # lists out of the two-line confirmation text at the bottom of the page.
+    affected = make_heading(templates, "GroupHeadingModsAffected", "GUI:ModsAffected")
+    affected.place(426 - TEXT_NUDGE, HEADING_TOP, 334, ROW_HEIGHT)
+    retained = make_note(templates[LABEL], "ModsRetainedVersions")
+    retained.put_prop("TEXT", '"GUI:ModsRetainedVersions"')
+    retained.place(426, 362, 334, 52)
+    for control in (affected, retained):
+        set_hidden(control, True)
+        page.children.append(control)
+    for name, y, height in (("Parents", 200, 42), ("Sources", 348, 40), ("Affected", 174, 182)):
+        control = make_list(templates, ("ListboxMod"+name, 426, y, 334, height), (100,))
+        set_hidden(control, True)
+        page.children.append(control)
+    for name, text, x, y, width in (
+        ("ParentAdd", "ParentAdd", 426, 244, 79), ("ParentRemove", "ParentRemove", 511, 244, 79),
+        ("ParentUp", "ParentUp", 596, 244, 79), ("ParentDown", "ParentDown", 681, 244, 79),
+        ("Exclude", "Exclude", 426, 296, 334),
+        ("Preview", "Preview", 426, 322, 164), ("ApplyRules", "ApplyRules", 596, 322, 164),
+        ("SourcePrevious", "SourcePrevious", 426, 390, 164), ("SourceNext", "SourceNext", 596, 390, 164)):
+        mod_button(name, text, x, y, width)
 
 
 def build_hotkeys_page(page, templates):
@@ -962,7 +1021,7 @@ def build(layout):
                 heading = make_heading(templates, name, heading_key)
                 heading.place(left - TEXT_NUDGE, heading_top, COLUMN_WIDTH, ROW_HEIGHT)
                 pages[page_name].children.append(heading)
-                top = heading_top + HEADING_PITCH
+                top = heading_top + HEADING_PITCH - (4 if page_name == "PageInterface" and heading_key == "GUI:OptionsGroupMenus" else 0)
                 # Keep the check boxes and hit areas inside the page even in
                 # the thirteen-row Battlefield column. The glyph itself is 18px.
                 pitch = CHECK_PITCH
@@ -989,7 +1048,7 @@ def build(layout):
                     top += pitch if kind == "check" else item_height(item)
                 if top > PAGE[1] + PAGE[3]:
                     raise ValueError("%s column %d exceeds the page: %d" % (page_name, column, top))
-                heading_top = top + GROUP_GAP
+                heading_top = top + (0 if page_name == "PageInterface" and heading_key == "GUI:OptionsGroupHud" else GROUP_GAP)
     for page_name, name, column, top in HIDDEN_PARKED:
         put(page_name, name, COLUMNS[column], top, COLUMN_WIDTH, ROW_HEIGHT, hidden=True)
     build_hotkeys_page(pages["PageHotkeys"], templates)

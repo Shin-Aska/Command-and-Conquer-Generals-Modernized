@@ -311,7 +311,7 @@ void inflateData(std::istream &in, size_t packed, size_t expected, bool raw, con
 
 void Package::Writer::put(const std::string &name, uint64_t size, const std::function<void(const ByteSink &)> &produce)
 {
-    poll(&progress);
+    poll(progress);
     require(size < 2*GiB && (total += size) <= 6*GiB && seen.size() < MaxFiles, "Mod is too large.");
     require(seen.insert(key(name)).second, "Duplicate filename or ambiguous case in mod.");
     auto path = root / fs::u8path(safe(name));
@@ -321,11 +321,11 @@ void Package::Writer::put(const std::string &name, uint64_t size, const std::fun
     std::ofstream out(path, std::ios::binary);
     require(bool(out), "Cannot create the staged file.");
     produce([&](const unsigned char *bytes, size_t n) {
-        poll(&progress);
+        poll(progress);
         require(n <= size);
         require(bool(out.write(reinterpret_cast<const char *>(bytes), n)), "Cannot write mod files.");
         size -= n;
-        progress.bytes += n;
+        advance(progress,n);
     });
     out.close();
     require(!size && bool(out), "Incomplete mod file.");
@@ -351,7 +351,8 @@ std::string prefix(const std::vector<Entry> &files)
             auto rest = lower.substr(pos);
             if (archive(rest) ? rest.find('/') == rest.npos : dataFile(rest)) {
                 auto dir = lower.substr(0,pos);
-                require(!found || result == dir, "Multiple mod roots. Select a single mod folder.");
+                require(!found || result == dir,
+                        "Multiple mod roots. Select one version folder. For GenLauncher, choose GLM/<mod>/<version>, or Patches/<patch>/<version> when applying a patch.");
                 result = dir;
                 found = true;
                 break;
@@ -362,6 +363,33 @@ std::string prefix(const std::vector<Entry> &files)
         }
     }
     return result;
+}
+
+// GenLauncher keeps installed base versions beside Patches, Addons and
+// Executables. Selecting a mod's parent means its base, never the union of
+// those independently selectable components. GetFolderName() in the public
+// GenLauncher source defines this layout (and the historical directory name).
+void selectGenLauncherData(std::vector<Entry> &files, const fs::path &folder)
+{
+    std::vector<std::string> path;
+    for (const auto &part : folder.lexically_normal())
+        if (!part.empty()) path.push_back(key(part.u8string()));
+    auto anchor = path.size();
+    for (size_t i=0; i<path.size(); ++i)
+        if (path[i]=="glm" || path[i]=="genlaunchermodifications") anchor=i;
+    if (anchor==path.size()) return;
+    require(anchor+1<path.size(), "Select a mod folder inside GenLauncher's GLM directory.");
+    for (size_t i=anchor+1; i<path.size(); ++i)
+        require(ext(path[i])!=".gltc", "Incomplete GenLauncher download. Select an installed version folder.");
+    if (anchor+2!=path.size()) return; // An explicitly selected component or version.
+    files.erase(std::remove_if(files.begin(),files.end(),[](const Entry &file) {
+        const auto name=key(file.name);
+        const auto branch=name.substr(0,name.find('/'));
+        return branch=="patches" || branch=="addons" || branch=="executables" || ext(branch)==".gltc";
+    }),files.end());
+    // prefix() also finds loose data inside a version and rejects multiple
+    // installed base versions without guessing newest.
+    require(!prefix(files).empty(), "No GenLauncher base version found. Select an installed base version first; use Apply Patch for a patch.");
 }
 
 // Inno 6.7 Unicode, single data slice, default compression. Metadata blocks
@@ -432,7 +460,7 @@ void inno(std::ifstream &input, std::string_view stub, Writer &dest)
         require(!le64(location) && !le64(location+8) && location[88]==16,unsupported);
         uint64_t offset = le64(location+16), size = le64(location+24);
         require(offset <= 6*GiB && size < 2*GiB);
-        stream.until(offset,[&](const unsigned char *,size_t){poll(&dest.progress);});
+        stream.until(offset,[&](const unsigned char *,size_t){poll(dest.progress);});
         dest.put(name,size,[&](const ByteSink &sink) {
             Sha256 sha;
             stream.until(offset+size,[&](const unsigned char *data, size_t n) {
@@ -569,13 +597,42 @@ bool selectContraX(std::vector<Entry> &files)
     for (auto &file : files) {
         auto name = key(file.name);
         auto leaf = name.substr(name.rfind('/')+1);
+        const bool activated=ext(leaf)==".big";
+        if (activated) leaf.replace(leaf.size()-4,4,".ctr");
         if (!enabled.count(leaf)) continue;
         require(found.insert(leaf).second,"Duplicate Contra X archive.");
-        file.name.replace(file.name.size()-4, 4,".big");
+        if (!activated) {
+            file.sourceName = file.name;
+            file.name.replace(file.name.size()-4, 4,".big");
+        }
     }
     if (found.empty()) return false;
     require(found.size() == enabled.size(),"Incomplete Contra X Beta 2 data.");
     return true;
+}
+
+bool contraAddon(const std::string &name)
+{
+    static const std::set<std::string> supported={
+        "!!contraxbeta2_disablefogeffects.ctr", "!!contraxbeta2_disablewatereffects.ctr",
+        "!!contraxbeta2_disableextrabuildingprops.ctr", "!!contraxbeta2_funnygeneralportraits.ctr",
+        "!!contraxbeta2_cameoshd.ctr"
+    };
+    return supported.count(key(fs::u8path(name).filename().u8string())) != 0;
+}
+
+void selectContraData(std::vector<Entry> &files)
+{
+    const bool core=selectContraX(files) || std::any_of(files.begin(),files.end(),[](const Entry &file) {
+        return key(fs::u8path(file.name).filename().u8string())=="!contraxbeta2_ini.big";
+    });
+    // A full download contains disabled options. Only a separately selected
+    // add-on package enables them; its dependency order is chosen by the player.
+    if (core) return;
+    for (auto &file:files) if (contraAddon(file.name)) {
+        file.sourceName=file.name;
+        file.name.replace(file.name.size()-4,4,".big");
+    }
 }
 
 // The original Beta 2 directory contains consecutive Defcon6 MD.tga and
@@ -604,6 +661,57 @@ void fixContraXMaps(const fs::path &path)
     file.write(reinterpret_cast<const char *>(directory.data()), std::streamsize(directory.size()));
     file.close();
     require(bool(file),"Cannot update the staged Contra X map directory.");
+}
+
+std::string hash(Sha256 &sha);
+
+void fixShockWaveMaps(const fs::path &path, Progress &progress)
+{
+    // The published 1.25 Beta 8 maps archive appends 67 duplicate directory
+    // records. The later MapCache is newer; other repeated payloads agree.
+    // Match this exact original archive before changing only its staged index.
+    if (fs::file_size(path)!=32827928) return;
+    std::ifstream source(path,std::ios::binary);
+    Sha256 digest;
+    copy(source,32827928,[&](const unsigned char *bytes,size_t n) {
+        poll(progress);
+        digest.Update(bytes,n);
+    });
+    source.close();
+    if (hash(digest)!="d0d495e912ac3a1cde5dc664dab3baa6eb045830e672c1f5c31776153b9f6e87") return;
+    std::fstream file(path,std::ios::binary|std::ios::in|std::ios::out);
+    auto directory=read(file,0,14254);
+    require(crc32(0,directory.data(),unsigned(directory.size()))==0xcbcb1ddc &&
+            be32(&directory[8])==260,"Unrecognized ShockWave Beta 8 map directory.");
+    struct Record { size_t start, end; std::string name; };
+    std::vector<Record> records;
+    std::map<std::string,size_t> last;
+    size_t at=16;
+    for (unsigned i=0;i<260;++i) {
+        const auto start=at;
+        require(at<=14246-9);
+        at+=8;
+        auto end=std::find(directory.begin()+at,directory.begin()+14246,0);
+        require(end!=directory.begin()+14246);
+        std::string name(directory.begin()+at,end);
+        at=size_t(end-directory.begin())+1;
+        records.push_back({start,at,key(safe(name))});
+        last[records.back().name]=i;
+    }
+    require(at==14246 && last.size()==193,"Unexpected ShockWave Beta 8 map records.");
+    auto normalized=directory;
+    std::fill(normalized.begin()+16,normalized.begin()+14246,0);
+    size_t dest=16;
+    for (size_t i=0;i<records.size();++i) if (last.at(records[i].name)==i) {
+        const auto &record=records[i];
+        std::copy(directory.begin()+record.start,directory.begin()+record.end,normalized.begin()+dest);
+        dest+=record.end-record.start;
+    }
+    for (unsigned i=0;i<4;++i) normalized[8+i]=static_cast<unsigned char>(193u>>(24-8*i));
+    file.seekp(0);
+    file.write(reinterpret_cast<const char *>(normalized.data()),std::streamsize(normalized.size()));
+    file.close();
+    require(bool(file),"Cannot update the staged ShockWave map directory.");
 }
 
 void zip(const fs::path &file, Writer &dest)
@@ -639,7 +747,7 @@ void zip(const fs::path &file, Writer &dest)
         files.push_back({name,le32(&h[24]),le32(&h[20]),le32(&h[42]),le16(&h[10]),le32(&h[16])});
     }
     require(pos == directory + le32(end+12));
-    bool contraX=selectContraX(files);
+    selectContraData(files);
     selectZeroHourEnhanced(files);
     std::string root = prefix(files);
     bool gameData = false;
@@ -666,7 +774,7 @@ void zip(const fs::path &file, Writer &dest)
             else throw std::runtime_error("ZIP compression must be stored or deflate.");
             require(sum == f.checksum,"ZIP checksum mismatch.");
         });
-        if (contraX && f.checksum==0x371f276f && key(target)=="!contraxbeta2_maps.big")
+        if (f.checksum==0x371f276f && key(target)=="!contraxbeta2_maps.big")
             fixContraXMaps(dest.root/fs::u8path(target));
         if (wrapped) {
             auto path = dest.root / ".installer-data";
@@ -713,6 +821,14 @@ void rotrTitle(std::ifstream &file, uint64_t offset, uint64_t size, Mount &resul
     auto start = text.find_first_not_of(" \t\r\n",at + field.size());
     if (start == text.npos) return;
     std::string_view value(text.data()+start,text.size()-start);
+    if (value.find("\"rotr 1.87 pb 2.0,")==0) {
+        result.title += " 1.87 PB 2.0";
+        return;
+    }
+    if (value.find("\"zh v%d.%02d, rotr 1.87 pb 2.0, hanpatch v33.1\"")==0) {
+        result.title += " 1.87 PB 2.0 + Hanpatch 33.1";
+        return;
+    }
     for (std::string_view prefix : {"\"rise of the reds version ", "\"rise of the reds v"}) {
         if (value.substr(0,prefix.size()) != prefix) continue;
         value.remove_prefix(prefix.size());
@@ -723,6 +839,27 @@ void rotrTitle(std::ifstream &file, uint64_t offset, uint64_t size, Mount &resul
             result.title += " " + std::string(version);
         break;
     }
+}
+
+void shockWaveTitle(std::ifstream &file, uint64_t offset, uint64_t size, Mount &result)
+{
+    if (size>4*1024*1024) return;
+    const auto bytes=read(file,offset,size);
+    const std::string text(bytes.begin(),bytes.end()), lower=key(text);
+    constexpr std::string_view field="version:format2", prefix="\"shockwave v";
+    const auto at=lower.find(field);
+    if (at==lower.npos) return;
+    auto start=lower.find_first_not_of(" \t\r\n",at+field.size());
+    if (start==lower.npos || lower.compare(start,prefix.size(),prefix)!=0) return;
+    start+=prefix.size();
+    const auto end=lower.find_first_of(",\"\r\n",start);
+    if (end==lower.npos || end-start>48 || end==start) return;
+    const auto version=text.substr(start,end-start);
+    if (version.front()<'0' || version.front()>'9' || version.find('.')==version.npos) return;
+    if (!std::all_of(version.begin(),version.end(),[](unsigned char c) {
+        return (c>='0' && c<='9') || (c>='A' && c<='Z') || (c>='a' && c<='z') || c=='.' || c==' ' || c=='-';
+    })) return;
+    result.title="ShockWave "+version;
 }
 
 void checkCommandSlots(std::ifstream &file, uint64_t offset, uint64_t size, Mount &result)
@@ -807,14 +944,27 @@ struct ArtScan {
     }
 };
 
-void indexArchive(std::ifstream &file, uint64_t size, Mount &result, uint64_t *iniBytes, ArtScan &art)
+void indexArchive(std::ifstream &file, uint64_t size, Mount &result, uint64_t *iniBytes, ArtScan &art, const std::string &origin)
 {
     auto h = read(file,0,16);
     bool reborn = !std::memcmp(h.data(),"BIGR",4);
     require(reborn || !std::memcmp(h.data(),"BIGF",4), "Unsupported archive signature.");
     require(le32(&h[4]) == size, "Invalid BIG file size.");
     unsigned entries = be32(&h[8]);
-    require(entries && entries <= MaxFiles && result.entries + entries <= 500000, "Invalid archive count.");
+    require(entries <= MaxFiles && result.entries + entries <= 500000, "Invalid archive count.");
+    if (!entries) {
+        // FinalBIG writes a count-zero archive as a 16-byte header followed
+        // by its L225 trailer, with the directory boundary at byte 23.
+        // These placeholders ship in real patches. Accept only complete
+        // empty encodings, rather than skipping validation for count zero.
+        const auto boundary=be32(&h[12]);
+        const auto trailer=size==24 ? read(file,16,8) : Bytes{};
+        static constexpr unsigned char finalBig[]={ 'L','2','2','5',0,0,0,0 };
+        require((size==16 && boundary==16) ||
+                (size==24 && boundary==23 && std::equal(trailer.begin(),trailer.end(),finalBig)),
+                "Invalid empty BIG archive.");
+        return;
+    }
     result.entries += entries;
     uint64_t first = size;
     std::set<std::string> paths;
@@ -834,13 +984,14 @@ void indexArchive(std::ifstream &file, uint64_t size, Mount &result, uint64_t *i
             commandOffset = start;
             commandSize = length;
         }
-        if (!art.preview && result.family == ModFamily::RiseOfTheReds && name == "data/generals.str" &&
+        if (!art.preview && (result.family == ModFamily::RiseOfTheReds || result.family == ModFamily::ShockWave) && name == "data/generals.str" &&
             !result.members.count(name)) {
             stringsOffset = start;
             stringsSize = length;
         }
         if (iniBytes && rebornIni(name) && !result.members.count(name) && !result.loose.count(name))
             definitions.push_back({name,start,length});
+        if (!protectedAsset(name)) result.fileOrigins[name].push_back(origin);
         if (!protectedAsset(name) && result.members.emplace(name,result.archives.size()).second &&
             !result.loose.count(name) && ((modelFile(name) && length <= ArtScan::maxBytes) || art.wheel(name)))
             models.push_back({name,start,length});
@@ -853,8 +1004,10 @@ void indexArchive(std::ifstream &file, uint64_t size, Mount &result, uint64_t *i
         collectIni(result,ini.name,file,ini.offset,ini.length,*iniBytes);
     if (commandSize && !result.loose.count("data/ini/commandset.ini"))
         checkCommandSlots(file,commandOffset,commandSize,result);
-    if (stringsSize && !result.loose.count("data/generals.str"))
-        rotrTitle(file,stringsOffset,stringsSize,result);
+    if (stringsSize && !result.loose.count("data/generals.str")) {
+        if (result.family==ModFamily::ShockWave) shockWaveTitle(file,stringsOffset,stringsSize,result);
+        else rotrTitle(file,stringsOffset,stringsSize,result);
+    }
 }
 
 std::string hash(Sha256 &sha)
@@ -873,6 +1026,8 @@ void extract(const fs::path &file, const fs::path &staging, Progress &progress)
     regular(file);
     if (fs::is_directory(file)) {
         auto files = listing(file,&progress);
+        selectGenLauncherData(files,file);
+        selectContraData(files);
         selectZeroHourEnhanced(files);
         auto root = prefix(files);
         for (const auto &f : files) {
@@ -880,11 +1035,22 @@ void extract(const fs::path &file, const fs::path &staging, Progress &progress)
             auto relative = f.name.substr(root.size());
             if (!dataFile(relative)) continue;
             copyEntry(dest,file,f,relative);
+            if (key(relative) == "!contraxbeta2_maps.big") {
+                std::ifstream input(dest.root/fs::u8path(relative),std::ios::binary);
+                unsigned sum = 0;
+                copy(input,f.size,[&](const unsigned char *bytes,size_t n) { sum = unsigned(crc32(sum,bytes,unsigned(n))); });
+                if (sum == 0x371f276f) fixContraXMaps(dest.root/fs::u8path(relative));
+            }
         }
     } else {
         std::ifstream stream(file,std::ios::binary);
         auto h = read(stream,0,4);
-        if (le32(h.data()) == 0x04034b50) zip(file,dest);
+        if (contraAddon(file.filename().u8string())) {
+            require(!std::memcmp(h.data(),"BIGF",4) || !std::memcmp(h.data(),"BIGR",4), "A Contra add-on must contain BIG game data.");
+            auto target=file.filename(); target.replace_extension(".big");
+            stream.seekg(0);
+            dest.put(target.u8string(),fs::file_size(file),[&](const ByteSink &sink){copy(stream,fs::file_size(file),sink);});
+        } else if (le32(h.data()) == 0x04034b50) zip(file,dest);
         else if (le16(h.data()) == 0x5a4d) installer(file,dest);
         else if (archive(file.filename().u8string())) {
             auto size = fs::file_size(file);
@@ -892,9 +1058,47 @@ void extract(const fs::path &file, const fs::path &staging, Progress &progress)
             dest.put(file.filename().u8string(),size,[&](const ByteSink &sink){ copy(stream,size,sink); });
         } else throw std::runtime_error("Choose a ZIP, supported installer, BIG archive or folder.");
     }
+    // All input routes (folder, ZIP, installer and raw archive) publish the
+    // same canonical index. Later preview, clone and game reads then agree.
+    for (const auto &entry:fs::directory_iterator(staging)) {
+        const auto name=key(entry.path().filename().u8string());
+        if (name=="!!!shw_intrnl_maps.gib" || name=="!!!shw_intrnl_maps.big")
+            fixShockWaveMaps(entry.path(),progress);
+    }
 }
 
-void Package::retainBaseFiles(const fs::path &base, const fs::path &staging, Progress &progress)
+void Package::advance(Progress &progress, uint64_t bytes)
+{
+    progress.bytes.fetch_add(bytes,std::memory_order_relaxed);
+}
+
+Mount Package::fingerprint(const fs::path &root, Progress *progress)
+{
+    Mount result;
+    auto files=listing(root,progress);
+    std::sort(files.begin(),files.end(),[](const Entry &a,const Entry &b){return key(a.name)<key(b.name);});
+    require(!files.empty(), "No package files found.");
+    Sha256 digest;
+    uint64_t total=0;
+    for (const auto &entry:files) {
+        poll(progress);
+        const auto name=key(entry.name);
+        require(dataFile(name) && entry.size<2*GiB && (total+=entry.size)<=6*GiB, "Invalid package content.");
+        std::ifstream input(root/fs::u8path(entry.name),std::ios::binary);
+        require(bool(input), "Cannot read package content.");
+        Sha256 file;
+        copy(input,entry.size,[&](const unsigned char *bytes,size_t n){poll(progress);file.Update(bytes,n);});
+        const auto value=hash(file);
+        require(result.fileDigests.emplace(name,value).second, "Ambiguous package paths.");
+        digest.Update(name.c_str(),name.size()+1);
+        digest.Update(value.data(),value.size());
+    }
+    result.digest=hash(digest);
+    return result;
+}
+
+void Package::retainBaseFiles(const fs::path &base, const fs::path &staging, Progress &progress,
+                             const std::set<std::string> &omitted)
 {
     // The patch was extracted into an empty directory with normal package
     // checks. Fill in missing files using the same case folding on both OSes.
@@ -904,19 +1108,39 @@ void Package::retainBaseFiles(const fs::path &base, const fs::path &staging, Pro
         dest.total += file.size;
     }
     for (const auto &file : listing(base,&progress)) {
-        if (dest.seen.count(key(file.name))) continue;
-        copyEntry(dest,base,file,file.name);
+        if (omitted.count(key(file.name)) || dest.seen.count(key(file.name))) continue;
+        poll(progress);
+        require(file.size < 2*GiB && dest.total+file.size <= 6*GiB && dest.seen.size() < MaxFiles, "Mod is too large.");
+        const auto target = staging/fs::u8path(file.name);
+        fs::create_directories(target.parent_path());
+        std::error_code error;
+        fs::create_hard_link(base/fs::u8path(file.name),target,error);
+        if (error) copyEntry(dest,base,file,file.name);
+        else {
+            dest.seen.insert(key(file.name));
+            dest.total += file.size;
+            advance(progress,file.size);
+        }
     }
 }
 
-static Mount inspectFiles(const fs::path &root, Progress *progress, bool forLaunch, bool preview)
+static Mount inspectFiles(const fs::path &root, Progress *progress, bool forLaunch, bool preview, const std::vector<std::string> &exclusions = {}, bool fingerprint = true)
 {
     Mount result;
     auto files = listing(root,progress);
     std::sort(files.begin(),files.end(),[](const Entry &a, const Entry &b){return key(a.name) < key(b.name);});
+    files.erase(std::remove_if(files.begin(),files.end(),[&](const Entry &entry) {
+        return std::any_of(exclusions.begin(),exclusions.end(),[&](const std::string &path) {
+            return key(entry.name) == key(path);
+        });
+    }),files.end());
     Sha256 digest;
     static const struct { const char *file; ModFamily family; const char *title; } known[] = {
+        {"!!!shw_intrnl_main.gib", ModFamily::ShockWave, "ShockWave"},
         {"!shw_ini.gib", ModFamily::ShockWave, "ShockWave 1.201"},
+        {"!!!!!!!!!!rotrjapan3bpack3.big", ModFamily::RiseOfTheReds, "Rise of the Reds + EPA"},
+        {"!!rotr_intrnl_main.gib", ModFamily::RiseOfTheReds, "Rise of the Reds"},
+        {"!!!!!!!!!hanpatch_v331_core.big", ModFamily::RiseOfTheReds, "Hanpatch 33.1"},
         {"!rotr_ini.gib", ModFamily::RiseOfTheReds, "Rise of the Reds"},
         {"rebornomega_data.pak", ModFamily::Reborn, "Reborn Omega"},
         {"!contraxbeta2_ini.big", ModFamily::Contra, "Contra X Beta 2"},
@@ -948,11 +1172,12 @@ static Mount inspectFiles(const fs::path &root, Progress *progress, bool forLaun
         std::ifstream input(path,std::ios::binary);
         require(bool(input), "Cannot read mod content.");
         if (archive(name)) {
-            indexArchive(input,item.size,result,reborn ? &iniBytes : nullptr,art);
+            indexArchive(input,item.size,result,reborn ? &iniBytes : nullptr,art,path.string());
             input.seekg(0);
             result.archives.push_back(path.string());
         } else {
             require(result.loose.emplace(name,path.string()).second, "Ambiguous loose files.");
+            result.fileOrigins[name].insert(result.fileOrigins[name].begin(),path.string());
             if (modelFile(name) || art.wheel(name)) {
                 art.add(result,name,input,0,item.size);
                 input.seekg(0);
@@ -967,12 +1192,13 @@ static Mount inspectFiles(const fs::path &root, Progress *progress, bool forLaun
                 checkCommandSlots(input,0,item.size,result);
                 input.seekg(0);
             }
-            if (result.family == ModFamily::RiseOfTheReds && name == "data/generals.str") {
-                rotrTitle(input,0,item.size,result);
+            if ((result.family == ModFamily::RiseOfTheReds || result.family == ModFamily::ShockWave) && name == "data/generals.str") {
+                if (result.family==ModFamily::ShockWave) shockWaveTitle(input,0,item.size,result);
+                else rotrTitle(input,0,item.size,result);
                 input.seekg(0);
             }
         }
-        if (preview) continue;
+        if (preview || !fingerprint) continue;
         Sha256 file;
         copy(input,item.size,[&](const unsigned char *data,size_t count) {
             poll(progress);
@@ -980,9 +1206,17 @@ static Mount inspectFiles(const fs::path &root, Progress *progress, bool forLaun
         });
         digest.Update(name.c_str(),name.size()+1);
         auto hex = hash(file);
+        result.fileDigests.emplace(name,hex);
         digest.Update(hex.data(),hex.size());
     }
-    require(!files.empty(), "No game files found. Choose a mod data folder or supported installer.");
+    require(!files.empty() || !exclusions.empty(), "No game files found. Choose a mod data folder or supported installer.");
+    require(result.entries || !result.loose.empty() || !exclusions.empty(),
+            "No game files found. Empty BIG placeholders need a complete mod or patch.");
+    // EPA 1.0 ships the unchanged PB2 version line. Its package names
+    // distinguish the variants when the player has not assigned a label.
+    if (result.title == "Rise of the Reds 1.87 PB 2.0" &&
+        std::any_of(files.begin(),files.end(),[](const Entry &e){ return key(e.name)=="!!!!!!!!!!rotrjapan3bpack3.big"; }))
+        result.title += " + EPA";
     if (reborn) {
         // Reborn's cash multiplier and power-limit lists are populated by its
         // executable. They overlap the native Advanced button and show "Entry".
@@ -996,13 +1230,13 @@ static Mount inspectFiles(const fs::path &root, Progress *progress, bool forLaun
             else ++it;
         }
     }
-    if (!preview) result.digest = hash(digest);
+    if (!preview && fingerprint) result.digest = hash(digest);
     return result;
 }
 
-Mount inspect(const fs::path &root, Progress *progress, bool forLaunch)
+Mount inspect(const fs::path &root, Progress *progress, bool forLaunch, const std::vector<std::string> &exclusions, bool fingerprint)
 {
-    return inspectFiles(root,progress,forLaunch,false);
+    return inspectFiles(root,progress,forLaunch,false,exclusions,fingerprint);
 }
 
 WaterOverlay inspectWater(const fs::path &root)

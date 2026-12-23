@@ -51,6 +51,7 @@
 #include "Common/LatchRestore.h"
 #include "Common/MapObject.h"
 #include "Common/MatchHistory.h"
+#include "Common/ModManager.h"
 #include "Common/MultiplayerSettings.h"
 #include "Common/PerfTimer.h"
 #include "Common/Player.h"
@@ -375,7 +376,7 @@ GameLogic::GameLogic( void )
 	m_dayNight = FALSE;
 	m_supplyRegrow = FALSE;
 	m_automaticTunnelRouting = FALSE;
-	m_matchRulesVersion = 1;
+	m_matchRulesVersion = MATCH_RULES_VERSION_CURRENT;
 	m_enhancedRulesMask = 0;
 	m_loadedRandomPending = FALSE;
 	m_loadedSleepyPending = FALSE;
@@ -424,7 +425,7 @@ void GameLogic::setDefaults( Bool loadingSaveGame )
 
 //-------------------------------------------------------------------------------------------------
 //-------------------------------------------------------------------------------------------------
-Bool GameLogic::isInSinglePlayerGame( void )
+Bool GameLogic::isInSinglePlayerGame( void ) const
 {
 	return (m_gameMode == GAME_SINGLE_PLAYER ||
 		(TheRecorder && TheRecorder->getMode() == RECORDERMODETYPE_PLAYBACK && TheRecorder->getGameMode() == GAME_SINGLE_PLAYER));
@@ -580,7 +581,7 @@ void GameLogic::reset( void )
 	m_dayNight = FALSE;	// a load sets it from the save before its objects, a new game from its options
 	m_supplyRegrow = FALSE;
 	m_automaticTunnelRouting = FALSE;
-	m_matchRulesVersion = 1;
+	m_matchRulesVersion = MATCH_RULES_VERSION_CURRENT;
 	m_enhancedRulesMask = 0;	// the same
 	DayNight_resetPicture();	// the shadow's darkness back; the next map keeps its own light
 
@@ -1818,7 +1819,12 @@ void GameLogic::startNewGame( Bool loadingSaveGame )
        it is deliberate: an unattended run is nothing but bots, so without this there would be no
        way to watch what the truce does to a match or to prove a change to it still replays. No
        player can reach it - a network game reads the host's options string, not this. */
-    if ( TheGlobalData->m_peaceTime > 0 )
+    // New local recordings carry the effective truce, including zero. Legacy replays without
+    // this metadata keep their old behavior; network playback never exposes a local override.
+    const Int replayPeaceTime = TheRecorder ? TheRecorder->getReplayPeaceTime() : -1;
+    if ( replayPeaceTime >= 0 )
+      m_peaceTimeEndFrame = replayPeaceTime * 60 * LOGICFRAMES_PER_GAME_SECOND;
+    else if ( TheGlobalData->m_peaceTime > 0 )
       m_peaceTimeEndFrame = TheGlobalData->m_peaceTime * 60 * LOGICFRAMES_PER_GAME_SECOND;
   }
 
@@ -3111,6 +3117,10 @@ void GameLogic::startNewGame( Bool loadingSaveGame )
   }
 
 
+	// Direct map, campaign and replay launches can skip the main menu entirely.
+	// A save still has the rest of its snapshot to restore at this point.
+	if (m_gameMode != GAME_SHELL && !loadingSaveGame)
+		Mods::menuReady();
 }  // end startNewGame
 
 //-----------------------------------------------------------------------------------------
@@ -6513,13 +6523,20 @@ void GameLogic::destroyObject( Object *obj )
 Bool inCRCGen = FALSE;
 void GameLogic::initializeMatchRules(const GameInfo *game, Int recordedGameMode)
 {
-  m_matchRulesVersion = game ? game->getMatchRulesVersion() : 1;
+  m_matchRulesVersion = game ? game->getMatchRulesVersion() : MATCH_RULES_VERSION_CURRENT;
   m_enhancedRulesMask = game ? game->getEnhancedRulesMask() : 0;
   m_automaticTunnelRouting = game && game->getAutomaticTunnelRouting();
   m_supplyRegrow = game && game->getSupplyRegrow();
   m_proRules = game && game->getProRules()
     && (recordedGameMode == GAME_LAN || recordedGameMode == GAME_INTERNET
         || (recordedGameMode == GAME_SKIRMISH && m_matchRulesVersion >= 1));
+}
+
+Bool GameLogic::isRepeatProductionAllowed( void ) const
+{
+  // Repeat orders were unconditional before version 2. Leave the recorded mask
+  // untouched, since historical checksums include its exact value.
+  return m_matchRulesVersion < 2 || isInSinglePlayerGame() || isMatchRuleEnabled(MATCH_RULE_REPEAT_PRODUCTION);
 }
 
 UnsignedInt GameLogic::getCRC( Int mode, AsciiString deepCRCFileName )
@@ -7876,7 +7893,8 @@ void GameLogic::xfer( Xfer *xfer )
     xfer->xferBool( &m_automaticTunnelRouting );
     xfer->xferInt( &m_matchRulesVersion );
     xfer->xferUnsignedInt( &m_enhancedRulesMask );
-    if (m_matchRulesVersion < 0 || m_matchRulesVersion > 1 || (m_enhancedRulesMask & ~MATCH_RULE_SUPPORTED_MASK) != 0)
+    const UnsignedInt supported = m_matchRulesVersion < 2 ? MATCH_RULE_LEGACY_MASK : MATCH_RULE_SUPPORTED_MASK;
+    if (m_matchRulesVersion < 0 || m_matchRulesVersion > MATCH_RULES_VERSION_CURRENT || (m_enhancedRulesMask & ~supported) != 0)
       throw XFER_INVALID_VERSION;
   }
   else if ( xfer->getXferMode() == XFER_LOAD )

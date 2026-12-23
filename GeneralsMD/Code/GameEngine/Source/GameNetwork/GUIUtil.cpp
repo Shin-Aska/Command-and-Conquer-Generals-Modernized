@@ -38,6 +38,7 @@
 
 #include "Common/MultiplayerSettings.h"
 #include "GameClient/GadgetCheckBox.h"
+#include "GameClient/GadgetSlider.h"
 #include "GameClient/GadgetListBox.h"
 #include "GameClient/GadgetComboBox.h"
 #include "GameClient/GadgetTextEntry.h"
@@ -697,7 +698,8 @@ static const EnhancedRuleControl enhancedRuleControls[] = {
   { "CheckBoxNormalizedTunnelHealing", MATCH_RULE_NORMALIZED_TUNNEL_HEALING },
   { "CheckBoxEnhancedRallyOrders", MATCH_RULE_ENHANCED_RALLY_ORDERS },
   { "CheckBoxEnhancedProjectileFlight", MATCH_RULE_ENHANCED_PROJECTILE_FLIGHT },
-  { "CheckBoxEnhancedAircraftFlight", MATCH_RULE_ENHANCED_AIRCRAFT_FLIGHT }
+  { "CheckBoxEnhancedAircraftFlight", MATCH_RULE_ENHANCED_AIRCRAFT_FLIGHT },
+  { "CheckBoxRepeatProduction", MATCH_RULE_REPEAT_PRODUCTION }
 };
 }
 void UpdateEnhancedRulesControls(GameWindow *parent, const char *layoutFilename, GameInfo *game, Bool hostMayEdit)
@@ -1126,8 +1128,8 @@ static void drawClassicRuleBody(GameWindow *window, WinInstanceData *)
     TheDisplay->drawFillRect(x + 12*sx, r.lo.y + (players ? ADV_SEAT_Y-3 : ADV_ROWS_TOP)*sy, w - 24*sx, 1, line);
     if (!players)
     {
-      const Int rowCount = window == classicRulePages[RULES_MATCH].body ? classicMatchRows : 5;
-      for (Int row = 1; row < (i == 0 ? rowCount : 5); ++row)
+      const Int rowCount = window == classicRulePages[RULES_MATCH].body ? classicMatchRows : (i == 0 ? 5 : 6);
+      for (Int row = 1; row < rowCount; ++row)
         TheDisplay->drawFillRect(x + 12*sx, r.lo.y + classicRuleRowEdge(row, rowCount)*sy, w - 24*sx, 1,
                                  GameMakeColor(255, 255, 255, 12));
     }
@@ -1138,11 +1140,37 @@ static void drawClassicRuleBody(GameWindow *window, WinInstanceData *)
           r.hi.x-r.lo.x-2, ADV_SEAT_PITCH*sy, GameMakeColor(255, 255, 255, 9));
 }
 
+static void drawSimulationTickTrack(GameWindow *window, WinInstanceData *)
+{
+  const IRegion2D r = classicWindowRect(window);
+  const Int y = r.lo.y + HORIZONTAL_SLIDER_THUMB_POSITION + HORIZONTAL_SLIDER_THUMB_HEIGHT/2;
+  TheDisplay->drawFillRect(r.lo.x, y-1, r.width(), 2, UIStyle::menuColor(UIStyle::MUTED));
+}
+
+static WindowMsgHandledType simulationTickSliderInput(GameWindow *window, UnsignedInt msg,
+                                                      WindowMsgData data1, WindowMsgData data2)
+{
+  if (msg == GWM_LEFT_DOWN)
+  {
+    TheWindowManager->winSetFocus(window);
+    return MSG_HANDLED;
+  }
+  if (msg == GWM_CHAR && (data2 & KEY_STATE_DOWN) && (data1 == KEY_LEFT || data1 == KEY_RIGHT))
+  {
+    const Int position = max(0, min(90, GadgetSliderGetPosition(window) + (data1 == KEY_RIGHT ? 2 : -2)));
+    GadgetSliderSetPosition(window, position);
+    TheWindowManager->winSendSystemMsg(window->winGetOwner(), GSM_SLIDER_TRACK, (WindowMsgData)window, position);
+    return MSG_HANDLED;
+  }
+  return GadgetHorizontalSliderInput(window, msg, data1, data2);
+}
+
 static void placeSkirmishSpeedControls(GameWindow *slider, GameWindow *readout, Real sx)
 {
   if (readout)
     readout->winSetSize((Int)(70*sx), classicWindowRect(readout).height());
   if (!slider || !slider->winGetParent()) return;
+  slider->winSetInputFunc(simulationTickSliderInput);
 
   // The speed caption is unnamed in some WNDs. Even a NO_INPUT label can
   // intercept a click before it reaches the slider. Hit tests include both edges.
@@ -1156,7 +1184,10 @@ static void placeSkirmishSpeedControls(GameWindow *slider, GameWindow *readout, 
     label->winGetRegion(&box);
     if (box.lo.x < track.lo.x && box.hi.x >= track.lo.x &&
         box.lo.y < track.hi.y && box.hi.y > track.lo.y)
+    {
+      if (TheGameText) GadgetStaticTextSetText(label, TheGameText->fetch("GUI:SimulationTickRate"));
       label->winSetSize(track.lo.x-box.lo.x-1, box.height());
+    }
   }
 }
 
@@ -1225,7 +1256,7 @@ void CreateClassicLobbyControls(GameWindow *parent, const char *layoutFilename)
     return TheWindowManager->winGetWindowFromId(parent, NAMEKEY(windowID(name)));
   };
   const Bool skirmish = strcmp(layoutFilename, "SkirmishGameOptionsMenu.wnd") == 0;
-  classicMatchRows = skirmish ? 5 : 6;
+  classicMatchRows = 6;
   Int width, height;
   parent->winGetSize(&width, &height);
   const Real sx = skirmish ? SkirmishLayout(width, height).scaleX : width / 800.0f;
@@ -1264,6 +1295,15 @@ void CreateClassicLobbyControls(GameWindow *parent, const char *layoutFilename)
     GameWindow *control = NULL;
     if (style == GWS_PUSH_BUTTON)
       control = TheWindowManager->gogoGadgetPushButton(owner, status, x*scale, y*scale, w*scale, h*scale, &data, font, TRUE);
+    else if (style == GWS_HORZ_SLIDER)
+    {
+      SliderData slider = {};
+      slider.minVal = 0; slider.maxVal = 90;
+      control = TheWindowManager->gogoGadgetSlider(owner, status, x*scale, y*scale, w*scale, h*scale, &data, &slider, font, TRUE);
+      control->winSetInputFunc(simulationTickSliderInput);
+      control->winSetDrawFunc(drawSimulationTickTrack);
+      UIStyle::setMenuKey(GadgetSliderGetThumb(control), FALSE);
+    }
     else if (style == GWS_CHECK_BOX)
     {
       control = TheWindowManager->gogoGadgetCheckbox(owner, status, x*scale, y*scale, w*scale, h*scale, &data, font, TRUE);
@@ -1370,7 +1410,15 @@ void CreateClassicLobbyControls(GameWindow *parent, const char *layoutFilename)
   heading(RULES_MATCH, "LabelAdvancedBattlefield", "GUI:OptionsGroupBattlefield", left);
   heading(RULES_MATCH, "LabelAdvancedLogistics", "GUI:AdvancedLogistics", right);
   choice("GameSpeed", "GUI:GameSpeed", left, matchY(0));
-  choice("Superweapons", "GUI:Superweapons", left, matchY(1));
+  choice("Superweapons", "GUI:Superweapons", left, matchY(skirmish ? 2 : 1));
+  if (skirmish)
+  {
+    label(bodies[RULES_MATCH], "StaticTextSimulationTickRate", "GUI:SimulationTickRate", left, matchY(1), 146, ADV_FIELD_H, UIStyle::MENU_TEXT_BODY, UIStyle::INK, FALSE);
+    makeControl(bodies[RULES_MATCH], "SliderSimulationTickRate", UnicodeString::TheEmptyString, GWS_HORZ_SLIDER, left+150, matchY(1), 87, ADV_FIELD_H);
+    GameWindow *resetTicks = makeControl(bodies[RULES_MATCH], "ButtonResetSimulationTickRate", TheGameText->fetch("GUI:Reset"), GWS_PUSH_BUTTON, left+240, matchY(1), 44, ADV_FIELD_H);
+    UIStyle::setMenuKey(resetTicks, FALSE);
+    resetTicks->winSetFont(classicRuleFont(UIStyle::MENU_TEXT_BODY, TRUE));
+  }
   if (!skirmish) choice("PeaceTime", "GUI:PeaceTimeLabel", left, matchY(2));
   check(RULES_MATCH, "UnitLimit", left, matchY(classicMatchRows-3), inner);
   check(RULES_MATCH, "DayNight", left, matchY(classicMatchRows-2), inner);
@@ -1386,7 +1434,7 @@ void CreateClassicLobbyControls(GameWindow *parent, const char *layoutFilename)
   static const char *const movement[] = { "EnhancedGridPath", "EnhancedGroupSteering", "EnhancedRallyOrders",
                                           "EnhancedProjectileFlight", "EnhancedAircraftFlight" };
   static const char *const support[] = { "WorkerReturnToSupply", "CashTransfer", "SharedExperience",
-                                         "ExperienceHealing", "NormalizedTunnelHealing" };
+                                         "ExperienceHealing", "NormalizedTunnelHealing", "RepeatProduction" };
   for (Int i = 0; i < (Int)ARRAY_SIZE(movement); ++i)
     check(RULES_GAMEPLAY, movement[i], left, rowY(i, ARRAY_SIZE(movement)), inner);
   for (Int i = 0; i < (Int)ARRAY_SIZE(support); ++i)

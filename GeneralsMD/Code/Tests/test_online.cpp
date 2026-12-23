@@ -3797,13 +3797,19 @@ TEST(online_adapter_transports_versioned_host_rules_without_normalizing_the_slot
 	rig.peerResponses();
 	const char *rules[] = {
 		"M=maps/golden oasis/golden oasis.map;S=Tank,0,0;RV=1;AT=0;PR=0;RG=0;ER=0;",
+		// All four Cash Transfer and Auto-building combinations must survive
+		// both directions of the staging-room options message unchanged.
+		"M=maps/golden oasis/golden oasis.map;S=Tank,0,0;RV=2;AT=0;PR=0;RG=0;ER=0;",
+		"M=maps/golden oasis/golden oasis.map;S=Tank,0,0;RV=2;AT=0;PR=0;RG=0;ER=20;",
+		"M=maps/golden oasis/golden oasis.map;S=Tank,0,0;RV=2;AT=0;PR=0;RG=0;ER=1000;",
+		"M=maps/golden oasis/golden oasis.map;S=Tank,0,0;RV=2;AT=0;PR=0;RG=0;ER=1020;",
 		"M=maps/golden oasis/golden oasis.map;S=Tank,0,0;RV=2;AT=1;PR=0;RG=0;ER=40000000;"
 	};
-	for (Int fixture = 0; fixture < 2; ++fixture)
+	for (const char *options : rules)
 	{
 		PeerRequest opts;
 		opts.peerRequestType = PeerRequest::PEERREQUEST_SETGAMEOPTIONS;
-		opts.options = rules[fixture];
+		opts.options = options;
 		opts.gameOptsMapName = "maps/golden oasis/golden oasis.map";
 		opts.gameOptsPlayerNames[0] = "Tank";
 		opts.gameOptions.numPlayers = 1;
@@ -3821,11 +3827,11 @@ TEST(online_adapter_transports_versioned_host_rules_without_normalizing_the_slot
 		CHECK_STR(rig.sent[before].getString("t").c_str(), "game.opts");
 		CHECK_STR(rig.sent[before].getString("mode").c_str(), "classic");
 		CHECK_STR(rig.sent[before + 1].getString("cmd").c_str(), "SL/");
-		CHECK_STR(rig.sent[before + 1].getString("opts").c_str(), rules[fixture]);
+		CHECK_STR(rig.sent[before + 1].getString("opts").c_str(), options);
 
 		OnlineMessage received;
 		received.setString("t", "utm").setInt("from", 7).setString("nick", "Tank")
-			.setString("cmd", "SL/").setString("opts", rules[fixture]).setInt("room", 6);
+			.setString("cmd", "SL/").setString("opts", options).setInt("room", 6);
 		rig.feed(received);
 		const std::vector<PeerResponse> decoded = rig.peerResponses();
 		CHECK_EQ(decoded.size(), (size_t)1);
@@ -3833,7 +3839,7 @@ TEST(online_adapter_transports_versioned_host_rules_without_normalizing_the_slot
 		{
 			CHECK_EQ((Int)decoded[0].peerResponseType, (Int)PeerResponse::PEERRESPONSE_ROOMUTM);
 			CHECK_STR(decoded[0].command.c_str(), "SL");
-			CHECK_STR(decoded[0].commandOptions.c_str(), rules[fixture]);
+			CHECK_STR(decoded[0].commandOptions.c_str(), options);
 		}
 	}
 }

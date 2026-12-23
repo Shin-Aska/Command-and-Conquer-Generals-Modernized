@@ -33,6 +33,7 @@
 #include "PreRTS.h"
 #include "Common/ModManager.h"
 #include "Common/ModProfile.h"
+#include "Common/OptionsCatalog.h"
 #include "zhio.h"
 #include "Common/file.h"
 #include "Common/FileSystem.h"
@@ -140,6 +141,8 @@ SaveGameInfo::~SaveGameInfo( void )
 // ------------------------------------------------------------------------------------------------
 Bool SaveGameInfo::isLoadable( void ) const
 {
+	if( !recordedMod.matches() )
+		return FALSE;
 
 	// A mission save holds only this block and the campaign's, neither of which counts frames, so
 	// the one an older build, another logic rate or the original game wrote at a mission's start
@@ -1065,11 +1068,16 @@ SaveCode GameState::loadGame( AvailableGameInfo gameInfo )
 
 	}  // end if
 
-	// Every match ticks the same number of times a second, so a loaded one takes the match pace, not
-	// the ticks a second it was saved at (a slowed cinematic's, or an old build's for its game speed;
-	// the speed itself came from the frame counts' field above).
+	// Version 2 match rules save the match base, independent of a cinematic cap.
+	// Earlier single-player snapshots stored the current scripted cap here: keep
+	// their established load behavior instead of turning that cap into a new base.
+	// A recorded skirmish's explicit rate is retained, including legacy mod rates.
 	if( getSaveGameInfo()->saveFileType != SAVE_FILE_TYPE_MISSION )
-		TheGameEngine->setFramesPerSecondLimit( GameEngine_matchFramesPerSecond() );
+  {
+    const Bool legacySinglePlayer = TheGameLogic->getMatchRulesVersion() < 2 && TheGameLogic->isInSinglePlayerGame();
+    const Int savedRate = legacySinglePlayer ? 0 : getSaveGameInfo()->framesPerSecond;
+    TheGameEngine->setMatchSimulationTickRate( GameEngine_matchFramesPerSecond(savedRate) );
+  }
 
 	//
 	// when loading a mission save, we want to do as much normal loading stuff as we
@@ -1106,6 +1114,13 @@ Bool GameState::refuseUnloadableSave( const SaveGameInfo &saveGameInfo )
 
 	if( saveGameInfo.isLoadable() )
 		return FALSE;
+
+	if( !saveGameInfo.recordedMod.matches() )
+	{
+		DEBUG_LOG(( "GameState - refused a save with different mod content.\n" ));
+		MessageBoxOk( TheGameText->fetch( "GUI:Error" ), saveGameInfo.recordedMod.message(), NULL );
+		return TRUE;
+	}
 
 	DEBUG_LOG(( "GameState - refused a save with GameState version %d at %d ticks a game second, this build loads %d at a game speed's 30, 24, 20 or 15 (%d Hz)\n",
 							saveGameInfo.version, saveGameInfo.logicFramesPerSecond, GAME_STATE_VERSION, (Int)LOGICFRAMES_PER_SECOND ));
@@ -1701,6 +1716,14 @@ void GameState::populateSaveGameListbox( GameWindow *listbox, SaveLoadLayoutType
 
 		}  // end if
 
+		// A mod's own save list has no details panel. Keep the reason beside
+		// the name without changing the description used for overwrites.
+		if( TheGlobalData->m_hudLayout == HUD_LAYOUT_RETAIL && !saveGameInfo->recordedMod.matches() )
+		{
+			displayLabel.concat( u"\n" );
+			displayLabel.concat( saveGameInfo->recordedMod.message() );
+		}
+
 		// pick color for text (we alternate it each game)
 		Color color;
 		if( saveGameInfo->saveFileType == SAVE_FILE_TYPE_MISSION )
@@ -2045,21 +2068,25 @@ void GameState::xfer( Xfer *xfer )
 	// get structure for our current game info
 	SaveGameInfo *saveGameInfo = getSaveGameInfo();
 	saveGameInfo->version = version;
+	saveGameInfo->recordedMod = {};
+	const auto *loaded = Mods::active() ? &Mods::current().digest : nullptr;
 	if (version == modVersion) {
 		char digest[64] = {};
 		if (xfer->getXferMode() != XFER_LOAD)
 			memcpy(digest, Mods::current().digest.data(), sizeof(digest));
 		xfer->xferUser(digest, sizeof(digest));
-		if (!Mods::active() || Mods::current().digest.compare(0, sizeof(digest), digest, sizeof(digest)) != 0)
-			saveGameInfo->version = 0; // refuse before clearing the running game
-	} else if (Mods::active()) {
-		saveGameInfo->version = 0;
+		if (xfer->getXferMode() == XFER_LOAD) {
+			const std::string recorded(digest, sizeof(digest));
+			saveGameInfo->recordedMod = Mods::RecordedMod::compare(&recorded, loaded);
+		}
+	} else if (xfer->getXferMode() == XFER_LOAD) {
+		saveGameInfo->recordedMod = Mods::RecordedMod::compare(nullptr, loaded);
 	}
 
 	// version 3: the game speed, read back by loadGame. It goes first because the rest of this
 	// block ends in branches.
 	if( xfer->getXferMode() == XFER_SAVE )
-		saveGameInfo->framesPerSecond = TheGameEngine->getFramesPerSecondLimit();
+		saveGameInfo->framesPerSecond = GameEngine_getMatchSimulationTickRate();
 	else
 		saveGameInfo->framesPerSecond = 0;
 	if( version >= 3 )

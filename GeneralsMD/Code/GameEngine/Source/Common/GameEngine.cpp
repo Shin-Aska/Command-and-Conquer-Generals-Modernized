@@ -651,6 +651,7 @@ GameEngine::GameEngine( void )
 
 	// initialize to non garbage values
 	m_maxFPS = 0;
+	m_matchSimulationTickRate = 0;
 	m_logicRateSampleMs = 0;
 	m_logicRateSampleFrame = 0;
 	m_quitting = FALSE;
@@ -814,6 +815,8 @@ static void startPendingSaveGame( void )
 			TheGameLogic->clearGameData( FALSE );
 		GameEngine_markFailedStart();
 	}
+	else if (gameInfo.saveGameInfo.saveFileType != SAVE_FILE_TYPE_MISSION)
+		Mods::menuReady();
 }
 
 /** -----------------------------------------------------------------------------------------------
@@ -1620,7 +1623,14 @@ void GameEngine::init( int argc, char *argv[] )
 				unsigned wrong = 0;
 				for (const auto &member : mount.members) {
 					const AsciiString source = TheArchiveFileSystem->getArchiveFilenameForFile(member.first.c_str());
-					if (source.str() != mount.archives[member.second]) {
+					// A loose override keeps the underlying archive in the inventory,
+					// but only the loose file is mounted (e.g. Reborn's Data/FAQ.ini).
+					const auto loose = mount.loose.find(member.first);
+					const bool matches = loose == mount.loose.end()
+						? source.str() == mount.archives[member.second]
+						: TheLocalFileSystem->doesFileExist(loose->second.c_str()) &&
+							std::find(mount.archives.begin(), mount.archives.end(), source.str()) == mount.archives.end();
+					if (!matches) {
 						if (wrong++ < 10) DEBUG_LOG(("MOD SOURCE mismatch %s in %s\n",member.first.c_str(),source.str()));
 					}
 				}
@@ -1999,22 +2009,38 @@ Int GameEngine_framesPerSecondForSpeed( Int percent )
 	return scaleFramesPerSecondBySpeed( LOGICFRAMES_PER_SECOND, percent );
 }
 
-/* MSG_NEW_GAME refuses anything outside 1..1000 and falls back to m_framesPerSecondLimit
-	 unclamped, so the answer stays inside that.  A FramesPerSecondLimit below retail's 15, or none at
-	 all, is the native tick.  The game speed does not enter it: every speed ticks this often and the
-	 speed scales the game time of a tick instead. */
-Int GameEngine_matchFramesPerSecond( void )
+// MSG_NEW_GAME accepts 1..1000. New skirmishes offer 15..60 base ticks,
+// with an explicit -fps taking precedence. Percentage speed scales game time
+// per tick and is handled separately from this base and the render cap.
+Int GameEngine_matchFramesPerSecond( Int skirmishTickRate )
 {
+	// Historical saves can contain an explicit rate outside the slider range.
+	if (skirmishTickRate >= 1 && skirmishTickRate <= 1000 && !TheGlobalData->m_commandLineFPSLimit)
+		return skirmishTickRate;
 	Int fps = TheGlobalData->m_framesPerSecondLimit;
 	if (fps < ConvertRetailFramesWall( 15 ))
 		fps = LOGICFRAMES_PER_SECOND;
 	return fps > 1000 ? 1000 : fps;
 }
 
-void GameEngine_appendNewGameRates( GameMessage *msg, Int gameSpeedPercent )
+void GameEngine::setMatchSimulationTickRate( Int fps )
+{
+	m_matchSimulationTickRate = fps;
+	setFramesPerSecondLimit( fps );
+}
+
+Int GameEngine_getMatchSimulationTickRate()
+{
+	const Int rate = TheGameEngine ? TheGameEngine->getMatchSimulationTickRate() : 0;
+	return rate ? rate : GameEngine_matchFramesPerSecond();
+}
+
+void GameEngine_appendNewGameRates( GameMessage *msg, Int gameSpeedPercent, Int skirmishTickRate )
 {
 	DEBUG_ASSERTCRASH( msg->getArgumentCount() == 3, ("MSG_NEW_GAME's rates go after its mode, difficulty and rank points") );
-	msg->appendIntegerArgument( GameEngine_matchFramesPerSecond() );
+	// A percentage changes game time per tick. Never apply it on top of a custom tick rate.
+	const Bool useSlider = gameSpeedPercent == RETAIL_GAME_SPEED_PERCENT && skirmishTickRate >= 15 && skirmishTickRate <= 60;
+	msg->appendIntegerArgument( GameEngine_matchFramesPerSecond( useSlider ? skirmishTickRate : 0 ) );
 	msg->appendIntegerArgument( ClampPlayerGameSpeedPercent( gameSpeedPercent ) );
 }
 

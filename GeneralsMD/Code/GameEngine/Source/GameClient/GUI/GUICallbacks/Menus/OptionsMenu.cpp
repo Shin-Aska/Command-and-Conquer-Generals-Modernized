@@ -2664,6 +2664,7 @@ static Bool graphicsQualityStepShown( Int step )
 enum SliderReadoutKind
 {
 	READOUT_NUMBER,			///< the slider's own position
+	READOUT_HUD_SCALE,
 	READOUT_PERCENT,		///< a 0..100 position with a percent sign
 	READOUT_TEXTURE,		///< 0..2, low to high texture resolution
 	READOUT_ANISOTROPY,	///< samples, where 0 is whatever the card offers
@@ -2694,6 +2695,7 @@ static const SliderReadout TheSliderReadouts[] =
 	{ "OptionsMenu.wnd:SliderZoomSpeed",		"OptionsMenu.wnd:ValueZoomSpeed",					READOUT_PERCENT },
 	{ "OptionsMenu.wnd:SliderDragTolerance",	"OptionsMenu.wnd:ValueDragTolerance",			READOUT_NUMBER },
 	{ "OptionsMenu.wnd:SliderMenuTransitionSpeed",	"OptionsMenu.wnd:ValueMenuTransitionSpeed",	READOUT_PERCENT },
+	{ "OptionsMenu.wnd:SliderHudScale", "OptionsMenu.wnd:ValueHudScale", READOUT_HUD_SCALE },
 	{ "OptionsMenu.wnd:SliderMinimapSize",	"OptionsMenu.wnd:ValueMinimapSize",				READOUT_PERCENT },
 };
 
@@ -2715,6 +2717,13 @@ static void updateSliderReadouts( void )
 		UnicodeString text;
 		switch( readout.kind )
 		{
+			case READOUT_HUD_SCALE:
+				if( position == 0 )
+					text = TheGameText->fetch( "GUI:HudScaleAuto" );
+				else
+					text.format( u"%d%%", hudScalePercent( position ) );
+				break;
+
 			case READOUT_PERCENT:
 				text.format( u"%d%%", position );
 				break;

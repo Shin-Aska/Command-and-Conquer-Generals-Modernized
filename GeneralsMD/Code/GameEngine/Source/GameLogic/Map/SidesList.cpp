@@ -60,6 +60,7 @@
 #include "Common/Errors.h"
 #include "GameLogic/Scripts.h"
 #include "GameLogic/SidesList.h"
+#include "GameLogic/SkirmishScripts.h"
 #include "GameLogic/TerrainLogic.h"
 #include <set>
 
@@ -639,7 +640,7 @@ Int SidesList_removeUnusedCombatZoneHooks(TeamsInfoRec &teams, ScriptList *const
 	return removed;
 }
 
-static Bool loadColdWarScripts(std::vector<SidesInfo> &players, TeamsInfoRec &teams)
+static Bool loadColdWarScripts(std::vector<SidesInfo> &players, TeamsInfoRec &teams, std::string *sourcePath = NULL)
 {
 	// Both generated maps and ordinary skirmish maps such as Golden Oasis
 	// need these factions when the map has no AI scripts of its own.
@@ -655,6 +656,7 @@ static Bool loadColdWarScripts(std::vector<SidesInfo> &players, TeamsInfoRec &te
 		DataChunkInput file(&input);
 		file.registerParser("SidesList", AsciiString::TheEmptyString, parseSidesInto);
 		if (file.parse(&source) && SidesList_takeColdWarScripts(source, players, teams)) {
+			if (sourcePath) *sourcePath = path;
 			DEBUG_LOG(("Skirmish: using Cold War Crisis USA and Russia scripts from %s (%d teams)\n",
 				path, teams.getNumTeams()));
 			return true;
@@ -662,6 +664,107 @@ static Bool loadColdWarScripts(std::vector<SidesInfo> &players, TeamsInfoRec &te
 	}
 	DEBUG_LOG(("Cold War Crisis: no complete USA and Russia skirmish scripts found in the installed maps.\n"));
 	return false;
+}
+
+static Bool hasSkirmishScripts(SidesInfo *side)
+{
+	if (side->getDict()->getAsciiString(TheKey_playerFaction) == "FactionCivilian")
+		return FALSE;
+	ScriptList *scripts = side->getScriptList();
+	return scripts && (scripts->getScript() || scripts->getScriptGroup());
+}
+
+const char *SkirmishScripts::path(bool enhanced)
+{
+	return enhanced ? "data\\Scripts\\SkirmishScriptsEnhanced.scb" : "data\\Scripts\\SkirmishScripts.scb";
+}
+
+static std::string scriptLeaf(const std::string &name)
+{
+	auto leaf = name.substr(name.find_last_of("/\\") + 1);
+#ifdef _WIN32
+	// The file index holds native narrow paths. The lobby renders UTF-8.
+	const auto utf8 = std::filesystem::path(leaf).u8string();
+	return std::string(utf8.begin(), utf8.end());
+#else
+	return leaf;
+#endif
+}
+
+static std::string scriptProvider(const Mods::Mount &mod, const std::string &key)
+{
+	const auto loose = mod.loose.find(key);
+	if (loose != mod.loose.end()) return scriptLeaf(loose->second);
+	const auto archive = mod.members.find(key);
+	if (archive != mod.members.end() && archive->second < mod.archives.size())
+		return scriptLeaf(mod.archives[archive->second]);
+	return {};
+}
+
+SkirmishScripts::Selection SkirmishScripts::select(const Mods::Mount &mod, bool mapScripts, bool enhanced)
+{
+	Selection result;
+	if (mapScripts) {
+		result.source = Source::Map;
+		return result;
+	}
+
+	const std::string standard = Mods::key(path(false));
+	const std::string selected = Mods::key(path(enhanced));
+	result.file = scriptLeaf(path(enhanced));
+	result.provider = scriptProvider(mod, selected);
+	result.source = mod.contains(selected) ? Source::Mod : Source::Game;
+
+	// A package pin can be satisfied by the archive index yet lose to the
+	// player's file priority. Check the actual winner again after filtering.
+	const auto required = mod.requiredProviders.find(standard);
+	const auto winner = mod.sources.find(standard);
+	const bool pinned = required != mod.requiredProviders.end();
+	result.pinned = pinned;
+	result.alternative = scriptProvider(mod, standard);
+	if (pinned && (!mod.contains(standard) || winner == mod.sources.end() || winner->second != required->second)) {
+		result.conflict = Conflict::WrongProvider;
+		result.expectedPackage = required->second.substr(0, 12);
+	} else if (enhanced && (pinned || (mod.contains(standard) && !mod.contains(selected)))) {
+		// A legacy mod may ship its own standard script without a manifest.
+		// Let the player decide whether to use it. Compatible enhanced scripts
+		// supplied by the mod remain selectable.
+		result.conflict = Conflict::Bypassed;
+	}
+	return result;
+}
+
+SkirmishScripts::Selection SkirmishScripts::preview(const AsciiString &map, bool enhanced)
+{
+	Selection unavailable;
+	unavailable.source = Source::Unavailable;
+	try {
+		// Parse the selected map into an isolated sides list. Map names, player
+		// counts and the presence of civilian scripts cannot establish precedence.
+		CachedFileInputStream input;
+		if (!input.open(map)) return unavailable;
+		SidesList sides;
+		DataChunkInput file(&input);
+		file.registerParser("SidesList", AsciiString::TheEmptyString, parseSidesInto);
+		if (!file.parse(&sides)) return unavailable;
+		for (Int i = 0; i < sides.getNumSides(); ++i)
+			if (hasSkirmishScripts(sides.getSideInfo(i)))
+				return select(Mods::current(), true, enhanced);
+		std::vector<SidesInfo> players;
+		TeamsInfoRec teams;
+		std::string source;
+		if (loadColdWarScripts(players, teams, &source)) {
+			auto result = select(Mods::current(), true, enhanced);
+			result.provider = scriptLeaf(source);
+			return result;
+		}
+		auto result = select(Mods::current(), false, enhanced);
+		if (!TheFileSystem->doesFileExist(path(enhanced)) && result.conflict == Conflict::None)
+			result.source = Source::Unavailable;
+		return result;
+	} catch (ErrorCode) {
+		return unavailable;
+	}
 }
 
 void SidesList::prepareForMP_or_Skirmish(void)
@@ -696,14 +799,9 @@ void SidesList::prepareForMP_or_Skirmish(void)
 	}
 	Bool gotScripts = false;
 	for (i=0; i<m_numSkirmishSides; i++) {
-		if (m_skirmishSides[i].getDict()->getAsciiString(TheKey_playerFaction) == "FactionCivilian") {
-			// Don't consider FactionCivilian.
-			continue;
-		}
-		if (m_skirmishSides[i].getScriptList()==NULL) continue;
-		if (m_skirmishSides[i].getScriptList()->getScript() != NULL || 
-			m_skirmishSides[i].getScriptList()->getScriptGroup()!=NULL) {
+		if (hasSkirmishScripts(&m_skirmishSides[i])) {
 			gotScripts = true;
+			break;
 		}
 	}
 	m_skirmishScriptsFromMap = gotScripts;
@@ -717,11 +815,12 @@ void SidesList::prepareForMP_or_Skirmish(void)
 		return;
 	}
 	if (!gotScripts) {
-		AsciiString path = "data\\Scripts\\SkirmishScripts.scb";
 		// The standard scripts include focused corrections to the original build and paradrop orders.
 		// Enhanced AI is an explicit host rule. Authored map scripts take precedence over both files.
-		if (m_forkAIMap)
-			path = "data\\Scripts\\SkirmishScriptsEnhanced.scb";
+		const AsciiString path = SkirmishScripts::path(m_forkAIMap);
+		const auto choice = SkirmishScripts::select(Mods::current(), false, m_forkAIMap);
+		DEBUG_LOG(("Skirmish scripts: %s from %s\n", path.str(),
+			choice.provider.empty() ? "game" : choice.provider.c_str()));
 		if (!TheFileSystem->doesFileExist(path.str()))
 		{
 			DEBUG_LOG(("Required skirmish script file is missing: %s\n", path.str()));

@@ -662,7 +662,7 @@ void GameInfo::init( void )
 void GameInfo::setEnhancedRulesMask(UnsignedInt mask)
 {
 	m_enhancedRulesMask = mask & MATCH_RULE_SUPPORTED_MASK;
-	m_matchRulesVersion = 1;
+	m_matchRulesVersion = MATCH_RULES_VERSION_CURRENT;
 	if (!(m_enhancedRulesMask & MATCH_RULE_ENHANCED_STRATEGIC_AI))
 		for (Int i = 0; i < MAX_SLOTS; ++i)
 			if (m_slot[i] && m_slot[i]->isAI() && !m_slot[i]->isTakeover())
@@ -702,7 +702,7 @@ void GameInfo::reset( void )
   m_dayNight = FALSE;
   m_supplyRegrow = FALSE;
   m_automaticTunnelRouting = FALSE;
-  m_matchRulesVersion = 1;
+  m_matchRulesVersion = MATCH_RULES_VERSION_CURRENT;
   m_enhancedRulesMask = 0;
   m_directStrikeMixed = FALSE;
   m_aodLevel = AOD_LEVEL_EASY;	// a room sets its own pick (AOD_LEVEL_ROOM) as it opens
@@ -1125,7 +1125,7 @@ void GameInfo::setUnitLimit( Bool unitLimit )
 void GameInfo::setProRules( Bool proRules )
 {
   m_proRules = proRules;
-  m_matchRulesVersion = 1;
+  m_matchRulesVersion = MATCH_RULES_VERSION_CURRENT;
 }
 
 // a value from a newer build or a hand-made options string reads as off
@@ -1594,7 +1594,7 @@ static AsciiString buildGameInfoAsciiString( const GameInfo *game, const AsciiSt
 	else
 	{
 		AsciiString rules;
-		rules.format("RV=1;AT=%d;PR=%d;RG=%d;ER=%X;", game->getAutomaticTunnelRouting(), game->getProRules(), game->getSupplyRegrow(), game->getEnhancedRulesMask());
+		rules.format("RV=%d;AT=%d;PR=%d;RG=%d;ER=%X;", game->getMatchRulesVersion(), game->getAutomaticTunnelRouting(), game->getProRules(), game->getSupplyRegrow(), game->getEnhancedRulesMask());
 		optionsString.concat(rules);
 	}
 	concatOptionUnlessZero(optionsString, "IS", game->getIncomeSharing());
@@ -1912,9 +1912,9 @@ Bool ParseAsciiStringToGameInfo(GameInfo *game, AsciiString options)
     }
     else if (key.compare("RV") == 0 )
     {
-      if (sawRulesVersion || val.compare("1") != 0) optionsOk = false;
+      if (sawRulesVersion || (val.compare("1") != 0 && val.compare("2") != 0)) optionsOk = false;
       sawRulesVersion = TRUE;
-      rulesVersion = 1;
+      rulesVersion = atoi(val.str());
     }
     else if (key.compare("ER") == 0 )
     {
@@ -2333,14 +2333,15 @@ Bool ParseAsciiStringToGameInfo(GameInfo *game, AsciiString options)
 		else newSlot[i].setState(SLOT_CLOSED);
 	}
 
-	if (rulesVersion == 1 && !(enhancedRulesMask & MATCH_RULE_ENHANCED_STRATEGIC_AI))
+	if (rulesVersion >= 1 && !(enhancedRulesMask & MATCH_RULE_ENHANCED_STRATEGIC_AI))
 		for (Int i = 0; i < CLASSIC_MAX_PLAYERS; ++i)
 			if (newSlot[i].isAI() && !newSlot[i].isTakeover() && (newSlot[i].getAIRating() != AI_RATING_NONE
 				|| newSlot[i].getAIPersonality() != AIPERSONA_NORMAL))
 				optionsOk = false;
 
+	if (rulesVersion < 2 && (enhancedRulesMask & ~MATCH_RULE_LEGACY_MASK)) optionsOk = false;
 	// A versioned record carries every changed default explicitly. AT without RV is ambiguous.
-	if ((rulesVersion == 1 && (!sawAutomaticTunnels || !sawProRules || !sawSupplyRegrow || !rulesBooleansValid)) ||
+	if ((rulesVersion >= 1 && (!sawAutomaticTunnels || !sawProRules || !sawSupplyRegrow || !rulesBooleansValid)) ||
 	    ((sawAutomaticTunnels || sawEnhancedRules) && !sawRulesVersion))
 		optionsOk = false;
 	//DEBUG_LOG(("Options were ok == %d\n", optionsOk));
@@ -2684,8 +2685,8 @@ void SkirmishGameInfo::xfer( Xfer *xfer )
     xfer->xferBool( &m_automaticTunnelRouting );
     xfer->xferInt( &m_matchRulesVersion );
     xfer->xferUnsignedInt( &m_enhancedRulesMask );
-    if ((m_enhancedRulesMask & ~MATCH_RULE_SUPPORTED_MASK) != 0) throw XFER_INVALID_VERSION;
-    if (m_matchRulesVersion < 0 || m_matchRulesVersion > 1)
+    if ((m_enhancedRulesMask & ~(m_matchRulesVersion < 2 ? MATCH_RULE_LEGACY_MASK : MATCH_RULE_SUPPORTED_MASK)) != 0) throw XFER_INVALID_VERSION;
+    if (m_matchRulesVersion < 0 || m_matchRulesVersion > MATCH_RULES_VERSION_CURRENT)
       throw XFER_INVALID_VERSION;
   }
   else if ( xfer->getXferMode() == XFER_LOAD )

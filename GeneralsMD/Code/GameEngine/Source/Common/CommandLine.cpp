@@ -1644,6 +1644,7 @@ Int parseFPSLimit(char *args[], int num)
 	if (TheWritableGlobalData && num > 1)
 	{
 		TheWritableGlobalData->m_framesPerSecondLimit = ConvertRetailFramesWall(atoi(args[1]));
+		TheWritableGlobalData->m_commandLineFPSLimit = TRUE;
 	}
 	return 2;
 }

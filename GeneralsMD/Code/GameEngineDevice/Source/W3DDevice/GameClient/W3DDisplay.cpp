@@ -560,8 +560,8 @@ W3DDisplay::~W3DDisplay()
 		unsigned long long shadedDraws = 0;
 		unsigned long long refusedDraws = 0;
 		CombinerShaderCache_Statistics( compiled, refusedDescriptions, shadedDraws, refusedDraws );
-		DEBUG_LOG(("-ffshader: %u programs compiled, %u descriptions refused; %I64u draws shaded, "
-			"%I64u left on the fixed-function path\n",
+		DEBUG_LOG(("-ffshader: %u programs compiled, %u descriptions refused; %llu draws shaded, "
+			"%llu left on the fixed-function path\n",
 			compiled, refusedDescriptions, shadedDraws, refusedDraws));
 	}
 

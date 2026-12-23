@@ -254,7 +254,7 @@ static void saveListDraw( GameWindow *list, WinInstanceData * )
 					if( loads )
 						SPP::wordsKey( saveText, kindKey( save ), MENU_TEXT_BODY, FALSE, x, middle, ink, w, align );
 					else
-						SPP::capitalsKey( "GUI:SPOlder", x, middle, MUTED, align, w );
+						SPP::capitalsKey( save.recordedMod.matches() ? "GUI:SPOlder" : "GUI:SPMod", x, middle, MUTED, align, w );
 					break;
 				case SPL::SAVE_SAVED:
 					SPP::words( saveText, savedWhen( save ), MENU_TEXT_BODY, FALSE, x, middle, ink, w, align );
@@ -384,7 +384,8 @@ static void drawSaveDetails( const AvailableGameInfo *info )
 	if( !loads )
 	{
 		SPP::capitalsKey( "GUI:SPLoads", x0, SPP::point( 0.0f, (Real)( SPL::SAVE_DIFFICULTY_TOP + 8 ) ).y, MUTED );
-		SPP::wrapped( saveText, TheGameText->fetch( "GUI:SPWontLoad" ), MENU_TEXT_BODY, x0,
+		const UnicodeString reason = save.recordedMod.matches() ? TheGameText->fetch( "GUI:SPWontLoad" ) : save.recordedMod.message();
+		SPP::wrapped( saveText, reason, MENU_TEXT_BODY, x0,
 			SPP::point( 0.0f, (Real)( SPL::SAVE_DIFFICULTY_TOP + 20 ) ).y, x1 - x0, 2, MUTED, SPP::px( 26.0f ) );
 		return;
 	}

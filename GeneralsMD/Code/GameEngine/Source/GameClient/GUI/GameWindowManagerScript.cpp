@@ -545,10 +545,18 @@ ClassicHudLayout ClassicHudLayoutForDisplay()
 	const Int height = TheDisplay ? TheDisplay->getHeight() : 0;
 	const Bool retail = TheGlobalData && TheGlobalData->m_hudLayout == HUD_LAYOUT_RETAIL;
 	ClassicHudLayout layout( width, height, retail ? TheGlobalData->m_hudPlacement : HUD_PLACEMENT_CENTERED,
-		retail ? TheGlobalData->m_hudWidth : HUD_WIDTH_FULL, theControlBarCreationRes );
+		retail ? TheGlobalData->m_hudWidth : HUD_WIDTH_FULL, theControlBarCreationRes,
+		retail ? TheGlobalData->m_hudScale : 0 );
 	if( theControlBarHasSidebar )
 		layout.dockSidebar();
 	return layout;
+}
+
+Int ClassicHudFontSize( Int pointSize )
+{
+	const Int normal = TheGlobalLanguageData ? TheGlobalLanguageData->adjustFontSize( pointSize ) : pointSize;
+	const ClassicHudLayout layout = ClassicHudLayoutForDisplay();
+	return layout.relativeScale < 1.0f ? MAX( 8, (Int)( normal * layout.relativeScale + 0.5f ) ) : normal;
 }
 
 // Contra's weather is a screen overlay. Keep its vertical overscan while
@@ -977,7 +985,9 @@ static Bool parseFont( char *token, WinInstanceData *instData,
 	// adjusted this way (HeaderTemplateManager::populateGameFonts); the ones that name only a
 	// FONT never were.
 	//
-	if( theWideFontScale > 0.0f )
+	if( theLayoutPlacement == LAYOUT_RETAIL_BAR || theLayoutPlacement == LAYOUT_RETAIL_HUD )
+		fontSize = ClassicHudFontSize( fontSize );
+	else if( theWideFontScale > 0.0f )
 		fontSize = REAL_TO_INT_FLOOR( fontSize * theWideFontScale );
 	else if( TheGlobalLanguageData )
 		fontSize = TheGlobalLanguageData->adjustFontSize( fontSize );
@@ -2842,7 +2852,12 @@ static GameWindow *parseWindow( File *inFile, char *buffer )
 				{
 					instData.m_font = TheHeaderTemplateManager->getFontFromTemplate(instData.m_headerTemplateName);
 					// the template's face at the fitted window's scale, as parseFont does for a FONT
-					if( theWideFontScale > 0.0f )
+					if( theLayoutPlacement == LAYOUT_RETAIL_BAR || theLayoutPlacement == LAYOUT_RETAIL_HUD )
+					{
+						const HeaderTemplate *ht = TheHeaderTemplateManager->findHeaderTemplate( instData.m_headerTemplateName );
+						instData.m_font = TheFontLibrary->getFont( ht->m_fontName, ClassicHudFontSize( ht->m_point ), ht->m_bold );
+					}
+					else if( theWideFontScale > 0.0f )
 					{
 						const HeaderTemplate *ht = TheHeaderTemplateManager->findHeaderTemplate( instData.m_headerTemplateName );
 						instData.m_font = TheFontLibrary->getFont( ht->m_fontName,

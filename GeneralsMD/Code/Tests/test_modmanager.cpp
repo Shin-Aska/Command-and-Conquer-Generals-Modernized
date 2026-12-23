@@ -4,6 +4,8 @@
 #include "Common/ModManager.h"
 #include "ZLib/zlib.h"
 #include <cstdlib>
+#include <algorithm>
+#include <array>
 #ifdef _WIN32
 #include "winsteam.h"
 #endif
@@ -340,6 +342,562 @@ void synthetic(const fs::path &root)
     rejected([&]{manager.importMod(input,p);});
 #endif
 }
+void packageResolution(const fs::path &root)
+{
+    Manager library(root/"package-library",root/"package-vanilla");
+    Progress progress;
+    auto import = [&](const char *name, const char *archive, const char *member, const char *value) {
+        const auto source = root/"package-inputs"/name;
+        put(source/archive,big(member,value));
+        return library.importMod(source,progress);
+    };
+    const auto base = import("base","obsolete.big","Data/INI/Object/Retired.ini","old");
+    const auto patch = import("patch","patch.big","Data/INI/Keep.ini","patch");
+    const auto child = import("child","child.big","Data/INI/Child.ini","child");
+    const auto leaf = import("leaf","leaf.big","Data/Scripts/SkirmishScripts.scb","leaf script");
+    auto rules = [](const Mod &m, const char *version) { PackageRules r; r.digest=m.digest; r.version=version; return r; };
+    auto baseRules = rules(base,"1"); library.definePackage(baseRules);
+    auto patchRules = rules(patch,"2"); patchRules.requirements.push_back({base.digest,"1"}); library.definePackage(patchRules);
+    // Replacing the archive removes retired members even across an intermediate layer.
+    const auto replacement=import("replacement","OBSOLETE.BIG","Data/INI/Current.ini","new");
+    auto changed=rules(replacement,"3"); changed.requirements.push_back({patch.digest,"2"});
+    library.configure(replacement.id,changed);
+    for (bool launch : {false,true}) {
+        const auto preview=library.preview(replacement.id,{},launch);
+        expect(preview.mount.archives.size()==2 && preview.mount.contains("Data/INI/Current.ini") &&
+               preview.mount.contains("Data/INI/Keep.ini") && !preview.mount.contains("Data/INI/Object/Retired.ini") &&
+               !preview.mount.sources.count("data/ini/object/retired.ini"),
+               "A replacement archive retained old entries from an earlier layer.");
+    }
+    expect(library.preview(base.id).mount.contains("Data/INI/Object/Retired.ini"),
+           "Replacing an inherited archive changed the original profile.");
+    auto childRules = rules(child,"3"); childRules.requirements.push_back({patch.digest,"2"});
+    childRules.exclusions.push_back({patch.digest,"obsolete.big"}); library.definePackage(childRules);
+    auto leafRules = rules(leaf,"4"); leafRules.requirements.push_back({child.digest,"3"});
+    leafRules.providers["data/scripts/skirmishscripts.scb"] = leaf.digest;
+    library.configure(leaf.id,leafRules);
+    auto resolved = library.preview(leaf.id);
+    expect(resolved.order.size()==4 && resolved.order.front().digest==base.digest &&
+           resolved.order.back().digest==leaf.digest && !resolved.mount.contains("Data/INI/Object/Retired.ini") &&
+           resolved.mount.archives.size()==3 && resolved.mount.contains("Data/INI/Keep.ini") &&
+           resolved.mount.sources.at("data/scripts/skirmishscripts.scb")==leaf.digest,
+           "Recursive ordering, named-layer exclusion or required source failed.");
+    expect(library.preview(base.id).mount.contains("Data/INI/Object/Retired.ini"),"Branch exclusion altered the parent.");
+    expect(serializeRules(parseRules(serializeRules(leafRules)))==serializeRules(leafRules),"Rules round trip failed.");
+    auto bundle=parseRuleBundle(library.exportRules(leafRules));
+    expect(bundle.size()==4 && bundle.front().digest==base.digest && bundle.back().digest==leaf.digest,
+           "Exported choices omitted reusable parent definitions.");
+    const auto before = serializeRules(library.profileRules(leaf.id));
+    auto wrong = leafRules; wrong.requirements[0].digest=std::string(64,'0');
+    rejected([&]{library.configure(leaf.id,wrong);});
+    wrong=leafRules; wrong.requirements[0].version="missing";
+    rejected([&]{library.configure(leaf.id,wrong);});
+    wrong=leafRules; wrong.providers["data/scripts/skirmishscripts.scb"]=base.digest;
+    bool diagnosed=false;
+    try { library.configure(leaf.id,wrong); }
+    catch (const std::exception &e) {
+        const std::string text=e.what();
+        diagnosed=text.find("leaf.big")!=text.npos && text.find(leaf.digest)!=text.npos && text.find(base.digest)!=text.npos;
+    }
+    expect(diagnosed,"Provider diagnostic omitted actual archive/digest or expected package.");
+    wrong=leafRules; wrong.providers["data/ini/missing.ini"]=leaf.digest;
+    diagnosed=false;
+    try { library.configure(leaf.id,wrong); }
+    catch (const std::exception &e) {diagnosed=std::string(e.what()).find("actual missing")!=std::string::npos;}
+    expect(diagnosed,"Missing required provider was not identified as missing.");
+    wrong=leafRules; wrong.requirements.push_back({leaf.digest,"4"});
+    rejected([&]{library.configure(leaf.id,wrong);});
+    expect(serializeRules(library.profileRules(leaf.id))==before,"Failed resolution changed the working profile.");
+    const auto retained = library.packageContent(base.digest);
+    library.remove(base.id,true,{});
+    expect(fs::is_directory(retained) && library.preview(leaf.id).order.size()==4,
+           "Removing a parent discarded a referenced version.");
+    const auto affected = library.affectedProfiles(base.digest);
+    expect(std::find(affected.begin(),affected.end(),leaf.id)!=affected.end(),"Affected profiles omitted a transitive dependent.");
+    // A diamond includes the common parent once. Conflicting siblings need
+    // explicit order even when their archives have unrelated filenames.
+    const auto left = import("left","left.big","Data/INI/Shared.ini","left");
+    const auto right = import("right","right.big","Data/INI/Shared.ini","right");
+    auto l = rules(left,"L"); l.requirements.push_back({patch.digest,"2"}); library.definePackage(l);
+    auto r = rules(right,"R"); r.requirements.push_back({patch.digest,"2"}); library.definePackage(r);
+    auto diamond = leafRules; diamond.requirements={{left.digest,"L"},{right.digest,"R"}};
+    auto conflict = library.preview(leaf.id,diamond);
+    expect(!conflict.conflicts.empty() && conflict.order.size()==5,"Shared dependency or sibling conflict check failed.");
+    rejected([&]{library.configure(leaf.id,diamond);});
+    diamond.ordered=true;
+    library.configure(leaf.id,diamond);
+    resolved=library.preview(leaf.id);
+    expect(resolved.conflicts.empty() && resolved.mount.sources.at("data/ini/shared.ini")==right.digest &&
+           resolved.mount.overrides.at("data/ini/shared.ini").size()==2,"Explicit sibling ordering failed.");
+    const auto cycleA = import("cycle-a","a.big","Data/INI/A.ini","A");
+    const auto cycleB = import("cycle-b","b.big","Data/INI/B.ini","B");
+    auto ca=rules(cycleA,"A"), cb=rules(cycleB,"B");
+    ca.requirements={{cycleB.digest,"B"}}; cb.requirements={{cycleA.digest,"A"}};
+    library.definePackage(ca); library.definePackage(cb);
+    rejected([&]{library.preview(cycleA.id,ca);});
+    auto excluded=diamond; excluded.exclusions.push_back({patch.digest,"missing.big"});
+    rejected([&]{library.configure(leaf.id,excluded);});
+    const auto layeredFingerprint=resolved.mount.digest;
+    auto alternatives=library.history(leaf.id);
+    auto previous=std::find_if(alternatives.begin(),alternatives.end(),[&](const ProfileVersion &v){return v.rules.version=="4" && v.rules.requirements.size()==1;});
+    expect(previous!=alternatives.end(),"Package edits discarded earlier resolution rules.");
+    library.select(leaf.id);
+    const auto committed=serializeRules(library.profileRules(leaf.id));
+    put(library.root()/"Mods.ini.tmp/failure","block catalog replacement");
+    auto uncommitted=diamond; uncommitted.version="uncommitted";
+    rejected([&]{library.configure(leaf.id,uncommitted);});
+    expect(serializeRules(library.profileRules(leaf.id))==committed,"Failed configuration replaced its accepted rule revision.");
+    rejected([&]{library.restore(leaf.id,previous->fingerprint,progress);});
+    expect(library.read().selected==leaf.id && serializeRules(library.profileRules(leaf.id))==committed &&
+           library.preview(leaf.id).mount.digest==layeredFingerprint,"A catalog write failure changed content or accepted package choices.");
+    fs::remove_all(library.root()/"Mods.ini.tmp");
+    library.restore(leaf.id,previous->fingerprint,progress);
+    expect(library.preview(leaf.id).order.size()==4,"Restore did not recover the original package graph.");
+    library.restore(leaf.id,layeredFingerprint,progress);
+    expect(library.preview(leaf.id).mount.digest==layeredFingerprint,"Restore changed the pinned graph fingerprint.");
+    auto copy=library.clone(leaf.id,"Layered clone",progress);
+    expect(library.preview(copy.id).mount.digest==resolved.mount.digest,"Clone lost its package pins.");
+    put(root/"layered-patch/Data/INI/Added.ini","additional data");
+    const auto updated=library.applyPatch(copy.id,root/"layered-patch",progress);
+    const auto updatedMount=library.preview(copy.id);
+    expect(updatedMount.order.size()==resolved.order.size() &&
+           updatedMount.mount.sources.at("data/scripts/skirmishscripts.scb")==updated.digest &&
+           updatedMount.mount.requiredProviders.at("data/scripts/skirmishscripts.scb")==updated.digest &&
+           library.preview(leaf.id).mount.digest==resolved.mount.digest,
+           "Patching a layered clone dropped dependencies, provider pins or sibling isolation.");
+}
+
+void renamedPackages(const fs::path &root)
+{
+    const auto source=root/"canonical-package";
+    put(source/"original.big",big("Data/INI/Content.ini","same asset bytes"));
+    const auto inspected=inspect(source);
+    PackageRules rules; rules.digest=inspected.digest; rules.version="fixture 1"; rules.files=inspected.fileDigests;
+    Manager library(root/"renamed-library",root/"renamed-vanilla");
+    library.definePackage(rules); // Metadata can arrive before the actual assets.
+    const auto renamed=root/"download-renamed.gib";
+    put(renamed,get(source/"original.big"));
+    Progress progress;
+    const auto imported=library.importMod(renamed,progress);
+    expect(imported.digest==inspected.digest && fs::exists(library.content(imported.id)/"original.big") &&
+           fs::exists(renamed) && library.profileRules(imported.id).files==rules.files,
+           "A content-pinned file table did not recognize a renamed package archive.");
+    expect(library.importMod(source,progress).id==imported.id,"Canonical reimport failed to deduplicate a renamed package.");
+    expect(serializeRules(parseRules(serializeRules(rules)))==serializeRules(rules),"File digest rules did not round trip.");
+    const auto revision=library.root()/"rule-versions"/(library.read().find(imported.id)->ruleStamp+".ini");
+    const auto text=get(revision);
+    put(revision,text+"\n");
+    rejected([&]{library.preview(imported.id);});
+    put(revision,text);
+    expect(library.preview(imported.id).order.size()==1,"Could not reopen the exact accepted rule revision.");
+}
+
+void noSpace(const fs::path &root)
+{
+#ifndef _WIN32
+    expect(std::getenv("GM_MOD_SPACE_SHIM")!=nullptr,"Run the low-space test through run_mod_enospc_check.py.");
+    Manager library(root/"space-library",root/"space-base");Progress p;
+    put(root/"space-source/Data/INI/Keep.ini","base bytes");
+    const auto original=library.importMod(root/"space-source",p);
+    put(library.profile(original.id)/"Options.ini","source preferences");
+    const auto first=library.clone(original.id,"First",p), second=library.clone(original.id,"Second",p);
+    library.select(first.id);
+    put(root/"space-patch/Data/INI/Keep.ini","changed bytes");
+    const auto committed=get(library.root()/"Mods.ini");
+    setenv("GM_MOD_TEST_ENOSPC","1",1);
+    bool cloneFailed=false, patchFailed=false;
+    try { library.clone(original.id,"Cancelled low-space clone",p); }
+    catch (const std::exception &e) {cloneFailed=std::string(e.what()).find("Not enough free space")!=std::string::npos;}
+    try { library.applyPatch(first.id,root/"space-patch",p); }
+    catch (const std::exception &e) {patchFailed=std::string(e.what()).find("Not enough free space")!=std::string::npos;}
+    unsetenv("GM_MOD_TEST_ENOSPC");
+    expect(std::getenv("GM_MOD_TEST_SPACE_SEEN") && cloneFailed && patchFailed,"Filesystem space failure was not exercised.");
+    expect(get(library.root()/"Mods.ini")==committed && library.read().mods.size()==3 &&
+           inspect(library.content(original.id)).digest==original.digest &&
+           inspect(library.content(first.id)).digest==original.digest && inspect(library.content(second.id)).digest==original.digest &&
+           get(library.profile(first.id)/"Options.ini")=="source preferences",
+           "A low-space clone/patch changed a committed profile or sibling.");
+    for (const auto &entry:fs::directory_iterator(library.root())) {
+        const auto name=entry.path().filename().string();
+        expect(name.find("stage-")!=0 && name.find("clone-")!=0,"Low-space operation leaked partial staging/profile state.");
+    }
+    std::cout<<"ENOSPC clone and patch rollback PASS: three profiles and settings unchanged.\n";
+    setenv("GM_MOD_TEST_MARKER_REMOVE_FAIL","1",1);
+    const auto committedClone=library.clone(original.id,"Committed despite marker cleanup",p);
+    unsetenv("GM_MOD_TEST_MARKER_REMOVE_FAIL");
+    expect(std::getenv("GM_MOD_TEST_MARKER_SEEN") && library.read().find(committedClone.id) &&
+           get(library.profile(committedClone.id)/"Options.ini")=="source preferences" &&
+           fs::exists(library.root()/("clone-"+committedClone.id)),
+           "Post-publication marker cleanup failure removed a committed clone.");
+    std::string active;library.launch(false,active);library.ready();
+    expect(library.read().find(committedClone.id) && !fs::exists(library.root()/("clone-"+committedClone.id)),
+           "Healthy startup did not preserve and clean the committed clone.");
+    std::cout<<"Post-publication marker cleanup failure PASS: committed clone preserved.\n";
+#endif
+}
+
+void cloneTransactions(const fs::path &root)
+{
+    Manager library(root/"clone-transactions",root/"clone-base");Progress p;
+    put(root/"clone-transaction-source/Data/INI/Keep.ini","bytes");
+    const auto base=library.importMod(root/"clone-transaction-source",p);
+    const std::string incomplete="111111111111111111111111";
+    expect(base.id!=incomplete,"Unexpected fixture ID collision.");
+    fs::copy(library.content(base.id),library.content(incomplete),fs::copy_options::recursive);
+    put(library.profile(incomplete)/"Options.ini","uncommitted preferences");
+    put(library.root()/"profile-rules"/(incomplete+".ini"),serializeRules(library.profileRules(base.id)));
+    put(library.root()/("clone-"+incomplete),incomplete);
+    std::string active;
+    library.launch(false,active);
+    expect(!library.read().find(incomplete) && !fs::exists(library.content(incomplete)) &&
+           !fs::exists(library.profile(incomplete)) && !fs::exists(library.root()/("clone-"+incomplete)),
+           "An uncommitted clone was resurrected by orphan recovery.");
+    const auto committed=library.clone(base.id,"Published clone",p);
+    put(library.profile(committed.id)/"Options.ini","committed preferences");
+    put(library.root()/("clone-"+committed.id),committed.id);
+    library.launch(false,active);
+    expect(library.read().find(committed.id)->label()=="Published clone" &&
+           get(library.profile(committed.id)/"Options.ini")=="committed preferences" &&
+           fs::exists(library.content(committed.id)) && !fs::exists(library.root()/("clone-"+committed.id)),
+           "A committed clone marker removed published profile data.");
+    put(library.root()/("clone-"+committed.id),committed.id);
+    put(library.root()/"Mods.ini","damaged catalog");
+    rejected([&]{library.launch(false,active);});
+    expect(fs::exists(library.root()/("clone-"+committed.id)) && fs::exists(library.content(committed.id)) &&
+           get(library.profile(committed.id)/"Options.ini")=="committed preferences",
+           "A damaged catalog caused destructive clone-marker cleanup.");
+}
+
+void selectionVerification(const fs::path &root)
+{
+    Manager library(root/"verified-library",root/"verified-base");Progress p;
+    put(root/"verified-a/Data/INI/Value.ini","A");put(root/"verified-b/Data/INI/Value.ini","B");
+    const auto a=library.importMod(root/"verified-a",p), b=library.importMod(root/"verified-b",p);
+    const auto before=get(library.root()/"Mods.ini");
+    auto checked=library.verifySelection(a.id,FilePriority::Game,WaterRendering::Preserve,CloudRendering::Preserve,p);
+    expect(get(library.root()/"Mods.ini")==before && library.read().selected.empty(),"Readonly verification mutated the catalog.");
+    library.select(std::move(checked));
+    expect(library.read().selected==a.id && library.read().find(a.id)->priority==FilePriority::Game,
+           "Verified selection failed to commit its requested settings.");
+    auto stale=library.verifySelection(b.id,FilePriority::Mod,{},{},p);
+    library.select(a.id,FilePriority::Mod);
+    rejected([&]{library.select(std::move(stale));});
+    expect(library.read().selected==a.id && library.read().find(a.id)->priority==FilePriority::Mod,
+           "A stale verification ignored a catalog priority change.");
+    p.cancel=true;
+    rejected([&]{library.verifySelection(b.id,{},{},{},p);});p.cancel=false;
+    put(library.content(b.id)/"Data/INI/Value.ini","changed after import");
+    rejected([&]{library.verifySelection(b.id,{},{},{},p);});
+    expect(library.read().selected==a.id,"Failed verification changed the selected profile.");
+    const auto rules=library.profileRules(a.id);
+    library.exportRules(a.id,rules,{"original source preview"});
+    const auto bundle=library.profile(a.id)/"PackageRules.ini", report=library.profile(a.id)/"PackageSources.txt";
+    const auto savedBundle=get(bundle), savedReport=get(report);
+    auto cycle=rules;cycle.requirements.push_back({a.digest,""});
+    rejected([&]{library.exportRules(a.id,cycle,{"bad preview"});});
+    expect(get(bundle)==savedBundle && get(report)==savedReport,"Failed export validation truncated a good file.");
+    put(library.profile(a.id)/"PackageRules.ini.tmp/failure","block atomic replacement");
+    rejected([&]{library.exportRules(a.id,rules,{"new preview"});});
+    expect(get(bundle)==savedBundle && get(report)==savedReport,"Failed export publication truncated a good file.");
+    fs::remove_all(library.profile(a.id)/"PackageRules.ini.tmp");
+}
+
+void unicodeProfiles(const fs::path &root)
+{
+    Manager library(root/"unicode-library",root/"unicode-base");Progress p;
+    put(root/"unicode-data/Data/INI/Keep.ini","bytes");
+    const auto mod=library.importMod(root/"unicode-data",p);
+    const std::string name = u8"RotR \u2013 \u65e5\u672c\u8a9e \U0001f600";
+    library.rename(mod.id,name);
+    expect(library.read().find(mod.id)->label()==name,"UTF-8 profile name did not round trip through Mods.ini.");
+    const std::string copyName = u8"\u041a\u043e\u043f\u0438\u044f \u2013 \u6d4b\u8bd5";
+    const auto copy = library.clone(mod.id,copyName,p);
+    expect(library.read().find(copy.id)->label()==copyName,"UTF-8 clone name changed during persistence.");
+    std::string bmp, supplementary;
+    for (int i = 0; i < 96; ++i) bmp += u8"\u754c";
+    for (int i = 0; i < 48; ++i) supplementary += u8"\U0001f600";
+    library.rename(mod.id,bmp);expect(library.read().find(mod.id)->label()==bmp,"Name limit counted UTF-8 bytes instead of text units.");
+    library.rename(mod.id,supplementary);expect(library.read().find(mod.id)->label()==supplementary,"Supplementary Unicode name failed to round trip.");
+    rejected([&]{library.rename(mod.id,bmp+u8"\u754c");});
+    rejected([&]{library.rename(mod.id,supplementary+u8"\U0001f600");});
+    rejected([&]{library.rename(mod.id,"bad\xc0\xaf");});
+    rejected([&]{library.rename(mod.id,"bad\xed\xa0\x80");});
+}
+
+void legacyRemoval(const fs::path &root)
+{
+    Manager library(root/"legacy-removal",root/"legacy-vanilla");Progress p;
+    put(root/"legacy-asset/Data/INI/Keep.ini","retained legacy bytes");
+    const auto mod=library.importMod(root/"legacy-asset",p);
+    put(library.profile(mod.id)/"Save/Kept.sav","history probe");
+    fs::remove_all(library.root()/"packages"); // pre-1.3 storage had only mods/<id>
+    library.remove(mod.id,false,{});
+    expect(inspect(library.packageContent(mod.digest)).digest==mod.digest &&
+           get(library.profile(mod.id)/"Save/Kept.sav")=="history probe" && !fs::exists(library.content(mod.id)),
+           "Legacy profile removal discarded its only referenced package version.");
+}
+
+void inheritedBlockers(const fs::path &root)
+{
+    Manager library(root/"blocker-library",root/"blocker-base");Progress p;
+    put(root/"blocked-parent/Data/INI/CommandSet.ini","CommandSet Probe\n 28 = Command_Probe\nEnd\n");
+    const auto parent=library.importMod(root/"blocked-parent",p);
+    expect(!parent.blocker.empty(),"Blocked command set fixture did not exceed the supported grid.");
+    put(root/"fixed-child/Data/INI/CommandSet.ini","CommandSet Probe\n 1 = Command_Probe\nEnd\n");
+    const auto child=library.importMod(root/"fixed-child",p);
+    PackageRules rules;rules.digest=child.digest;rules.requirements={{parent.digest,""}};
+    library.configure(child.id,rules);
+    expect(library.preview(child.id).mount.blocker.empty(),"Overridden parent command set blocked a valid child.");
+    rejected([&]{library.select(parent.id);});
+    put(root/"unfixed-child/Data/INI/Other.ini","other");
+    const auto unfixed=library.importMod(root/"unfixed-child",p);
+    rules.digest=unfixed.digest;
+    rejected([&]{library.configure(unfixed.id,rules);});
+}
+
+void pinnedRecipes(const fs::path &root)
+{
+    Manager library(root/"recipe-library",root/"recipe-base"); Progress p;
+    auto asset=[&](const char *name,const char *member) {
+        const auto source=root/"recipe-inputs"/name;
+        put(source/(std::string(name)+".big"),big(member,name));
+        return library.importMod(source,p);
+    };
+    auto definition=[](const Mod &mod,const char *version) {PackageRules r;r.digest=mod.digest;r.version=version;return r;};
+    const auto a=asset("a","Data/INI/Value.ini"), b=asset("b","Data/INI/Value.ini");
+    auto ar=definition(a,"A"), br=definition(b,"B");
+    library.definePackage(ar);library.configure(a.id,ar);
+    library.definePackage(br);library.configure(b.id,br);
+    const auto mid=asset("mid","Data/INI/Mid.ini");
+    auto mr=definition(mid,"M");mr.requirements={{a.digest,"A"}};
+    library.definePackage(mr);library.configure(mid.id,mr);
+    const auto oldMid=library.preview(mid.id).mount.digest;
+    auto pinned=mr;pinned.requirements={library.pin(a.id)};library.configure(mid.id,pinned);
+    expect(library.preview(mid.id).mount.digest==oldMid,"Recipe pin syntax changed an equivalent effective fingerprint.");
+    const auto left=asset("left","Data/INI/Left.ini"), right=asset("right","Data/INI/Right.ini");
+    auto lr=definition(left,"L"), rr=definition(right,"R");
+    lr.requirements={{mid.digest,"M"}};
+    rr.requirements={library.pin(mid.id)};
+    library.definePackage(lr);library.definePackage(rr);
+    const auto top=asset("top","Data/INI/Top.ini");
+    auto tr=definition(top,"T");tr.requirements={{left.digest,"L"},{right.digest,"R"}};tr.ordered=true;
+    library.configure(top.id,tr);
+    const auto before=library.preview(top.id);
+    expect(before.order.size()==5 && before.mount.sources.at("data/ini/value.ini")==a.digest,
+           "Mixed global and exact recipe references failed to share one parent.");
+    const auto bundle=parseRuleBundle(library.exportRules(tr));
+    expect(bundle.size()==6,"Bundle omitted an alternate immutable recipe for the same assets.");
+    Manager imported(root/"recipe-imported",root/"recipe-imported-base");
+    for (const auto &r:bundle) imported.definePackage(r);
+    for (const char *name:{"a","mid","left","right","top"}) imported.importMod(root/"recipe-inputs"/name,p);
+    const auto catalog=imported.read();
+    const auto found=std::find_if(catalog.mods.begin(),catalog.mods.end(),[&](const Mod &m){return m.digest==top.digest;});
+    expect(found!=catalog.mods.end() && imported.preview(found->id).mount.digest==before.mount.digest,
+           "Deep rule bundle did not reproduce the same pinned graph against separately imported assets.");
+    auto alternate=mr;alternate.requirements={library.pin(b.id)};
+    library.configure(mid.id,alternate);
+    expect(library.preview(top.id).mount.digest==before.mount.digest,"Editing a parent profile changed an already pinned child.");
+    library.importMod(root/"recipe-inputs/mid",p,mid.id);
+    expect(library.preview(mid.id).mount.sources.at("data/ini/value.ini")==b.digest,
+           "Repair reset a profile's accepted recipe to the shared package default.");
+    const auto accepted = library.preview(mid.id).mount.digest;
+    put(library.profile(mid.id)/"Save/Keep.sav","recorded with B");
+    library.remove(mid.id,false,{});
+    const auto reinstalled = library.importMod(root/"recipe-inputs/mid",p);
+    expect(reinstalled.id == mid.id && library.preview(mid.id).mount.digest == accepted &&
+           get(library.profile(mid.id)/"Save/Keep.sav") == "recorded with B",
+           "Reinstalling a retained profile lost the package choices needed by its saves.");
+    const auto tail=asset("tail","Data/INI/Tail.ini");
+    auto vr=definition(tail,"V");vr.requirements={library.pin(mid.id)};
+    library.definePackage(vr);library.configure(tail.id,vr);
+    const auto variant=library.preview(tail.id);
+    expect(variant.order.size()==3 && variant.mount.sources.at("data/ini/value.ini")==b.digest,
+           "New child did not inherit the selected profile's local parent choices.");
+    const auto bad=asset("bad","Data/INI/Bad.ini");
+    auto conflict=definition(bad,"bad");conflict.requirements={{left.digest,"L"},{tail.digest,"V"}};conflict.ordered=true;
+    rejected([&]{library.configure(bad.id,conflict);});
+    library.restore(mid.id,oldMid,p);
+    expect(library.preview(mid.id).mount.digest==oldMid && library.preview(tail.id).mount.digest==variant.mount.digest,
+           "History restore altered another profile's exact dependency recipe.");
+}
+
+void profileIdentity(const fs::path &root)
+{
+    Manager library(root/"identity-library",root/"identity-vanilla");
+    put(root/"identity-source/Data/INI/Test.ini","base");
+    put(root/"identity-source/Data/INI/Keep.ini","unchanged");
+    Progress progress;
+    const auto original = library.importMod(root/"identity-source",progress);
+    put(library.profile(original.id)/"Options.ini","personal settings");
+    put(library.profile(original.id)/"Hotkeys.ini","custom keys");
+    put(library.profile(original.id)/"Save/History.sav","history");
+    library.rename(original.id,"My base");
+    auto first = library.clone(original.id,"First variant",progress);
+    auto second = library.clone(original.id,"Second variant",progress);
+    expect(first.id != original.id && second.id != first.id && library.read().mods.size() == 3,
+           "Clones did not receive independent identities.");
+    expect(fs::equivalent(library.content(first.id)/"Data/INI/Test.ini",library.content(original.id)/"Data/INI/Test.ini"),
+           "Clone did not share unchanged content.");
+    expect(get(library.profile(first.id)/"Options.ini") == "personal settings" &&
+           !fs::exists(library.profile(first.id)/"Save") && !fs::exists(library.profile(first.id)/"Replays"),
+           "Clone settings or history isolation failed.");
+    expect(get(library.profile(first.id)/"Hotkeys.ini")=="custom keys", "Clone omitted custom hotkey preferences.");
+    put(library.profile(first.id)/"Hotkeys.ini","independent keys");
+    expect(get(library.profile(original.id)/"Hotkeys.ini")=="custom keys", "Clone shared writable hotkey preferences.");
+    put(root/"identity-patch/Data/INI/Test.ini","changed");
+    library.applyPatch(first.id,root/"identity-patch",progress);
+    expect(fs::equivalent(library.content(first.id)/"Data/INI/Keep.ini",library.content(original.id)/"Data/INI/Keep.ini"),
+           "Patching a clone copied unchanged base files instead of sharing them.");
+    expect(get(library.content(original.id)/"Data/INI/Test.ini") == "base" &&
+           get(library.content(second.id)/"Data/INI/Test.ini") == "base" &&
+           library.read().find(first.id)->label() == "First variant", "Patch changed a sibling or profile name.");
+    library.importMod(root/"identity-source",progress,first.id);
+    expect(library.read().find(first.id)->digest == original.digest && library.read().find(first.id)->label() == "First variant",
+           "Explicit replacement selected a matching sibling.");
+    expect(library.importMod(root/"identity-source",progress).id == original.id,
+           "Regular reimport failed to deduplicate.");
+    progress.cancel = true;
+    rejected([&]{library.clone(original.id,"Cancelled",progress);});
+    expect(library.read().mods.size() == 3,"Cancelled clone was published.");
+    progress.cancel = false;
+    const auto versions = library.history(first.id);
+    auto changed = std::find_if(versions.begin(),versions.end(),[&](const ProfileVersion &v){return v.rules.digest != original.digest;});
+    expect(changed != versions.end(),"Updating a clone discarded its previous pinned rules.");
+    library.restore(first.id,changed->fingerprint,progress);
+    expect(get(library.content(first.id)/"Data/INI/Test.ini")=="changed" &&
+           library.read().find(first.id)->label()=="First variant" &&
+           get(library.profile(first.id)/"Options.ini")=="personal settings", "Restoring a version changed profile identity or preferences.");
+    library.restore(first.id,original.digest,progress);
+    expect(get(library.content(first.id)/"Data/INI/Test.ini")=="base", "Could not restore the original profile files.");
+    library.remove(first.id,true,{});
+    expect(get(library.content(second.id)/"Data/INI/Test.ini") == "base" &&
+           get(library.profile(original.id)/"Save/History.sav") == "history", "Removing a clone changed its sibling.");
+    rejected([&]{library.rename(original.id,"bad\nname");});
+    rejected([&]{library.rename(original.id,"   ");});
+    Manager reopened(library.root(),root/"identity-vanilla");
+    expect(reopened.read().find(original.id)->label() == "My base", "Profile name did not survive restart.");
+    reopened.remove(original.id,false,{});
+    const auto existing = reopened.importMod(root/"identity-source",progress);
+    expect(existing.id == second.id && !reopened.read().find(original.id) &&
+           get(reopened.profile(original.id)/"Save/History.sav") == "history",
+           "A normal reimport revived a removed profile despite an installed duplicate.");
+}
+
+void emptyArchives(const fs::path &root)
+{
+    Manager library(root/"empty-archive-library",root/"base");
+    Progress progress;
+    auto empty=[](unsigned size, unsigned boundary) {
+        std::string out="BIGF"+little(size)+std::string(4,'\0');
+        for (int i=3; i>=0; --i) out.push_back(char(boundary>>(i*8)));
+        return out;
+    };
+    const auto header=empty(16,16);
+    const auto marker=empty(24,23)+std::string("L225\0\0\0\0",8);
+    const auto source=root/"Empty placeholders";
+    put(source/"Rules.big",big("Data\\INI\\Useful.ini","actual rules"));
+    put(source/"Empty.big",header);
+    put(source/"Placeholder.gib",marker);
+    const auto imported=library.importMod(source,progress);
+    const auto mount=inspect(library.content(imported.id));
+    expect(mount.entries==1 && mount.archives.size()==3 && mount.contains("data/ini/useful.ini"),
+           "Valid empty BIG placeholders lost the actual mod content.");
+    const auto raw=root/"OnlyEmpty.big";
+    put(raw,marker);
+    rejected([&]{library.importMod(raw,progress);});
+    auto damaged=marker; damaged.back()=1;
+    for (const auto &bad : {empty(16,15),empty(24,24)+std::string("L225\0\0\0\0",8),
+                           damaged,header+"trailing",marker.substr(0,23)}) {
+        put(source/"Placeholder.gib",bad);
+        rejected([&]{library.importMod(source,progress);});
+    }
+    expect(inspect(library.content(imported.id)).digest==imported.digest,
+           "Malformed empty BIG damaged the working profile.");
+    // A familiar filename must never enable general duplicate acceptance.
+    const auto name=std::string("Maps\\MapCache.ini");
+    const auto offset=16+2*(9+unsigned(name.size()));
+    auto be=[](unsigned n) { std::string out; for (int i=3;i>=0;--i) out.push_back(char(n>>(8*i))); return out; };
+    const auto duplicate=std::string("BIGF")+little(offset+6)+be(2)+be(offset)+
+        be(offset)+be(3)+name+'\0'+be(offset+3)+be(3)+name+'\0'+"oldnew";
+    for (const auto *filename : {"Unrecognized.big","!!!SHW_Intrnl_Maps.gib"}) {
+        const auto path=root/filename;
+        put(path,duplicate);
+        rejected([&]{library.importMod(path,progress);});
+    }
+}
+
+void genLauncherFolders(const fs::path &root)
+{
+    Manager library(root/"genlauncher-library",root/"base");
+    Progress progress;
+    const auto mod=root/"genlauncher-source/GLM/C&C Shockwave";
+    const auto base=mod/"1.201 GenLauncher Fix 1";
+    const auto patch=mod/"Patches/C&C Shockwave Public Beta/1.25 Beta 8";
+    const auto addon=mod/"Addons/Control Bar/1.0";
+    const auto old=big("Data\\INI\\Base.ini","unchanged base");
+    const auto update=big("Data\\INI\\Updated.ini","patch rules");
+    put(base/"!Shw_ini.gib",old);
+    put(base/"Data/Movies/Intro.bik","base movie");
+    put(base/"Launcher.exe","MZ");
+    put(base/"!Shw_ini.gib.GOF","original camera backup");
+    put(patch/"!Shw_ini.gib",update);
+    put(patch/"!!!SHW_Intrnl_Main.gib",big("Data\\Generals.str",
+        "Version:Format2\n\"ShockWave V1.25 Beta 8, Zerohour Version %d.%d\"\nEND\n"));
+    put(addon/"!!ControlBar.big",big("Window\\ControlBar.wnd","optional"));
+    put(mod/"Executables/Helper/1.0/Native.ini","not game content");
+    put(mod/"unfinished.GLTC/!Incomplete.gib",big("Data\\INI\\Incomplete.ini","partial"));
+    const auto exact=library.importMod(base,progress);
+    const auto imported=library.importMod(mod,progress);
+    expect(library.importMod(fs::path(mod.u8string()+"/"),progress).digest==imported.digest,
+           "GenLauncher discovery changed with a trailing directory separator.");
+    expect(imported.digest==exact.digest &&
+           get(library.content(imported.id)/"!Shw_ini.gib")==old &&
+           !fs::exists(library.content(imported.id)/"!!ControlBar.big") &&
+           !fs::exists(library.content(imported.id)/"!Incomplete.gib"),
+           "GenLauncher parent mixed base, patch, add-on or incomplete versions.");
+    const auto copy=library.clone(imported.id,"Beta clone",progress);
+    put(library.profile(imported.id)/"Save/Kept.sav","base save");
+    put(library.profile(copy.id)/"Save/Kept.sav","clone save");
+    // Selecting a patch's parent is safe only while it contains one version.
+    const auto changed=library.applyPatch(copy.id,patch.parent_path(),progress);
+    expect(changed.digest!=imported.digest && changed.name=="ShockWave 1.25 Beta 8" &&
+           get(library.content(copy.id)/"!Shw_ini.gib")==update &&
+           get(library.content(copy.id)/"Data/Movies/Intro.bik")=="base movie" &&
+           get(library.content(imported.id)/"!Shw_ini.gib")==old &&
+           get(library.profile(imported.id)/"Save/Kept.sav")=="base save" &&
+           get(library.profile(copy.id)/"Save/Kept.sav")=="clone save",
+           "GenLauncher patch lost unchanged files or changed its sibling profile.");
+    const auto before=get(library.root()/"Mods.ini");
+    put(mod/"1.201 older/!Shw_ini.gib",old);
+    rejected([&]{library.importMod(mod,progress);});
+    rejected([&]{library.importMod(mod.parent_path(),progress);});
+    rejected([&]{library.importMod(mod/"unfinished.GLTC",progress);});
+    put(patch.parent_path()/"1.25 Beta 7/!Shw_ini.gib",old);
+    rejected([&]{library.applyPatch(copy.id,patch.parent_path(),progress);});
+    put(mod/"Addons/Second option/1.0/!!Second.big",big("Data\\INI\\Option.ini","option"));
+    rejected([&]{library.importMod(mod/"Addons",progress);});
+    expect(get(library.root()/"Mods.ini")==before && inspect(library.content(copy.id)).digest==changed.digest,
+           "Ambiguous GenLauncher selection changed a working profile.");
+    // Version folders remain selectable even when other versions coexist.
+    expect(library.importMod(base,progress).digest==imported.digest,
+           "Explicit GenLauncher base version was not selectable.");
+    const auto option=library.importMod(addon.parent_path(),progress);
+    expect(inspect(library.content(option.id)).archives.size()==1,
+           "Explicit GenLauncher add-on parent did not select its single version.");
+    const auto legacy=root/"genlauncher-source/GenLauncherModifications/Another Mod";
+    put(legacy/"1.0/Data/INI/OnlyLoose.ini","loose base");
+    put(legacy/"Patches/Fix/1.0/Data/INI/OnlyLoose.ini","optional patch");
+    const auto loose=library.importMod(legacy,progress);
+    expect(get(library.content(loose.id)/"Data/INI/OnlyLoose.ini")=="loose base",
+           "Historical GenLauncher folder or loose-only base discovery failed.");
+    Manager reopened(library.root(),root/"base");
+    reopened.select(imported.id);
+    reopened.select(copy.id);
+    expect(reopened.preview(imported.id).mount.digest==imported.digest &&
+           reopened.preview(copy.id).mount.digest==changed.digest,
+           "GenLauncher profile selection changed after reopening.");
+}
+
 void patching(const fs::path &root)
 {
     Manager library(root/"patch-library",root/"base");
@@ -404,8 +962,7 @@ void patching(const fs::path &root)
     expect(library.applyPatch(base.id,patch,p).digest==patched.digest,"Reapplying a patch changed its contents.");
     const auto old = library.importMod(source,p);
     expect(old.id!=base.id && old.digest==base.digest,"Cannot reinstall the base release separately.");
-    rejected([&]{library.applyPatch(old.id,patch,p);});
-    expect(library.read().find(old.id)->digest==base.digest,"Duplicate patch switched profiles.");
+    expect(library.applyPatch(old.id,patch,p).digest == patched.digest, "Cannot patch an independent profile to an existing version.");
     put(root/"extra-files/Data/INI/New.ini","added");
     library.applyPatch(base.id,root/"extra-files",p);
     expect(inspect(content).contains("Data/INI/New.ini"),"Folder patch not applied.");
@@ -436,6 +993,17 @@ void rotrPatch(const fs::path &root)
     put(root/"!Shw_INI.gib",big("Data\\INI\\Other.ini","other"));
     auto other = library.importMod(root/"!Shw_INI.gib",p);
     rejected([&]{library.applyPatch(other.id,patch,p);});
+    const auto beta=root/"PB2";
+    put(beta/"!!Rotr_Intrnl_AI.gib",big("Data\\Scripts\\New.scb","PB2"));
+    put(beta/"!!Rotr_Intrnl_INI.gib",big("Data\\INI\\Beta.ini","PB2"));
+    put(beta/"!!Rotr_Intrnl_Main.gib",big("Art\\W3D\\Model.w3d","model"));
+    put(beta/"!!Rotr_Intrnl_Eng.gib",strings("ROTR 1.87 PB 2.0"));
+    const auto standalone=library.importMod(beta,p);
+    expect(library.preview(standalone.id).mount.blocker.find("1.86")!=std::string::npos,
+           "PB2 without its parent did not explain how to install the missing base.");
+    rejected([&]{library.select(standalone.id);});
+    rejected([&]{library.applyPatch(base.id,beta,p);});
+    const auto retained=library.clone(base.id,"Original",p);
     auto updated = library.applyPatch(base.id,patch,p);
     library.select(base.id);
     std::string id;
@@ -445,12 +1013,76 @@ void rotrPatch(const fs::path &root)
            data.title==updated.name && data.contains("Data/Audio/Tracks/ROTR_Shell.mp3") &&
            data.members.at("data/ini/rules.ini")==0 && data.archives.size()==5,
            "The combined ROTR release lost its version, priority or base content.");
+
+    const auto han=root/"Hanpatch";
+    put(han/"!!!!!!!!!Hanpatch_v331_Core.big",big("Data\\INI\\Han.ini","33.1"));
+    put(han/"!!!!!!!!!Hanpatch_v331_Lang.big",big("Data\\Generals.str",
+        "Version:Format2\r\n\"ZH V%d.%02d, ROTR 1.87 PB 2.0, Hanpatch v33.1\"\r\nEND\r\n"));
+    const auto epa=root/"EPA";
+    put(epa/"!!!!!!!!!!ROTRJapan3BPack1.big",big("Data\\INI\\Japan.ini","Japan"));
+    put(epa/"!!!!!!!!!!ROTRJapan3BPack3.big",strings("ROTR 1.87 PB 2.0"));
+    put(epa/"!!!!!!!!!!ROTRJapanScripts.big",big("Data\\Scripts\\SkirmishScripts.scb","EPA"));
+    const auto pb=library.clone(base.id,"RotR",p);
+    for (const auto &addOn:{han,epa}) {
+        rejected([&]{library.applyPatch(pb.id,addOn,p);});
+        expect(library.read().find(pb.id)->digest==updated.digest,"Wrong-base patch modified the target.");
+    }
+    const auto installed=library.applyPatch(pb.id,beta,p);
+    const auto published=library.preview(pb.id).mount;
+    expect(installed.name=="Rise of the Reds 1.87 PB 2.0" && installed.label()=="RotR" &&
+           published.archives.size()==7 && published.contains("Data/Scripts/New.scb") &&
+           !published.contains("Data/Scripts/AI.scb") && !published.contains("info.txt") &&
+           published.contains("Data/INI/Rules.ini") && !fs::exists(library.content(pb.id)/"!Rotr_INI.gib") &&
+           library.preview(base.id).mount.contains("Data/Scripts/AI.scb") &&
+           library.preview(retained.id).mount.contains("info.txt"),
+           "Applying PB2 left obsolete data in the clone or changed a base release.");
+    expect(library.applyPatch(pb.id,beta,p).digest==installed.digest,"PB2 was not repeatable.");
+    const auto h=library.clone(pb.id,"RotR with Hanpatch",p), e=library.clone(pb.id,"RotR EPA",p);
+    const auto patched=library.applyPatch(h.id,han,p);
+    const auto alliance=library.applyPatch(e.id,epa,p);
+    const auto hm=library.preview(h.id).mount, em=library.preview(e.id).mount, original=library.preview(pb.id).mount;
+    expect(patched.name=="Rise of the Reds 1.87 PB 2.0 + Hanpatch 33.1" && patched.label()==h.label() &&
+           alliance.name=="Rise of the Reds 1.87 PB 2.0 + EPA" && alliance.label()==e.label() &&
+           hm.contains("Data/INI/Han.ini") && !hm.contains("Data/INI/Japan.ini") &&
+           em.contains("Data/INI/Japan.ini") && !em.contains("Data/INI/Han.ini") &&
+           !original.contains("Data/INI/Japan.ini") && !original.contains("Data/INI/Han.ini") &&
+           original.digest==published.digest,"Submod patch selection leaked between cloned profiles.");
+
+    // A layered 1.86 profile must also suppress obsolete data in its 1.85 parent.
+    PackageRules first;
+    first.digest=retained.digest; first.version="1.85";
+    library.configure(retained.id,first);
+    fs::path staged=root/"staged-update";
+    extract(patch,staged,p);
+    PackageRules second;
+    second.digest=inspect(staged).digest; second.version="1.86";
+    second.requirements={library.pin(retained.id)};
+    library.definePackage(second);
+    const auto layered=library.importMod(patch,p);
+    const auto copy=library.clone(layered.id,"Layered update",p);
+    library.applyPatch(copy.id,beta,p);
+    const auto view=library.preview(copy.id);
+    expect(view.mount.archives.size()==published.archives.size() &&
+           view.mount.members.size()==published.members.size() &&
+           library.profileRules(copy.id).version=="1.87 PB 2.0" &&
+           library.profileRules(layered.id).version=="1.86" &&
+           !view.mount.contains("info.txt") && view.mount.contains("Data/Scripts/New.scb") &&
+           !view.mount.contains("Data/Scripts/AI.scb"),"Updating a layered 1.86 exposed retired base files.");
 }
 
 void directImports(const fs::path &root)
 {
     Manager manager(root/"direct", root/"base");
     Progress progress;
+    const auto beta=root/"ShockWave Beta";
+    put(beta/"!!!SHW_Intrnl_Main.gib",big("Data\\INI\\Shock.ini","settings"));
+    put(beta/"!!!SHW_Intrnl_Art.gib",big("Art\\Textures\\Image.tga","art"));
+    put(beta/"!!!SHW_Intrnl_Maps.gib",big("Maps\\Lagoon\\Lagoon.map","map"));
+    const auto standalone=manager.importMod(beta,progress);
+    const auto missing=manager.preview(standalone.id).mount.blocker;
+    expect(missing.find("ShockWave 1.201")!=std::string::npos && missing.find("Apply Patch")!=std::string::npos,
+           "The Beta 8 archive set alone did not identify its required base.");
+    rejected([&]{manager.select(standalone.id);});
     auto package = root/"renamed.zip", installer = root/"renamed.exe";
     auto reject = [&](const fs::path &source, const std::string &content) {
         auto catalog = get(manager.root()/"Mods.ini");
@@ -486,6 +1118,35 @@ void directImports(const fs::path &root)
     auto mount = inspect(manager.content(mod.id));
     expect(mod.name == "Contra X Beta 2" && mount.archives.size() == 13 && mount.loose.empty() &&
            fs::exists(manager.content(mod.id)/"!ContraXBeta2_INI.big"),"Contra X variant selection failed.");
+    auto folder = root/"contra-folder";
+    for (const auto &entry : files) put(folder/fs::u8path(entry.name),entry.data);
+    auto folderMod = manager.importMod(folder,progress);
+    expect(folderMod.digest == mod.digest && folderMod.id == mod.id,
+           "Contra ZIP and folder imports select different content.");
+    fs::rename(folder/"Wrapper/!ContraXBeta2_AI.ctr",folder/"Wrapper/!ContraXBeta2_AI.big");
+    expect(manager.importMod(folder,progress).digest==mod.digest,"Mixed activated/raw Contra archives changed folder selection.");
+    for (const auto &entry:files) {
+        auto path=folder/fs::u8path(entry.name);
+        auto activated=path; activated.replace_extension(".big");
+        if (fs::exists(path) && path.extension()==".ctr" && fs::exists(manager.content(mod.id)/activated.filename())) fs::rename(path,activated);
+    }
+    expect(manager.importMod(folder,progress).digest==mod.digest,"Already activated Contra archives changed folder selection.");
+    put(folder/"Wrapper/!!!ContraAddon.big",big("Data/INI/ContraAddon.ini","add-on"));
+    const auto addon = manager.importMod(folder,progress);
+    const auto addonMount = inspect(manager.content(addon.id));
+    expect(addonMount.archives.size()==14 && addonMount.contains("Data/INI/ContraAddon.ini") &&
+           !fs::exists(manager.content(addon.id)/"generals.ctr") && !fs::exists(manager.content(addon.id)/"Contra_Launcher.exe"),
+           "Contra folder add-on import included launcher files or omitted game data.");
+    auto optional=root/"contra-options";
+    const auto fog=optional/"!!ContraXBeta2_DisableFogEffects.ctr";
+    put(fog,big("Art/Textures/Fog.tga","fog option"));
+    put(optional/"generals.ctr","MZ launcher");
+    const auto explicitOption=manager.importMod(optional,progress);
+    expect(inspect(manager.content(explicitOption.id)).archives.size()==1 &&
+           manager.importMod(fog,progress).digest==explicitOption.digest,
+           "Explicit known Contra data add-on was omitted or included the launcher.");
+    put(root/"!!ContraXBeta2_DisableWaterEffects.ctr","MZ launcher");
+    rejected([&]{manager.importMod(root/"!!ContraXBeta2_DisableWaterEffects.ctr",progress);});
     expect(mount.family == ModFamily::Contra && mount.modelAlias("abppatriot_ds").empty(),
            "Aliased a model without its replacement.");
     mount.members["art/w3d/abppatriot_sd.w3d"] = 0;
@@ -895,6 +1556,10 @@ void filePriority(const fs::path &root)
            current().contains("Data/INI/Object/Extra.ini") && current().adapted.count("data/ini/object/extra.ini"),
            "Game priority kept an override or discarded a mod-only file.");
     menuReady();
+    put(library.root()/"Starting","another process startup marker");
+    menuReady();
+    expect(fs::exists(library.root()/"Starting"),"Repeated menuReady removed another startup marker.");
+    fs::remove(library.root()/"Starting");
     startup(user.string(),false);
     resolveFilePriority([](const char *path) { return std::string(path) == "data/ini/locomotor.ini"; });
     expect(!current().contains("Data/INI/Object/Extra.ini") && !current().adapted.count("data/ini/object/extra.ini") &&
@@ -967,7 +1632,192 @@ void extendedCommands(const fs::path &root)
     rejected([&]{adaptReborn(files);});
 }
 
-void realPackages(const fs::path &root, const fs::path &source, bool direct)
+bool realProfileChain(const fs::path &root, const fs::path &fixtures)
+{
+    // Optional private inputs remain read-only. A developer may supply an
+    // extracted full base release through ZH_MOD_PROFILE_BASE.
+    fs::path baseSource=fixtures/"ROTRBeta_185.zip";
+    if (const char *provided=std::getenv("ZH_MOD_PROFILE_BASE"); provided && *provided) baseSource=fs::u8path(provided);
+    const auto update=fixtures/"ROTR_187_PB_2_0.zip", childSource=fixtures/"Epa10Final_December2026";
+    if (!fs::exists(baseSource) || !fs::exists(update) || !fs::exists(childSource)) {
+        std::cout<<"SKIP profile chain: full RotR base, 1.87 package or EPA folder unavailable.\n";
+        return false;
+    }
+    Manager library(root/"real-profile-library",root/"real-profile-vanilla");
+    Progress p;
+    auto base=library.importMod(baseSource,p);
+    library.rename(base.id,"Fixture stable");
+    put(library.profile(base.id)/"Options.ini","fixture preferences");
+    put(library.profile(base.id)/"Save/Probe.sav","fixture history probe");
+    const auto first=library.clone(base.id,"Fixture first",p), second=library.clone(base.id,"Fixture second",p);
+    put(library.profile(first.id)/"Options.ini","first independent preferences");
+    put(library.profile(second.id)/"Options.ini","second independent preferences");
+    library.select(first.id,FilePriority::Mod,WaterRendering::Preserve,CloudRendering::Preserve);
+    library.select(second.id,FilePriority::Mod,WaterRendering::DisableReflections,CloudRendering::Automatic);
+    Manager reopened(library.root(),root/"real-profile-vanilla");
+    for (const auto &id:{base.id,first.id,second.id,base.id}) {
+        reopened.select(id);
+        std::string active;
+        const auto mount=reopened.launch(false,active);
+        reopened.ready();
+        expect(active==id && mount.digest==base.digest,"Fresh three-profile split lost identity or compatibility after switching.");
+    }
+    const auto profiles=reopened.read();
+    expect(get(reopened.profile(base.id)/"Options.ini")=="fixture preferences" &&
+           get(reopened.profile(first.id)/"Options.ini")=="first independent preferences" &&
+           get(reopened.profile(second.id)/"Options.ini")=="second independent preferences" &&
+           profiles.find(first.id)->water==WaterRendering::Preserve && profiles.find(first.id)->clouds==CloudRendering::Preserve &&
+           profiles.find(second.id)->water==WaterRendering::DisableReflections && profiles.find(base.id)->water==WaterRendering::Automatic,
+           "Three fresh profile preferences leaked between variants.");
+    std::cout<<"THREE_PROFILE_SWITCH PASS independent settings and identical content fingerprint\n";
+    PackageRules baseRules; baseRules.digest=base.digest; baseRules.version=base.name;
+    library.definePackage(baseRules);
+    auto parent=base;
+    if (base.name=="Rise of the Reds 1.85" && fs::exists(fixtures/"ROTR_Patch_186.zip")) {
+        const auto staging=root/"raw-186";
+        fs::create_directory(staging);
+        extract(fixtures/"ROTR_Patch_186.zip",staging,p);
+        const auto raw=inspect(staging);
+        PackageRules upgrade; upgrade.digest=raw.digest; upgrade.version="1.86";
+        upgrade.requirements={{base.digest,baseRules.version}};
+        library.definePackage(upgrade);
+        parent=library.importMod(fixtures/"ROTR_Patch_186.zip",p);
+        expect(library.preview(parent.id).order.size()==2,"Raw patch manifest did not inherit its base.");
+    }
+    auto patch=library.importMod(update,p);
+    PackageRules patchRules; patchRules.digest=patch.digest; patchRules.version="1.87 PB 2.0";
+    patchRules.requirements={{parent.digest,library.packageRules(parent.digest).version}};
+    patchRules.exclusions={{parent.digest,"!rotr_ai.gib"},{parent.digest,"!rotr_ini.gib"}};
+    library.configure(patch.id,patchRules); library.definePackage(patchRules);
+    auto child=library.importMod(childSource,p);
+    PackageRules childRules; childRules.digest=child.digest; childRules.version="1.0";
+    childRules.requirements={{patch.digest,patchRules.version}};
+    childRules.providers["data/scripts/skirmishscripts.scb"]=child.digest;
+    library.configure(child.id,childRules);
+    const auto preview=library.preview(child.id);
+    for (const auto &archive:preview.mount.archives) {
+        const auto name=key(fs::path(archive).filename().string());
+        expect(name!="!rotr_ai.gib" && name!="!rotr_ini.gib","Excluded parent archive survived the real chain.");
+    }
+    bool blocker=false, patchArchive=false;
+    for (const auto &archive:preview.mount.archives) {
+        const auto name=key(fs::path(archive).filename().string());
+        blocker=blocker || name=="!rotr_blckr.gib";
+        patchArchive=patchArchive || name=="!!rotr_patch.gib";
+    }
+    expect(blocker && patchArchive,"Required RotR blocker or 1.86 patch archive was excluded.");
+    expect(preview.mount.archives.size()==20 && !preview.mount.contains("whatsthis.txt"),
+           "The old RotR patch archive was indexed alongside its replacement.");
+    for (const auto &member:preview.mount.members)
+        expect(member.first.size()<14 || member.first.substr(member.first.size()-14)!="/chaparral.ini", "Obsolete Chaparral.ini remained in the mount index.");
+    expect(preview.mount.sources.at("data/scripts/skirmishscripts.scb")==child.digest &&
+           preview.mount.members.size()==22085 && library.read().find(base.id)->label()=="Fixture stable" &&
+           library.read().find(first.id)->digest==base.digest && library.read().find(second.id)->digest==base.digest &&
+           get(library.profile(first.id)/"Options.ini")=="first independent preferences" && !fs::exists(library.profile(first.id)/"Save"),
+           "Real package chain or independent clone state differs from the baseline.");
+    auto choices=childRules; choices.version="fixture alternative";
+    library.configure(child.id,choices);
+    library.restore(child.id,preview.mount.digest,p);
+    expect(library.preview(child.id).mount.digest==preview.mount.digest,"Real profile could not restore exact recorded choices.");
+    put(library.profile(child.id)/"Options.ini","EPA independent preferences");
+    put(library.profile(child.id)/"Save/Probe.sav","EPA save probe");
+    put(library.profile(child.id)/"Replays/Probe.rep","EPA replay probe");
+    const auto affected=library.affectedProfiles(patch.digest);
+    expect(std::find(affected.begin(),affected.end(),child.id)!=affected.end(),"Removal warning omitted the real EPA dependent.");
+    library.remove(patch.id,true,{});
+    Manager reopenedAfterRemoval(library.root(),root/"real-profile-vanilla");
+    reopenedAfterRemoval.select(base.id);
+    reopenedAfterRemoval.select(child.id);
+    expect(reopenedAfterRemoval.preview(child.id).mount.digest==preview.mount.digest &&
+           get(reopenedAfterRemoval.profile(base.id)/"Options.ini")=="fixture preferences" &&
+           get(reopenedAfterRemoval.profile(base.id)/"Save/Probe.sav")=="fixture history probe" &&
+           get(reopenedAfterRemoval.profile(child.id)/"Options.ini")=="EPA independent preferences" &&
+           get(reopenedAfterRemoval.profile(child.id)/"Save/Probe.sav")=="EPA save probe" &&
+           get(reopenedAfterRemoval.profile(child.id)/"Replays/Probe.rep")=="EPA replay probe",
+           "Removing a parent discarded pinned packages or crossed profile settings/history.");
+    std::cout<<"D5_PARENT_REMOVAL PASS affected profile listed, parent/child reopened, independent settings and history retained\n";
+    std::cout<<"PROFILE_CHAIN "<<preview.order.size()<<" layers "<<preview.mount.archives.size()<<" archives "
+             <<preview.mount.members.size()<<" members "<<preview.mount.digest<<'\n';
+    return true;
+}
+
+bool realPatch(const fs::path &root)
+{
+    const auto basePath=std::getenv("ZH_MOD_PATCH_BASE"), patchPath=std::getenv("ZH_MOD_PATCH_SOURCE");
+    if (!basePath || !*basePath || !patchPath || !*patchPath ||
+        !fs::exists(fs::u8path(basePath)) || !fs::exists(fs::u8path(patchPath))) {
+        std::cout<<"SKIP set ZH_MOD_PATCH_BASE and ZH_MOD_PATCH_SOURCE to original base/patch inputs\n";
+        return false;
+    }
+    Manager manager(root/"patch-fixture-library",root/"base");
+    Progress progress;
+    const auto base=manager.importMod(fs::u8path(basePath),progress,{},FilePriority::Mod);
+    const auto original=inspect(manager.content(base.id));
+    const auto patched=manager.clone(base.id,"Patched fixture",progress);
+    const auto sibling=manager.clone(base.id,"Unchanged fixture",progress);
+    const std::array<std::string,3> ids={base.id,patched.id,sibling.id};
+    for (size_t i=0;i<ids.size();++i) {
+        put(manager.profile(ids[i])/"Options.ini","fixture options "+std::to_string(i));
+        put(manager.profile(ids[i])/"Save/Probe.sav","fixture save "+std::to_string(i));
+        put(manager.profile(ids[i])/"Replays/Probe.rep","fixture replay "+std::to_string(i));
+        manager.select(ids[i]);
+    }
+    const auto changed=manager.applyPatch(patched.id,fs::u8path(patchPath),progress);
+    expect(changed.id==patched.id && changed.digest!=base.digest,"Real patch did not update only its target profile.");
+    const auto updated=inspect(manager.content(patched.id));
+    for (const auto &archive:updated.archives) {
+        const auto name=key(fs::u8path(archive).filename().u8string());
+        if (name!="!!!shw_intrnl_maps.gib" && name!="!!!shw_intrnl_maps.big") continue;
+        const auto data=get(fs::u8path(archive));
+        expect(changed.name=="ShockWave 1.25 Beta 8","Real ShockWave beta retained the base version title.");
+        expect(data.size()==32827928 && static_cast<unsigned char>(data[11])==193,
+               "Known ShockWave beta archive was not normalized to its 193 unique records.");
+        // Independently normalized original: only the index changes; every
+        // payload offset, length and byte remains the publisher's original.
+        expect(updated.fileDigests.at(name)=="02e199ba62bde33e3dc0e43dc52b3d72a37799ecd877eb02c10d288d75eace4e",
+               "ShockWave beta normalization changed payload bytes or the expected canonical index.");
+        expect(updated.archives.at(updated.members.at("maps/mapcache.ini"))==archive,
+               "ShockWave beta MapCache did not override the base.");
+        // The final repeated entry is the newer 309390-byte map cache.
+        expect(data.find(std::string("\x01\xd0\x27\xd4\x00\x04\xb8\x8e",8)+"Maps\\MapCache.ini")!=data.npos,
+               "ShockWave beta normalization did not retain the final MapCache record.");
+    }
+    auto winner=[&](const std::string &name) {
+        return key(fs::u8path(updated.archives.at(updated.members.at(name))).filename().u8string());
+    };
+    if (const auto expected=std::getenv("ZH_MOD_PATCH_STRINGS_PROVIDER"))
+        expect(winner("data/generals.str")==key(expected),"Unexpected real patch language provider.");
+    if (const auto expected=std::getenv("ZH_MOD_PATCH_RULES_PROVIDER"))
+        expect(winner("data/ini/gamedata.ini")==key(expected),"Unexpected real patch rules provider.");
+    Manager reopened(manager.root(),root/"base");
+    for (size_t i=0;i<ids.size();++i) {
+        reopened.select(ids[i]);
+        const auto mount=reopened.preview(ids[i]).mount;
+        expect(mount.digest==(ids[i]==patched.id ? changed.digest : base.digest),
+               "Reopened real patch profile lost its exact fingerprint.");
+        if (ids[i]!=patched.id)
+            expect(mount.archives.size()==original.archives.size() && mount.entries==original.entries,
+                   "Real patch changed an unpatched sibling inventory.");
+        expect(get(reopened.profile(ids[i])/"Options.ini")=="fixture options "+std::to_string(i) &&
+               get(reopened.profile(ids[i])/"Save/Probe.sav")=="fixture save "+std::to_string(i) &&
+               get(reopened.profile(ids[i])/"Replays/Probe.rep")=="fixture replay "+std::to_string(i),
+               "Real patch crossed profile preferences or history.");
+    }
+    const auto versions=reopened.history(patched.id);
+    expect(std::any_of(versions.begin(),versions.end(),[&](const ProfileVersion &v){return v.fingerprint==base.digest;}),
+           "Real patch did not retain its pre-patch version.");
+    reopened.restore(patched.id,base.digest,progress);
+    expect(reopened.preview(patched.id).mount.digest==base.digest &&
+           get(reopened.profile(patched.id)/"Save/Probe.sav")=="fixture save 1",
+           "Real patch version restore lost content or match history.");
+    std::cout<<"PATCH_FIXTURE base="<<base.digest<<" patched="<<changed.digest
+             <<" archives="<<original.archives.size()<<"->"<<updated.archives.size()
+             <<" entries="<<original.entries<<"->"<<updated.entries
+             <<" clone/sibling/reopen/restore/preferences/history PASS\n";
+    return true;
+}
+
+bool realPackages(const fs::path &root, const fs::path &source, bool direct)
 {
     Manager manager(root/"library",root/"base");
     struct Fixture { const char *file, *digest; size_t archives, entries, loose; };
@@ -982,6 +1832,12 @@ void realPackages(const fs::path &root, const fs::path &source, bool direct)
         Fixture{"Contra009Setup.exe","2552b0125e99dd685a78e8768907a0076f1226fe3b4173572faeb7048d4ec611",15,12196,0},
         Fixture{"ra3_Installer_v10Full.exe","988f8ad9dbe6f689b4b6b1c7abed3269f7434cb88a8b430c37512b572f801b9d",1,2328,0}
     };
+    for (const auto &f : direct ? contraAndRA3 : original) {
+        if (!fs::exists(source/f.file)) {
+            std::cout<<"SKIP fixture unavailable: "<<f.file<<'\n';
+            return false;
+        }
+    }
     for (const auto &f : direct ? contraAndRA3 : original) {
         Progress p;
         auto mod = manager.importMod(source/f.file,p);
@@ -1012,6 +1868,7 @@ void realPackages(const fs::path &root, const fs::path &source, bool direct)
                    "Unexpected patched ROTR release.");
         }
     }
+    return true;
 }
 } // namespace
 
@@ -1028,12 +1885,20 @@ int main(int argc, char **argv)
         }
 #endif
         Temp temp;
-        if (argc == 2 && (std::string(argv[1]) == "--fixtures" || std::string(argv[1])=="--direct-fixtures")) {
+        if (argc==2 && std::string(argv[1])=="--patch-fixtures") {
+            if (!realPatch(temp.path)) return 77;
+        } else if (argc==2 && std::string(argv[1])=="--enospc") {
+#ifdef _WIN32
+            return 77;
+#else
+            noSpace(temp.path);
+#endif
+        } else if (argc == 2 && (std::string(argv[1]) == "--fixtures" || std::string(argv[1])=="--direct-fixtures" || std::string(argv[1])=="--profile-fixtures")) {
             auto directory = std::getenv("ZH_MOD_FIXTURES");
             if (!directory || !*directory) return 77;
-            bool direct=std::string(argv[1])=="--direct-fixtures";
-            if (direct && !fs::exists(fs::path(directory)/"ContraXBeta2.zip")) return 77;
-            realPackages(temp.path,directory,direct);
+            if (std::string(argv[1])=="--profile-fixtures") {
+                if (!realProfileChain(temp.path,directory)) return 77;
+            } else if (!realPackages(temp.path,directory,std::string(argv[1])=="--direct-fixtures")) return 77;
         } else if (argc==4 && std::string(argv[1])=="--prepare-game-test") {
             // Only accept an empty, newly allocated test profile.
             fs::path user = argv[2];
@@ -1045,6 +1910,17 @@ int main(int argc, char **argv)
             std::cout << game.id << '\n';
         } else {
             synthetic(temp.path);
+            profileIdentity(temp.path);
+            renamedPackages(temp.path);
+            pinnedRecipes(temp.path);
+            inheritedBlockers(temp.path);
+            legacyRemoval(temp.path);
+            unicodeProfiles(temp.path);
+            selectionVerification(temp.path);
+            cloneTransactions(temp.path);
+            packageResolution(temp.path);
+            emptyArchives(temp.path);
+            genLauncherFolders(temp.path);
             patching(temp.path);
             rotrPatch(temp.path);
             directImports(temp.path);

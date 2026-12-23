@@ -229,7 +229,7 @@ static AsciiString runSpeed( AsciiString arguments )
 		return result;
 	}
 
-	const Int recorded = GameEngine_matchFramesPerSecond();
+	const Int recorded = GameEngine_getMatchSimulationTickRate();
 	if( !arguments.isEmpty() )
 	{
 		const Int percent = arguments.compareNoCase( "reset" ) == 0 ? 100 : atoi( arguments.str() );

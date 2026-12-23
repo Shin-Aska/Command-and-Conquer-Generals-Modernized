@@ -1,4 +1,61 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+TEST(mod_maps_use_local_then_vanilla_then_steam_as_whole_folders)
+{
+	CHECK(bootOnce());
+	namespace fs = std::filesystem;
+	const auto root = fs::temp_directory_path() /
+		("gm-map-layers-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+	if (!fs::create_directory(root)) { CHECK(false); return; }
+	auto &index = TheFileSystem->steamMaps;
+	struct Cleanup
+	{
+		fs::path root;
+		~Cleanup()
+		{
+			TheFileSystem->steamMaps.refresh(root.string(), {});
+			std::error_code ec;
+			fs::remove_all(root, ec);
+		}
+	} cleanup{root};
+	const auto local = root / "Mod A/Maps";
+	const auto shared = root / "Vanilla/Maps";
+	const auto game = root / "steamapps/common/Zero Hour";
+	const auto steam = game / "Command and Conquer Generals Zero Hour Data/Maps";
+	fs::create_directories(local);
+	for (const auto &source : {shared, steam})
+	{
+		fs::create_directories(source / "Ridge");
+		std::ofstream(source / "Ridge/Ridge.map") << "level";
+		std::ofstream(source / "Ridge/Ridge.tga") << "preview";
+		std::ofstream(source / "Ridge/map.ini") << "rules";
+	}
+	const auto refresh = [&]() { return index.refresh(local.string(), {game.string()}, shared.string()); };
+	const auto file = [&](const char *leaf) { return index.readPath((local.string() + "\\RIDGE\\" + leaf).c_str()); };
+	CHECK_EQ(refresh().size(), 1);
+	CHECK(file("ridge.map") == (shared / "Ridge/Ridge.map").string());
+	CHECK(file("ridge.tga") == (shared / "Ridge/Ridge.tga").string());
+	CHECK(file("MAP.INI") == (shared / "Ridge/map.ini").string());
+	std::ofstream(shared / "Ridge/map.str") << "MAP:Title\n\"The Ridge\"\nEND\n";
+	const auto localized = refresh();
+	CHECK(localized.size() == 1 && localized[0].title.empty());
+	CHECK(file("MAP.STR") == (shared / "Ridge/map.str").string());
+	fs::remove(shared / "Ridge/map.ini");
+	CHECK_EQ(refresh().size(), 1);
+	CHECK(file("map.ini").empty());
+	CHECK(fs::is_empty(local));
+	fs::create_directory(local / "ridge");
+	std::ofstream(local / "ridge/ridge.map") << "override";
+	CHECK(refresh().empty());
+	CHECK(file("ridge.map").empty() && file("ridge.tga").empty() && file("map.ini").empty() && file("map.str").empty());
+	fs::remove_all(local / "ridge");
+	fs::remove_all(shared / "Ridge");
+	CHECK_EQ(refresh().size(), 1);
+	CHECK(file("ridge.map") == (steam / "Ridge/Ridge.map").string());
+	CHECK(file("map.ini") == (steam / "Ridge/map.ini").string());
+	index.refresh(shared.string(), {});
+	CHECK(file("ridge.map").empty() && file("map.ini").empty());
+}
+
 // Exercise Steam's on-disk layout without a client, subscriptions or game data.
 TEST(steam_maps_keep_workshop_files_together_and_refresh_installed_items)
 {

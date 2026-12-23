@@ -35,6 +35,9 @@ struct WaterOverlay {
 };
 struct Mod {
     std::string id, name, digest, blocker;
+    std::string ruleStamp; // Immutable accepted rule revision; empty reads legacy profile choices.
+    std::string displayName; // Profile label; empty keeps the detected package title.
+    const std::string &label() const { return displayName.empty() ? name : displayName; }
     bool installed = true;
     FilePriority priority = FilePriority::Mod;
     WaterRendering water = WaterRendering::Automatic;
@@ -50,12 +53,31 @@ struct Progress {
     std::atomic<bool> cancel{false};
     std::atomic<uint64_t> bytes{0};
 };
+struct PackageRequirement { std::string digest, version, ruleStamp; };
+struct PackageExclusion { std::string package, path; };
+struct PackageRules {
+    std::string digest, version;
+    unsigned api = 1;
+    bool ordered = false; // Explicit sibling conflict order, dependencies listed first to last.
+    std::vector<PackageRequirement> requirements;
+    std::vector<PackageExclusion> exclusions;
+    std::map<std::string,std::string> files; // canonical package path -> file content digest
+    std::map<std::string,std::string> providers; // game path -> required package digest
+};
+std::string serializeRules(const PackageRules &rules);
+PackageRules parseRules(const std::string &text);
+std::vector<PackageRules> parseRuleBundle(const std::string &text);
 struct Mount {
     std::vector<std::string> archives;
     std::map<std::string, size_t> members; // game path -> first archive index
     std::map<std::string, std::string> loose;
     std::map<std::string, std::string> adapted; // runtime-only INI translations and W3D variants
     std::string digest, blocker, title;
+    std::map<std::string,std::string> fileDigests; // canonical package path -> content digest (inspection)
+    std::map<std::string,std::string> requiredProviders; // normalized game path -> pinned required package
+    std::map<std::string,std::vector<std::string>> fileOrigins; // winning loose file/archive first
+    std::map<std::string,std::string> sources; // winning game path -> package digest
+    std::map<std::string,std::vector<std::string>> overrides; // winning source first
     size_t entries = 0;
     FilePriority priority = FilePriority::Mod;
     WaterRendering water = WaterRendering::Automatic;
@@ -84,13 +106,36 @@ bool isReduxWaterPlane(const char *objectTemplate);
 std::string key(std::string path);
 bool matches(const std::string &name, const std::string &pattern);
 bool protectedAsset(const std::string &path);
-Mount inspect(const fs::path &content, Progress *progress = nullptr, bool forLaunch = false);
+Mount inspect(const fs::path &content, Progress *progress = nullptr, bool forLaunch = false,
+              const std::vector<std::string> &exclusions = {}, bool fingerprint = true);
 WaterOverlay inspectWater(const fs::path &content);
 void adaptReborn(std::map<std::string, std::string> &files);
 void extract(const fs::path &source, const fs::path &staging, Progress &progress);
 
+struct ProfileVersion { std::string fingerprint; PackageRules rules; FilePriority priority = FilePriority::Mod; };
+struct PackagePreview {
+    Mount mount;
+    std::vector<PackageRequirement> order; // parents first
+    std::vector<std::string> conflicts;
+};
 class Manager {
 public:
+    class Selection {
+        friend class Manager;
+        Selection() = default;
+        fs::path origin;
+        Library catalog;
+        PackageRules rules;
+        std::string revision, id, digest;
+        std::optional<FilePriority> priority;
+        std::optional<WaterRendering> water;
+        std::optional<CloudRendering> clouds;
+    public:
+        Selection(Selection &&) = default;
+        Selection &operator=(Selection &&) = default;
+        Selection(const Selection &) = delete;
+        ~Selection() = default;
+    };
     Manager(fs::path root, fs::path vanilla);
     const fs::path &root() const { return directory; }
     fs::path content(const std::string &id) const;
@@ -99,7 +144,24 @@ public:
     Mod importMod(const fs::path &source, Progress &progress, const std::string &replace = {},
                   std::optional<FilePriority> priority = {}, std::optional<WaterRendering> water = {},
                   std::optional<CloudRendering> clouds = {});
+    fs::path packageContent(const std::string &digest) const;
+    PackageRules packageRules(const std::string &digest, const std::string &ruleStamp = {}) const;
+    PackageRequirement pin(const std::string &id);
+    PackageRules profileRules(const std::string &id) const;
+    std::string exportRules(const PackageRules &rules) const;
+    void exportRules(const std::string &id, const PackageRules &rules, const std::vector<std::string> &preview) const;
+    void definePackage(const PackageRules &rules);
+    PackagePreview preview(const std::string &id, const std::optional<PackageRules> &rules = {}, bool forLaunch = false, Progress *progress = nullptr) const;
+    void configure(const std::string &id, const PackageRules &rules, Progress *progress = nullptr);
+    std::vector<std::string> affectedProfiles(const std::string &digest) const;
+    std::vector<ProfileVersion> history(const std::string &id) const;
+    Mod restore(const std::string &id, const std::string &fingerprint, Progress &progress);
+    Mod rename(const std::string &id, const std::string &name);
+    Mod clone(const std::string &id, const std::string &name, Progress &progress);
     Mod applyPatch(const std::string &id, const fs::path &source, Progress &progress);
+    Selection verifySelection(const std::string &id, std::optional<FilePriority> priority,
+                              std::optional<WaterRendering> water, std::optional<CloudRendering> clouds, Progress &progress) const;
+    void select(Selection selection);
     void select(const std::string &id, std::optional<FilePriority> priority = {},
                 std::optional<WaterRendering> water = {}, std::optional<CloudRendering> clouds = {});
     void remove(const std::string &id, bool eraseProfile, const std::string &running);
@@ -109,7 +171,12 @@ private:
     fs::path directory, base;
     void prepare() const;
     void save(const Library &catalog) const;
-    void publish(Library &catalog, const Mod &next, const fs::path &stage, bool replace, Progress &progress) const;
+    PackageRules savedRules(const Mod &mod) const;
+    PackagePreview resolve(const Mod &mod, const fs::path &rootPath, const PackageRules &rules, bool forLaunch, Progress *progress) const;
+    std::string storeRules(const PackageRules &rules) const;
+    void remember(const Mod &mod, const PackageRules &rules, const Mount &mount) const;
+    void publish(Library &catalog, const Mod &next, const fs::path &stage, bool replace, Progress &progress,
+                 const PackageRules *nextRules = nullptr) const;
 };
 
 // File changes affect the next process. Render-only preferences can change on Accept.

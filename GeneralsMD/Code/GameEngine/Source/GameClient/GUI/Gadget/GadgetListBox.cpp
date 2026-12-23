@@ -187,27 +187,24 @@ static Int getListboxTopEntry( ListboxData *list )
 {
 	Int entry;
 
-	// determin which entry is at the top of the display area
-	for( entry=0; ; entry++ )
+	// Only populated rows can contribute to the visible range.
+	for( entry=0; entry < list->endPos; entry++ )
 	{
 		if( list->listData[entry].listHeight > list->displayPos )
 			return entry;
-
-		if( entry >= list->endPos )
-			return 0;
 	}
 
 	return 0;
 }
 
-// getListboxTopEntry =========================================================
+// getListboxBottomEntry ======================================================
 //=============================================================================
 static Int getListboxBottomEntry( ListboxData *list )
 {
 	Int entry;
 
-	// determin which entry is at the top of the display area
-	for( entry=list->endPos - 1; ; entry-- )
+	// An empty list has no row -1; a tall first row can also exhaust this scan.
+	for( entry=list->endPos - 1; entry >= 0; entry-- )
 	{
 		if( list->listData[entry].listHeight == list->displayPos + list->displayHeight )
 			return entry;
@@ -215,8 +212,6 @@ static Int getListboxBottomEntry( ListboxData *list )
 			return entry + 1;
 		if( list->listData[entry].listHeight < list->displayPos + list->displayHeight)
 			return entry;
-		if( entry < 0 )
-			return 0;
 	}
 
 	return 0;
@@ -228,8 +223,9 @@ static Int getListboxBottomEntry( ListboxData *list )
 //=============================================================================
 static void removeSelection( ListboxData *list, Int i )
 {
-	memcpy( &list->selections[i], &list->selections[(i+1)],
-						((list->listLength - i) * sizeof(Int)) );
+	// The ranges overlap, and the source must stop at the allocated last slot.
+	memmove( &list->selections[i], &list->selections[(i+1)],
+						((list->listLength - i - 1) * sizeof(Int)) );
 
 	// put -1 at end of list just for safety
 	list->selections[(list->listLength - 1)] = -1;
@@ -2752,7 +2748,7 @@ bool GadgetListBoxIsFull(GameWindow *window)
 	if (!window)
 		return FALSE;
 	ListboxData *listData = (ListboxData *)window->winGetUserData();
-	if (!listData)
+	if (!listData || listData->endPos <= 0)
 		return FALSE;
 
 	Int entry = getListboxBottomEntry(listData);

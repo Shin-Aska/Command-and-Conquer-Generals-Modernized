@@ -107,12 +107,15 @@ extern char *gAppPrefix; /// So WB can have a different log file name.
 #if defined(_INTERNAL)
 	#define DEBUG_FILE_NAME				"DebugLogFileI.txt"
 	#define DEBUG_FILE_NAME_PREV	"DebugLogFilePrevI.txt"
+	#define DEBUG_FILE_NAME_CRASH	"DebugLogFileCrashI.txt"
 #elif defined(_DEBUG)
 	#define DEBUG_FILE_NAME				"DebugLogFileD.txt"
 	#define DEBUG_FILE_NAME_PREV	"DebugLogFilePrevD.txt"
+	#define DEBUG_FILE_NAME_CRASH	"DebugLogFileCrashD.txt"
 #else
 	#define DEBUG_FILE_NAME				"DebugLogFile.txt"
 	#define DEBUG_FILE_NAME_PREV	"DebugLogFilePrev.txt"
+	#define DEBUG_FILE_NAME_CRASH	"DebugLogFileCrash.txt"
 #endif
 
 #endif
@@ -161,6 +164,50 @@ long DebugCutLogFile(FILE *file, const char *path, long headEnd, long keep)
 	ftruncate(fileno(file), end);
 #endif
 	return end;
+}
+
+// A player may restart several times before reporting a crash. Keep the
+// ordinary current/previous pair and rescue one crashed session just before
+// it would be discarded. Do this at startup, never in the crash handler.
+static bool logHasCrashReport(FILE *log)
+{
+	// Both ReleaseCrash and the POSIX signal handler append this two-line
+	// heading. Reading only the tail also bounds work on uncapped legacy logs.
+	if (fseek(log, 0, SEEK_END) != 0) return false;
+	const long size = ftell(log);
+	const long tail = 128 * 1024;
+	if (size < 0 || fseek(log, size > tail ? size - tail : 0, SEEK_SET) != 0) return false;
+	char line[256];
+	bool heading = false;
+	while (fgets(line, sizeof(line), log))
+	{
+		if (heading && strncmp(line, "; Reason ", 9) == 0) return true;
+		heading = strncmp(line, "Release Crash at ", 17) == 0;
+	}
+	return false;
+}
+
+void DebugRetirePreviousLog(const char *previous, const char *crash)
+{
+	FILE *old = zh_fopen(previous, "rb");
+	if (!old) return;
+	const bool keep = crash && logHasCrashReport(old);
+	fclose(old);
+	if (keep)
+	{
+		// Only replace a prior game report. The Windows CRT cannot rename
+		// over an existing file, even for logs in the same directory.
+		FILE *prior = zh_fopen(crash, "rb");
+		bool available = prior == NULL;
+		if (prior)
+		{
+			available = logHasCrashReport(prior);
+			fclose(prior);
+			if (available) zh_remove(crash);
+		}
+		if (available && zh_rename(previous, crash) == 0) return;
+	}
+	zh_remove(previous);
 }
 
 #ifdef DEBUG_LOGGING
@@ -593,13 +640,16 @@ void DebugInit(int flags)
 		strlcpy(prevbuf, dirbuf, ARRAY_SIZE(prevbuf));
 		strlcat(prevbuf, gAppPrefix, ARRAY_SIZE(prevbuf));
 		strlcat(prevbuf, logPrefix, ARRAY_SIZE(prevbuf));
+		char crashbuf[ _MAX_PATH ];
+		strlcpy(crashbuf, prevbuf, ARRAY_SIZE(crashbuf));
+		const bool fits = strlcat(crashbuf, DEBUG_FILE_NAME_CRASH, ARRAY_SIZE(crashbuf)) < ARRAY_SIZE(crashbuf);
 		strlcat(prevbuf, DEBUG_FILE_NAME_PREV, ARRAY_SIZE(prevbuf));
 		strlcpy(curbuf, dirbuf, ARRAY_SIZE(curbuf));
 		strlcat(curbuf, gAppPrefix, ARRAY_SIZE(curbuf));
 		strlcat(curbuf, logPrefix, ARRAY_SIZE(curbuf));
 		strlcat(curbuf, DEBUG_FILE_NAME, ARRAY_SIZE(curbuf));
 
- 		zh_remove(prevbuf);
+		DebugRetirePreviousLog(prevbuf, fits ? crashbuf : NULL);
 		// A failed rotate is not fatal - the log still opens - but it means the ".prev" file holds
 		// some older run than the one before this, and a bug report read on that assumption is read
 		// wrong. It fails when the previous log is still open somewhere, which is what a second copy

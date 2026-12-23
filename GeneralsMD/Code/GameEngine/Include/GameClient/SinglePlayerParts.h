@@ -16,6 +16,7 @@
 **	along with this program.  If not, see <http://www.gnu.org/licenses/>.
 */
 
+// Modified in 2026 for this source port. See NOTICE.md and the git history.
 // FILE: SinglePlayerParts.h //////////////////////////////////////////////////////////////////////
 // The drawing pieces the single player's screens share beside UIStyle's and MenuBox's (package 12):
 // spaced capitals, a list box whose rows code draws over EA's gadget (its row height, which row is
@@ -396,6 +397,7 @@ struct ReplayRowInfo
 	UnicodeString version;
 	UnicodeString teams;				///< "4 v 4"
 	Bool compatibilityWarning;	///< the recorded engine version or game data differs
+	UnicodeString modRequirement;	///< a required content change blocks playback even after a warning
 	Int seconds;
 	Int speedPercent;
 	Bool multiplayer, quitEarly, desync;

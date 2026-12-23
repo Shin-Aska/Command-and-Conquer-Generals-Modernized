@@ -70,7 +70,7 @@
 #          [--classic] [--automatic-tunnels 0|1] [--enhanced-rules <hex>] [--different-graphics]
 #          [--aidiff easy|medium|hard] [--overshoot-control] [--keep]
 #   --classic   pin alternating GLA/USA human and AI seats on the requested authored map (Golden Oasis
-#               by default), at100% pace with explicit RV1 AT/ER/PR/RG rules. Validate the replay header
+#               by default), at100% pace with explicit RV2 AT/ER/PR/RG rules. Validate the replay header
 #               and actual AI sides/scripts. --aidiff defaults to hard. Two AI seats remain the default.
 #   --automatic-tunnels / --enhanced-rules
 #               explicitly record AT and ER for every peer. The negotiation-free -netgame harness
@@ -536,7 +536,7 @@ try:
     if not header:
         raise ValueError("recording has no readable versioned options/rate header")
     options = dict(field.split("=", 1) for field in header[0].decode("ascii").split(";") if "=" in field)
-    for key, expected in {"RV": "1", "AT": at, "PR": "0", "RG": "0", "SC": "10000", "GS": "100"}.items():
+    for key, expected in {"RV": "2", "AT": at, "PR": "0", "RG": "0", "SC": "10000", "GS": "100"}.items():
         if options.get(key) != expected:
             raise ValueError("recorded %s=%r, expected %s" % (key, options.get(key), expected))
     if int(options.get("ER", "-1"), 16) != expected_mask:
@@ -573,7 +573,7 @@ try:
     script = "SkirmishScriptsEnhanced.scb" if enhanced else "SkirmishScripts.scb"
     if not re.search(r"Skirmish map using standard scripts [^\n]*" + re.escape(script) + r": fork AI " + ("on" if enhanced else "off") + r",", text):
         raise ValueError("the requested stock/enhanced skirmish script was not selected")
-    print("fixture verified: %s, %s AI, RV=1 AT=%s ER=%X, %d explicit GLA/USA seats at 100%%" % (requested_map, difficulty, at, expected_mask, players))
+    print("fixture verified: %s, %s AI, RV=2 AT=%s ER=%X, %d explicit GLA/USA seats at 100%%" % (requested_map, difficulty, at, expected_mask, players))
 except (OSError, ValueError, IndexError, KeyError) as error:
     print("fixture validation failed: %s" % error, file=sys.stderr)
     sys.exit(1)
@@ -666,7 +666,7 @@ SEED1="$SEED"
 what="seed $SEED"
 [ "$CONTROL" -eq 1 ] && what="seed $SEED (the control: the second copy on seed $SEED1)"
 echo "net-check: $HOSTS, $what, $NETAI AI, $FRAMES frames, map $MAP"
-[ -z "$RULE_AT" ] || echo "  versioned host rules: RV=1 AT=$RULE_AT ER=$RULE_ER PR=0 RG=0, speed100%; Classic fixture=$CLASSIC, different local graphics=$DIFFERENT_GRAPHICS"
+[ -z "$RULE_AT" ] || echo "  versioned host rules: RV=2 AT=$RULE_AT ER=$RULE_ER PR=0 RG=0, speed100%; Classic fixture=$CLASSIC, different local graphics=$DIFFERENT_GRAPHICS"
 [ "${EXE[0]}" != "${EXE[1]}" ] && echo "  copy 0: ${EXE[0]}" && echo "  copy 1: ${EXE[1]}"
 
 started=$(date +%s)

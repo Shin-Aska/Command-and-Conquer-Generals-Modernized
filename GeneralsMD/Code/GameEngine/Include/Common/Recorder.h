@@ -30,6 +30,7 @@
 #include <list>
 #include <vector>
 #include "Common/MessageStream.h"
+#include "Common/ModProfile.h"
 #include "GameNetwork/GameInfo.h"
 #include "Common/WallClock.h"
 
@@ -149,8 +150,8 @@ public:
 	// Methods dealing with playback.
 	void updatePlayback();														///< The update function for playing back a file.
 	Bool playbackFile(AsciiString filename);					///< Starts playback of the specified file.
-	enum class PlaybackCheck { Compatible, CompatibilityWarning, Unreadable };
-	PlaybackCheck checkPlayback(AsciiString filename);
+	enum class PlaybackCheck { Compatible, CompatibilityWarning, ModMismatch, Unreadable };
+	PlaybackCheck checkPlayback(AsciiString filename, UnicodeString &reason);
 	AsciiString getCurrentReplayFilename( void );			///< valid during playback only
 	UnsignedInt getPlaybackFrameDuration( void );			///< the replay's length in logic frames, from its header; 0 when not playing back
 
@@ -167,6 +168,7 @@ public:
 	Bool usesLegacyEffectPlanePlacement() const { return m_mode == RECORDERMODETYPE_PLAYBACK && m_legacyEffectPlanePlacement; }
 	Bool resumePlayback( AsciiString filename, const PlaybackCursor &cursor );	///< FALSE when the replay will not open again
 	Int getPlaybackFramesPerSecond( void );						///< the logic rate the game was played at, 0 when it was not recorded
+	Int getReplayPeaceTime() const;							///< local skirmish's recorded truce in minutes, -1 for legacy/other modes
 	void stopPlayback();															///< Stops playback.  Its fine to call this even if not playing back a file.
 
 	/// -rejoin: the replay a seat still in the match keeps writing, read beside our own recording up to
@@ -218,6 +220,7 @@ public:
 	{
 		AsciiString filename;
 		Bool forPlayback;
+		Mods::RecordedMod recordedMod;
 		UnicodeString replayName;
 		WallClockTime timeVal;
 		UnicodeString versionString;
@@ -234,6 +237,7 @@ public:
 		AsciiString gameOptions;
 		Int localPlayerIndex;
 		Int gameSpeedPercent;			///< "GS=", the match's game speed; 0 when the replay wrote none
+		Int peaceTime;					///< "PTM=", local skirmish's effective truce; -1 when absent
 
 		Bool needsCompatibilityWarning(UnsignedInt currentVersion, UnsignedInt currentIniCRC) const;
 		UnicodeString getDisplayVersion(UnsignedInt currentIniCRC) const;
@@ -243,6 +247,8 @@ public:
 	static AsciiString replayLogicRateField( Int gameSpeedPercent );	///< "HZ=<logic rate>;GS=<game speed>;", appended to the recorded slot list
 	static Int takeReplayLogicRate( AsciiString& options );		///< cuts that field off the options and returns its rate, 60 when absent
 	static Int takeReplayGameSpeed( AsciiString& options );		///< cuts "GS=<percent>;" off the options and returns it, 0 when absent; take it before the rate
+	static AsciiString replayPeaceTimeField(Int originalGameMode, Int peaceTime);
+	static Int takeReplayPeaceTime(AsciiString& options);	///< removes PTM=; -1 absent, -2 malformed
 
 	RecorderModeType getMode();												///< Returns the current operating mode.
 	void initControls();															///< Show or Hide the Replay controls
@@ -288,6 +294,7 @@ protected:
 	AsciiString m_currentReplayFilename;							///< valid during playback only
 	UnsignedInt m_playbackFrameDuration;							///< valid during playback only
 	Int m_playbackFramesPerSecond;										///< valid during playback only
+	Int m_playbackPeaceTime;
 
 	Bool m_legacyEffectPlanePlacement = FALSE;
 	ReplayGameInfo m_gameInfo;

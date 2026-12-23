@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Private native game smoke test. Supply ZH_MOD_FIXTURES and a test installation
-in ZH_DATA_DIR/zerohour on Linux. Windows uses the staged game and WinSteam roots.
-The test uses the same Manager as the native Options page and an isolated profile.
+"""Native mod smoke tests with a disposable profile library.
+
+Linux uses ZH_DATA_DIR/zerohour. The --profiles case creates its own mod.
+Other cases require ZH_MOD_FIXTURES. Windows uses the staged game and WinSteam roots.
 """
 import hashlib
 import os
@@ -28,6 +29,101 @@ def digest(path):
 def snapshot(root, exclude=None):
     return {p.relative_to(root): digest(p) for p in root.rglob("*")
             if p.is_file() and exclude not in p.parents}
+
+
+def profile_controls(control, catalog):
+    """Exercise the actual Options gadgets at the minimum window size."""
+    prefix = "OptionsMenu.wnd:"
+
+    def send(command):
+        result = control.send(command)
+        if not result.get("ok"):
+            raise RuntimeError((command, result))
+        return result
+
+    def wait_until(predicate):
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            ui = {w["n"][len(prefix):]: w for w in send("uitree")["windows"]
+                  if w.get("n", "").startswith(prefix)}
+            if predicate(ui):
+                return ui
+            time.sleep(.1)
+        raise RuntimeError(("Timed out in Mods", ui.get("ModsStatus"), ui.get("ListboxMods")))
+
+    def click(name):
+        send("uiclick " + prefix + name)
+
+    wait_until(lambda ui: "TabMods" in ui)
+    click("TabMods")
+    wait_until(lambda ui: "TextEntryModName" in ui)
+    for number in (2, 3):
+        if number == 3:
+            row = send("uirow " + prefix + "ListboxMods 1")
+            if not row["shown"] or row["hitRow"] != 1:
+                raise RuntimeError(("Original profile is not selectable", row))
+            send("uiclickat %d %d" % (row["x"], row["y"]))
+        wait_until(lambda ui: ui["TextEntryModName"].get("tx") == "Original")
+        click("ButtonModClone")
+        state = wait_until(lambda ui: ui["ListboxMods"]["rows"] == number + 1)
+        if state["TextEntryModName"].get("tx") != "Original (%d)" % number:
+            raise RuntimeError(("Ambiguous default clone name", state["TextEntryModName"]))
+
+    before = catalog.read_bytes()
+    for pane in ("ComboBoxModPriority", "ButtonModParentAdd"):
+        if pane == "ButtonModParentAdd":
+            click("ButtonModPackages")
+        wait_until(lambda ui: pane in ui)
+        click("ButtonModRemove")
+        state = wait_until(lambda ui: "ListboxModAffected" in ui)
+        if (state["ListboxModAffected"]["rows"] != 3 or pane in state or "CheckModErase" not in state or
+                not state["ModsStatus"].get("tx") or "MISSING:" in state["ModsStatus"]["tx"] or
+                state["ModsStatus"]["wh"] > state["ModsStatus"]["r"][3]):
+            raise RuntimeError(("Removal hides dependencies or warning", state["ModsStatus"]))
+        click("ButtonModCancel")
+        wait_until(lambda ui: pane in ui and "ListboxModAffected" not in ui)
+        if catalog.read_bytes() != before:
+            raise RuntimeError("Canceling removal changed the profile library")
+    send("quit")
+
+
+def run_profile_ui(game, manager, overlay):
+    data = os.environ.get("ZH_DATA_DIR")
+    if not data or not (Path(data) / "zerohour").is_dir():
+        print("Requires a Zero Hour test installation")
+        return 77
+    root = Path(data).absolute() / "zerohour"
+    with tempfile.TemporaryDirectory(prefix="mod-ui-") as tmp:
+        user, source = Path(tmp) / "user", Path(tmp) / "Original"
+        user.mkdir()
+        (source / "Data/INI").mkdir(parents=True)
+        (source / "Data/INI/ProfileProbe.ini").write_text("; profile controls\n")
+        env = dict(os.environ, ZH_USER_DATA_DIR=str(user), ZH_UNATTENDED="1")
+        subprocess.run([manager, "--prepare-game-test", user, source], env=env, check=True)
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = sock.getsockname()[1]
+        command = [game, "-root", root, "-overlay", overlay, "-control", str(port),
+                   "-quickstart", "-noshellmap", "-multiInstance", "-noaudio", "-optionsmenu",
+                   "-offscreen", "-win", "-xres", "800", "-yres", "600",
+                   "-logPrefix", "profiles%d" % os.getpid()]
+        with subprocess.Popen(command, cwd=tmp, env=env) as child:
+            try:
+                deadline = time.monotonic() + 120
+                while child.poll() is None and time.monotonic() < deadline:
+                    try:
+                        connection = Control(port=port, timeout=30)
+                        break
+                    except ConnectionRefusedError:
+                        time.sleep(.1)
+                else:
+                    raise RuntimeError("Options did not start")
+                with connection:
+                    profile_controls(connection, user / "generals-modernized/Mods.ini")
+                return child.wait(timeout=30)
+            finally:
+                if child.poll() is None:
+                    child.kill()
 
 
 def run(game, manager, overlay, user, source, roots):
@@ -82,7 +178,7 @@ def run(game, manager, overlay, user, source, roots):
         crc = re.search(r"HEADLESS CRC: (0x[0-9a-fA-F]+) at frame %d\b" % frames, text)
         if tag.startswith("mismatch"):
             refusal = ("replay requires different mod content" if tag == "mismatch" else
-                       "refused a save with GameState version 0")
+                       "refused a save with different mod content")
             if refusal not in text or crc or "AmericaSupplyCenter.UpgradeCameo1=None" not in text:
                 raise RuntimeError("Missing %s refusal, see %s" % (tag, log))
             return
@@ -133,6 +229,8 @@ def run(game, manager, overlay, user, source, roots):
 
 
 if __name__ == "__main__":
+    if sys.argv[4:] == ["--profiles"]:
+        sys.exit(run_profile_ui(*(Path(x).resolve() for x in sys.argv[1:4])))
     if not os.environ.get("ZH_MOD_FIXTURES") or (sys.platform != "win32" and not os.environ.get("ZH_DATA_DIR")):
         print("Private fixtures unavailable")
         sys.exit(77)

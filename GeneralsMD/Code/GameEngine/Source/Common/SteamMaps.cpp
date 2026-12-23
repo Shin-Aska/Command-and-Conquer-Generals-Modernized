@@ -209,7 +209,7 @@ struct Catalog
 		return true;
 	}
 
-	void addProfile(const fs::path &path)
+	void addProfile(const fs::path &path, bool shared = false)
 	{
 		std::error_code ec;
 		const auto profile = fs::canonical(path, ec);
@@ -224,7 +224,10 @@ struct Catalog
 			if (map == folder.second.end()) continue;
 			// Retain the original portable name for replays and peers who
 			// already have the very same user map in their own Maps folder.
-			add(map->second, folder.second, engineFile(folder.first.filename()), name);
+			// A shared map can have a localized name different from the folder.
+			// With no map.str, keep the original capitalization of its folder.
+			const bool localize = shared && folder.second.count("map.str");
+			add(map->second, folder.second, engineFile(folder.first.filename()), localize ? "" : name);
 		}
 	}
 
@@ -279,9 +282,11 @@ constexpr SteamGame games[] = {
 } // namespace
 
 std::vector<SteamMaps::Entry> SteamMaps::refresh(const std::string &userMaps,
-	const std::vector<std::string> &gameRoots)
+	const std::vector<std::string> &gameRoots, const std::string &sharedMaps)
 {
 	Catalog catalog(userMaps);
+	if (!sharedMaps.empty())
+		catalog.addProfile(nativePath(sharedMaps), true);
 	std::set<fs::path> libraries;
 	auto addGame = [&](const fs::path &game) {
 		const auto common = game.parent_path();

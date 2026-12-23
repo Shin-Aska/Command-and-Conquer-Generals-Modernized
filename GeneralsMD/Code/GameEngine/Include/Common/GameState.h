@@ -36,6 +36,7 @@
 
 // INCLUDES ///////////////////////////////////////////////////////////////////////////////////////
 #include "Common/STLTypedefs.h"
+#include "Common/ModProfile.h"
 #include "Common/Snapshot.h"
 #include "Common/SubsystemInterface.h"
 #include "Common/UnicodeString.h"
@@ -119,7 +120,10 @@ public:
 	Int version;											// GameState block version the file was written with, read with the header
 	Int logicFramesPerSecond;					// ticks per game second the file's frame counts are in (LOGICFRAMES_PER_GAME_SECOND): the logic rate and the game speed in one; this build's until a header is read
 
-	/// FALSE for a save written by the original game, by a build older than block version 5, or at
+	Mods::RecordedMod recordedMod;
+
+	/// A mismatched mod always prevents loading. Otherwise FALSE for a save
+	/// written by the original game, by a build older than block version 5, or at
 	/// ticks a game second no game speed of this build's runs, unless it is a mission save: that one
 	/// holds no frame counts and loads.
 	Bool isLoadable( void ) const;

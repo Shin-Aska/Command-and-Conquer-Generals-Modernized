@@ -59,10 +59,10 @@ Int GameEngine_logicCatchupMaxFrames( Int logicFps );
 	150, 30 at 100, 15 at 200). */
 Int GameEngine_framesPerSecondForSpeed( Int percent );
 
-/** The logic frames a second every match ticks at: FramesPerSecondLimit (the native tick, or what -fps
-	asked for), whatever its game speed.  The speed is how much game time a tick advances, and it goes to
-	the match on its own (GameEngine_appendNewGameRates). */
-Int GameEngine_matchFramesPerSecond( void );
+/** Select wall-clock simulation ticks. A skirmish or save may supply its
+	own rate. The command line can override it for testing. */
+Int GameEngine_matchFramesPerSecond( Int skirmishTickRate = 0 );
+Int GameEngine_getMatchSimulationTickRate( void );
 
 // A rejected unattended start survives engine teardown as a failing process result.
 void GameEngine_markFailedStart( void );
@@ -75,7 +75,7 @@ Int GameEngine_exitStatus( void );
 	unless he moved it), a Quick Match or Play vs AI match RETAIL_GAME_SPEED_PERCENT, a skirmish its
 	lobby's speed, a mission MissionGameSpeed. */
 class GameMessage;
-void GameEngine_appendNewGameRates( GameMessage *msg, Int gameSpeedPercent );
+void GameEngine_appendNewGameRates( GameMessage *msg, Int gameSpeedPercent, Int skirmishTickRate = 0 );
 
 /** A seat coming back loads its own checkpoint, or starts its match again from frame 0, in the middle of
 	a network match (Network::loadRejoinCheckpoint): the reset that comes first keeps TheNetwork, the room's
@@ -252,6 +252,8 @@ public:
 	virtual void execute( void );											/**< The "main loop" of the game engine.
 																								 It will not return until the game exits. */
 	virtual void setFramesPerSecondLimit( Int fps );	///< Set the maximum rate engine updates are allowed to occur
+	void setMatchSimulationTickRate( Int fps );
+	Int getMatchSimulationTickRate() const { return m_matchSimulationTickRate; }
 	virtual Int  getFramesPerSecondLimit( void );			///< Get maxFPS.  Not inline since it is called from another lib.
 	Int getEffectiveFramesPerSecondLimit( void );		///< Authored cinematic pace while script input is held; retains the requested match speed.
 	virtual Int  getLogicFramesPerSecond( void );			///< logic frames the last second really ran; the rate a countdown on screen divides by
@@ -313,6 +315,7 @@ protected:
 	void sampleLogicRate( void );
 
 	Int m_maxFPS;																									///< Maximum frames per second allowed
+	Int m_matchSimulationTickRate;	///< Base pace before cinematic and playback overrides.
 	UnsignedInt m_logicRateSampleMs;		///< wall clock the current logic rate sample started at, 0 for none
 	UnsignedInt m_logicRateSampleFrame;	///< logic frame it started on
 	RateReading m_measuredLogicFps;			///< the rate countdowns divide by, 0 shown before there is one

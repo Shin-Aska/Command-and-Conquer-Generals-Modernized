@@ -56,6 +56,7 @@
 #include "Common/GameEngine.h"
 #include "Common/GameState.h"
 #include "Common/JobSystem.h"
+#include "Common/LatchRestore.h"
 #include "Common/LogicThread.h"
 #include "Common/MessageStream.h"
 #include "Common/NameKeyGenerator.h"
@@ -1087,6 +1088,8 @@ private:
 		PartitionData*	m_obj;			///< one object that is possibly colliding
 		PartitionData*	m_other;		///< the other object
 		UnsignedInt			m_hash;			///< hashPartitionPair of the two
+		ObjectID			m_objID;
+		ObjectID			m_otherID;
 	};
 
 	struct Slot
@@ -2746,7 +2749,8 @@ void PartitionContactList::addToContactList( PartitionData *obj, PartitionData *
 			// new hit
 			slot.m_contact = (Int)m_contacts.size();
 			slot.m_generation = m_generation;
-			Contact ncd = { obj, other, hashValue };
+			// Only read the owners for a new pair, not for every shared cell.
+			Contact ncd = { obj, other, hashValue, obj->getObject()->getID(), other->getObject()->getID() };
 			m_contacts.push_back(ncd);
 			if (m_contacts.size() * 2 > m_slots.size())
 				growSlots();
@@ -2850,6 +2854,16 @@ static Bool isStackedOn( const Object *obj, const Object *other )
 }
 
 //-----------------------------------------------------------------------------
+// Removal retires the game ID before the partition detaches. Resolve the
+// recorded owner first, then verify both sides of the current attachment.
+static Object *contactOwner(ObjectID id, PartitionData *data)
+{
+	Object *owner = TheGameLogic->findObjectByID(id);
+	if (!owner || owner->friend_getPartitionData() != data || data->getObject() != owner)
+		return NULL;
+	return owner;
+}
+
 void PartitionContactList::processContactList()
 {
 	// newest first, the order EA's linked list was walked in.  Nothing below adds a pair, so the
@@ -2860,14 +2874,16 @@ void PartitionContactList::processContactList()
 		if (cd->m_obj == NULL || cd->m_other == NULL)
 			continue;
 
+		Object *obj = contactOwner(cd->m_objID, cd->m_obj);
+		Object *other = contactOwner(cd->m_otherID, cd->m_other);
+		if (!obj || !other)
+			continue;
+
 		// we know that their partitions overlap; determine if they REALLY collide
 		// before proceeding...
 		CollideLocAndNormal cinfo;
 		if (!cd->m_obj->friend_collidesWith(cd->m_other, &cinfo))
 			continue;
-
-		Object* obj = cd->m_obj->getObject();
-		Object* other = cd->m_other->getObject();
 
 		if( obj->getStatusBits().test( OBJECT_STATUS_NO_COLLISIONS ) ||
 				other->getStatusBits().test( OBJECT_STATUS_NO_COLLISIONS ) )
@@ -3121,6 +3137,12 @@ void PartitionManager::shutdown()
 //DECLARE_PERF_TIMER(PartitionManager_update)
 void PartitionManager::update()
 {
+	// A collision callback can request an update. The outer pass still owns
+	// the pair list and must see any subsequent removals. New dirty modules
+	// stay queued for the next pass, just like other changes from onCollide.
+	if (TheContactList)
+		return;
+
 	//USE_PERF_TIMER(PartitionManager_update)
 	{
 #ifdef INTENSE_DEBUG
@@ -3138,7 +3160,7 @@ void PartitionManager::update()
 			thePairStore = MSGNEW("PartitionContactList") PartitionContactList;
 		PartitionContactList& ctList = *thePairStore;
 		ctList.resetContactList();
-		TheContactList = &ctList;
+		LatchRestore<PartitionContactList *> activeContacts(TheContactList, &ctList);
 		while (m_dirtyModules)
 		{
 #ifdef INTENSE_DEBUG
@@ -3175,11 +3197,10 @@ void PartitionManager::update()
 #ifdef INTENSE_DEBUG
 		DEBUG_ASSERTLOG(cc==0,("updated partition info for %d objects\n",cc));
 #endif
-		TheContactList = NULL;
-
-		if (!m_cellsFromSave)
-			processPendingUndoShroudRevealQueue();
 	}
+
+	if (!m_cellsFromSave)
+		processPendingUndoShroudRevealQueue();
 
 #if defined(_DEBUG) || defined(_INTERNAL)
 	if (TheGlobalData->m_debugThreatMap) 

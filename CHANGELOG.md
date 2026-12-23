@@ -49,9 +49,60 @@ tracks which Linux features were accepted upstream.
 
 - Skirmish and Select Map stay centered on ultrawide displays while the
   animated background fills the screen. On smaller screens, modded menus
-  keep both rows of medals and the bottom buttons in view. The full Game
-  Speed slider responds to clicks, and Advanced no longer overlaps Limit
-  Superweapons.
+  keep both rows of medals and the bottom buttons in view. Advanced no
+  longer overlaps Limit Superweapons.
+
+- In Options → Mods, rename a profile or clone it to keep different versions
+  of a mod side by side. Each clone has its own settings, saves and replays.
+  In Packages, preview which add-on supplies each file before changing the
+  load order or excluding archives. If a save or replay needs a different
+  setup, look for its 12-character ID in Versions. Retained versions use
+  disk space even after you remove a profile.
+
+- Mods can play custom maps from the Vanilla Maps folder and Steam Workshop.
+  A map in the active profile takes priority, including its preview and rules.
+  Contra X Beta 2 can also be imported from a folder with supported add-ons.
+
+- To keep separate Rise of the Reds setups, apply 1.86 to 1.85, then apply
+  1.87 PB 2.0. Clone the PB2 profile twice. Use Apply Patch for Hanpatch 33.1
+  on one copy and EPA 1.0 on the other. The original stays playable.
+
+- ShockWave 1.201 and its Beta 8 patch can be imported from GenLauncher
+  folders. Apply the beta to a copy of the base profile. Map previews now
+  accept paths with either slash direction.
+
+- Advanced Options lets you choose 15 to 60 simulation ticks per second in
+  skirmish. The default is 30. Mods can no longer change the pace through
+  FramesPerSecondLimit. Moving the slider sets Game Speed to 100%. Choosing
+  a percentage resets the slider to 30. The rendering frame cap is separate.
+
+- Enable Auto-building in Advanced Options, then hold Ctrl+Alt while clicking
+  a unit or pressing its hotkey to repeat production. With Cash Transfer
+  enabled, press Tab to choose an ally, set the amount and send money.
+
+- Skirmish warns when Strategic AI would replace a mod's required scripts.
+  You can turn it off for that match and keep your usual setting.
+
+- HUD Scale adjusts the command bar from 75% to 100%. Split (Unified) gives
+  supported factions a common steel frame with Player, Faction or Neutral
+  accents. The original Split layout keeps Russia's cables and ECA's stars
+  clear of the command buttons.
+
+- The End of Days shows the General Powers menu when the first slot is a
+  placeholder. In Tiberian Dawn Redux, the MCV can finish deploying its
+  Construction Yard in the first GDI mission and after packing up a base.
+  Fixed a crash while drawing shadows for objects hidden by fog.
+
+- Generals Challenge keeps Play disabled until you select an available
+  general. This fixes a crash in mods that offer no playable generals.
+
+- Fixed a crash when objects leave collision processing during a nested
+  update. If you restart several times after a crash, the game now keeps
+  the last crash session in `DebugLogFileCrash.txt` when it replaces
+  `DebugLogFilePrev.txt`.
+
+- New local skirmish replays remember the match's peace time, including
+  a value set on the command line.
 
 ## Linux unreleased
 

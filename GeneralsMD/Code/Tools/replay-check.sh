@@ -331,7 +331,7 @@ try:
     if not header:
         raise ValueError("recording has no readable versioned options/rate header")
     options = dict(field.split("=", 1) for field in header[0].decode("ascii").split(";") if "=" in field)
-    for key, expected in {"RV": "1", "AT": at, "PR": "0", "RG": "0", "SC": "10000", "GS": "100"}.items():
+    for key, expected in {"RV": "2", "AT": at, "PR": "0", "RG": "0", "SC": "10000", "GS": "100"}.items():
         if options.get(key) != expected:
             raise ValueError("recorded %s=%r, expected %s" % (key, options.get(key), expected))
     if int(options.get("ER", "-1"), 16) != expected_mask:
@@ -392,7 +392,7 @@ try:
             print("%d %08X" % (frame, checksum), file=listing)
     if not frames or frames != list(range(0, int(end_frame), interval)):
         raise ValueError("the recorded CRC sequence is incomplete or out of order")
-    print("fixture verified: %s, %s AI, RV=1 AT=%s ER=%X, %d explicit GLA/USA seats at 100%%, %d CRCs from frame zero" % (requested_map, difficulty, at, expected_mask, players, len(frames)))
+    print("fixture verified: %s, %s AI, RV=2 AT=%s ER=%X, %d explicit GLA/USA seats at 100%%, %d CRCs from frame zero" % (requested_map, difficulty, at, expected_mask, players, len(frames)))
 except (OSError, ValueError, IndexError, KeyError) as error:
     print("fixture validation failed: %s" % error, file=sys.stderr)
     sys.exit(1)
@@ -424,7 +424,7 @@ for match in $MATCHES; do
 	classic_args=()
 	if [ "$CLASSIC" -eq 1 ]; then
 		classic_args=(-side 0 FactionGLA -side 1 FactionAmerica -gamespeed 100 -automatictunnels 0 -enhancedrules 0 -prorules 0 -supplyregrow 0)
-		echo "classic fixture: $MAP, GLA/USA, $difficulty, RV=1 AT=0 ER=0"
+		echo "classic fixture: $MAP, GLA/USA, $difficulty, RV=2 AT=0 ER=0"
 	fi
 	nseeds=$((nseeds + 1))
 	printf 'seed %s, %s players: recording ... ' "$seed" "$players"

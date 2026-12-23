@@ -24393,10 +24393,6 @@ GUI:SPEnded
 "Bitiş"
 END
 
-GUI:SPThisBuild
-", bu sürüm"
-END
-
 GUI:SPOlderBuild
 ", eski"
 END

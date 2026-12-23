@@ -16,6 +16,7 @@
 **	along with this program.  If not, see <http://www.gnu.org/licenses/>.
 */
 // Modified 2025-2026 by Olcay Seygan for Zero Hour Reforged; see the git history.
+// Further modified in 2026 for this source port. See NOTICE.md and the git history.
 
 ////////////////////////////////////////////////////////////////////////////////
 //																																						//
@@ -561,13 +562,13 @@ StateReturnType DozerActionDoActionState::update( void )
 			{
 				const Coord3D *dockLocation = dozerAI->getDockPoint( m_task, DOZER_DOCK_POINT_ACTION );
 
-				//
-				// The action dock point is the same spot the builder was just sent to (see newTask),
-				// so ordering the walk again only bought a second approach and a wait for the move
-				// to settle into idle - the builder stood at the site doing nothing while the plan
-				// sat at zero percent.  Standing there already means it can start from where it is.
-				//
-				if( dockLocation == NULL || dozerHasArrivedAt( dozer, dockLocation ) )
+				// A zero-time placement can trigger an effect on the builder as soon as it
+				// completes. Keep the original final move for these objects so an MCV
+				// reaches its deployment beacon before the beacon fires.
+				const Bool needsFinalApproach = TheGameLogic->getMatchRulesVersion() >= 2 &&
+					!goalObject->isKindOf( KINDOF_STRUCTURE ) &&
+					goalObject->getTemplate()->calcTimeToBuild( dozer->getControllingPlayer() ) == 0;
+				if( dockLocation == NULL || ( !needsFinalApproach && dozerHasArrivedAt( dozer, dockLocation ) ) )
 				{
 					dozerAI->setBuildSubTask( DOZER_DO_BUILD_AT_DOCK );
 					dozerAI->startBuildingSound( goalObject->getTemplate()->getOptionalPerUnitSound( "UnderConstruction" ),

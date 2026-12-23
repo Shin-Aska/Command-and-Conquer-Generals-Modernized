@@ -38,6 +38,8 @@
 #if !defined(_WIN32)
 #include "Common/InstallFiles.h"
 #include "Common/ModProfile.h"
+#include "Common/ModManager.h"
+#include "GameLogic/SkirmishScripts.h"
 #include "PosixDevice/Common/PosixLocalFileSystem.h"
 #include "posixpath.h"
 #endif
@@ -1975,6 +1977,11 @@ TEST(stackdump_walks_the_callers)
 	memset( frames, 0, sizeof( frames ) );
 	::FillStackAddresses( frames, 12, 0 );
 	CHECK( frames[ 0 ] != NULL );
+#if defined(__linux__)
+	void *skipped[ 1 ] = { NULL };
+	::FillStackAddresses( skipped, 1, 1 );
+	CHECK( frames[ 1 ] != NULL && skipped[ 0 ] == frames[ 1 ] );
+#endif
 
 	s_stackText[ 0 ] = 0;
 	::StackDumpFromAddresses( frames, 12, collectStackLine );
@@ -7106,6 +7113,74 @@ TEST(held_input_cinematic_at_full_rate_paces_at_retail_speed)
 	GameSpeed_set( NATIVE_GAME_SPEED_PERCENT );
 }
 
+TEST(mod_data_cannot_set_the_match_or_command_line_tick_rate)
+{
+	CHECK(bootOnce());
+	GlobalData *saved = TheWritableGlobalData;
+	TheWritableGlobalData = NEW GlobalData;
+	const std::string original = Mods::profileOverride();
+	writeFile(TEST_INI, "GameData\n  FramesPerSecondLimit = 45\nEnd\n");
+	strcpy(Mods::profileOverride(), "test-profile/");
+	CHECK(loadIni(TEST_INI));
+	CHECK_EQ(TheGlobalData->m_framesPerSecondLimit, (Int)LOGICFRAMES_PER_SECOND);
+	CHECK_EQ(GameEngine_matchFramesPerSecond(23), 23);
+	writeFile(TEST_INI, "GameData\n  FramesPerSecondLimit = unlimited\nEnd\n");
+	CHECK(loadIni(TEST_INI));
+	CHECK_EQ(GameEngine_matchFramesPerSecond(), (Int)LOGICFRAMES_PER_SECOND);
+	writeFile(TEST_INI, "GameData\n  FramesPerSecondLimit = 35\nEnd\n");
+	CHECK(loadIni(TEST_INI));
+	CHECK_EQ(GameEngine_matchFramesPerSecond(), (Int)LOGICFRAMES_PER_SECOND);
+	Mods::profileOverride()[0] = 0;
+	CHECK(loadIni(TEST_INI));
+	CHECK_EQ(GameEngine_matchFramesPerSecond(), ConvertRetailFramesWall(35));
+	TheWritableGlobalData->m_commandLineFPSLimit = TRUE;
+	TheWritableGlobalData->m_framesPerSecondLimit = 30;
+	CHECK(loadIni(TEST_INI));
+	CHECK_EQ(GameEngine_matchFramesPerSecond(45), 30);
+	strcpy(Mods::profileOverride(), original.c_str());
+	remove(TEST_INI);
+	delete TheWritableGlobalData;
+	TheWritableGlobalData = saved;
+}
+
+TEST(skirmish_script_choice_respects_maps_mod_overrides_and_package_pins)
+{
+	using namespace SkirmishScripts;
+	Mods::Mount mod;
+	const auto base = Mods::key(path(false));
+	const auto improved = Mods::key(path(true));
+	CHECK(select(mod, false, true).source == Source::Game);
+	CHECK(select(mod, false, true).conflict == Conflict::None);
+	mod.archives = {"parent/old.big", "child/scripts.big"};
+	mod.members[base] = 1;
+	mod.sources[base] = "child";
+	auto choice = select(mod, false, false);
+	CHECK(choice.source == Source::Mod);
+	CHECK(choice.provider == "scripts.big");
+	CHECK(choice.conflict == Conflict::None);
+	choice = select(mod, false, true);
+	CHECK(choice.conflict == Conflict::Bypassed);
+	CHECK(choice.alternative == "scripts.big" && !choice.pinned);
+	mod.loose[improved] = "mod/Data/Scripts/SkirmishScriptsEnhanced.scb";
+	CHECK(select(mod, false, true).conflict == Conflict::None);
+	CHECK(select(mod, false, true).source == Source::Mod);
+	mod.requiredProviders[base] = "child";
+	choice = select(mod, false, true);
+	CHECK(choice.conflict == Conflict::Bypassed && choice.pinned);
+	mod.sources[base] = "parent";
+	mod.members[base] = 0;
+	choice = select(mod, false, false);
+	CHECK(choice.conflict == Conflict::WrongProvider);
+	CHECK(choice.alternative == "old.big" && choice.expectedPackage == "child");
+	mod.sources[base] = "child";
+	mod.members.erase(base); // Prefer the game removed the winning provider.
+	choice = select(mod, false, false);
+	CHECK(choice.conflict == Conflict::WrongProvider);
+	CHECK(choice.alternative.empty() && choice.expectedPackage == "child");
+	CHECK(select(mod, true, true).source == Source::Map);
+	CHECK(select(mod, true, true).conflict == Conflict::None);
+}
+
 TEST(match_pace_is_frames_per_second_limit_at_every_game_speed)
 {
 	/* Every MSG_NEW_GAME a player starts passes this and its game speed after it: GameData.ini's native
@@ -7114,6 +7189,14 @@ TEST(match_pace_is_frames_per_second_limit_at_every_game_speed)
 	TheWritableGlobalData = NEW GlobalData;
 
 	TheWritableGlobalData->m_framesPerSecondLimit = LOGICFRAMES_PER_SECOND;
+	for (Int rate = 15; rate <= 60; ++rate)
+		CHECK_EQ(GameEngine_matchFramesPerSecond(rate), rate);
+	CHECK_EQ(GameEngine_matchFramesPerSecond(90), 90); // pre-slider save
+	CHECK_EQ(GameEngine_matchFramesPerSecond(-1), (Int)LOGICFRAMES_PER_SECOND);
+	CHECK_EQ(GameEngine_matchFramesPerSecond(1001), (Int)LOGICFRAMES_PER_SECOND);
+	TheWritableGlobalData->m_commandLineFPSLimit = TRUE;
+	CHECK_EQ(GameEngine_matchFramesPerSecond(45), (Int)LOGICFRAMES_PER_SECOND);
+	TheWritableGlobalData->m_commandLineFPSLimit = FALSE;
 	for( Int i = 0; i < PLAYER_GAME_SPEED_COUNT; ++i )
 	{
 		GameSpeed_set( PLAYER_GAME_SPEED_PERCENTS[ i ] );
@@ -12425,6 +12508,8 @@ TEST(hud_layout_and_width_round_trip_through_options_ini)
 	delete TheWritableGlobalData;
 	TheWritableGlobalData = saved;
 }
+
+#include "test_classic_hud_scale.inc"
 
 TEST(classic_hud_placement_defaults_to_centered_and_saves_split)
 {
@@ -29384,6 +29469,112 @@ TEST(unsigned_text_parses_as_windows_32_bit_strtoul)
 
 #include "Common/GameState.h"
 
+TEST(replay_peace_time_is_optional_validated_and_scoped_to_local_skirmish)
+{
+	for (Int minutes : {0, 1, 10, 60})
+	{
+		AsciiString options("US=1;");
+		options.concat(RecorderClass::replayPeaceTimeField(GAME_SKIRMISH, minutes));
+		CHECK_EQ(RecorderClass::takeReplayPeaceTime(options), minutes);
+		CHECK_STR(options.str(), "US=1;");
+	}
+	for (Int mode : {GAME_NONE, GAME_LAN, GAME_INTERNET, GAME_SINGLE_PLAYER, GAME_REPLAY, GAME_SHELL})
+		CHECK(RecorderClass::replayPeaceTimeField(mode, 10).isEmpty());
+	CHECK(RecorderClass::replayPeaceTimeField(GAME_SKIRMISH, -1).isEmpty());
+	CHECK(RecorderClass::replayPeaceTimeField(GAME_SKIRMISH, 61).isEmpty());
+	AsciiString legacy("US=1;PT=10;S=HnamePTM=60,0;");
+	const AsciiString unchanged = legacy;
+	CHECK_EQ(RecorderClass::takeReplayPeaceTime(legacy), -1);
+	CHECK_STR(legacy.str(), unchanged.str());
+	for (const char *bad : {"PTM=;", "PTM=-1;", "PTM=61;", "PTM=999999999999999;",
+		"PTM=+10;", "PTM=10x;", "PTM= 10;", "PTM=10", "PTM=10;PTM=0;"})
+	{
+		AsciiString options(bad);
+		CHECK_EQ(RecorderClass::takeReplayPeaceTime(options), -2);
+		CHECK_STR(options.str(), bad);
+	}
+	// Removing our own metadata leaves unknown options for the usual parser to reject.
+	AsciiString unknown("US=1;PTM=10;UNKNOWN=5;");
+	CHECK_EQ(RecorderClass::takeReplayPeaceTime(unknown), 10);
+	CHECK_STR(unknown.str(), "US=1;UNKNOWN=5;");
+
+	class Playback : public RecorderClass
+	{
+	public:
+		void set(RecorderModeType mode, Int originalMode, Int minutes)
+		{
+			m_mode = mode;
+			m_originalGameMode = originalMode;
+			m_playbackPeaceTime = minutes;
+		}
+	};
+	class Text : public GameTextInterface
+	{
+		AsciiStringVec strings;
+	public:
+		void init() {} void reset() {} void update() {}
+		UnicodeString fetch(const Char *, Bool *exists = NULL) { if (exists) *exists = TRUE; return UnicodeString(); }
+		UnicodeString fetch(AsciiString label, Bool *exists = NULL) { return fetch(label.str(), exists); }
+		Bool tryFetch(const Char *, UnicodeString &text) override { text.clear(); return TRUE; }
+		AsciiStringVec &getStringsWithLabelPrefix(AsciiString) { return strings; }
+		void initMapStringFile(const AsciiString &) {}
+	} text;
+	GlobalData *savedData = TheWritableGlobalData;
+	GameTextInterface *savedText = TheGameText;
+	TheWritableGlobalData = NEW GlobalData;
+	TheGameText = &text;
+	{
+		Playback playback;
+		for (Int minutes : {-1, 0, 10, 60})
+		{
+			playback.set(RECORDERMODETYPE_PLAYBACK, GAME_SKIRMISH, minutes);
+			CHECK_EQ(playback.getReplayPeaceTime(), minutes);
+			for (Int mode : {GAME_LAN, GAME_INTERNET, GAME_SINGLE_PLAYER, GAME_REPLAY, GAME_SHELL})
+			{
+				playback.set(RECORDERMODETYPE_PLAYBACK, mode, minutes);
+				CHECK_EQ(playback.getReplayPeaceTime(), -1);
+			}
+			playback.set(RECORDERMODETYPE_RECORD, GAME_SKIRMISH, minutes);
+			CHECK_EQ(playback.getReplayPeaceTime(), -1);
+		}
+		playback.init();
+		CHECK_EQ(playback.getReplayPeaceTime(), -1);
+	}
+	TheGameText = savedText;
+	delete TheWritableGlobalData;
+	TheWritableGlobalData = savedData;
+}
+
+TEST(recorded_mod_checks_the_whole_version_before_loading_saves_or_replays)
+{
+	using Mods::RecordedMod;
+	using Requirement = RecordedMod::Requirement;
+	const std::string version(64, 'a');
+	std::string other = version;
+	other.back() = 'b'; // Same displayed prefix, different content.
+	CHECK( RecordedMod::compare(nullptr, nullptr, false).matches() );
+	CHECK( RecordedMod::compare(&version, &version).matches() );
+	CHECK( RecordedMod::compare(nullptr, &version).requirement == Requirement::Vanilla );
+	CHECK( RecordedMod::compare(&version, nullptr).requirement == Requirement::Version );
+	CHECK( RecordedMod::compare(&version, &version, false).requirement == Requirement::GameData );
+	const std::string malformed(64, '!');
+	const std::string truncated = version.substr(0, 12);
+	CHECK( RecordedMod::compare(&malformed, &other).requirement == Requirement::Invalid );
+	CHECK( RecordedMod::compare(&truncated, &version).requirement == Requirement::Invalid );
+	RecorderClass::ReplayHeader replay{};
+	replay.recordedMod = RecordedMod::compare(&version, &other, false);
+	CHECK( replay.recordedMod.requirement == Requirement::Version );
+	CHECK( replay.recordedMod.version == truncated );
+	SaveGameInfo save;
+	save.version = 7;
+	save.recordedMod = replay.recordedMod;
+	CHECK( !save.isLoadable() );
+	save.saveFileType = SAVE_FILE_TYPE_MISSION;
+	CHECK( !save.isLoadable() );
+	save.recordedMod = RecordedMod::compare(&version, &version);
+	CHECK( save.isLoadable() );
+}
+
 // The ticks a game second a save's frame counts are in name its game speed, which the load sets before
 // anything of the match is read; a number no speed of this build ticks is refused.
 TEST(save_field_names_the_game_speed_it_was_played_at)
@@ -30083,7 +30274,7 @@ TEST(handicap_rides_the_slot_entry_and_full_health_leaves_the_string_unchanged)
 	CHECK( !host.getAutomaticTunnelRouting() );
 	CHECK( !host.getProRules() );
 	CHECK_EQ( host.getGameSpeedPercent(), (Int)RETAIL_GAME_SPEED_PERCENT );
-	CHECK( strstr( picked.str(), "RV=1;AT=0;PR=0;RG=0;" ) != NULL );
+	CHECK( strstr( picked.str(), "RV=2;AT=0;PR=0;RG=0;" ) != NULL );
 	host.setAutomaticTunnelRouting( TRUE );
 	host.setSupplyRegrow( TRUE );
 	host.setProRules( TRUE );
@@ -30091,7 +30282,7 @@ TEST(handicap_rides_the_slot_entry_and_full_health_leaves_the_string_unchanged)
 	host.getSlot(2)->setAIPersonality(AIPERSONA_TURTLE);
 	host.getSlot(2)->setAIRating(AILevelAboveHardRating[0]);
 	const AsciiString enhanced = GameInfoOptionsString( &host, mapPath, 0 );
-	CHECK( strstr( enhanced.str(), "RV=1;AT=1;PR=1;RG=1;" ) != NULL );
+	CHECK( strstr( enhanced.str(), "RV=2;AT=1;PR=1;RG=1;" ) != NULL );
 	CHECK( ParseAsciiStringToGameInfo( &guest, enhanced ) );
 	CHECK( guest.getAutomaticTunnelRouting() );
 	CHECK( guest.getSupplyRegrow() );
@@ -30199,15 +30390,21 @@ TEST(handicap_rides_the_slot_entry_and_full_health_leaves_the_string_unchanged)
 			CHECK_EQ( loaded.getAutomaticTunnelRouting(), layouts[layout] < 21 ? TRUE : enabled != 0 );
 			CHECK_EQ( loaded.getSupplyRegrow(), layouts[layout] < 19 ? TRUE : enabled != 0 );
 			CHECK_EQ( loaded.getProRules(), enabled != 0 );
-			CHECK_EQ( loaded.getMatchRulesVersion(), layouts[layout] < 21 ? 0 : 1 );
+			CHECK_EQ( loaded.getMatchRulesVersion(), layouts[layout] < 21 ? 0 : MATCH_RULES_VERSION_CURRENT );
 			CHECK_EQ( loaded.getEnhancedRulesMask(), layouts[layout] < 21 ? MATCH_RULE_LEGACY_MASK : enabled ? MATCH_RULE_SUPPORTED_MASK : 0u );
 		}
 
 	// Supported historical Reforged strings predate RV: missing RG and AT keep their old meanings.
 	std::string historical( picked.str() );
-	const size_t ruleAt = historical.find( "RV=1;AT=0;PR=0;RG=0;ER=0;" );
+	const size_t ruleAt = historical.find( "RV=2;AT=0;PR=0;RG=0;ER=0;" );
 	CHECK( ruleAt != std::string::npos );
-	historical.erase( ruleAt, strlen( "RV=1;AT=0;PR=0;RG=0;ER=0;" ) );
+	if (ruleAt == std::string::npos) return;
+	historical.erase( ruleAt, strlen( "RV=2;AT=0;PR=0;RG=0;ER=0;" ) );
+	const std::string previous = historical + "RV=1;AT=0;PR=0;RG=0;ER=FFF;";
+	CHECK( ParseAsciiStringToGameInfo( &guest, AsciiString(previous.c_str()) ) );
+	CHECK_EQ( guest.getMatchRulesVersion(), 1 );
+	CHECK_EQ( guest.getEnhancedRulesMask(), MATCH_RULE_LEGACY_MASK );
+	CHECK( strstr( GameInfoOptionsString(&guest, mapPath, 0).str(), "RV=1;AT=0;PR=0;RG=0;ER=FFF;" ) != NULL );
 	CHECK( ParseAsciiStringToGameInfo( &guest, AsciiString(historical.c_str()) ) );
 	CHECK( guest.getAutomaticTunnelRouting() );
 	CHECK( guest.getSupplyRegrow() );
@@ -30223,7 +30420,7 @@ TEST(handicap_rides_the_slot_entry_and_full_health_leaves_the_string_unchanged)
 	CHECK( ParseAsciiStringToGameInfo(&guest, legacyRoundTrip) );
 	CHECK_EQ( guest.getMatchRulesVersion(), 0 );
 
-	const char *badRules[] = { "RV=2;AT=0;PR=0;RG=0;", "RV=1;PR=0;RG=0;",
+	const char *badRules[] = { "RV=3;AT=0;PR=0;RG=0;ER=0;", "RV=2;AT=0;PR=0;RG=0;ER=2000;", "RV=1;PR=0;RG=0;",
 		"RV=1;AT=1;RG=0;", "RV=1;AT=1;PR=0;", "AT=0;", "RV=1;AT=2;PR=0;RG=0;",
 		"RV=1;AT=0;PR=fish;RG=0;", "RV=1;AT=0;PR=0;RG=fish;", "RV=1;RV=1;AT=0;PR=0;RG=0;",
 		"RV=1;AT=0;PR=0;PR=1;RG=0;", "RV=1;AT=0;PR=0;RG=0;ER=1000;",
@@ -30340,6 +30537,15 @@ TEST(handicap_rides_the_slot_entry_and_full_health_leaves_the_string_unchanged)
 	AsciiString atNative = picked;
 	atNative.concat( RecorderClass::replayLogicRateField( NATIVE_GAME_SPEED_PERCENT ) );
 	CHECK_EQ( RecorderClass::takeReplayGameSpeed( atNative ), (Int)NATIVE_GAME_SPEED_PERCENT );
+	AsciiString truceRecorded = picked;
+	truceRecorded.concat(RecorderClass::replayLogicRateField(100));
+	truceRecorded.concat(RecorderClass::replayPeaceTimeField(GAME_SKIRMISH, 10));
+	CHECK(!ParseAsciiStringToGameInfo(&guest, truceRecorded));
+	CHECK_EQ(RecorderClass::takeReplayPeaceTime(truceRecorded), 10);
+	CHECK_EQ(RecorderClass::takeReplayGameSpeed(truceRecorded), 100);
+	CHECK_EQ(RecorderClass::takeReplayLogicRate(truceRecorded), (Int)LOGICFRAMES_PER_SECOND);
+	CHECK_STR(truceRecorded.str(), picked.str());
+	CHECK(ParseAsciiStringToGameInfo(&guest, truceRecorded));
 
 	/* A network room's game speed rides as SP=, written only when the host moved it off the room
 	   kind's own, so a room left at its default sends and records the string it always did.  A replay
@@ -30799,6 +31005,38 @@ TEST(lobby_list_reads_a_host_with_a_small_account_id_as_the_host)
 	TheGameState = savedState;
 	delete TheWritableGlobalData;
 	TheWritableGlobalData = savedData;
+}
+
+extern void DebugRetirePreviousLog(const char *previous, const char *crash);
+TEST(debug_log_keeps_the_last_crash_across_normal_restarts)
+{
+	namespace fs = std::filesystem;
+	const auto previous = fs::temp_directory_path() / "zh_rotate_prev.txt";
+	const auto kept = fs::temp_directory_path() / "zh_rotate_crash.txt";
+	const auto rotate = [&](const std::string &log) {
+		std::ofstream(previous, std::ios::binary) << log;
+		DebugRetirePreviousLog(previous.string().c_str(), kept.string().c_str());
+		CHECK(!fs::exists(previous));
+	};
+	const auto contents = [&]() {
+		std::ifstream file(kept, std::ios::binary);
+		return std::string(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
+	};
+	fs::remove(kept);
+	rotate("Log opened\nRelease Crash at start of a mission\nLog closed\n");
+	CHECK(!fs::exists(kept));
+	const std::string windows = std::string(160 * 1024, 'x') + "\r\nRelease Crash at Sat Dec 19 23:31:02 2026\r\n; Reason first\r\n";
+	rotate(windows);
+	CHECK(contents() == windows);
+	rotate("Log opened\nLog closed\n");
+	CHECK(contents() == windows);
+	const std::string linuxLog = "Log opened\nRelease Crash at Sun Dec 20 23:22:01 2026\n; Reason second\n";
+	rotate(linuxLog);
+	CHECK(contents() == linuxLog);
+	std::ofstream(kept, std::ios::binary) << "unrelated file";
+	rotate(windows);
+	CHECK(contents() == "unrelated file");
+	fs::remove(kept);
 }
 
 // The debug log's cap: the head and the last whole lines survive, in one file still open for writing.
@@ -32999,10 +33237,12 @@ TEST(world_crc_includes_recorded_rules_before_their_first_use)
   TheGameLogic->initializeMatchRules(&rules, GAME_SKIRMISH);
   const UnsignedInt classic = TheGameLogic->getCRC(CRC_RECALC);
   CHECK_EQ(TheGameLogic->getCRC(CRC_RECALC), classic);
-  for (UnsignedInt bit = 1; bit <= (UnsignedInt)MATCH_RULE_ENHANCED_AIRCRAFT_FLIGHT; bit <<= 1)
+  CHECK(!TheGameLogic->isRepeatProductionAllowed());
+  for (UnsignedInt bit = 1; bit <= (UnsignedInt)MATCH_RULE_REPEAT_PRODUCTION; bit <<= 1)
   {
     rules.setEnhancedRulesMask(bit);
     TheGameLogic->initializeMatchRules(&rules, GAME_SKIRMISH);
+    CHECK_EQ(TheGameLogic->isRepeatProductionAllowed(), bit == MATCH_RULE_REPEAT_PRODUCTION);
     CHECK_NE(TheGameLogic->getCRC(CRC_RECALC), classic);
     rules.setEnhancedRulesMask(0);
   }
@@ -33032,7 +33272,12 @@ TEST(world_crc_includes_recorded_rules_before_their_first_use)
   TheGameLogic->initializeMatchRules(&rules, GAME_SKIRMISH);
   CHECK(!TheGameLogic->isProRules());
   CHECK_EQ(TheGameLogic->getCRC(CRC_RECALC), legacy);
+  CHECK(TheGameLogic->isRepeatProductionAllowed());
+  rules.setEnhancedRulesMask(0);
   rules.setMatchRulesVersion(1);
+  TheGameLogic->initializeMatchRules(&rules, GAME_SKIRMISH);
+  CHECK(TheGameLogic->isRepeatProductionAllowed());
+  CHECK_EQ(TheGameLogic->getEnhancedRulesMask(), 0u);
   TheGameLogic->initializeMatchRules(&rules, GAME_SINGLE_PLAYER);
   CHECK(!TheGameLogic->isProRules());
   delete TheGameLogic;
@@ -33101,6 +33346,44 @@ TEST(save_load_preloads_the_restored_shortcut_images_once_before_play)
 	CHECK_EQ(display.images.size(), 2u);
 	CHECK_EQ(std::count(display.images.begin(), display.images.end(), AsciiString("SAUserInterface512_005.tga")), 1);
 	CHECK_EQ(std::count(display.images.begin(), display.images.end(), AsciiString("SAUserInterface512_004.tga")), 1);
+}
+
+TEST(map_previews_accept_virtual_paths_with_either_separator)
+{
+    CHECK(bootOnce());
+    GlobalData globals;
+    GameState state;
+    MapCache maps;
+    ImageCollection images;
+    LatchRestore<GlobalData *> globalBinding(TheWritableGlobalData, &globals);
+    LatchRestore<GameState *> stateBinding(TheGameState, &state);
+    LatchRestore<MapCache *> mapBinding(TheMapCache, &maps);
+    LatchRestore<ImageCollection *> imageBinding(TheMappedImageCollection, &images);
+    Image *picture=newInstance(Image);
+    picture->setName("maps_preview test_preview test");
+    images.addImage(picture);
+    CHECK(getMapPreviewImage("Maps\\Preview Test\\Preview Test.map")==picture);
+    CHECK(getMapPreviewImage("Maps/Preview Test/Preview Test.map")==picture);
+    CHECK(getMapPreviewImage("Maps\\Preview Test/Preview Test.MAP")==picture);
+    Image *userPicture=newInstance(Image);
+    userPicture->setName("userdata_maps_preview test_preview test");
+    images.addImage(userPicture);
+    AsciiString userMap=globals.getPath_UserData();
+    userMap.concat("Maps\\Preview Test\\Preview Test.map");
+    CHECK(getMapPreviewImage(userMap)==userPicture);
+    std::string forwardUser(userMap.str());
+    std::replace(forwardUser.begin(),forwardUser.end(),'\\','/');
+    CHECK(getMapPreviewImage(forwardUser.c_str())==userPicture);
+    Image *savePicture=newInstance(Image);
+    savePicture->setName("save_preview test");
+    images.addImage(savePicture);
+    AsciiString savedMap=globals.getPath_UserData();
+    savedMap.concat("Save\\Preview Test.map");
+    CHECK(getMapPreviewImage(savedMap)==savePicture);
+    CHECK(getMapPreviewImage("Maps/No Preview Test/No Preview Test.map")==NULL);
+    CHECK(getMapPreviewImage(AsciiString::TheEmptyString)==NULL);
+    CHECK(getMapPreviewImage(".map")==NULL);
+    CHECK(getMapPreviewImage("Maps/Preview Test/Preview Test.txt")==NULL);
 }
 
 namespace {

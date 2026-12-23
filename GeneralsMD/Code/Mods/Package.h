@@ -16,9 +16,14 @@ inline void require(bool ok, const char *what = "Truncated or damaged mod packag
     if (!ok) throw std::runtime_error(what);
 }
 
-inline void poll(const Progress *p)
+inline void poll(const Progress &progress)
 {
-    if (p && p->cancel) throw std::runtime_error("Import cancelled.");
+    if (progress.cancel) throw std::runtime_error("Import cancelled.");
+}
+
+inline void poll(const Progress *progress)
+{
+    if (progress) poll(*progress);
 }
 
 inline uint32_t le16(const unsigned char *p) { return p[0] | (uint32_t(p[1]) << 8); }
@@ -47,6 +52,9 @@ struct Writer {
 
 void rar(std::istream &input, uint64_t start, uint64_t size, Writer &dest);
 void smartInstall(std::istream &input, uint64_t size, Writer &dest);
-void retainBaseFiles(const fs::path &base, const fs::path &staging, Progress &progress);
+void advance(Progress &progress, uint64_t bytes);
+Mount fingerprint(const fs::path &root, Progress *progress = nullptr);
+void retainBaseFiles(const fs::path &base, const fs::path &staging, Progress &progress,
+                     const std::set<std::string> &omitted = {});
 bool renameReduxWheel(std::string &data, const std::string &original, const std::string &replacement);
 } // namespace Mods::Package

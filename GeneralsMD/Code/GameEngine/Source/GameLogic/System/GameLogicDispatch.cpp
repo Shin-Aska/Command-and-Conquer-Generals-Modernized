@@ -840,7 +840,7 @@ void GameLogic::logicMessageDispatcher( GameMessage *msg, AIGroup *orderedGroup 
 				DEBUG_LOG(("Setting max FPS limit to %d FPS\n", maxFPS));
 				// the engine's pacing (LOGIC-THREAD.md hazard 24): after the tick
 				LogicThread::callAfterTick( [maxFPS]() {
-					TheGameEngine->setFramesPerSecondLimit(maxFPS);
+					TheGameEngine->setMatchSimulationTickRate(maxFPS);
 					TheWritableGlobalData->m_useFpsLimit = true;
 				} );
 			}
@@ -1007,6 +1007,10 @@ void GameLogic::logicMessageDispatcher( GameMessage *msg, AIGroup *orderedGroup 
 				break;
 			}
 
+			// Earlier recordings allowed a partial transfer; version 2 rejects a stale
+			// amount which the sender can no longer afford.
+			if (getMatchRulesVersion() >= 2 && (UnsignedInt)amount > thisPlayer->getMoney()->countMoney())
+				break;
 			const UnsignedInt moved = thisPlayer->getMoney()->withdraw( (UnsignedInt)amount );
 			if( moved == 0 )
 				break;
@@ -2386,6 +2390,7 @@ void GameLogic::logicMessageDispatcher( GameMessage *msg, AIGroup *orderedGroup 
 		// goes on repeat only where the factory could build it.  Turning one off is always allowed.
 		case GameMessage::MSG_SET_REPEAT_UNIT:
 		{
+			if (!isRepeatProductionAllowed()) break;
 			if( msg->getArgumentCount() < 3 || msg->getArgumentDataType( 0 ) != ARGUMENTDATATYPE_INTEGER
 					|| msg->getArgumentDataType( 1 ) != ARGUMENTDATATYPE_OBJECTID
 					|| msg->getArgumentDataType( 2 ) != ARGUMENTDATATYPE_BOOLEAN )

@@ -16,6 +16,7 @@
 **	along with this program.  If not, see <http://www.gnu.org/licenses/>.
 */
 // Modified 2025-2026 by Olcay Seygan for Zero Hour Reforged; see the git history.
+// Further modified in 2026 for this source port. See NOTICE.md and the git history.
 
 ////////////////////////////////////////////////////////////////////////////////
 //																																						//
@@ -1261,6 +1262,7 @@ Bool ControlBar::selectionRepeatsUnit( const ThingTemplate *thing )
 //-------------------------------------------------------------------------------------------------
 void ControlBar::toggleRepeatUnit( const ThingTemplate *thing )
 {
+	if (!TheGameLogic->isRepeatProductionAllowed()) return;
 	const Bool on = !selectionRepeatsUnit( thing );
 	const DrawableList *selected = TheInGameUI->getAllSelectedDrawables();
 	for( DrawableListCIt it = selected->begin(); it != selected->end(); ++it )

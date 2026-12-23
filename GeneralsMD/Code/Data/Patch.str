@@ -2619,8 +2619,44 @@ GUI:HudPlacement1
 "Split"
 END
 
+GUI:HudPlacement2
+"Split (Unified)"
+END
+
 TOOLTIP:HudPlacement
-"Split puts the minimap on the left, the command buttons in the center, and the selection portrait on the right. Centered keeps them together."
+"Centered keeps the panels together. Split places the minimap on the left, commands in the center and the portrait on the right. Split (Unified) adds a shared steel frame. Unsupported mod layouts keep their own HUD."
+END
+
+GUI:HudScale
+"HUD Scale"
+END
+
+GUI:HudScaleAuto
+"Auto"
+END
+
+TOOLTIP:HudScale
+"Auto uses the usual size. Choose 75% to 100% to resize the command bar without changing the available HUD width."
+END
+
+GUI:HudAccent
+"HUD Accent"
+END
+
+GUI:HudAccent0
+"Player"
+END
+
+GUI:HudAccent1
+"Faction"
+END
+
+GUI:HudAccent2
+"Neutral"
+END
+
+TOOLTIP:HudAccent
+"Set the trim color for Split (Unified). Faction uses your player color if no faction color is available."
 END
 
 GUI:HudWidth
@@ -2841,6 +2877,110 @@ GUI:ModsFolder
 "Import Folder"
 END
 
+GUI:ModsRename
+"Rename"
+END
+
+GUI:ModsClone
+"Clone"
+END
+
+GUI:ModsCloned
+"Profile cloned with its own settings. Existing saves and replays stay in the original profile."
+END
+
+GUI:ModsKeep
+"Keep mod"
+END
+
+GUI:ModsRenamed
+"Profile renamed. Its files, settings and match history stay in the same locations."
+END
+
+GUI:ModsPackages
+"Packages"
+END
+
+GUI:ModsEffects
+"Effects"
+END
+
+GUI:ModsParentAdd
+"Add"
+END
+
+GUI:ModsParentRemove
+"Remove"
+END
+
+GUI:ModsParentUp
+"Earlier"
+END
+
+GUI:ModsParentDown
+"Later"
+END
+
+GUI:ModsExclude
+"Exclude archive"
+END
+
+GUI:ModsPreview
+"Preview files"
+END
+
+GUI:ModsApplyRules
+"Apply choices"
+END
+
+GUI:ModsImportRules
+"Import rules"
+END
+
+GUI:ModsExportRules
+"Export rules"
+END
+
+GUI:ModsRulesDraft
+"Later add-ons override earlier ones. This profile loads last. Preview, then Apply choices. Cancel discards edits."
+END
+
+GUI:ModsRulesApplied
+"Package choices saved for this profile. Restart to load them. Previous versions remain available for other profiles."
+END
+
+GUI:ModsAffected
+"Linked profiles"
+END
+
+GUI:ModsRetainedVersions
+"Version files stay on disk for profiles and replays."
+END
+
+GUI:ModsHistory
+"Versions"
+END
+
+GUI:ModsSourcePrevious
+"Previous files"
+END
+
+GUI:ModsSourceNext
+"Next files"
+END
+
+GUI:ModsRestoreVersion
+"Restore"
+END
+
+GUI:ModsVersionRestored
+"Version restored. Your profile name, preferences, saves and replays are unchanged. Restart to load its files."
+END
+
+GUI:ModsHistoryHelp
+"Select a version and choose Restore to recover its files and package settings. Switch to Vanilla before restoring an active profile."
+END
+
 GUI:ModsRemove
 "Remove Mod"
 END
@@ -2942,15 +3082,19 @@ GUI:ModsNotice
 END
 
 GUI:ModsRemoval
-"Remove the imported copy? Your original files will stay in place. Select 'Delete profile' to also remove this mod's saves, replays and settings."
+"Remove this mod? Your original files stay in place. Select 'Delete profile' to remove its saves, replays and settings."
 END
 
 GUI:ModsRemovalActive
-"Remove this mod on restart and return to Vanilla? Your original files will stay in place. Select 'Delete profile' to also remove this mod's saves, replays and settings."
+"Remove this mod on restart and return to Vanilla? Select 'Delete profile' to remove its saves, replays and settings."
 END
 
 GUI:ModsBusy
 "Importing game data"
+END
+
+GUI:ModsVerifying
+"Checking..."
 END
 
 GUI:ModsPicking
@@ -10883,6 +11027,26 @@ GUI:SPWontLoad
 "Written by an older build. This one cannot read it."
 END
 
+GUI:SPMod
+"Mod"
+END
+
+GUI:SPNeedsVersion
+"Needs [%s]. Check Mods > Versions."
+END
+
+GUI:SPNeedsVanilla
+"Switch to Vanilla in Options > Mods."
+END
+
+GUI:SPNeedsGameData
+"Mod version matches. Game data differs."
+END
+
+GUI:SPBadModStamp
+"The saved mod version is invalid."
+END
+
 GUI:SPNoPreview
 "No preview"
 END
@@ -11417,7 +11581,47 @@ GUI:EnhancedStrategicAI
 END
 
 TOOLTIP:EnhancedStrategicAI
-"Use enhanced computer-player strategy. Off uses original skirmish strategy."
+"Use enhanced strategy and choose computer players' personalities. Some mods rely on their own strategy scripts. Map scripts take priority."
+END
+
+GUI:SkirmishMapScripts
+"This map supplies the AI scripts and takes priority over Strategic AI."
+END
+
+GUI:SkirmishGameScripts
+"Game AI uses %s"
+END
+
+GUI:SkirmishModScripts
+"Mod AI uses scripts from %s"
+END
+
+GUI:SkirmishScriptUnavailable
+"Could not read the map or its AI scripts. Check the map and active mod files."
+END
+
+GUI:SkirmishScriptBypassed
+"Strategic AI would replace the scripts from %s"
+END
+
+GUI:SkirmishBaseGame
+"The base game"
+END
+
+GUI:SkirmishProviderMismatch
+"%s overrides the AI script required from package %s."
+END
+
+GUI:SkirmishProviderError
+"%s overrides the AI script required from package %s. Check file priority, package order and exclusions in Options > Mods, then restart."
+END
+
+GUI:SkirmishRequiredScript
+"This mod needs the AI script from %s. Strategic AI would replace it and computer players may stop building. Choose OK to turn off Strategic AI for this match only."
+END
+
+GUI:SkirmishAlternateScript
+"Strategic AI replaces the AI script from %s. Computer players may stop building. Turn off Strategic AI for this match only? Choose No to keep it on, or Cancel to return to setup."
 END
 
 GUI:EnhancedAIEarnings
@@ -11434,6 +11638,22 @@ END
 
 TOOLTIP:WorkerReturnToSupply
 "Automatically return workers to supply gathering after completing eligible tasks."
+END
+
+GUI:RepeatProduction
+"Auto-building"
+END
+
+TOOLTIP:RepeatProduction
+"Hold Ctrl+Alt while pressing a unit button or hotkey to repeat production. Repeat orders wait when funds are low."
+END
+
+GUI:SimulationTickRate
+"Simulation ticks"
+END
+
+GUI:SimulationTickRateValue
+"Simulation ticks: %d"
 END
 
 GUI:CashTransfer

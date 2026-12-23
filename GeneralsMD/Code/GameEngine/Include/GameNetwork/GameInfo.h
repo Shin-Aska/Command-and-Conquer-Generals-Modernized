@@ -16,6 +16,7 @@
 **	along with this program.  If not, see <http://www.gnu.org/licenses/>.
 */
 // Modified 2025-2026 by Olcay Seygan for Zero Hour Reforged; see the git history.
+// Further modified in 2026 for this source port. See NOTICE.md and the git history.
 
 ////////////////////////////////////////////////////////////////////////////////
 //																																						//
@@ -369,12 +370,12 @@ public:
 
   // Automatic shortcuts are a host-selected simulation rule, never a local preference.
   Bool getAutomaticTunnelRouting( void ) const { return m_automaticTunnelRouting; }
-  void setAutomaticTunnelRouting( Bool on ) { m_automaticTunnelRouting = on; m_matchRulesVersion = 1; }
+  void setAutomaticTunnelRouting( Bool on ) { m_automaticTunnelRouting = on; m_matchRulesVersion = MATCH_RULES_VERSION_CURRENT; }
 
-  // Supply regrowth is off for new classic matches. RV=1 writes RG explicitly; supported
+  // Supply regrowth is off for new classic matches. RV>=1 writes RG explicitly; supported
   // historical Reforged records without RG retain their original regrowing behavior.
   Bool getSupplyRegrow( void ) const { return m_supplyRegrow; }
-  void setSupplyRegrow( Bool on ) { m_supplyRegrow = on; m_matchRulesVersion = 1; }
+  void setSupplyRegrow( Bool on ) { m_supplyRegrow = on; m_matchRulesVersion = MATCH_RULES_VERSION_CURRENT; }
 
   // Direct Strike's Mixed option: every seat buys from its own random draw across the three sides'
   // rosters (DirectStrikeDirector).  The host's chip in a Direct Strike room; MX=1 in the options string,
@@ -431,7 +432,7 @@ protected:
   Bool m_startShrouded; // the map starts black for every player, a ranked Quick Match
   Bool m_dayNight; // the day and night cycle runs, DN in the options string
   UnsignedInt m_enhancedRulesMask;
-  Int m_matchRulesVersion; // 0 is historical Reforged, 1 is the explicit classic contract
+  Int m_matchRulesVersion; // 0: historical Reforged, 1: classic, 2: optional repeat production
   Bool m_automaticTunnelRouting; // AT in versioned match options
   Bool m_supplyRegrow; // explicit RG in versioned options
   Bool m_directStrikeMixed; // Direct Strike's Mixed rosters, MX in the options string

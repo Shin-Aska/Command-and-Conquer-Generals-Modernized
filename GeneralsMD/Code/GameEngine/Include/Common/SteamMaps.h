@@ -14,10 +14,12 @@ public:
 	struct Entry
 	{
 		std::string path;
-		std::string title;
+		std::string title; // Empty to resolve the shared map's own localized title.
 	};
 
-	std::vector<Entry> refresh(const std::string &userMaps, const std::vector<std::string> &gameRoots);
+	// Local folders take precedence over shared Vanilla maps, then Steam content.
+	std::vector<Entry> refresh(const std::string &userMaps, const std::vector<std::string> &gameRoots,
+		const std::string &sharedMaps = {});
 	// Empty for any name outside the current set of map files and their companions.
 	std::string readPath(const char *name) const;
 	// Plain text for the mission browser. steam.ini itself is not a game file.

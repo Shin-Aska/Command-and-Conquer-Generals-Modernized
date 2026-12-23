@@ -431,7 +431,13 @@ ArchiveFile * Win32BIGFileSystem::openArchiveFile(const Char *filename) {
 
 		// Directory scans enumerate individual archives. Apply the validated
 		// mount here so scans and direct opens see the same set of mod files.
-		if (modArchive && !Mods::current().members.count(Mods::key(buffer))) continue;
+		if (modArchive) {
+			const auto path = Mods::key(buffer);
+			const auto &mod = Mods::current();
+			const auto winner = mod.members.find(path);
+			if (winner == mod.members.end() || mod.loose.count(path) || winner->second >= mod.archives.size() ||
+				mod.archives[winner->second] != filename) continue;
+		}
 
 		Int filenameIndex = pathIndex;
 		// the index test first: a name with no separator used to read buffer[-1] before the test stopped it

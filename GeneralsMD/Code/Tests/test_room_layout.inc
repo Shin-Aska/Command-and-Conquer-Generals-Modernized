@@ -1,3 +1,5 @@
+#include "GameClient/GadgetSlider.h"
+
 // The Classic room's seat list (docs/plans/MENU-REDESIGN.md, package 3a; the design is
 // experiments/proofs/2026-11-24/lobbies/classic/README-classic-room.md in the wrapper): seats grouped
 // by team from the fewest to the most, a head a group, every row one size at 32 seats as at 8, a
@@ -254,5 +256,38 @@ TEST(advanced_lobby_tabs_work_after_returning_from_the_score_screen)
 		ShutdownLobbyTabs();
 		CHECK(!click(tabs[0]));
 	}
+	windows.winDestroyAll();
+}
+
+TEST(simulation_tick_slider_claims_focus_and_steps_one_tick)
+{
+	CHECK(bootOnce());
+	CameraInputFixture engine;
+	ProductionInputWindows windows;
+	TheWindowManager = &windows;
+	GameWindow *room = windows.winCreate(NULL, WIN_STATUS_ENABLED, 0, 0, 800, 600, NULL);
+	GameWindow *track = windows.winCreate(room, WIN_STATUS_ENABLED, 0, 0, 103, 26, GadgetHorizontalSliderSystem);
+	track->winSetWindowId(NAMEKEY("SkirmishGameOptionsMenu.wnd:SliderGameSpeed"));
+	track->winGetInstanceData()->m_style = GWS_HORZ_SLIDER;
+	track->winSetOwner(room);
+	SliderData *data = NEW SliderData;
+	data->minVal = 0; data->maxVal = 90; data->position = 30; data->numTicks = 1;
+	track->winSetUserData(data);
+	windows.winCreate(track, WIN_STATUS_ENABLED, 30, 0, 13, 16, NULL);
+	GameWindow *page = windows.winCreate(room, WIN_STATUS_HIDDEN, 0, 0, 800, 600, NULL);
+	page->winSetWindowId(NAMEKEY("SkirmishGameOptionsMenu.wnd:PageAdvancedRules"));
+	CreateClassicLobbyControls(room, "SkirmishGameOptionsMenu.wnd");
+	windows.winSendInputMsg(track, GWM_LEFT_DOWN, 0, 0);
+	CHECK(windows.winGetFocus() == track);
+	windows.winSendInputMsg(track, GWM_CHAR, KEY_RIGHT, KEY_STATE_DOWN);
+	CHECK_EQ(data->position, 32); // 30 -> 31 ticks, in the slider's doubled coordinates
+	windows.winSendInputMsg(track, GWM_CHAR, KEY_LEFT, KEY_STATE_DOWN);
+	CHECK_EQ(data->position, 30);
+	GadgetSliderSetPosition(track, 90);
+	windows.winSendInputMsg(track, GWM_CHAR, KEY_RIGHT, KEY_STATE_DOWN);
+	CHECK_EQ(data->position, 90);
+	GadgetSliderSetPosition(track, 0);
+	windows.winSendInputMsg(track, GWM_CHAR, KEY_LEFT, KEY_STATE_DOWN);
+	CHECK_EQ(data->position, 0);
 	windows.winDestroyAll();
 }

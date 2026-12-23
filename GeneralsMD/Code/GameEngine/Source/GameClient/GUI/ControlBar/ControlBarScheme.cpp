@@ -60,9 +60,11 @@
 #include "Common/OptionsCatalog.h"
 
 #include "Common/Player.h"
+#include "Common/PlayerList.h"
 #include "Common/PlayerTemplate.h"
 #include "Common/Recorder.h"
 #include "GameClient/ControlBarScheme.h"
+#include "GameClient/PlayerColorScheme.h"
 #include "GameClient/Display.h"
 #include "GameClient/Gadget.h"
 #include "GameClient/GameFont.h"
@@ -840,7 +842,7 @@ void ControlBarScheme::init(void)
 		enum { WND_MONEY_FONT_SIZE = 8 };
 		const Bool own = m_moneyFontSize > 0;
 		win->winSetFont( TheFontLibrary->getFont( win->winGetFont()->nameString,
-			TheGlobalLanguageData->adjustFontSize( own ? m_moneyFontSize : WND_MONEY_FONT_SIZE ), own ) );
+			ClassicHudFontSize( own ? m_moneyFontSize : WND_MONEY_FONT_SIZE ), own ) );
 		TextData *text = (TextData *)win->winGetUserData();
 		text->centered = !m_moneySignPainted;
 		if( m_moneySignPainted )
@@ -1036,7 +1038,11 @@ static const ClassicHudJoin *classicHudJoin( const Image *image )
 		{ "InGameUIChinaBase", "ClassicSplitChinaLeft", "ClassicSplitChinaRight", 417, 425, 463, 427, 423,
 		  GameMakeColor( 45, 29, 24, 255 ), GameMakeColor( 193, 169, 132, 228 ) },
 		{ "InGameUIGLABase", "ClassicSplitGLALeft", "ClassicSplitGLARight", 417, 425, 457, 429, 423,
-		  GameMakeColor( 42, 32, 21, 255 ), GameMakeColor( 180, 150, 96, 224 ) }
+		  GameMakeColor( 42, 32, 21, 255 ), GameMakeColor( 180, 150, 96, 224 ) },
+		{ "InGameUIRussiaBase", "", "", 436, 456, 457, 449, 451,
+		  GameMakeColor( 23, 21, 22, 255 ), GameMakeColor( 161, 48, 51, 255 ) },
+		{ "InGameUIEuropeBase", "", "", 435, 460, 460, 434, 434,
+		  GameMakeColor( 29, 38, 43, 255 ), GameMakeColor( 175, 191, 195, 255 ) }
 	};
 	const AsciiString name = image->getName();
 	for( const ClassicHudJoin &join : joins )
@@ -1080,6 +1086,8 @@ static void drawClassicHudCorner( const Image *image, const IRegion2D &rect, Int
 	TheDisplay->drawLine( lo, top, hi, railTop, 2.4f * scale, join.shadow );
 	TheDisplay->drawLine( lo, top + inset, hi, railTop + inset, scale, join.shadow, join.highlight );
 }
+
+static void drawRotrSplitRails( const ClassicHudLayout &, ICoord2D, Int, const ClassicHudJoin & );
 
 static void drawSplitClassicHudPanel( const Image *image, const IRegion2D &source, const ClassicHudLayout &hud,
 	ICoord2D offset, Int panel, const ClassicHudJoin *join, const IRegion2D &clock )
@@ -1130,10 +1138,161 @@ static void drawSplitClassicHudPanel( const Image *image, const IRegion2D &sourc
 	const IRegion2D frame = hud.frameAtRest( panel );
 	const Int leftOverlap = bounds.lo.x - frame.lo.x;
 	const Int rightOverlap = frame.hi.x - bounds.hi.x;
+	if( !*join->leftEdge )
+	{
+		drawRotrSplitRails( hud, offset, panel, *join );
+		return;
+	}
 	if( const Image *edge = TheMappedImageCollection->findImageByName( join->leftEdge ) )
 		TheDisplay->drawImage( edge, left - leftOverlap, leftTop, left + leftOverlap, rect.hi.y );
 	if( const Image *edge = TheMappedImageCollection->findImageByName( join->rightEdge ) )
 		TheDisplay->drawImage( edge, right - rightOverlap, rightTop, right + rightOverlap, rect.hi.y );
+}
+
+// Close the native RotR cuts with metal end rails. Paint beneath the command
+// windows, leaving the complete command grid available even at minimum scale.
+static void drawRotrSplitRails( const ClassicHudLayout &hud, ICoord2D offset, Int panel,
+	const ClassicHudJoin &join )
+{
+	const Bool europe = strcasecmp( join.image, "InGameUIEuropeBase" ) == 0;
+	const IRegion2D bounds = hud.panelAtRest( panel );
+	const Int y = hud.viewport.y + offset.y;
+	const Int topLeft = y + hud.scaleY( panel == ClassicHudLayout::RADAR ? join.radarOuterTop :
+		panel == ClassicHudLayout::COMMANDS ? 482 : 475 );
+	const Int topRight = y + hud.scaleY( panel == ClassicHudLayout::RADAR ? join.radarInnerTop :
+		panel == ClassicHudLayout::COMMANDS ? 482 : join.portraitOuterTop );
+	const Int bottom = bounds.hi.y + offset.y;
+	for( Int side = 0; side < 2; ++side )
+	{
+		const Int edge = ( side ? bounds.hi.x : bounds.lo.x ) + offset.x;
+		const Int top = side ? topRight : topLeft;
+		const Bool inner = side ? panel != ClassicHudLayout::SELECTION : panel != ClassicHudLayout::RADAR;
+		const Int inside = hud.scaleX( europe && inner ? 14 : 5 );
+		const Int outside = hud.scaleX( inner ? ClassicHudLayout::JOIN_OUTSET : ClassicHudLayout::RIM_OUTSET );
+		const Int left = side ? edge - inside : edge - outside;
+		const Int right = side ? edge + outside : edge + inside;
+		TheDisplay->drawFillRect( left, top, right - left, bottom - top, join.shadow );
+		const Int rail = MAX( 1, hud.scaleX( 2 ) );
+		TheDisplay->drawLine( side ? right - rail : left + rail, top,
+			side ? right - rail : left + rail, bottom, rail, join.highlight );
+		if( !europe && inner )
+		{
+			// The cable is terminated against the rail rather than left severed
+			// in the gap. Its paired ridges follow the Russian bar's red casing.
+			for( Int k = 0; k < 2; ++k )
+				TheDisplay->drawLine( edge + hud.scaleX( k * 2 - 1 ), top + hud.scaleY( 5 ),
+					edge + hud.scaleX( k * 2 - 1 ), bottom - hud.scaleY( 4 ), rail,
+					k ? GameMakeColor( 105, 112, 113, 255 ) : GameMakeColor( 14, 17, 18, 255 ) );
+		}
+		if( europe && inner )
+		{
+			// Seat a complete ECA insignia on each new join, clear of icons.
+			const Int cx = ( left + right ) / 2, cy = top + hud.scaleY( 11 );
+			const Int r = MAX( 2, hud.scaleX( 4 ) );
+			const Color gold = GameMakeColor( 218, 204, 66, 255 );
+			const Int star[][2] = { {0,-100}, {59,81}, {-95,-31}, {95,-31}, {-59,81}, {0,-100} };
+			for( Int vertex = 0; vertex < 5; ++vertex )
+				TheDisplay->drawLine( cx + star[vertex][0] * r / 100, cy + star[vertex][1] * r / 100,
+					cx + star[vertex + 1][0] * r / 100, cy + star[vertex + 1][1] * r / 100, rail, gold );
+		}
+	}
+}
+
+// Original steel plates use the same panel bounds as the native artwork and
+// controls. Draw the material at the final pixel size, retaining faction icons,
+// portraits, power indicators and every command window above it.
+static Color unifiedHudAccent( Color factionColor )
+{
+	const Color neutral = GameMakeColor( 145, 160, 170, 255 );
+	if( TheGlobalData->m_hudAccent == HUD_ACCENT_NEUTRAL )
+		return neutral;
+	Player *player = TheControlBar && ThePlayerList && ThePlayerList->getLocalPlayer()
+		? TheControlBar->getWatchedPlayer() : NULL;
+	if( !player )
+		return neutral;
+	// The native scheme declares the faction's trim; its preferred lobby
+	// colour can be a different shade. A scheme without trim falls back to Player.
+	if( TheGlobalData->m_hudAccent == HUD_ACCENT_FACTION && ( factionColor & 0x00ffffff ) != 0 )
+		return factionColor | 0xff000000;
+	return clientPlayerColor( player );
+}
+
+static void drawUnifiedHudPanel( const ClassicHudLayout &hud, ICoord2D offset, Int panel, Color factionColor )
+{
+	const IRegion2D frame = hud.frameAtRest( panel );
+	const Int x0 = frame.lo.x + offset.x, x1 = frame.hi.x + offset.x;
+	const Int bottom = frame.hi.y + offset.y;
+	const Int top = hud.viewport.y + offset.y + hud.scaleY( panel == ClassicHudLayout::RADAR ? 417 :
+		panel == ClassicHudLayout::COMMANDS ? 464 : 436 );
+	const Int bevel = MAX( 2, hud.scaleX( 8 ) );
+	const Int rim = MAX( 1, hud.scaleX( 2 ) );
+	const Color accent = unifiedHudAccent( factionColor );
+	TheDisplay->enableClipping( FALSE );
+	// Pixel-aligned bands form a brushed steel gradient without resampling art.
+	for( Int y = top; y < bottom; ++y )
+	{
+		const Int inset = MAX( 0, bevel - ( y - top ) );
+		const Int depth = ( y - top ) * 100 / MAX( 1, bottom - top );
+		const Int shade = (depth < 7 ? 102 - depth * 6 : 47 - depth / 5)
+			+ ((y - top) % MAX( 2, hud.scaleY( 3 ) ) == 0 ? 3 : 0);
+		TheDisplay->drawFillRect( x0 + inset, y, x1 - x0 - 2 * inset, 1,
+			GameMakeColor( shade, shade + 9, shade + 16, 255 ) );
+	}
+	const Color edge = GameMakeColor( 9, 14, 18, 255 );
+	const Color light = GameMakeColor( 154, 167, 174, 255 );
+	TheDisplay->drawLine( x0, bottom, x0, top + bevel, rim, edge );
+	TheDisplay->drawLine( x0, top + bevel, x0 + bevel, top, rim, light );
+	TheDisplay->drawLine( x0 + bevel, top, x1 - bevel, top, rim, light );
+	TheDisplay->drawLine( x1 - bevel, top, x1, top + bevel, rim, light );
+	TheDisplay->drawLine( x1, top + bevel, x1, bottom, rim, edge );
+	TheDisplay->drawLine( x0 + bevel, top + rim * 2, x1 - bevel, top + rim * 2, rim, accent );
+	for( Int x : { x0 + bevel, x1 - bevel } )
+	{
+		TheDisplay->drawFillRect( x - rim, top + bevel, rim * 2 + 1, rim * 2 + 1, edge );
+		TheDisplay->drawLine( x - rim, top + bevel, x + rim, top + bevel, 1, light );
+	}
+	// Recess the live command rectangles rather than inventing a second grid.
+	// Empty sockets remain visible, including the final command slot.
+	if( panel == ClassicHudLayout::COMMANDS )
+	{
+		const Color well = GameMakeColor( 9, 16, 22, 255 );
+		const Color lip = GameMakeColor( 78, 92, 101, 255 );
+		for( Int slot = 1; slot <= 14; ++slot )
+		{
+			AsciiString name;
+			name.format( "ControlBar.wnd:ButtonCommand%02d", slot );
+			GameWindow *window = TheWindowManager->winGetWindowFromId( NULL, TheNameKeyGenerator->nameToKey( name ) );
+			if( !window )
+				continue;
+			IRegion2D cell;
+			ICoord2D size;
+			window->winGetScreenPosition( &cell.lo.x, &cell.lo.y );
+			window->winGetSize( &size.x, &size.y );
+			cell.hi = { cell.lo.x + size.x, cell.lo.y + size.y };
+			if( cell.lo.x < x0 || cell.hi.x > x1 || cell.lo.y < top || cell.hi.y > bottom )
+				continue;
+			TheDisplay->drawFillRect( cell.lo.x - rim, cell.lo.y - rim,
+				cell.width() + 2 * rim, cell.height() + 2 * rim, well );
+			TheDisplay->drawOpenRect( cell.lo.x - rim, cell.lo.y - rim,
+				cell.width() + 2 * rim, cell.height() + 2 * rim, MAX( 1, rim / 2 ), lip );
+		}
+		for( Int vent = 0; vent < 5; ++vent )
+		{
+			const Int x = x0 + hud.scaleX( 15 + vent * 6 );
+			TheDisplay->drawLine( x, top + hud.scaleY( 14 ), x + hud.scaleX( 3 ), top + hud.scaleY( 6 ), rim, edge );
+		}
+	}
+	// The command panel's raised money socket is separate from the grid rail.
+	if( panel == ClassicHudLayout::COMMANDS )
+	{
+		const Int cx = ( x0 + x1 ) / 2;
+		const Int half = hud.scaleX( 64 );
+		const Int y = hud.viewport.y + offset.y + hud.scaleY( 433 );
+		TheDisplay->drawFillRect( cx - half, y, half * 2, top - y,
+			GameMakeColor( 32, 43, 51, 255 ) );
+		TheDisplay->drawOpenRect( cx - half, y, half * 2, top - y, rim, light );
+		TheDisplay->drawLine( cx - half + rim, y + rim * 2, cx + half - rim, y + rim * 2, rim, accent );
+	}
 }
 
 void ControlBarScheme::drawRetail( ICoord2D offset, Bool foreground )
@@ -1165,6 +1324,12 @@ void ControlBarScheme::drawRetail( ICoord2D offset, Bool foreground )
 				continue;
 			}
 
+			if( placement.hud.isUnified() && classicHudJoin( part->m_image ) )
+			{
+				for( Int panel = 0; panel < ClassicHudLayout::PANEL_COUNT; ++panel )
+					drawUnifiedHudPanel( placement.hud, offset, panel, m_commandBarBorderColor );
+				continue;
+			}
 			const ClassicHudJoin *join = classicHudJoin( part->m_image );
 			for( Int panel = 0; panel < ClassicHudLayout::PANEL_COUNT; ++panel )
 				drawSplitClassicHudPanel( part->m_image, rect, placement.hud, offset, panel, join, m_clockBounds );

@@ -177,6 +177,8 @@ OPTION_INT_ACCESSORS( m_healthBarColors )
 static Int get_m_hudLayout() { return HUD_LAYOUT_RETAIL; }
 static void set_m_hudLayout( Int ) { TheWritableGlobalData->m_hudLayout = HUD_LAYOUT_RETAIL; }
 OPTION_INT_ACCESSORS( m_hudPlacement )
+OPTION_INT_ACCESSORS( m_hudScale )
+OPTION_INT_ACCESSORS( m_hudAccent )
 OPTION_BOOL_ACCESSORS( m_gridKeys )
 OPTION_INT_ACCESSORS( m_hudWidth )
 OPTION_INT_ACCESSORS( m_hotkeyScheme )
@@ -716,6 +718,13 @@ const OptionDef TheOptionCatalog[] =
 	{ "HudLayout", "", "",
 		OPTION_ENUM, APPLY_SHELL_REBUILD, HUD_LAYOUT_RETAIL, HUD_LAYOUT_RETAIL,
 		get_m_hudLayout, set_m_hudLayout },
+
+	{ "HudScale", OPT_WND( "SliderHudScale" ), "GUI:HudScale",
+		OPTION_INT, APPLY_SHELL_REBUILD, 0, HUD_SCALE_COUNT - 1,
+		get_m_hudScale, set_m_hudScale },
+	{ "HudAccent", OPT_WND( "ComboBoxHudAccent" ), "GUI:HudAccent",
+		OPTION_ENUM, APPLY_LIVE, 0, HUD_ACCENT_COUNT - 1,
+		get_m_hudAccent, set_m_hudAccent },
 
 	{ "HudPlacement", OPT_WND( "ComboBoxHudPlacement" ), "GUI:HudPlacement",
 		OPTION_ENUM, APPLY_SHELL_REBUILD, 0, HUD_PLACEMENT_COUNT - 1,

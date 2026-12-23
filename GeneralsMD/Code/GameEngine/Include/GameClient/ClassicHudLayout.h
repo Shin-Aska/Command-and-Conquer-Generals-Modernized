@@ -17,16 +17,18 @@ struct ClassicHudLayout
 	IRegion2D area;
 	Real designWidth; // in units of a 600-high layout
 	Bool split;
+	Bool unified;
+	Real relativeScale;
 
 	ClassicHudLayout( Int width, Int height, Int placement, Int hudWidth,
-		ICoord2D creationRes = { DESIGN_WIDTH, DESIGN_HEIGHT } )
+		ICoord2D creationRes = { DESIGN_WIDTH, DESIGN_HEIGHT }, Int hudScale = 0 )
 		: viewport( UIRectForScreen( width, height ) ),
 		  area( HudAreaForScreen( width, height, hudWidth ) )
 	{
 		// Keep the stock minimum screen width for Split. On a wide bar, reserve
 		// space for both gaps before fitting so a 16:9 bar can split at 16:9.
 		const Int roomPerGap = GAP_SPACE * viewport.w / DESIGN_WIDTH;
-		split = placement == HUD_PLACEMENT_SPLIT && area.width() - viewport.w >= MAX( 2, 2 * roomPerGap );
+		split = placement != HUD_PLACEMENT_CENTERED && area.width() - viewport.w >= MAX( 2, 2 * roomPerGap );
 		designWidth = creationRes.y > 0
 			? MAX( (Real)DESIGN_WIDTH, (Real)creationRes.x * DESIGN_HEIGHT / creationRes.y ) : (Real)DESIGN_WIDTH;
 		if( isWide() && width > 0 && height > 0 )
@@ -38,12 +40,31 @@ struct ClassicHudLayout
 			viewport.x = ( width - viewport.w ) / 2;
 			viewport.y = height - viewport.h;
 		}
+		relativeScale = 1.0f;
+		if( hudScale > 0 && viewport.h > 0 )
+		{
+			// Never enlarge Auto. At small resolutions keep lettering and mouse
+			// targets at least as large as a 540-high authored viewport.
+			const Int targetHeight = MAX( MIN( viewport.h, 540 ),
+				(viewport.h * hudScalePercent( hudScale ) + 50) / 100 );
+			relativeScale = (Real)targetHeight / viewport.h;
+			viewport.w = (Int)( viewport.w * relativeScale + 0.5f );
+			viewport.h = targetHeight;
+			viewport.x = ( width - viewport.w ) / 2;
+			viewport.y = height - viewport.h;
+			const Int scaledRoom = GAP_SPACE * viewport.w / designWidth;
+			split = placement != HUD_PLACEMENT_CENTERED
+				&& area.width() - viewport.w >= MAX( 2, 2 * scaledRoom );
+		}
+		// Wide and vertical mod layouts keep their native painting and geometry.
+		unified = placement == HUD_PLACEMENT_UNIFIED && split && !isWide();
 		if( !split )
 			area = { { viewport.x, viewport.y }, { viewport.x + viewport.w, viewport.y + viewport.h } };
 	}
 
 	Bool isWide() const { return designWidth > DESIGN_WIDTH; }
 	Bool isSplit() const { return split; }
+	Bool isUnified() const { return unified; }
 
 	// A vertical sidebar is a single painting. In Split, move the whole
 	// viewport to the right edge of the player's HUD area.
@@ -54,6 +75,7 @@ struct ClassicHudLayout
 		viewport.x = area.hi.x - viewport.w;
 		area = { { viewport.x, viewport.y }, { viewport.x + viewport.w, viewport.y + viewport.h } };
 		split = FALSE;
+		unified = FALSE;
 	}
 	Int scaleX( Real x ) const { return (Int)( x * viewport.w / designWidth ); }
 	Int scaleY( Int y ) const { return y * viewport.h / DESIGN_HEIGHT; }
@@ -97,3 +119,4 @@ struct ClassicHudLayout
 };
 
 ClassicHudLayout ClassicHudLayoutForDisplay();
+Int ClassicHudFontSize( Int pointSize );

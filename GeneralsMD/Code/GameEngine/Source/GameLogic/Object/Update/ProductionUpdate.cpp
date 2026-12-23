@@ -16,6 +16,7 @@
 **	along with this program.  If not, see <http://www.gnu.org/licenses/>.
 */
 // Modified 2025-2026 by Olcay Seygan for Zero Hour Reforged; see the git history.
+// Further modified in 2026 for this source port. See NOTICE.md and the git history.
 
 ////////////////////////////////////////////////////////////////////////////////
 //																																						//
@@ -1362,6 +1363,7 @@ ProductionRepeatAction Production_repeatAction( CanMakeType canMake )
 // ------------------------------------------------------------------------------------------------
 void ProductionUpdate::queueRepeatUnit( void )
 {
+	if (!TheGameLogic->isRepeatProductionAllowed()) return;
 	const ThingTemplate *unit = m_repeat.turn();
 	if( unit == NULL )
 		return;

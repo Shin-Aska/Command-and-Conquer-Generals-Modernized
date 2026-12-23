@@ -135,6 +135,8 @@ SCREENS = {
                      enabled_if_checked={SKIRMISH + "CheckBoxEnhancedStrategicAI": SKIRMISH + "ComboBoxAIPersona1"},
                      persist=[(SKIRMISH + "AdvancedTabMatch", SKIRMISH + "ComboBoxSuperweapons"),
                               (SKIRMISH + "AdvancedTabGameplay", SKIRMISH + "CheckBoxEnhancedAircraftFlight"),
+                              (SKIRMISH + "AdvancedTabGameplay", SKIRMISH + "CheckBoxRepeatProduction"),
+                              (SKIRMISH + "AdvancedTabMatch", SKIRMISH + "SliderSimulationTickRate"),
                               (SKIRMISH + "AdvancedTabPlayers", SKIRMISH + "CheckBoxEnhancedStrategicAI"),
                               (SKIRMISH + "AdvancedTabPlayers", SKIRMISH + "ComboBoxHandicap0")]),
     "ds": dict(args=[], nav=["MainMenu.wnd:ButtonSinglePlayer", "MainMenu.wnd:ButtonMods",

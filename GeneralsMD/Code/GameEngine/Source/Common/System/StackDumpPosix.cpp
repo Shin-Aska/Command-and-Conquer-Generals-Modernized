@@ -69,15 +69,25 @@ static void formatFrame( void *address, char *line, size_t lineSize )
 
 void FillStackAddresses( void **addresses, unsigned int count, unsigned int skip )
 {
-	void *frames[ MAX_FRAMES ];
-	// one more than asked, because this function is itself a frame
-	unsigned int wanted = count + skip + 1;
-	if (wanted > MAX_FRAMES)
-		wanted = MAX_FRAMES;
+	// Leave space for this function and a possible sanitizer backtrace wrapper.
+	void *frames[ MAX_FRAMES + 1 ];
+	const uint64_t requested = (uint64_t)count + skip + 1;
+	unsigned int wanted = requested < MAX_FRAMES ? (unsigned int)requested : MAX_FRAMES;
+	unsigned int first = 1;
+#if defined(__linux__) && defined(ZH_SANITIZER_BUILD) && defined(__GNUC__)
+	++wanted;
+#endif
 	const int got = backtrace( frames, (int)wanted );
+#if defined(__linux__) && defined(ZH_SANITIZER_BUILD) && defined(__GNUC__)
+	// Some runtimes interpose backtrace. Skip the extra frame only when
+	// the next frame is the actual caller, even for a one-address request.
+	void *caller = __builtin_extract_return_addr( __builtin_return_address( 0 ) );
+	if (got >= 3 && frames[ 1 ] != caller && frames[ 2 ] == caller)
+		first = 2;
+#endif
 	for (unsigned int i = 0; i < count; ++i)
 	{
-		const unsigned int from = i + skip + 1;
+		const uint64_t from = (uint64_t)i + skip + first;
 		addresses[ i ] = (from < (unsigned int)got) ? frames[ from ] : NULL;
 	}
 }

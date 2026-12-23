@@ -50,6 +50,7 @@
 #include "Common/GameLOD.h"	// STATIC_GAME_LOD_HIGH, whose step on the quality slider is the slider's default
 #include "Common/INI.h"
 #include "Common/Monitors.h"
+#include "Common/ModProfile.h"
 #include "Common/OptionsCatalog.h"
 #include "Common/Registry.h"
 #include "Common/UserPreferences.h"
@@ -79,11 +80,13 @@ static void parseIgnoredField( INI *, void *, void *, const void * )
 {
 }
 
-// FramesPerSecondLimit paces the logic on the wall clock, so it takes the logic rate but not the
-// game speed (INI::parseRetailFramesInt carries both)
+// A mod can supply GameData in several archives and again in a map. Consume
+// every entry, but keep the player's simulation rate independent of the mod.
 static void parseRetailFramesIntWall( INI *ini, void *, void *store, const void * )
 {
-	*(Int *)store = ConvertRetailFramesWall( INI::scanInt( ini->getNextToken() ) );
+	const char *value = ini->getNextToken();
+	if (!Mods::active() && !(TheGlobalData && TheGlobalData->m_commandLineFPSLimit))
+		*(Int *)store = ConvertRetailFramesWall( INI::scanInt(value) );
 }
 
 // A map's map.ini can carry a GameData block.  Retail is 40; a tiny cell makes the partition grid
@@ -664,7 +667,8 @@ GlobalData::GlobalData()
 	m_useHeatEffects = TRUE;
 	m_useFpsLimit = FALSE;
 	m_dumpAssetUsage = FALSE;
-	m_framesPerSecondLimit = 0;
+	m_framesPerSecondLimit = LOGICFRAMES_PER_SECOND;
+	m_commandLineFPSLimit = FALSE;
 	m_chipSetType = 0;
 	m_windowMode = DEFAULT_WINDOW_MODE;
 	m_windowed = (m_windowMode != WINDOW_MODE_FULLSCREEN);
@@ -1072,6 +1076,8 @@ GlobalData::GlobalData()
 	// A new player starts with the centered Classic bar.
 	m_hudLayout = HUD_LAYOUT_RETAIL;
 	m_hudPlacement = HUD_PLACEMENT_CENTERED;
+	m_hudScale = 0;
+	m_hudAccent = HUD_ACCENT_PLAYER;
 	m_hudWidth = HUD_WIDTH_FULL;
 	m_hotkeyScheme = HOTKEY_SCHEME_CLASSIC;
 	m_gridKeys = FALSE;

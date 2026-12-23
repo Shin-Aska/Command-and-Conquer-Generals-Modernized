@@ -179,7 +179,8 @@ void DrawReplayRows( GameWindow *list, MenuBox::TextPool &pool, const SinglePlay
 					const Int olderRoom = info->compatibilityWarning ? SPP::px( 64.0f ) : 0;
 					const Int vw = SPP::words( pool, info->version, MENU_TEXT_BODY, FALSE, x, middle, ink, w - olderRoom, align, TRUE );
 					if (info->compatibilityWarning)
-						SPP::capitalsKey( "GUI:SPOlder", x + vw + SPP::px( 10.0f ), middle, MUTED, MenuBox::LEFT, olderRoom - SPP::px( 10.0f ) );
+						SPP::capitalsKey( info->modRequirement.isEmpty() ? "GUI:SPOlder" : "GUI:SPMod",
+							x + vw + SPP::px( 10.0f ), middle, MUTED, MenuBox::LEFT, olderRoom - SPP::px( 10.0f ) );
 					break;
 				}
 			}
@@ -262,7 +263,7 @@ static void drawReplayDetails( const ReplayRowInfo *info )
 	drawReplayPreview( *info );
 
 	UnicodeString version = info->version;
-	if (info->compatibilityWarning)
+	if (info->compatibilityWarning && info->modRequirement.isEmpty())
 		version.concat( TheGameText->fetch( "GUI:SPOlderBuild" ) );
 	const char *labels[ 6 ] = { "GUI:SPRecorded", "GUI:SPLength", "GUI:SPSpeed", "GUI:SPVersion", "GUI:SPGame", "GUI:SPEnded" };
 	const UnicodeString values[ 6 ] =
@@ -346,14 +347,20 @@ static void replayMenuDraw( GameWindow *, WinInstanceData * )
 	}
 	SPP::heads( columns, labels, SPL::REPLAY_COLUMNS, SPL::REPLAY_RECORDED, SPL::REPLAY_HEADS.lo.y, SPL::LEFT, SPL::REPLAY_LIST_RIGHT );
 	const auto rows = theReplayRows.find( list );
-	if (rows != theReplayRows.end() && std::any_of(rows->second.begin(), rows->second.end(),
-		[](const ReplayRowInfo &row) { return row.compatibilityWarning; }))
+	const auto *selected = list ? GetReplayRowInfo( list, SPP::selectedRow( list ) ) : nullptr;
+	const IRegion2D legend = SPP::on( SPL::REPLAY_LEGEND );
+	if (selected && !selected->modRequirement.isEmpty())
 	{
-		const IRegion2D legend = SPP::on( SPL::REPLAY_LEGEND );
+		SPP::words( replayText, selected->modRequirement, MENU_TEXT_BODY, FALSE, legend.lo.x,
+			( legend.lo.y + legend.hi.y ) / 2, INK, legend.hi.x - legend.lo.x, MenuBox::LEFT, TRUE );
+	}
+	else if (rows != theReplayRows.end() && std::any_of(rows->second.begin(), rows->second.end(),
+		[](const ReplayRowInfo &row) { return row.compatibilityWarning && row.modRequirement.isEmpty(); }))
+	{
 		SPP::capitalsKey( "GUI:SPOlderLine", legend.lo.x, ( legend.lo.y + legend.hi.y ) / 2, MUTED, MenuBox::LEFT, legend.hi.x - legend.lo.x );
 	}
 	if (list)
-		drawReplayDetails( GetReplayRowInfo( list, SPP::selectedRow( list ) ) );
+		drawReplayDetails( selected );
 	const IRegion2D foot = SPP::on( SPL::rect( SPL::LEFT, SPL::FOOT_RULE, SPL::RIGHT, SPL::FOOT_RULE + 1 ) );
 	MenuBox::rule( foot.lo.x, foot.hi.x, foot.lo.y, 110 );
 }
@@ -400,7 +407,12 @@ static void replayTooltip( GameWindow *window, WinInstanceData *, UnsignedInt mo
 		tip.concat( speedText(info->speedPercent) );
 		tip.concat( u"\n" );
 		tip.concat( info->version );
-		if (info->compatibilityWarning)
+		if (!info->modRequirement.isEmpty())
+		{
+			tip.concat( u"\n" );
+			tip.concat( info->modRequirement );
+		}
+		else if (info->compatibilityWarning)
 		{
 			tip.concat( u"  " );
 			tip.concat( TheGameText->fetch("GUI:SPOlder") );
@@ -522,7 +534,9 @@ void PopulateReplayFileListbox(GameWindow *listbox)
 				row.version = header.getDisplayVersion(TheGlobalData->m_iniCRC);
 				if (row.version.isEmpty())
 					row.version = UnicodeString(u"?");
-				row.compatibilityWarning = header.needsCompatibilityWarning(TheVersion->getVersionNumber(), TheGlobalData->m_iniCRC);
+				row.modRequirement = header.recordedMod.message();
+				row.compatibilityWarning = !header.recordedMod.matches() ||
+					header.needsCompatibilityWarning(TheVersion->getVersionNumber(), TheGlobalData->m_iniCRC);
 				const double seconds = difftime(header.endTime, header.startTime);
 				// Recorded frames measure match time; wall time includes pauses and recording overhead.
 				row.seconds = header.frameDuration ? (Int)(header.frameDuration / LOGICFRAMES_PER_SECOND) :
@@ -938,7 +952,8 @@ WindowMsgHandledType ReplayMenuSystem( GameWindow *window, UnsignedInt msg,
 					asciiFilename.translate(filename);
 
 					using PlaybackCheck = RecorderClass::PlaybackCheck;
-					switch (TheRecorder->checkPlayback(asciiFilename))
+					UnicodeString reason;
+					switch (TheRecorder->checkPlayback(asciiFilename, reason))
 					{
 						case PlaybackCheck::Compatible:
 							loadReplay(asciiFilename);
@@ -947,6 +962,9 @@ WindowMsgHandledType ReplayMenuSystem( GameWindow *window, UnsignedInt msg,
 							thePendingReplayFilename = asciiFilename;
 							MessageBoxOkCancel(TheGameText->fetch("GUI:ReplayCompatibilityTitle"),
 								TheGameText->fetch("GUI:ReplayCompatibilityWarning"), reallyLoadReplay, NULL);
+							break;
+						case PlaybackCheck::ModMismatch:
+							MessageBoxOk(TheGameText->fetch("GUI:ReplayCompatibilityTitle"), reason, NULL);
 							break;
 						case PlaybackCheck::Unreadable:
 							replayLoadError();

@@ -2422,7 +2422,12 @@ Bool ControlBar::letsClickThrough( GameWindow *window, Int x, Int y )
 	// Stock WND windows carry the original input blockers. The fork's alpha-mask plates
 	// do not exist in this layout, so testing those plates would pass every HUD click through.
 	if( TheGlobalData->m_hudLayout == HUD_LAYOUT_RETAIL )
-		return FALSE;
+	{
+		// Stock OnTopDraw is a visual-only leaf over the radar's bottom
+		// edge. Let the radar behind it receive clicks, including its corner.
+		return window && !window->winGetChild() && BitTest( window->winGetStatus(), WIN_STATUS_NO_INPUT )
+			&& strcmp( shortWindowName( window ), "OnTopDraw" ) == 0;
+	}
 
 	// the sidebar's blockers are its plates, rectangles to the pixel: nothing over them is the world's
 	if( m_sidebarLayout )
@@ -7236,16 +7241,49 @@ void ControlBar::updateSpecialPowerShortcut( void )
 					const CommandSet *commandSet = TheControlBar->findCommandSet( obj->getCommandSetString() );
 					if( commandSet )
 					{
+						availability = COMMAND_HIDDEN;
+						Bool hasPlaceholder = FALSE, hasRealPower = FALSE;
 						for( Int commandIndex = 0; commandIndex < MAX_COMMANDS_PER_SET; commandIndex++ )
 						{
 							const CommandButton *evalButton = commandSet->getCommandButton( commandIndex );
 							GameWindow *evalButtonWin = m_commandWindows[ commandIndex ];
-							if( evalButton && evalButton->getCommandType() == GUI_COMMAND_SPECIAL_POWER )
+							if( evalButton && ( evalButton->getCommandType() == GUI_COMMAND_SPECIAL_POWER
+								|| evalButton->getCommandType() == GUI_COMMAND_SPECIAL_POWER_FROM_SHORTCUT
+								|| evalButton->getCommandType() == GUI_COMMAND_SPECIAL_POWER_CONSTRUCT
+								|| evalButton->getCommandType() == GUI_COMMAND_SPECIAL_POWER_CONSTRUCT_FROM_SHORTCUT )
+								&& evalButton->getSpecialPowerTemplate() )
 							{
-								//We want to evaluate the special powerbutton... but apply the clock overlay to our button!
-								availability = getCommandAvailability( evalButton, obj, evalButtonWin, win );
-								break;
+								if( !obj->getSpecialPowerModule( evalButton->getSpecialPowerTemplate() ) )
+								{
+									hasPlaceholder = TRUE;
+									continue;
+								}
+								hasRealPower = TRUE;
+								// A selector opens the object's power menu. Placeholder commands
+								// without a module (such as TEOD's Fakepower) cannot represent it.
+								// Evaluate every real power so a locked first entry cannot hide
+								// an unlocked later entry. Direct commands retain their own checks.
+								const CommandAvailability candidate = getCommandAvailability( evalButton, obj, evalButtonWin, win );
+								if( candidate == COMMAND_AVAILABLE || candidate == COMMAND_ACTIVE )
+								{
+									availability = candidate;
+									GadgetButtonClearClock( win );
+									break;
+								}
+								if( commandAvailabilityRank( candidate ) > commandAvailabilityRank( availability ) )
+									availability = candidate;
 							}
+						}
+						// A placeholder-backed menu remains a menu while its powers are
+						// locked or cooling down. The individual buttons enforce those
+						// restrictions; the selector also exposes non-power menu entries.
+						// Disabled physical sources retain the ordinary shortcut behavior.
+						if( hasPlaceholder && hasRealPower && !obj->isDisabled()
+							&& !obj->testScriptStatusBit( OBJECT_STATUS_SCRIPT_DISABLED )
+							&& !obj->testScriptStatusBit( OBJECT_STATUS_SCRIPT_UNPOWERED ) )
+						{
+							availability = COMMAND_AVAILABLE;
+							GadgetButtonClearClock( win );
 						}
 					}
 				}

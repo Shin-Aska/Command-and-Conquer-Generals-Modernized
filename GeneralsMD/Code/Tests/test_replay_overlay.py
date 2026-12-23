@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The Linux overlay ships Reforged's playback strip and uses the original replay menus."""
+"""Ship the playback strip and transfer fallback while retaining native menu layouts."""
 from pathlib import Path
 import shutil
 import subprocess
@@ -9,6 +9,7 @@ import unittest
 
 CODE = Path(__file__).resolve().parents[1]
 PLAYBACK = "Window/ReplayControl.wnd"
+TRANSFER = "Window/DiplomacyTransfer.wnd"
 ARCHIVE_LAYOUTS = (
     "Window/Menus/ReplayMenu.wnd",
     "Window/Menus/PopupReplay.wnd",
@@ -27,7 +28,7 @@ ARCHIVE_LAYOUTS = (
 
 
 class ReplayOverlay(unittest.TestCase):
-    def test_only_the_in_match_replay_layout_is_staged(self):
+    def test_playback_and_transfer_fallback_preserve_native_layouts(self):
         with tempfile.TemporaryDirectory(prefix="replay-overlay-") as temporary:
             work = Path(temporary)
             data = work / "Data"
@@ -35,6 +36,7 @@ class ReplayOverlay(unittest.TestCase):
             playback = data / PLAYBACK
             playback.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(CODE / "Data" / PLAYBACK, playback)
+            shutil.copyfile(CODE / "Data" / TRANSFER, data / TRANSFER)
             for relative in ARCHIVE_LAYOUTS:
                 target = data / relative
                 target.parent.mkdir(parents=True, exist_ok=True)
@@ -44,8 +46,9 @@ class ReplayOverlay(unittest.TestCase):
 
             overlay = work / "overlay"
             subprocess.run(["bash", str(CODE / "Tools/stage-overlay.sh"), str(data), "", str(overlay)], check=True)
-            self.assertEqual({str(path.relative_to(overlay)) for path in overlay.rglob("*.wnd")}, {PLAYBACK})
+            self.assertEqual({str(path.relative_to(overlay)) for path in overlay.rglob("*.wnd")}, {PLAYBACK, TRANSFER})
             self.assertEqual((overlay / PLAYBACK).read_bytes(), playback.read_bytes())
+            self.assertEqual((overlay / TRANSFER).read_bytes(), (CODE / "Data" / TRANSFER).read_bytes())
 
             # Development uses the same normal overlay. Its supplemental overlay stays scenario-only.
             supplemental = work / "overlay-dev"

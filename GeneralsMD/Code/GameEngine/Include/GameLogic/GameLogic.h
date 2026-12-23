@@ -221,7 +221,7 @@ public:
 	Int getGameMode( void );
 	Bool isInGame( void );
 	Bool isInLanGame( void );
-	Bool isInSinglePlayerGame( void );
+	Bool isInSinglePlayerGame( void ) const;
 	Bool isInSkirmishGame( void );
 	Bool isInReplayGame( void );
 	Bool isInInternetGame( void );
@@ -349,6 +349,7 @@ public:
 	Int getMatchRulesVersion( void ) const { return m_matchRulesVersion; }
 	UnsignedInt getEnhancedRulesMask( void ) const { return m_enhancedRulesMask; }
 	Bool isMatchRuleEnabled( MatchRuleFlag flag ) const { return (m_enhancedRulesMask & flag) != 0; }
+	Bool isRepeatProductionAllowed( void ) const;
 
 	/// Recorded match rule; explicit enter/unload and scripted cave orders do not consult it.
 	Bool isAutomaticTunnelRouting( void ) const { return m_automaticTunnelRouting; }
