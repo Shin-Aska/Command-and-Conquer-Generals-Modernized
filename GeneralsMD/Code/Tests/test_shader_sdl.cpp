@@ -2083,9 +2083,9 @@ TEST(water_protected_sampling_source_hashes)
         add(WaterFftSampling::VertexSource(lift,shoulder,array,heading));
         for(unsigned resolution:{128u,256u})add(WaterFftSampling::PixelSource(lift,shoulder,array,WaterFftSpectrum::ForResolution(resolution),heading));
     }
-    // Every sampling variant includes the speed-dependent near wake.
-    const uint64_t expected=WaterFftSampling::SharedEnabled()?0x391916837f5323a1ull:
-        WaterFftSampling::WindRequested()?0xc0d8d2ebc7e6093full:0x55ed1cab4bb2d6c3ull;
+    // All sampling variants include the bounded displacement and the speed-dependent near wake.
+    const uint64_t expected=WaterFftSampling::SharedEnabled()?0x4cdf31cd93bb4545ull:
+        WaterFftSampling::WindRequested()?0x9001faa30ce75bffull:0x5a6d5f5f34228ec7ull;
     CHECK(hash==expected);
 }
 
@@ -2105,7 +2105,9 @@ TEST(water_clean_high_sampling_source_hash)
         for(unsigned resolution:{128u,256u})
             add(WaterFftSampling::PixelSource(lift,shoulder,array,WaterFftSpectrum::ForResolution(resolution),true,false,main));
     }
-    const uint64_t expected = 0xfae0064b0a46b389ull;
+    const std::string sample = WaterFftSampling::VertexSource(false, false, false, true, true);
+    CHECK(sample.find("tanh(clamp(d/fftDisplacementBound,-10.0,10.0))") != std::string::npos);
+    const uint64_t expected = 0x3706ead76766895dull;
     if (hash != expected) printf("Clean FFT sampling source hash: 0x%016llx\n", (unsigned long long)hash);
     CHECK(hash == expected);
 }
@@ -2220,7 +2222,7 @@ TEST(fft_heading_opt_out_preserves_original_shared_shader_text)
                     CHECK(headed.find(pixel.substr(begin, end - begin)) != std::string::npos);
                 }
             }
-    const uint64_t expected = 0xc940f44089ce7d55ull;
+    const uint64_t expected = 0xcfa2c384c44c7d6full;
     if (hash != expected) printf("Unheaded FFT sampling source hash: 0x%016llx\n", (unsigned long long)hash);
     CHECK(hash == expected);
 }
@@ -2561,12 +2563,15 @@ TEST(fft_local_water_preserves_original_swell_medium_and_compiles_numerical_fixt
 TEST(direct3d11_modern_water_source_matches_the_material_controls_baseline)
 {
 	// Both retain the optional ford field. Only rivers carry the moving bands and glints.
-	const uint64_t expected[] = {10623814707734006306ull, 2155876523977597893ull};
+	const uint64_t expected[] = {3973395315818096755ull, 2221352114495273844ull};
 	unsigned index = 0;
 	for (auto program : {ENGINE_SHADER_WATER_TRAPEZOID, ENGINE_SHADER_WATER_RIVER}) {
 		PixelPipelineDescription pipeline = {}; std::string source;
 		CHECK(EngineShader_Pixel_Program(program, pipeline, source, COMBINER_SHADER_TARGET_D3D11));
 		CHECK(source.find("waterHullBowWash(local-bow,")!=std::string::npos);
+		CHECK(source.find("input.Position.xy *= waterPixelScale();")!=std::string::npos);
+		CHECK(source.find("const float minOpacity=0.02;")!=std::string::npos);
+		CHECK(source.find("if(packed.a<=minOpacity) return 0;")!=std::string::npos);
 		CHECK(source.find("direction=waterFoamRecordedDirection(")!=std::string::npos);
 		CHECK(source.find("waterFord(world.xy,baseLevel,surfaceTerrainHeight,")!=std::string::npos);
 		CHECK((source.find("riverCausticFocus(")!=std::string::npos)==(program==ENGINE_SHADER_WATER_RIVER));
