@@ -1206,6 +1206,25 @@ void GadgetComboBoxSetSelectedPos( GameWindow *comboBox, Int selectedIndex, Bool
 	// get selected indeces via system message
 	TheWindowManager->winSendSystemMsg( comboBox, GCM_SET_SELECTION, selectedIndex, dontHide );
 }
+
+// Update the row in place so other selections retain their indices.
+void GadgetComboBoxSetEntry( GameWindow *comboBox, Int index, UnicodeString text, Color color, Bool enabled )
+{
+	GameWindow *listBox = GadgetComboBoxGetListBox( comboBox );
+	ListboxData *list = listBox ? (ListboxData *)listBox->winGetUserData() : NULL;
+	if( !list || index < 0 || index >= list->endPos )
+		return;
+
+	// GLM_ADD_ENTRY clears the selection when replacing its row.
+	const Bool selected = list->selectPos == index;
+	list->listData[index].disabled = !enabled;
+	GadgetListBoxAddEntryText( listBox, text, enabled ? color : listBox->winGetDisabledTextColor(), index );
+	if( selected && enabled )
+		GadgetComboBoxSetSelectedPos( comboBox, index, TRUE );
+	else if( selected )
+		GadgetComboBoxSetText( comboBox, UnicodeString::TheEmptyString );
+}
+
 // GadgetComboBoxSetItemData ==================================================
 /** Convenience wrapper function for setting the Item data for the listbox under the combo box */
 //=============================================================================

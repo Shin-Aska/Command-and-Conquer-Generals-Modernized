@@ -11593,6 +11593,26 @@ TEST(minimap_zoom_keeps_the_cursor_spot_and_stays_on_the_map)
 	CHECK_NEAR( view.y, 2250.0f, 0.01f );
 }
 
+TEST(listbox_keyboard_skips_disabled_rows_without_renumbering_choices)
+{
+    ListEntryRow rows[4] = {};
+    ListboxData list = {};
+    list.listData = rows;
+    list.endPos = 4;
+    list.selectPos = -1;
+    rows[0].disabled = rows[2].disabled = TRUE;
+    CHECK_EQ(list.nextSelectableRow(TRUE), 1);
+    CHECK_EQ(list.nextSelectableRow(FALSE), 1);
+    list.selectPos = 1;
+    CHECK_EQ(list.nextSelectableRow(FALSE), -1);
+    CHECK_EQ(list.nextSelectableRow(TRUE), 3);
+    list.selectPos = 3;
+    CHECK_EQ(list.nextSelectableRow(FALSE), 1);
+    rows[0].disabled = FALSE;
+    list.selectPos = 1;
+    CHECK_EQ(list.nextSelectableRow(FALSE), 0);
+}
+
 // ---------------------------------------------------------------------------------------------
 // A listbox scroll offset is a pixel offset into the running height of every entry above it.
 // Both of the fields that carry it used to be Short while the running total they are compared
