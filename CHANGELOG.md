@@ -29,6 +29,12 @@ tracks which Linux features were accepted upstream.
   resolution for Modern water independently of the rest of the scene.
   Adjoining water surfaces meet without visible seams at lower settings.
 
+- With **Original Graphics** off, all four presets use Modern water.
+  Low and Medium use 65% and 75% render scale respectively, with Quarter
+  water shading and reflections off. High and Ultra use 100% render scale
+  and Hybrid reflections, with Half shading on High and Full on Ultra.
+  Path Tracing remains available under **Options → Water**.
+
 - Modern water now limits extreme wave heights before they can cause
   rendering errors. Wake foam loses its directional streaks as it fades.
 

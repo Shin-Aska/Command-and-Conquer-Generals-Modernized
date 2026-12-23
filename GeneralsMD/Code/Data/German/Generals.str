@@ -14326,19 +14326,19 @@ GUI:OptionsRestartSmoke
 END
 
 GUI:DetailNote0
-"Alle Optionen an, die meisten Partikel und dichter Rauch, und die Details sinken auch im großen Gefecht nie. Die Auswahl füllt nur die Felder aus; Annehmen wendet sie an."
+"Moderne Grafik bei 100 % mit voller Wasserauflösung, hybriden Reflexionen und HW-Raytracing, falls verfügbar."
 END
 
 GUI:DetailNote1
-"Alle Schatten und Texturen in voller Größe, mit dem Originalrauch. Die Auswahl füllt nur die Felder aus; Annehmen wendet sie an."
+"100 % 3D-Skalierung, Schlagschatten und volle Texturgröße. Modernes Wasser mit halber Auflösung und hybriden Reflexionen."
 END
 
 GUI:DetailNote2
-"Flache Schatten statt geworfener und weniger Partikel, für eine schwächere Grafikkarte. Die Auswahl füllt nur die Felder aus; Annehmen wendet sie an."
+"75 % 3D-Skalierung und flache Schatten. Modernes Wasser mit Viertelauflösung ohne Reflexionen."
 END
 
 GUI:DetailNote3
-"Keine Schatten, Texturen in halber Größe und die wenigsten Partikel, für einen alten Rechner. Die Auswahl füllt nur die Felder aus; Annehmen wendet sie an."
+"65 % 3D-Skalierung, halbe Texturgröße und keine Schatten. Modernes Wasser mit Viertelauflösung ohne Reflexionen."
 END
 
 GUI:DetailNote4

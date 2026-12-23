@@ -262,19 +262,19 @@ GUI:OptionsRestartSmoke
 END
 
 GUI:DetailNote0
-"Enables Modern graphics and all supported effects, including Hardware RT where available. Press Accept to apply. Some changes need a restart."
+"Modern graphics at 100% scale with full water shading, Hybrid reflections and Hardware RT where supported."
 END
 
 GUI:DetailNote1
-"All the shadows and full-size textures, with the original smoke. Picking it only fills in the boxes; Accept applies it."
+"100% render scale, cast shadows and full-size textures. Modern water uses Half shading and Hybrid reflections."
 END
 
 GUI:DetailNote2
-"Flat shadows in place of cast ones and fewer particles, for a modest graphics card. Picking it only fills in the boxes; Accept applies it."
+"75% render scale and flat shadows. Modern water uses Quarter shading with reflections off."
 END
 
 GUI:DetailNote3
-"No shadows, half-size textures and the fewest particles, for an old machine. Picking it only fills in the boxes; Accept applies it."
+"65% render scale, half-size textures and no shadows. Modern water uses Quarter shading with reflections off."
 END
 
 GUI:DetailNote4

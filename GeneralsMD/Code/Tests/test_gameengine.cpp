@@ -24585,15 +24585,17 @@ TEST(classic_graphics_disables_modern_effects_but_keeps_shared_controls)
         if (def) pref[key] = formatOptionValue(*def, def->hi);
     }
     for (const char *key : {"HeatHaze", "AircraftSurfaceEffects", "UseCloudMap", "HDPortraits",
-            "MSAA", "TextureFilter", "Anisotropy", "ClassicGraphics", "SmoothMotion"}) {
+            "MSAA", "TextureFilter", "Anisotropy", "RenderScale", "ClassicGraphics", "SmoothMotion"}) {
         const OptionDef *def = findOptionDef(key);
         CHECK(def && classicGraphicsValue(*def) < 0);
     }
     pref["ClassicGraphics"] = "yes";
     pref["HeatHaze"] = "yes";
+    pref["RenderScale"] = "85";
     loadOptionsFromPreferences(pref);
     data->applyGraphicsMode();
     CHECK(data->m_useHeatEffects);
+    CHECK_EQ(data->m_renderScale, 85);
 #if defined(ZH_RENDERER_SDL_VULKAN)
     CHECK(!HardwareRayTracing::Requested());
 #endif
@@ -24619,6 +24621,7 @@ TEST(classic_graphics_disables_modern_effects_but_keeps_shared_controls)
     data->applyGraphicsMode();
     CHECK_EQ(data->m_waterStyle, 1);
     CHECK_EQ(data->m_waterShadingResolution, 2);
+    CHECK_EQ(data->m_renderScale, 85);
     CHECK(data->m_enhancedTrees && data->m_smokeFireLighting);
     CHECK(data->m_useHeatEffects);
 #if defined(ZH_RENDERER_SDL_VULKAN)
@@ -24911,7 +24914,7 @@ TEST(modern_water_performance_choices_round_trip_without_device_or_modern_style)
     TheWritableGlobalData = saved;
 }
 
-TEST(render_scale_is_a_live_display_setting_independent_of_graphics_and_water)
+TEST(render_scale_can_be_adjusted_independently_of_water_and_display_resolution)
 {
     GlobalData *saved = TheWritableGlobalData;
     GlobalData *data = NEW GlobalData;
@@ -24925,7 +24928,6 @@ TEST(render_scale_is_a_live_display_setting_independent_of_graphics_and_water)
         CHECK_EQ(scale->lo, RenderScale::Minimum);
         CHECK_EQ(scale->hi, RenderScale::Native);
         CHECK_EQ(scale->get(), 100);
-        CHECK(!findGraphicsQualityRow("SliderRenderScale"));
         CHECK_EQ(classicGraphicsValue(*scale), -1);
         CHECK_EQ(RenderScale::Dimension(2880, 75), 2160u);
         CHECK_EQ(RenderScale::Dimension(1920, 75), 1440u);
@@ -24972,7 +24974,6 @@ TEST(water_shading_is_independent_of_wave_detail_and_game_resolution)
     GlobalData *saved = TheWritableGlobalData;
     auto *data = NEW GlobalData;
     TheWritableGlobalData = data;
-    CHECK(!findGraphicsQualityRow("ComboBoxWaterShadingResolution"));
     data->m_xResolution = 2880;
     data->m_yResolution = 1920;
     UserPreferences pref;
@@ -25214,7 +25215,45 @@ TEST(modern_water_reflection_detail_is_retained_while_scene_reflections_are_off)
     TheWritableGlobalData = saved;
 }
 
-TEST(modern_water_quality_slider_high_is_the_sdl_default_and_low_is_modern_low)
+TEST(graphics_quality_slider_balances_scene_and_water_resolution)
+{
+    const auto *scale = findGraphicsQualityRow("SliderRenderScale");
+    const auto *shading = findGraphicsQualityRow("ComboBoxWaterShadingResolution");
+    const auto *style = findGraphicsQualityRow("ComboBoxWaterStyle");
+    const auto *lighting = findGraphicsQualityRow("ComboBoxLightingStyle");
+    const auto *reflections = findGraphicsQualityRow("CheckWaterReflectionEnabled");
+    const auto *mode = findGraphicsQualityRow("ComboBoxWaterReflection");
+    CHECK(scale && shading && style && lighting && reflections && mode);
+    if (!scale || !shading || !style || !lighting || !reflections || !mode) return;
+    CHECK(!graphicsQualityRowIsReforged(*scale));
+    CHECK(graphicsQualityRowIsReforged(*style));
+    CHECK(graphicsQualityRowIsReforged(*shading));
+    CHECK(graphicsQualityRowIsReforged(*lighting));
+    CHECK(!findGraphicsQualityRow("SliderHudScale"));
+    for (Int step = 0; step < GRAPHICS_QUALITY_STEPS; ++step) {
+        CHECK_EQ(scale->values[step], RenderScale::Normalize(scale->values[step]));
+        CHECK_EQ(style->values[step], 1);
+        CHECK_EQ(lighting->values[step], 1);
+        CHECK(shading->values[step] >= 0 && shading->values[step] < WATER_SHADING_RESOLUTION_COUNT);
+        CHECK(mode->values[step] >= 0 && mode->values[step] <= WaterScreenReflection::Hybrid);
+    }
+    // The shading entries are Full (0), Half (1) and Quarter (2).
+    const struct { StaticGameLODLevel level; Int scale, shading, reflect; } presets[] = {
+        {STATIC_GAME_LOD_LOW,    65, 2, 0},
+        {STATIC_GAME_LOD_MEDIUM, 75, 2, 0},
+        {STATIC_GAME_LOD_HIGH,  100, 1, 1},
+        {STATIC_GAME_LOD_ULTRA, 100, 0, 1}
+    };
+    for (const auto &preset : presets) {
+        const Int step = TheGraphicsQualityAnchors[preset.level];
+        CHECK_EQ(scale->values[step], preset.scale);
+        CHECK_EQ(shading->values[step], preset.shading);
+        CHECK_EQ(reflections->values[step], preset.reflect);
+        if (preset.reflect) CHECK_EQ(mode->values[step], (Int)WaterScreenReflection::Hybrid);
+    }
+}
+
+TEST(modern_water_wave_and_reflection_settings_follow_the_slider_and_saved_overrides)
 {
     const GraphicsQualityRow *reflections = findGraphicsQualityRow("CheckWaterReflectionEnabled");
     const GraphicsQualityRow *refraction = findGraphicsQualityRow("ComboBoxWaterRefractionQuality");
@@ -25224,14 +25263,12 @@ TEST(modern_water_quality_slider_high_is_the_sdl_default_and_low_is_modern_low)
     const GraphicsQualityRow *detail = findGraphicsQualityRow("ComboBoxWaterReflectionDetail");
     CHECK(reflections && refraction && shore && filtering && waves && detail);
     if (!reflections || !refraction || !shore || !filtering || !waves || !detail) return;
-    CHECK_EQ(findGraphicsQualityRow("ComboBoxWaterReflection")->values[GRAPHICS_QUALITY_STEPS-1], WATER_REFLECTION_COUNT-1);
-
     GlobalData *saved = TheWritableGlobalData;
     GlobalData *scratch = NEW GlobalData;
     TheWritableGlobalData = scratch;
 
     for (Int step = 0; step < GRAPHICS_QUALITY_STEPS; ++step) {
-        CHECK_EQ(shore->values[step], step >= 4 ? 1 : 0);
+        CHECK_EQ(shore->values[step], step >= 5 ? 1 : 0);
         CHECK_EQ(filtering->values[step], step >= 7 ? 1 : 0);
         CHECK_EQ(waves->values[step], step < 4 ? 0 : step < 7 ? 1 : 2);
         CHECK(graphicsQualityRowIsReforged(*shore));
@@ -26121,8 +26158,9 @@ TEST(graphics_quality_slider_only_ever_turns_settings_up)
 	{
 		const GraphicsQualityRow &quality = TheGraphicsQualityTable[ row ];
 		CHECK( findGraphicsQualityRow( quality.control ) == &quality );
-		// Modern water lists Standard before Undistorted, so its index falls at higher quality steps.
-		const Bool falls = strcmp( quality.control, "ComboBoxWaterRefractionQuality" ) == 0;
+		// Both controls list the highest quality first.
+		const Bool falls = strcmp( quality.control, "ComboBoxWaterRefractionQuality" ) == 0
+			|| strcmp( quality.control, "ComboBoxWaterShadingResolution" ) == 0;
 		for( Int step = 1; step < GRAPHICS_QUALITY_STEPS; ++step )
 			CHECK( falls ? quality.values[ step ] <= quality.values[ step - 1 ] : quality.values[ step ] >= quality.values[ step - 1 ] );
 	}
@@ -26141,8 +26179,7 @@ TEST(graphics_quality_slider_only_ever_turns_settings_up)
 	CHECK_EQ(findGraphicsQualityRow("ComboBoxSmoke")->values[ultra], SMOKE_LEVEL_COUNT-1);
 	CHECK_EQ(findGraphicsQualityRow("ComboBoxShadowQuality")->values[ultra], findOptionDef("ShadowQuality")->hi);
 
-	// the looks of 2026-10-31 rise above High, which stays the picture the Classic box's untick gives,
-	// and every one is on at Ultra and a fork's row, so a Classic page keeps them off
+	// These Modern effects start above High and remain off in Classic.
 	static const char *const aboveHigh[] = { "CheckInternalHdr", "CheckHemiAmbient", "CheckGroundMarks", "CheckStructureCollapse",
 		"CheckWaterSplashes", "CheckAtmosphere", "CheckAmbientOcclusion", "CheckFirelight", "CheckWeather", "CheckGroundFoliage",
 		"CheckEnhancedGrass", "CheckEnhancedTrees", "CheckLeafLightingMotion" };
@@ -26179,9 +26216,6 @@ TEST(graphics_quality_slider_only_ever_turns_settings_up)
 	CHECK_EQ( low.m_textureReduction, 1 );
 }
 
-/* A preset is its column at startup, catalog rows included, while Options.ini has no quality step:
-	 the file's own keys win over the column, a file the slider has saved is left alone, and with no
-	 preset named the first preset applied fills only the rows nothing set after the load. */
 /* A preset named in Options.ini is EA's detail settings.  A row the fork added comes on only from a
 	 line of its own, which the menu writes when it shows the preset and the player accepts. */
 TEST(a_preset_in_the_file_turns_on_no_row_without_a_line)

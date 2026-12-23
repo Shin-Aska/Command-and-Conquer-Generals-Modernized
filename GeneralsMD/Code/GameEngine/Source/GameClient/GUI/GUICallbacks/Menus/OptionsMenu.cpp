@@ -2856,15 +2856,15 @@ static void showClassicGraphicsChoice( void )
 	}
 	if( !classic && !restored && comboBoxDetail->winGetEnabled() )
 	{
-		// First switch to Modern. Start its effects at High without changing any shared
-		// preference such as Heat Haze, texture filtering or anti-aliasing.
-		const Int high = TheGraphicsQualityAnchors[STATIC_GAME_LOD_HIGH];
+		// On the first switch, honor the selected quality even when the player chose
+		// Low before leaving Classic. Keep shared controls such as render scale intact.
+		const Int step = GadgetSliderGetPosition( graphicsQualitySlider() );
 		for( Int row = 0; row < TheGraphicsQualityTableCount; ++row )
 		{
 			const GraphicsQualityRow &quality = TheGraphicsQualityTable[row];
 			if( !graphicsQualityRowIsReforged(quality) ) continue;
 			GameWindow *control = graphicsQualityDrivenWidget(quality);
-			if( control ) setGraphicsQualityControl( control, graphicsQualityValue(quality, high) );
+			if( control ) setGraphicsQualityControl( control, graphicsQualityValue(quality, step) );
 		}
 	}
 	ignoreSelected = FALSE;

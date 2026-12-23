@@ -601,7 +601,7 @@ const OptionDef TheOptionCatalog[] =
 		OPTION_ENUM, APPLY_DEVICE_RESET, 0, FULLSCREEN_SCALING_COUNT - 1,
 		get_m_fullscreenScaling, set_m_fullscreenScaling },
 
-	// Per-axis 3D scale. The HUD, window and quality presets are independent of it.
+	// Per-axis 3D scale. Presets can lower it without resizing the window or HUD.
 	{ "RenderScale", OPT_WND( "SliderRenderScale" ), "GUI:RenderScale",
 		OPTION_INT, APPLY_LIVE, 50, 100,
 		get_m_renderScale, set_m_renderScale },
@@ -1082,23 +1082,18 @@ const Int TheOptionCatalogCount = (sizeof( TheOptionCatalog ) / sizeof( TheOptio
 //-----------------------------------------------------------------------------
 // The Performance / Quality slider, described in OptionsCatalog.h.
 //
-// Rows run from the cheapest setting to the dearest, and a row's values climb from step 0 to step
-// 10: the column a row first rises in is where the slider starts paying for it.  A column is what the
-// menu fills in, and saves: a preset named in Options.ini or picked for a first run sets only the
-// GameLOD fields (applyGraphicsQualityStep), so a row with no line stays at GlobalData's off.  costMs is the one
-// place the price is written down: Direct3D 11 GPU milliseconds a frame saved by turning that one
-// setting from its best to its cheapest with everything else at its best, in a 900 unit four-army
-// fight at 1920x1080 on a GeForce RTX 2060 (2026-10-25).  Anything under the 0.15 ms the baselines
-// wandered by is written 0.  The detail presets sit on steps 0, 4, 7 and 10, so the column under
-// Low, Medium, High or Ultra is that preset.
+// Low, Medium, High and Ultra are steps 0, 4, 7 and 10. Some water controls list their
+// best option first, so the entry numbers for those rows decrease as quality rises.
+// The menu fills in a column and saves the player's choices on Accept. A preset name
+// alone in Options.ini sets only the GameLOD fields (applyGraphicsQualityStep).
 //
-// The free rows all come on by step 3, except those that draw into the sun's shadow map: they come
-// on with cast shadows at step 5, since the map is not drawn without them.  Never Lower Detail is
-// free on a card that holds its frame rate and is what saves one that does not, so it waits for
-// Ultra. The slider leaves controls locked by the current device or graphics mode alone.
+// costMs records the savings from lowering one setting with the rest at maximum
+// in a 900-unit, four-army fight at 1920x1080 on a GeForce RTX 2060 (Direct3D 11,
+// 2026-10-25). Zero includes unmeasured settings and differences below 0.15 ms.
+// The slider leaves controls locked by the current device or graphics mode alone.
 //
-// The nine looks of 2026-10-31 all rise above High, so High stays the picture the Classic box's
-// untick has always given.  Their costs are GPU means past frame 600, on against off in two pairs on
+// The effects added on 2026-10-31 start above High.
+// Their costs are GPU means past frame 600, on against off in two pairs on
 // trailer chaos (water splashes on constant shelling), rows under 0.15 ms again written 0.  Weather
 // and Atmosphere change a map's mood, and Atmosphere, Firelight and StructureCollapse still carry
 // faults listed in docs/plans/TODO.md, so those three wait for Ultra.
@@ -1111,7 +1106,8 @@ const Int TheGraphicsQualityAnchors[] = { 0, 4, 7, 10 };
 const GraphicsQualityRow TheGraphicsQualityTable[] =
 {
 	// control, cost, step:			 0     1     2     3     4     5     6     7     8     9    10
-	{ "ComboBoxLightingStyle",	0.0f,  {    0,    1,    1,    1,    1,    1,    1,    1,    1,    1,    1 } },
+	{ "SliderRenderScale",			0.0f,  {   65,   65,   70,   70,   75,   85,   90,  100,  100,  100,  100 } },
+	{ "ComboBoxLightingStyle",	0.0f,  {    1,    1,    1,    1,    1,    1,    1,    1,    1,    1,    1 } },
 	{ "CheckGroundLighting",		0.0f,  {    0,    1,    1,    1,    1,    1,    1,    1,    1,    1,    1 } },
 	{ "CheckSmoothWater",				0.0f,  {    0,    1,    1,    1,    1,    1,    1,    1,    1,    1,    1 } },
 	{ "CheckCloudShadows",			0.0f,  {    0,    1,    1,    1,    1,    1,    1,    1,    1,    1,    1 } },
@@ -1141,9 +1137,9 @@ const GraphicsQualityRow TheGraphicsQualityTable[] =
 	// pairs at 1920x1080 windowed -noFPSLimit, RTX 2060: Golden Oasis 1.445 off, 1.372 on; Alpine
 	// Assault 0.696 off, 0.722 on, inside the baselines' wander
 	{ "CheckTerrainRelief",			0.0f,  {    0,    0,    0,    0,    0,    0,    0,    0,    1,    1,    1 } },
-	{ "ComboBoxTextureFilter",	0.1f,  {    0,    1,    2,    2,    2,    2,    2,    2,    2,    2,    2 } },
+	{ "ComboBoxTextureFilter",	0.1f,  {    1,    1,    2,    2,    2,    2,    2,    2,    2,    2,    2 } },
 	{ "ComboBoxBloom",					0.1f,  {    0,    1,    2,    2,    2,    2,    2,    2,    2,    2,    BLOOM_LEVEL_COUNT - 1 } },
-	{ "SliderAnisotropy",				0.1f,  {    2,    4,    8,   16,   16,   16,   16,   16,   16,   16,   16 } },
+	{ "SliderAnisotropy",				0.1f,  {    2,    4,    4,    8,    8,    8,   16,   16,   16,   16,   16 } },
 	{ "CheckParticleShadows",		0.15f, {    0,    0,    0,    0,    0,    0,    0,    1,    1,    1,    1 } },
 	// 1.81 against 1.98 ms GPU in two pairs on the sweep's fight from a far camera (2026-11-21,
 	// experiments/proofs/2026-11-21/lod-bridges/cost.ps1); the lighter levels are what a slow card's far
@@ -1180,14 +1176,18 @@ const GraphicsQualityRow TheGraphicsQualityTable[] =
 #if defined(__linux__) || defined(ZH_RENDERER_SDL_VULKAN)
 	{ "CheckUseHardwareRayTracing",   0.0f, {  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  1 } },
 #endif
-	{ "ComboBoxWaterStyle",           0.0f, {  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  1 } },
-	{ "ComboBoxWaterReflection",      0.0f, {  0,  0,  0,  0,  0,  1,  1,  2,  2,  2,  WATER_REFLECTION_COUNT - 1 } },
+	// Modern water at every step in Modern graphics. Shading divides the scaled scene
+	// dimensions by four, two or one. Wave simulation resolution is a separate choice.
+	{ "ComboBoxWaterStyle",				0.0f, {    1,    1,    1,    1,    1,    1,    1,    1,    1,    1,    1 } },
+	{ "ComboBoxWaterShadingResolution",	0.0f, {    2,    2,    2,    2,    2,    1,    1,    1,    1,    0,    0 } },
+	// High and Ultra use Hybrid (2). Path Tracing remains a manual choice.
+	{ "ComboBoxWaterReflection",			0.0f, {    0,    0,    0,    0,    0,    1,    1,    2,    2,    2,    2 } },
 	{ "CheckUnderwaterClarity",       0.0f, {  0,  0,  0,  0,  0,  0,  0,  1,  1,  1,  1 } },
-	{ "CheckWaterReflectionEnabled",		0.0f, {    0,    0,    0,    0,    1,    1,    1,    1,    1,    1,    1 } },
+	{ "CheckWaterReflectionEnabled",		0.0f, {    0,    0,    0,    0,    0,    0,    1,    1,    1,    1,    1 } },
 	{ "ComboBoxWaterRefractionQuality",	0.0f, {    1,    1,    1,    1,    1,    1,    0,    0,    0,    0,    0 } },
 	// RTX 4060, 1920x1080, USA2/SWANGLE: baseline 11.85/6.09 ms; nomips alone
 	// 11.10/5.63 ms (-6/-8%); noshore alone 9.34/5.12 ms (-21/-16%).
-	{ "CheckWaterShoreWaveTurning",		0.0f, {    0,    0,    0,    0,    1,    1,    1,    1,    1,    1,    1 } },
+	{ "CheckWaterShoreWaveTurning",		0.0f, {    0,    0,    0,    0,    0,    1,    1,    1,    1,    1,    1 } },
 	{ "CheckWaterWaveFiltering",			0.0f, {    0,    0,    0,    0,    0,    0,    0,    1,    1,    1,    1 } },
 	{ "ComboBoxWaterFftResolution",			0.0f, {    0,    0,    0,    0,    1,    1,    1,    2,    2,    2,    2 } },
 	{ "ComboBoxWaterReflectionDetail",	0.0f, {    0,    0,    0,    0,    0,    0,    0,    1,    1,    1,    1 } },
@@ -1371,8 +1371,7 @@ static Int graphicsQualityOptionIndex( const GraphicsQualityRow &row )
 //-----------------------------------------------------------------------------
 Int classicGraphicsValue( const OptionDef &def )
 {
-	// The water surface is selected separately. Its additional settings are dormant
-	// in Classic, including the shading resolution which is independent of presets.
+	// The Modern water controls are dormant in Classic.
 	if( isModernWaterOption( def ) ) return 0;
 	if( !def.widgetName || !*def.widgetName ) return -1;
 	const char *name = strrchr( def.widgetName, ':' );
@@ -1382,8 +1381,9 @@ Int classicGraphicsValue( const OptionDef &def )
 	// These also affect the original renderer or the original particle systems.
 	if( strcmp( def.iniKey, "HeatHaze" ) == 0 || strcmp( def.iniKey, "AircraftSurfaceEffects" ) == 0
 		|| strcmp( def.iniKey, "MSAA" ) == 0 || strcmp( def.iniKey, "TextureFilter" ) == 0
-		|| strcmp( def.iniKey, "Anisotropy" ) == 0 ) return -1;
-	return row->values[0];
+		|| strcmp( def.iniKey, "Anisotropy" ) == 0 || strcmp( def.iniKey, "RenderScale" ) == 0 ) return -1;
+	// Classic uses original lighting and water even when Low enables the Modern versions.
+	return 0;
 }
 
 Bool graphicsQualityRowIsReforged( const GraphicsQualityRow &row )

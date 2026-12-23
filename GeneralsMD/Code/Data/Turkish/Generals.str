@@ -15127,19 +15127,19 @@ GUI:OptionsRestartSmoke
 END
 
 GUI:DetailNote0
-"Bütün kutular açık, en çok parçacık, kalın duman; büyük çatışmada bile ayrıntı düşmez. Seçince sadece kutular dolar, Kabul Et'e basınca uygulanır."
+"Modern grafik, %100 ölçek, tam çözünürlükte su, hibrit yansımalar ve destekleniyorsa donanımsal ışın izleme."
 END
 
 GUI:DetailNote1
-"Bütün gölgeler ve tam boy kaplamalar, duman oyunun kendi ayarında. Seçince sadece kutular dolar, Kabul Et'e basınca uygulanır."
+"%100 ölçek, nesne gölgeleri ve tam boy kaplamalar. Modern suda yarım çözünürlük ve hibrit yansımalar."
 END
 
 GUI:DetailNote2
-"Düşen gölgeler yerine yassı gölgeler, daha az parçacık; orta halli ekran kartı için. Seçince sadece kutular dolar, Kabul Et'e basınca uygulanır."
+"%75 ölçek ve düz gölgeler. Modern suda çeyrek çözünürlük, yansımalar kapalı."
 END
 
 GUI:DetailNote3
-"Gölge yok, yarım boy kaplamalar ve en az parçacık; eski bilgisayar için. Seçince sadece kutular dolar, Kabul Et'e basınca uygulanır."
+"%65 ölçek, yarım boy kaplamalar, gölgeler kapalı. Modern suda çeyrek çözünürlük, yansımalar kapalı."
 END
 
 GUI:DetailNote4

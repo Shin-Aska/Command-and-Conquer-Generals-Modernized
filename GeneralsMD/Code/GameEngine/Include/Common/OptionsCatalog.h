@@ -257,21 +257,21 @@ extern Int optionValueForEntry( const OptionDef& def, Int entry );
 enum { MISSION_GAME_SPEED_COUNT = 4 };
 
 //-----------------------------------------------------------------------------
-// The Performance / Quality slider on the Graphics page.  One row per graphics setting the Graphics
-// and Effects pages carry, holding what that setting's control shows at each step of the slider:
+// The Performance / Quality slider on the Graphics page. One row per setting it drives
+// across Graphics, Effects, Display and Water, holding what the control shows at each step:
 // step 0 is the fastest picture, the last step the best looking, and a setting that costs little
 // frame time turns up at an earlier step than one that costs much.  The four detail presets are
 // steps on it (TheGraphicsQualityAnchors), so GameLODManager::init takes the presets' values for the
 // GameLOD.ini fields from here too.  A new graphics setting is one more row.
 //
-// Display setup and simulation settings stay out of the slider. Selecting Ultra also
-// switches the page to Modern. Negative entries preserve independent preferences.
+// Render scale changes only the 3D scene. Window size, HUD scale and the simulation
+// stay independent. Negative entries preserve preferences.
 enum { GRAPHICS_QUALITY_STEPS = 11 };
 
 struct GraphicsQualityRow
 {
 	const char	*control;		///< the control's name in OptionsMenu.wnd, without "OptionsMenu.wnd:"
-	Real				costMs;			///< Direct3D 11 GPU milliseconds a frame the row's last step costs over its first, 0 under the noise
+	Real				costMs;			///< Direct3D 11 GPU ms per frame, last step over first. Zero if unmeasured or under the noise.
 	Int					values[ GRAPHICS_QUALITY_STEPS ];	///< per step: a check box 0 or 1, a combo box its entry, a slider its position
 };
 
