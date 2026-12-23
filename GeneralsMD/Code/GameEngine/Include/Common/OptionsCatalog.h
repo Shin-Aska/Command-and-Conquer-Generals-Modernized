@@ -291,6 +291,9 @@ extern Bool graphicsQualityRowIsReforged( const GraphicsQualityRow &row );
 /** Read a previously saved choice without applying it to the running renderer. */
 extern Int savedOptionValue( const UserPreferences &pref, const OptionDef &def, Int fallback );
 
+/** The Modern choice to compare against on Accept, before Classic forced effects off. */
+extern Int savedModernOptionValue( const UserPreferences &pref, const OptionDef &def, Bool wasClassic );
+
 /** Options.ini -> TheWritableGlobalData, for every row.  A key that is absent leaves the field at
 	* whatever GlobalData's constructor put there, which is off for everything the fork added: a detail
 	* preset named in the file, or picked for a first run, sets only the GameLOD fields.  The rest of

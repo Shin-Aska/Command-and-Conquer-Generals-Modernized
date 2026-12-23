@@ -24603,7 +24603,17 @@ TEST(classic_graphics_disables_modern_effects_but_keeps_shared_controls)
         const bool dormant = isModernWaterOption(*def) || strcmp(key, "WaterStyle") == 0;
         CHECK_EQ(def->get(), dormant ? def->hi : 0);
         CHECK_EQ(savedOptionValue(pref, *def, -1), def->hi);
+        CHECK_EQ(savedModernOptionValue(pref, *def, TRUE), def->hi);
     }
+    // On a fresh Classic profile the live shadow value matches Low, but omitting
+    // its key would reload Medium and turn a newly accepted Low preset into Custom.
+    UserPreferences empty;
+    const OptionDef &shadows = *findOptionDef("ShadowQuality");
+    const Int low = TheGraphicsQualityAnchors[STATIC_GAME_LOD_LOW];
+    CHECK_EQ(shadows.get(), findGraphicsQualityRow("ComboBoxShadowQuality")->values[low]);
+    CHECK_EQ(savedModernOptionValue(empty, shadows, TRUE), 1);
+    CHECK_EQ(savedModernOptionValue(empty, shadows, FALSE), shadows.get());
+    CHECK_EQ(savedModernOptionValue(empty, *findOptionDef("WaterShadingResolution"), TRUE), 2);
     pref["ClassicGraphics"] = "no";
     loadOptionsFromPreferences(pref);
     data->applyGraphicsMode();

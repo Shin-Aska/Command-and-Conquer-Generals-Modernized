@@ -1398,6 +1398,15 @@ Int savedOptionValue( const UserPreferences &pref, const OptionDef &def, Int fal
 	return value == pref.end() ? fallback : parseOptionValue( def, value->second );
 }
 
+Int savedModernOptionValue( const UserPreferences &pref, const OptionDef &def, Bool wasClassic )
+{
+	// applyGraphicsMode leaves the water settings intact. For effects it forced off,
+	// a missing key reloads the original default (e.g. Medium shadows), even if the
+	// player's new choice happens to match the live Classic value.
+	const Bool forced = wasClassic && !isModernWaterOption(def) && strcmp(def.iniKey, "WaterStyle") != 0;
+	return savedOptionValue( pref, def, forced ? optionDefaultValue(def) : def.get() );
+}
+
 //-----------------------------------------------------------------------------
 // What each row held before Options.ini reached it: GlobalData's constructor and GameData.ini, the
 // values a first run plays with.  Taken once per GlobalData, because GameData blocks parse again later

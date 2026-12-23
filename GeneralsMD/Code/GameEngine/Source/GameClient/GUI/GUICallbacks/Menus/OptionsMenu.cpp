@@ -1432,9 +1432,11 @@ static Bool readCatalogWidgets( OptionPreferences &out )
 		const Bool portraits = isHDPortraitChoice( def );
 		const Int previous = portraits ? getEarlyHDPortraitsEnabled() : def.get();
 		restartNotice.record( def, previous, value );
-		// A restored effect may have been turned off again while its live Classic value was already off.
-		if( value == previous && !(wasClassic && classicGraphicsValue(def) >= 0 &&
-			savedOptionValue(out, def, previous) != value) ) return;
+		if( value == previous )
+		{
+			if( !wasClassic || classicGraphicsValue(def) < 0 || savedModernOptionValue(out, def, wasClassic) == value )
+				return;
+		}
 		if( def.apply == APPLY_RENDERER ) rendererChanged = TRUE;
 		if( !portraits ) def.set( value );
 		out[ AsciiString( def.iniKey ) ] = formatOptionValue( def, value );
@@ -1451,7 +1453,7 @@ static Bool readCatalogWidgets( OptionPreferences &out )
 		{
 			if( optionsControlLocked(findOptionWidget(def)) ) continue;
 			const Int pending = pendingModernValues.empty() ? -1 : pendingModernValues[i];
-			if( pending >= 0 && pending != savedOptionValue(out, def, def.get()) )
+			if( pending >= 0 && pending != savedModernOptionValue(out, def, wasClassic) )
 				out[ AsciiString(def.iniKey) ] = formatOptionValue(def, pending);
 			else if( defaultsPressed && pending < 0 )
 				out[ AsciiString(def.iniKey) ] = formatOptionValue(def, optionDefaultValue(def));
