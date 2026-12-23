@@ -470,6 +470,72 @@ on macOS and Linux, draws them at one scale, centred, so panels, logos and the m
 the backdrop still fills the screen. **Stretch**, the default on Windows, widens them as before (1.2x at 16:10,
 1.33x at 16:9). The command bar scales itself either way. `MenuLayout` in Options.ini (0 Stretch, 1 Fit).
 
+### Nested mods and Empire of the Pacific Alliance
+
+Generals Modernized 1.2.1 loads one mod entry at a time. Empire of the Pacific Alliance (EPA) 1.0
+requires Rise of the Reds (ROTR) 1.87 PB 2.0. The tested chain was Zero Hour → ROTR 1.85 →
+1.86 patch → 1.87 PB 2.0 → EPA 1.0. Installing each separately leaves EPA without its parents.
+
+The first error depends on which archives the engine can see.
+
+| Files loaded | First failure | Why it happens |
+| --- | --- | --- |
+| EPA alone | `AirforceGeneral.ini:8664` requires `SCIENCE_SpectreGunship3` | EPA supplies `Science.ini`. Without ROTR's `!Rotr_Blckr.gib`, the engine still reads the stock Air Force objects. |
+| ROTR 1.86, PB 2.0 and EPA merged without exclusions | `Chaparral.ini:132` requires `ChaparralLocomotor` | When the engine scans the object directory, it still finds `Chaparral.ini` in `!Rotr_INI.gib`. EPA's `Locomotor.ini` has no definition for that unit. |
+
+**Apply Patch** keeps files with different names. The 1.87 launcher selects a subset of the older
+archives in `ROTRInternl187.dat`. To reproduce its selection without running the installer, use a
+separate working folder outside the managed library. On Linux the library normally lives in
+`~/.local/share/generals-modernized/`. Find each entry's ID in `Mods.ini` and copy its files
+from `mods/<id>/`. Editing a managed copy directly invalidates its recorded digest.
+
+1. Copy the [patched ROTR 1.86 files](docs/releases/v1.2.1-classic.md#patching-an-installed-mod)
+   into the folder. Omit only `!Rotr_AI.gib` and `!Rotr_INI.gib` from this copy. Keep
+   `!Rotr_Blckr.gib`, `!!Rotr_Patch.gib` and the remaining assets.
+2. Use **Options → Mods → Import File** on `ROTR_187_PB_2_0.exe` as a separate entry.
+   Copy only its four `!!Rotr_Intrnl_*.gib` archives (AI, Eng, INI and Main) into the working
+   folder. This entry needs the older ROTR assets to run.
+3. Add EPA's three `ROTRJapan3BPack` archives and `ROTRJapanScripts` at the same level.
+   Preserve all leading exclamation marks and the original `.big` and `.gib` extensions.
+4. To reuse an existing EPA profile, switch to Vanilla and restart, then select EPA in
+   **Options → Mods** and check **Update this mod**. Use **Import Folder** on the complete
+   working folder. Select the combined entry, choose **Prefer the mod**, press **Accept** and restart.
+
+On Linux, Japan versus Russia on Tournament Desert (Brutal AI, seed 7) produced the same checksum
+(`0xE0EA7AA3`) at frame 3,000 in live play, replay and a reload from frame 750.
+
+#### When the EPA AI starts but never builds
+
+For a new skirmish, leave **Advanced → Players → Strategic AI** unchecked. If the AI still idles,
+check **Options → Mods → Prefer the mod** and the script provider. EPA's `!!!!!!!!!!ROTRJapanScripts.big` must win
+`Data/Scripts/SkirmishScripts.scb` over `!!Rotr_Intrnl_AI.gib`. The log line beginning
+`Skirmish map using standard scripts` identifies the selected path. A map with its own scripts
+takes precedence. [SidesList.cpp](GeneralsMD/Code/GameEngine/Source/GameLogic/Map/SidesList.cpp)
+chooses the script after the mod files have been mounted. For a report, collect the match log,
+map, faction and `EnhancedRules` from the mod profile's `Skirmish.ini`. Bit `0x04` enables Strategic AI.
+
+To reproduce on Linux 1.2.1, use Twilight Flame, seed 7 and $10,000. Leave human Japan idle in
+slot 0 and put Easy AI Japan, USA, China, GLA, Russia and ECA in slots 1–6. Trace `Player::onUpgradeCompleted`
+for `Upgrade_GeneralSelectionA/B/C` and count `AI BUILT` entries after frame 0 through frame 4,050.
+The starting command center does not count.
+
+| Test | AI players receiving a general | AI players building | World checksum |
+| --- | --- | --- | --- |
+| Complete EPA, Strategic AI off | 6/6 at frames 1–3 | 6/6 | `0xA9FA3233` |
+| Same files, Strategic AI on (`-enhancedrules 04`) selects `SkirmishScriptsEnhanced.scb` | 0/6 | 0/6 | `0x4C0C31D1` |
+| Strategic AI off, replace only the skirmish script with ROTR 1.87 PB 2.0's copy | 0/6 | 0/6 | `0x163845D5` |
+
+All three runs logged `MOD SOURCES checked 22085, mismatches 0`. This checks the mounted archive
+index against the manager's selection. It cannot tell whether the selected script fits the factions.
+With the complete EPA files, all six factions also built on Medium and Hard with Strategic AI off.
+The skirmish menu reproduced the same difference on Airport Assault [ROTR] against an Easy USA AI.
+
+A separate Tournament Desert test isolated general selection. With Strategic AI on, seed 7, fixed
+starts and idle human Japan, the Hard USA AI built nothing new by frame 5,400.
+Adding just `8 shiftupgrade 1 AmericaCommandCenter_Real Upgrade_GeneralSelectionC` to the test
+scenario produced a power plant at frame 545 and 11 new buildings by frame 5,400.
+This is a diagnostic test. The workaround keeps EPA's own script in charge of general selection.
+
 ## How it works
 
 **Platform layer.** Windows keeps `Win32Device`, DirectInput and Miles. Off Windows the window, events,

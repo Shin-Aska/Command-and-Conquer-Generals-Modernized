@@ -22,8 +22,11 @@ build mods for directly.
 We’ll start by going through the adapters and identifying the features
 other mods could use. We’ll bring those features together as **shared C++
 functions** in the engine, then make them available to modders through
-**Lua**. We’ll also use that same interface to open up new possibilities
-for gameplay and Modern graphics.
+**Lua**. We’d like you to be able to test changes straight from your mod
+folder, design a game mode, teach the AI to play it and control how water
+and grass react in Modern graphics.
+
+These are our priorities for 2027. Some of the ideas below may take longer.
 
 We’ll know we’ve finished moving a feature when the original mod still
 works unchanged and a new author can use it just by following the Lua
@@ -35,8 +38,10 @@ flowchart TD
     Core --> Verify["Test existing mods with their original files"]
     Verify --> Lua["Expose the functions through Lua"]
     Lua --> Docs["Publish examples and an API reference"]
-    Docs --> Rules["New gameplay rules"]
+    Docs --> Tools["Test and debug mods"]
+    Docs --> Rules["New rules and game modes"]
     Docs --> Graphics["New graphics and particle effects"]
+    Rules --> AI["Script how the AI plays"]
     classDef shared fill:#ddf5ec,stroke:#258269,color:#104b3b
     class Core,Lua shared
 ```
@@ -131,7 +136,54 @@ and come right back. If a mod could supply its own placement rule,
 the engine could use it to draw the build radius, turn the preview red
 and reject the order before you spend anything.
 
-## A reason to build for Generals Modernized
+## Testing a mod from your working folder
+
+You fire the coastal gun just off the beach. You hear the explosion,
+but there’s no spray. Did the shell hit sand? Did you misspell the
+name of the effect? Did the game even load your latest script?
+
+Today, Generals Modernized imports a copy of your mod. To try an edit,
+you have to switch back to Vanilla, restart and import the folder again.
+We’d like a **developer mode** that lets you launch a test match from
+the folder you’re editing. You could reload some visual effects while
+you play or restart the same scenario to test a new rule.
+
+In that match, you could select the gun, see which file supplied its
+weapon and follow the last shell through `ShellImpact`. If the shell hit
+water but the game couldn’t find `FX_WaterPlume`, the error would point
+you to the line in `CoastalGun.lua` that asked for it.
+
+## Making your own game mode
+
+What if those guns were the reason you were fighting over the beach?
+
+Imagine a skirmish mode called **Coastal Control**. Three gun batteries
+guard a bay. Hold at least two of them for two minutes straight and
+you win. Lose your majority and your clock resets.
+
+Your Lua script could respond each time a battery changes hands, start
+or reset the countdown and declare the winner. Players could see who
+holds each battery and how much time is left. Other map makers could
+place three batteries on their own coastlines and reuse your script.
+
+## Teaching the AI to play
+
+With ten seconds left on your clock, the computer is shelling your base.
+Its scouts just spotted an undefended battery. How do you tell the AI
+that capturing that gun matters more?
+
+We’d like you to be able to set priorities and build orders in Lua.
+You could send nearby infantry to capture the gun, then switch production
+to units that can defend it. The engine would still handle pathfinding
+and combat. To see whether your changes helped, you could run the same
+skirmish with each strategy and compare results without watching every
+match.
+
+We’d like to share **Coastal Control** as a playable example you can
+take apart and change. It should use the same documented tools and
+functions available to every modder.
+
+## Making water and grass react
 
 Think back to that coastal gun. What if the explosion could move the
 water and grass around it?
