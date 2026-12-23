@@ -2595,6 +2595,24 @@ static GameWindow *classicGraphicsCheckBox( void )
 	return findOptionWidget( *findOptionDef( "ClassicGraphics" ) );
 }
 
+// Changing graphics mode only limits the choices. Preserve the shared settings
+// of an existing Ultra setup as Custom until the player picks another preset.
+static void updateGraphicsQualityLimits( void )
+{
+	const Bool classic = GadgetCheckBoxIsChecked( classicGraphicsCheckBox() );
+	const Int lastStep = maxGraphicsQualityStep( classic );
+	GameWindow *slider = graphicsQualitySlider();
+	if( GadgetSliderGetPosition( slider ) > lastStep )
+		GadgetSliderSetPosition( slider, lastStep );
+
+	Int index = CUSTOMDETAIL;
+	GadgetComboBoxGetSelectedPos( comboBoxDetail, &index );
+	if( classic && index == ULTRADETAIL )
+		GadgetComboBoxSetSelectedPos( comboBoxDetail, CUSTOMDETAIL );
+	const char *caption = classic ? "GUI:UltraRequiresModern" : TheDetailCaptions[ULTRADETAIL];
+	GadgetComboBoxSetEntry( comboBoxDetail, ULTRADETAIL, TheGameText->fetch( caption ), MENU_ENTRY_COLOR, !classic );
+}
+
 /** Presets skip unavailable controls and Modern effects while Classic graphics is selected. */
 static GameWindow *graphicsQualityDrivenWidget( const GraphicsQualityRow &row )
 {
@@ -2646,7 +2664,7 @@ static Int graphicsQualityValue( const GraphicsQualityRow &row, Int step )
 /** Whether every control the slider sets shows this step's value. */
 static Bool graphicsQualityStepShown( Int step )
 {
-	if (step == TheGraphicsQualityAnchors[STATIC_GAME_LOD_ULTRA] && GadgetCheckBoxIsChecked(classicGraphicsCheckBox())) return FALSE;
+	if( step > maxGraphicsQualityStep(GadgetCheckBoxIsChecked(classicGraphicsCheckBox())) ) return FALSE;
 	for( Int row = 0; row < TheGraphicsQualityTableCount; ++row )
 	{
 		const GraphicsQualityRow &quality = TheGraphicsQualityTable[row];
@@ -2778,19 +2796,12 @@ static void setGraphicsQualityControl( GameWindow *control, Int value )
 /** Put one step of the quality slider in every control TheGraphicsQualityTable names, and the detail
 	* box on the preset that step is, or on Custom between two of them.  A control the slider leaves
 	* (graphicsQualityDrivenWidget) keeps what it shows, and so Accept leaves its setting alone. */
-static void showGraphicsQualityStep( Int step, Bool explicitChoice = TRUE )
+static void showGraphicsQualityStep( Int step )
 {
 	ignoreSelected = TRUE;
-	// Only a deliberate trip to Ultra opts into Modern. Loading preferences
-	// or resetting defaults must keep the player's graphics mode.
-	if (explicitChoice && step == TheGraphicsQualityAnchors[STATIC_GAME_LOD_ULTRA]
-		&& !optionsControlLocked(classicGraphicsCheckBox()) && GadgetCheckBoxIsChecked(classicGraphicsCheckBox()))
-	{
-		GadgetCheckBoxSetChecked(classicGraphicsCheckBox(), FALSE);
-		// Restore choices outside the preset, including water shading resolution.
-		showClassicGraphicsChoice();
-		ignoreSelected = TRUE;
-	}
+	// The slider and the preset list must agree, including a drag to the far right.
+	step = min( step, maxGraphicsQualityStep(GadgetCheckBoxIsChecked(classicGraphicsCheckBox())) );
+	GadgetSliderSetPosition( graphicsQualitySlider(), step );
 	for( Int row = 0; row < TheGraphicsQualityTableCount; ++row )
 	{
 		const GraphicsQualityRow &quality = TheGraphicsQualityTable[row];
@@ -2812,16 +2823,12 @@ static void showGraphicsQualityStep( Int step, Bool explicitChoice = TRUE )
 
 /** A preset picked in the detail box: the quality slider moves to its step and the controls show
 	* that step.  Custom leaves both where they are. */
-static void showDetailPreset( Int index, Bool explicitChoice = TRUE )
+static void showDetailPreset( Int index )
 {
-	if( index == CUSTOMDETAIL )
+	if( index < ULTRADETAIL || index >= CUSTOMDETAIL )
 		return;
 
-	const Int step = TheGraphicsQualityAnchors[ detailLevel( index ) ];
-	ignoreSelected = TRUE;
-	GadgetSliderSetPosition( graphicsQualitySlider(), step );
-	ignoreSelected = FALSE;
-	showGraphicsQualityStep( step, explicitChoice );
+	showGraphicsQualityStep( TheGraphicsQualityAnchors[detailLevel(index)] );
 }
 
 // Changing modes must not replace a custom Modern setup with a preset. Keep pending edits
@@ -2832,6 +2839,7 @@ static void showClassicGraphicsChoice( void )
 	if( classic ) pendingModernValues.assign( TheOptionCatalogCount, -1 );
 	Bool restored = FALSE;
 	ignoreSelected = TRUE;
+	updateGraphicsQualityLimits();
 	for( Int i = 0; i < TheOptionCatalogCount; ++i )
 	{
 		const OptionDef &def = TheOptionCatalog[i];
@@ -2900,8 +2908,11 @@ static void showClassicDefaults( void )
 	pendingModernValues.clear();
 	if( comboBoxDetail->winGetEnabled() )
 	{
+		ignoreSelected = TRUE;
 		GadgetCheckBoxSetChecked( classicGraphicsCheckBox(), TRUE );
-		showDetailPreset( STATIC_GAME_LOD_ULTRA - TheGameLODManager->findStaticLODLevel(), FALSE );
+		updateGraphicsQualityLimits();
+		const Int index = STATIC_GAME_LOD_ULTRA - TheGameLODManager->findStaticLODLevel();
+		showDetailPreset( index == ULTRADETAIL ? HIGHDETAIL : index );
 	}
 
 	ignoreSelected = TRUE;
@@ -3612,6 +3623,7 @@ void OptionsMenuInit( WindowLayout *layout, void *userData )
 	// as long as the boxes show that step.  An Options.ini from before the slider can hold a preset
 	// with boxes ticked by hand beside it, and then the page is the Custom mix it really is.  Run after
 	// the greying above, which decides what the slider sets; in a match the box keeps its preset.
+	updateGraphicsQualityLimits();
 	Int detailIndex = CUSTOMDETAIL;
 	GadgetComboBoxGetSelectedPos( comboBoxDetail, &detailIndex );
 	if( detailIndex != CUSTOMDETAIL )

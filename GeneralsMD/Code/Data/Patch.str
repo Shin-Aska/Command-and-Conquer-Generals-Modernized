@@ -246,7 +246,7 @@ GUI:GraphicsQuality
 END
 
 TOOLTIP:GraphicsQuality
-"Drag right for higher quality. Ultra selects Modern graphics and enables supported effects across Graphics, More, Effects and Water. Press Accept to apply. Some changes need a restart."
+"Drag right for higher quality. Presets adjust render scale and water shading. Turn off Original Graphics to use Ultra and Modern water. Press Accept to apply."
 END
 
 GUI:OptionsRestartTitle
@@ -259,6 +259,10 @@ END
 
 GUI:OptionsRestartSmoke
 "Smoke Thickness"
+END
+
+GUI:UltraRequiresModern
+"Ultra (turn off Original Graphics)"
 END
 
 GUI:DetailNote0

@@ -1074,7 +1074,7 @@ GUI:GraphicsQuality
 END
 
 TOOLTIP:GraphicsQuality
-"Sol en hızlı görüntü, sağ en güzeli. Sürgüyü çekince bu sayfadaki ve Efektler sayfasındaki kutular ayarlanır, ucuz olanlar önce açılır; dört hazır ayar sürgünün üstündeki noktalardır. Sonra bir kutuyu değiştirirseniz hazır ayar Özel olur. Kabul Et'e basınca uygulanır; bazı ayarlar bir sonraki haritayı ya da oyunun bir sonraki açılışını bekler."
+"Kaliteyi artırmak için sağa sürükleyin. Hazır ayarlar işleme ölçeğini ve su gölgelendirmesini değiştirir. Ultra ve modern su için Orijinal Grafik’i kapatın. Uygulamak için Kabul Et’e basın."
 END
 
 GUI:Faction
@@ -15124,6 +15124,10 @@ END
 
 GUI:OptionsRestartSmoke
 "Duman yoğunluğu"
+END
+
+GUI:UltraRequiresModern
+"Ultra (Orijinal Grafik’i kapatın)"
 END
 
 GUI:DetailNote0

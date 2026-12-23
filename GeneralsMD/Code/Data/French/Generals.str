@@ -15878,7 +15878,7 @@ GUI:GraphicsQuality
 END
 
 TOOLTIP:GraphicsQuality
-"À gauche l'image la plus rapide, à droite la plus belle. Le faire glisser règle les cases de cette page et de la page Effets, les moins coûteuses d'abord ; les quatre préréglages sont des points sur ce curseur. Modifiez ensuite une case et le préréglage indique Personnalisé. S'applique quand vous cliquez sur Accepter ; certains réglages attendent la carte suivante ou le prochain lancement."
+"Vers la droite, la qualité augmente. Les préréglages ajustent l’échelle 3D et le rendu de l’eau. Désactivez le rendu d’origine pour accéder à Ultra et à l’eau moderne. Cliquez sur Accepter pour appliquer."
 END
 
 GUI:OptionsRestartTitle
@@ -15891,6 +15891,10 @@ END
 
 GUI:OptionsRestartSmoke
 "Densité de la fumée"
+END
+
+GUI:UltraRequiresModern
+"Ultra (désactivez le rendu d’origine)"
 END
 
 GUI:DetailNote0

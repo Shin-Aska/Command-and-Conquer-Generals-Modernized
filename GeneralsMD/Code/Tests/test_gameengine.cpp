@@ -25235,6 +25235,14 @@ TEST(modern_water_reflection_detail_is_retained_while_scene_reflections_are_off)
     TheWritableGlobalData = saved;
 }
 
+TEST(graphics_quality_slider_reserves_only_ultra_for_modern)
+{
+    const Int ultra = TheGraphicsQualityAnchors[STATIC_GAME_LOD_ULTRA];
+    CHECK_EQ(maxGraphicsQualityStep(FALSE), ultra);
+    CHECK_EQ(maxGraphicsQualityStep(TRUE), ultra - 1);
+    CHECK(maxGraphicsQualityStep(TRUE) > TheGraphicsQualityAnchors[STATIC_GAME_LOD_HIGH]);
+}
+
 TEST(graphics_quality_slider_balances_scene_and_water_resolution)
 {
     const auto *scale = findGraphicsQualityRow("SliderRenderScale");

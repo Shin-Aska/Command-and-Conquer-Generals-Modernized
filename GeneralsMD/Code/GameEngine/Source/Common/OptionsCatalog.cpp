@@ -1103,6 +1103,11 @@ const Int TheOptionCatalogCount = (sizeof( TheOptionCatalog ) / sizeof( TheOptio
 //-----------------------------------------------------------------------------
 const Int TheGraphicsQualityAnchors[] = { 0, 4, 7, 10 };
 
+Int maxGraphicsQualityStep( Bool classic )
+{
+	return TheGraphicsQualityAnchors[STATIC_GAME_LOD_ULTRA] - (classic ? 1 : 0);
+}
+
 const GraphicsQualityRow TheGraphicsQualityTable[] =
 {
 	// control, cost, step:			 0     1     2     3     4     5     6     7     8     9    10

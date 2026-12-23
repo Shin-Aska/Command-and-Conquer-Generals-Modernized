@@ -15,7 +15,8 @@ tracks which Linux features were accepted upstream.
 - With **Day/Night** enabled, Classic lighting no longer leaves a bright
   stripe across the ground as night falls.
 
-- Switching to Classic graphics no longer resets your Modern settings.
+- Switching to Classic graphics preserves your Modern settings. Ultra
+  is unavailable until you turn off **Original Graphics**.
 
 - **Heat Haze** now includes the old Heat Effects setting. It stays on if
   either setting was enabled. Both graphics modes show microwave distortion.

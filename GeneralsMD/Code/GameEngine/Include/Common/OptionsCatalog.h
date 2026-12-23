@@ -265,7 +265,7 @@ enum { MISSION_GAME_SPEED_COUNT = 4 };
 // GameLOD.ini fields from here too.  A new graphics setting is one more row.
 //
 // Render scale changes only the 3D scene. Window size, HUD scale and the simulation
-// stay independent. Negative entries preserve preferences.
+// stay independent. Ultra requires Modern. Negative entries preserve preferences.
 enum { GRAPHICS_QUALITY_STEPS = 11 };
 
 struct GraphicsQualityRow
@@ -280,6 +280,9 @@ extern const Int TheGraphicsQualityTableCount;
 
 /** The slider's step for each detail preset, indexed by StaticGameLODLevel: Low, Medium, High, Ultra. */
 extern const Int TheGraphicsQualityAnchors[];
+
+/** Highest selectable slider step. Classic retains the custom steps above High. */
+extern Int maxGraphicsQualityStep( Bool classic );
 
 /** The row for this control, or NULL. */
 extern const GraphicsQualityRow *findGraphicsQualityRow( const char *control );

@@ -14310,7 +14310,7 @@ GUI:GraphicsQuality
 END
 
 TOOLTIP:GraphicsQuality
-"Links das schnellste Bild, rechts das schönste. Beim Ziehen werden die Felder auf dieser Seite und unter Effekte gesetzt, die günstigen zuerst, und die vier Vorgaben sind Punkte darauf. Änderst du danach ein Feld, steht die Vorgabe auf Benutzerdefiniert. Gilt, sobald du Annehmen drückst; manche Einstellungen warten auf die nächste Karte oder den nächsten Start."
+"Nach rechts für höhere Qualität. Die Vorgaben ändern 3D-Skalierung und Wasserauflösung. Für Ultra und modernes Wasser die Originalgrafik ausschalten. Mit Annehmen bestätigen."
 END
 
 GUI:OptionsRestartTitle
@@ -14323,6 +14323,10 @@ END
 
 GUI:OptionsRestartSmoke
 "Rauchdichte"
+END
+
+GUI:UltraRequiresModern
+"Ultra (Originalgrafik ausschalten)"
 END
 
 GUI:DetailNote0
