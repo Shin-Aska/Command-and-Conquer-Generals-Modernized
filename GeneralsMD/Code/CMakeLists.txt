@@ -3684,6 +3684,8 @@ if(Python3_Interpreter_FOUND)
            COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/Tests/test_bigfile_extract.py)
   add_test(NAME test_portrait_pack
            COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/Tests/test_portrait_pack.py)
+  add_test(NAME test_classic_hud_art
+           COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/Tests/test_classic_hud_art.py)
   # Tools/artpack.py is the only guard on a rebuilt model batch, which the INI checksum no longer
   # covers; its selfcheck builds a model that breaks each rule and checks it is refused.
   add_test(NAME artpack_selfcheck

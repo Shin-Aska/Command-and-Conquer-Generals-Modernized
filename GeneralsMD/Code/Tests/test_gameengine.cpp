@@ -33529,6 +33529,66 @@ Image *portraitTestImage(ImageCollection &collection, const char *name)
 }
 }
 
+TEST(classic_hud_fourfold_artwork_keeps_logical_sizes_and_skips_mods_or_missing_sheets)
+{
+    CHECK(bootOnce());
+    static const char *const paths[] = {"Art\\Textures\\HudTest.tga", NULL};
+    MountOrderFileSystem fs;
+    fs.mountRetail(new ListingOnlyArchive(paths), "TexturesZH.big", FALSE);
+    ArchiveFileSystem *saved = TheArchiveFileSystem;
+    TheArchiveFileSystem = &fs;
+    TheFileSystem->reset();
+    const std::string profile = Mods::profileOverride();
+    {
+        struct HudImages : ImageCollection { using ImageCollection::bindClassicHudArtwork; } images;
+        GlobalData globals;
+        LatchRestore<GlobalData *> globalBinding(TheWritableGlobalData, &globals);
+        globals.m_hudLayout = HUD_LAYOUT_RETAIL;
+        globals.m_hudPlacement = HUD_PLACEMENT_CENTERED;
+        Image *key = portraitTestImage(images, "SAGeneral");
+        Image *hd = portraitTestImage(images, "Classic4x_SAGeneral");
+        ICoord2D size = {20, 16};
+        hd->setImageSize(&size);
+        hd->setFilename("HudTest.tga");
+        hd->setTextureWidth(4096);
+        hd->setTextureHeight(1024);
+        Region2D uv = {{.5f,.25f},{.75f,.5f}};
+        hd->setUV(&uv);
+        strcpy(Mods::profileOverride(), "test-profile/");
+        images.bindClassicHudArtwork();
+        CHECK(images.resolveForDisplay(key) == key);
+        Mods::profileOverride()[0] = 0;
+        hd->setFilename("AbsentHudTest.tga");
+        images.bindClassicHudArtwork();
+        CHECK(images.resolveForDisplay(key) == key);
+        hd->setFilename("HudTest.tga");
+        size.x = 19;
+        hd->setImageSize(&size);
+        images.bindClassicHudArtwork();
+        CHECK(images.resolveForDisplay(key) == key);
+        size.x = 20;
+        hd->setImageSize(&size);
+        images.bindClassicHudArtwork();
+        CHECK(images.findImageByName("SAGeneral") == key);
+        CHECK(images.resolveForDisplay(key) == hd);
+        CHECK(key->getFilename().compareNoCase("OriginalAtlas.tga") == 0);
+        CHECK_EQ(hd->getImageWidth(), key->getImageWidth());
+        CHECK_EQ(hd->getImageHeight(), key->getImageHeight());
+        CHECK_EQ(hd->getTextureSize()->x, 4096);
+        CHECK_EQ(hd->getTextureSize()->y, 1024);
+        CHECK_NEAR(hd->getUV()->lo.x, .5f, 0.f);
+        CHECK_NEAR(hd->getUV()->hi.y, .5f, 0.f);
+        globals.m_hudPlacement = HUD_PLACEMENT_UNIFIED;
+        CHECK(images.resolveForDisplay(key) == key);
+        globals.m_hudPlacement = HUD_PLACEMENT_SPLIT;
+        CHECK(images.resolveForDisplay(key) == hd);
+        CHECK(images.resolveForDisplay(NULL) == NULL);
+    }
+    strcpy(Mods::profileOverride(), profile.c_str());
+    TheFileSystem->reset();
+    TheArchiveFileSystem = saved;
+}
+
 TEST(hd_portrait_archive_is_private_and_never_a_root_or_loose_overlay)
 {
     CHECK(bootOnce());

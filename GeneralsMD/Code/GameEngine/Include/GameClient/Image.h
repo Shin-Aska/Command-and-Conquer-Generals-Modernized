@@ -72,6 +72,7 @@ MEMORY_POOL_GLUE_WITH_USERLOOKUP_CREATE( Image, "Image" );
 public:
 	
 	Image( void );
+	const Image *withClassicHudArtwork() const;
 	// virtual desctructor defined by memory pool object
 
 	void setName( AsciiString name );							///< set image name
@@ -103,6 +104,7 @@ protected:
 
 friend class ImageCollection;
 
+	const Image *m_classicHudArtwork = NULL;  ///< optional alternate from the same collection
 	AsciiString m_name;				///< name for this image
 	AsciiString m_filename;		///< texture filename this image is in
 	ICoord2D m_textureSize;		///< size of the texture this image is a part of
@@ -138,6 +140,7 @@ public:
 	const Image *findImageByName( const AsciiString& name );					 ///< find image based on name
 	/// Exact per-name standalone artwork from the enabled packaged archive, or the original image.
 	const Image *resolveHDPortrait(const Image *original);
+	const Image *resolveForDisplay(const Image *original);
 	void invalidateHDPortrait(const Image *original);
 	
   /// adds the given image to the collection, transfers ownership to this object
@@ -153,6 +156,7 @@ public:
   }
 
 protected:
+  void bindClassicHudArtwork();
   Bool m_originalMenuImagesLoaded = FALSE;
   Bool m_originalMenuImagesTried = FALSE;
   std::map<unsigned,Image *> m_imageMap;  ///< maps named keys to images

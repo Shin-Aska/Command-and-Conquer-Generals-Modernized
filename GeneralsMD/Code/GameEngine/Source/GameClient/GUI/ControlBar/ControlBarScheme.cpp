@@ -1775,7 +1775,7 @@ void ControlBarSchemeManager::preloadAssets( TimeOfDay timeOfDay )
 					const Image *image = TheMappedImageCollection->findImageByName( cbImage->m_name );
 					if (image)
 					{
-						TheDisplay->preloadImageTexture(image->getFilename());
+						TheDisplay->preloadImageTexture(image->withClassicHudArtwork()->getFilename());
 					}
 				}
 			}

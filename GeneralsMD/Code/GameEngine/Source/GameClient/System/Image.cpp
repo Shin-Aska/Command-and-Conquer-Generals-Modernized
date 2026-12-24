@@ -38,9 +38,11 @@
 #define DEFINE_IMAGE_STATUS_NAMES
 #include "Lib/BaseType.h"
 #include "Common/LocalFileSystem.h"
+#include "Common/FileSystem.h"
 #include "Common/Debug.h"
 #include "Common/INI.h"
 #include "Common/GlobalData.h"
+#include "Common/OptionsCatalog.h"
 #include "Common/ArchiveFileSystem.h"
 #include "Common/ModManager.h"
 #include "Common/ModProfile.h"
@@ -326,8 +328,61 @@ void ImageCollection::load( Int textureSize )
 
 	ini.loadDirectory("Data\\INI\\MappedImages\\HandCreated", TRUE, INI_LOAD_OVERWRITE, NULL );
 
+	// Keep these extra mappings out of mod profiles, including mods that
+	// reuse the retail names and sizes for their own artwork.
+	const char *hud = "Data\\INI\\ClassicFactionHud.ini";
+	if (!Mods::active() && TheFileSystem && TheFileSystem->doesFileExist(hud))
+	{
+		ini.load(hud, INI_LOAD_OVERWRITE, NULL);
+		bindClassicHudArtwork();
+	}
 
 }  // end load
+
+// The control bar holds the original image pointers across layout changes.
+// Choose the art at draw time so switching to Unified restores every shared
+// detail (including the power meter) without rebuilding the image collection.
+const Image *Image::withClassicHudArtwork() const
+{
+	if (m_classicHudArtwork && TheGlobalData && TheGlobalData->m_hudLayout == HUD_LAYOUT_RETAIL &&
+		TheGlobalData->m_hudPlacement != HUD_PLACEMENT_UNIFIED)
+		return m_classicHudArtwork;
+	return this;
+}
+
+const Image *ImageCollection::resolveForDisplay(const Image *original)
+{
+	if (!original) return NULL;
+	const Image *hud = original->withClassicHudArtwork();
+	return hud != original ? hud : resolveHDPortrait(original);
+}
+
+void ImageCollection::bindClassicHudArtwork()
+{
+	if (Mods::active() || !TheFileSystem) return;
+	static const char prefix[] = "Classic4x_";
+	for (const auto &entry : m_imageMap)
+	{
+		Image &art = *entry.second;
+		if (!art.m_name.startsWithNoCase(prefix)) continue;
+		const auto found = m_imageMap.find(TheNameKeyGenerator->nameToLowercaseKey(art.m_name.str() + sizeof(prefix) - 1));
+		if (found == m_imageMap.end()) continue;
+
+		Image &original = *found->second;
+		if (original.m_status != IMAGE_STATUS_NONE || art.m_status != IMAGE_STATUS_NONE ||
+			original.m_rawTextureData || original.m_imageSize.x <= 0 || original.m_imageSize.y <= 0 ||
+			art.m_imageSize.x != 4LL * original.m_imageSize.x || art.m_imageSize.y != 4LL * original.m_imageSize.y)
+			continue;
+		AsciiString path("Art\\Textures\\");
+		path.concat(art.m_filename);
+		if (!TheFileSystem->doesFileExist(path.str())) continue;
+
+		// Only the texture and UV region are larger. Hit boxes, split seams
+		// and animation distances stay in the original design coordinates.
+		art.m_imageSize = original.m_imageSize;
+		original.m_classicHudArtwork = &art;
+	}
+}
 
 const Image *ImageCollection::findOriginalMenuImage(const AsciiString& name)
 {

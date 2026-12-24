@@ -99,6 +99,10 @@ tracks which Linux features were accepted upstream.
   accents. The original Split layout keeps Russia's cables and ECA's stars
   clear of the command buttons.
 
+- In the unmodded game, Centered and Split use USA, China and GLA command
+  bars redrawn at four times the original resolution in each dimension.
+  Button positions and sizes stay the same at a given scale.
+
 - In Split (Unified), the General Promotions screen follows HUD Scale and
   your accent color. It shows rank progress, unspent points and a check
   mark on purchased promotions. Choices that cost more than one point
