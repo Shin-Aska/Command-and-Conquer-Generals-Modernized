@@ -7253,17 +7253,29 @@ void ControlBar::updateSpecialPowerShortcut( void )
 								|| evalButton->getCommandType() == GUI_COMMAND_SPECIAL_POWER_CONSTRUCT_FROM_SHORTCUT )
 								&& evalButton->getSpecialPowerTemplate() )
 							{
-								if( !obj->getSpecialPowerModule( evalButton->getSpecialPowerTemplate() ) )
+								const SpecialPowerTemplate *power = evalButton->getSpecialPowerTemplate();
+								const Bool local = obj->getSpecialPowerModule( power ) != NULL;
+								if( !local )
 								{
 									hasPlaceholder = TRUE;
-									continue;
+									// Skip dummy commands such as TEOD's Fakepower. Contra's
+									// shortcuts live on a menu object, but getCommandAvailability
+									// finds their actual source elsewhere in the player's army.
+									if( evalButton->getCommandType() != GUI_COMMAND_SPECIAL_POWER_FROM_SHORTCUT
+										&& evalButton->getCommandType() != GUI_COMMAND_SPECIAL_POWER_CONSTRUCT_FROM_SHORTCUT )
+										continue;
+									// The grid hides these before evaluating availability.
+									if( !evalButtonWin || BitTest( evalButton->getOptions(), SCRIPT_ONLY ) )
+										continue;
+									if( BitTest( evalButton->getOptions(), NEED_SPECIAL_POWER_SCIENCE )
+										&& power->getRequiredScience() != SCIENCE_INVALID
+										&& !ThePlayerList->getLocalPlayer()->hasScience( power->getRequiredScience() ) )
+										continue;
 								}
-								hasRealPower = TRUE;
-								// A selector opens the object's power menu. Placeholder commands
-								// without a module (such as TEOD's Fakepower) cannot represent it.
-								// Evaluate every real power so a locked first entry cannot hide
-								// an unlocked later entry. Direct commands retain their own checks.
 								const CommandAvailability candidate = getCommandAvailability( evalButton, obj, evalButtonWin, win );
+								// A menu made only of shortcuts needs a visible entry.
+								if( local || candidate != COMMAND_HIDDEN )
+									hasRealPower = TRUE;
 								if( candidate == COMMAND_AVAILABLE || candidate == COMMAND_ACTIVE )
 								{
 									availability = candidate;
@@ -7274,10 +7286,8 @@ void ControlBar::updateSpecialPowerShortcut( void )
 									availability = candidate;
 							}
 						}
-						// A placeholder-backed menu remains a menu while its powers are
-						// locked or cooling down. The individual buttons enforce those
-						// restrictions; the selector also exposes non-power menu entries.
-						// Disabled physical sources retain the ordinary shortcut behavior.
+						// Keep the selector usable while the menu's powers are locked
+						// or cooling down. Each button enforces its own restrictions.
 						if( hasPlaceholder && hasRealPower && !obj->isDisabled()
 							&& !obj->testScriptStatusBit( OBJECT_STATUS_SCRIPT_DISABLED )
 							&& !obj->testScriptStatusBit( OBJECT_STATUS_SCRIPT_UNPOWERED ) )
