@@ -385,22 +385,16 @@ Object *BuildAssistant::buildObjectNow( Object *constructorObject, const ThingTe
 
 		if( ai )
 		{
-			//
-			// a player's builder that is already on a job keeps it: the new structure is placed
-			// and waits at 0% (this builder, or the nearest free one, picks it up when idle -
-			// DozerPrimaryIdleState) instead of the newest order yanking the builder off a
-			// half-built structure.  construct() sees the pending task and skips the retask.
-			//
+			// Auto-building can leave a paid foundation for the next free builder.
+			// Historical games make their own decision inside construct().
 			DozerAIInterface *dozer = ai->getDozerAIInterface();
-			Bool keepsCurrentJob = Object_isAwaitingBuilder(TRUE, 0.0f) &&
-												 owningPlayer->getPlayerType() == PLAYER_HUMAN &&
-														 dozer && dozer->isTaskPending( DOZER_TASK_BUILD );
-			if( !takeJob )
-			{
-				// a plan placed with shift: the builder carries on with what it is doing, and its order
-				// queue sends it to this one in turn (OrderQueue::queueConstruction)
-			}
-			else if( ai->isExitingProducer() )
+			const Bool busy = owningPlayer->getPlayerType() == PLAYER_HUMAN &&
+				dozer && dozer->isTaskPending( DOZER_TASK_BUILD );
+			if( busy && what->isKindOf( KINDOF_STRUCTURE ) && TheGameLogic->isMatchRuleEnabled( MATCH_RULE_AUTO_BUILDING ) )
+				takeJob = FALSE;
+
+			// Shift also leaves takeJob clear until the order queue reaches this site.
+			if( takeJob && ai->isExitingProducer() )
 			{
 				// a builder still leaving the structure that made it finishes leaving before it takes up
 				// the job (DozerAIUpdate::update); idling it here dropped the exit path and it walked to
@@ -408,7 +402,7 @@ Object *BuildAssistant::buildObjectNow( Object *constructorObject, const ThingTe
 				// order given on the way out, which would cancel it when it came due.
 				ai->friend_dropOrdersAfterExit();
 			}
-			else if( !keepsCurrentJob )
+			else if( takeJob && !(busy && Object_isAwaitingBuilder(TRUE, 0.0f)) )
 			{
 				// a tunnel trip to the last order's goal with it, or the builder walks there first
 				ai->endTunnelTrip();

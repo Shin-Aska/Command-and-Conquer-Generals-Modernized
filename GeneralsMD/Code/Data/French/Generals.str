@@ -23082,6 +23082,22 @@ GUI:AdvancedSupport
 "Économie et soutien"
 END
 
+GUI:AutoBuilding
+"Construction automatique"
+END
+
+TOOLTIP:AutoBuilding
+"Les bulldozers et ouvriers libres reprennent les chantiers inachevés à proximité. Ceux qui construisent déjà terminent d’abord le bâtiment en cours."
+END
+
+GUI:RepeatProduction
+"Production en boucle"
+END
+
+TOOLTIP:RepeatProduction
+"Maintenez Ctrl+Alt et cliquez sur une unité ou utilisez son raccourci pour la produire en boucle. La production reprend dès que les fonds le permettent."
+END
+
 GUI:AdvancedPersonalityHelp
 "Avec l’IA stratégique, vous pouvez choisir la personnalité de chaque adversaire informatique."
 END

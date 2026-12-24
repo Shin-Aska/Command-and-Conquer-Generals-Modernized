@@ -407,7 +407,7 @@ static void savePlayerInfo( void )
           pref.setInt( "DayNight", TheGameSpyGame->getDayNight() ? 1 : 0 );
           pref.setInt( "SupplyRegrow", TheGameSpyGame->getSupplyRegrow() ? 1 : 0 );
           pref.setInt( "AutomaticTunnelRouting", TheGameSpyGame->getAutomaticTunnelRouting() ? 1 : 0 );
-          pref.setInt( "EnhancedRules", TheGameSpyGame->getEnhancedRulesMask() );
+          pref.setEnhancedRules( TheGameSpyGame->getEnhancedRulesMask() );
           pref.setInt( "IncomeSharing", TheGameSpyGame->getIncomeSharing() );
           pref.setInt( "TechRespawn", TheGameSpyGame->getTechRespawn() );
           pref.setInt( "SupplyPileLimit", TheGameSpyGame->getSupplyPileLimit() );
@@ -2048,7 +2048,7 @@ void WOLGameSetupMenuInit( WindowLayout *layout, void *userData )
 		game->setDayNight( !isUsingStats && customPref.getInt( "DayNight", 0 ) != 0 );
 		game->setSupplyRegrow( !isUsingStats && customPref.getInt( "SupplyRegrow", 0 ) != 0 );
 		game->setAutomaticTunnelRouting( !isUsingStats && customPref.getInt( "AutomaticTunnelRouting", 0 ) != 0 );
-		game->setEnhancedRulesMask( isUsingStats ? 0 : customPref.getInt( "EnhancedRules", 0 ) );
+		game->setEnhancedRulesMask( isUsingStats ? 0 : customPref.getEnhancedRules() );
 		game->setIncomeSharing( isUsingStats ? INCOME_SHARING_OFF : customPref.getInt( "IncomeSharing", INCOME_SHARING_OFF ) );
 		game->setTechRespawn( isUsingStats ? 0 : customPref.getInt( "TechRespawn", 0 ) );
 		game->setSupplyPileLimit( isUsingStats ? 0 : customPref.getInt( "SupplyPileLimit", 0 ) );

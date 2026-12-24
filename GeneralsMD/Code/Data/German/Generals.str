@@ -21571,6 +21571,22 @@ GUI:AdvancedSupport
 "Wirtschaft und Unterstützung"
 END
 
+GUI:AutoBuilding
+"Automatischer Bau"
+END
+
+TOOLTIP:AutoBuilding
+"Freie Bulldozer und Arbeiter übernehmen unfertige Gebäude in der Nähe. Begonnene Bauarbeiten schließen sie zuerst ab."
+END
+
+GUI:RepeatProduction
+"Produktion wiederholen"
+END
+
+TOOLTIP:RepeatProduction
+"Halte Strg+Alt gedrückt und klicke auf eine Einheit oder drücke ihre Schnelltaste, um sie fortlaufend zu produzieren. Bei Geldmangel pausiert die Produktion."
+END
+
 GUI:AdvancedPersonalityHelp
 "Mit strategischer KI lässt sich die Persönlichkeit jedes Computerspielers wählen."
 END

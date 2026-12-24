@@ -11644,8 +11644,16 @@ TOOLTIP:WorkerReturnToSupply
 "Automatically return workers to supply gathering after completing eligible tasks."
 END
 
-GUI:RepeatProduction
+GUI:AutoBuilding
 "Auto-building"
+END
+
+TOOLTIP:AutoBuilding
+"Idle dozers and workers pick up nearby unfinished buildings. A busy builder finishes its current building first."
+END
+
+GUI:RepeatProduction
+"Repeat production"
 END
 
 TOOLTIP:RepeatProduction

@@ -3797,12 +3797,16 @@ TEST(online_adapter_transports_versioned_host_rules_without_normalizing_the_slot
 	rig.peerResponses();
 	const char *rules[] = {
 		"M=maps/golden oasis/golden oasis.map;S=Tank,0,0;RV=1;AT=0;PR=0;RG=0;ER=0;",
-		// All four Cash Transfer and Auto-building combinations must survive
+		// All eight Cash Transfer, Repeat production and Auto-building combinations must survive
 		// both directions of the staging-room options message unchanged.
 		"M=maps/golden oasis/golden oasis.map;S=Tank,0,0;RV=2;AT=0;PR=0;RG=0;ER=0;",
 		"M=maps/golden oasis/golden oasis.map;S=Tank,0,0;RV=2;AT=0;PR=0;RG=0;ER=20;",
 		"M=maps/golden oasis/golden oasis.map;S=Tank,0,0;RV=2;AT=0;PR=0;RG=0;ER=1000;",
 		"M=maps/golden oasis/golden oasis.map;S=Tank,0,0;RV=2;AT=0;PR=0;RG=0;ER=1020;",
+		"M=maps/golden oasis/golden oasis.map;S=Tank,0,0;RV=2;AT=0;PR=0;RG=0;ER=2000;",
+		"M=maps/golden oasis/golden oasis.map;S=Tank,0,0;RV=2;AT=0;PR=0;RG=0;ER=2020;",
+		"M=maps/golden oasis/golden oasis.map;S=Tank,0,0;RV=2;AT=0;PR=0;RG=0;ER=3000;",
+		"M=maps/golden oasis/golden oasis.map;S=Tank,0,0;RV=2;AT=0;PR=0;RG=0;ER=3020;",
 		"M=maps/golden oasis/golden oasis.map;S=Tank,0,0;RV=2;AT=1;PR=0;RG=0;ER=40000000;"
 	};
 	for (const char *options : rules)

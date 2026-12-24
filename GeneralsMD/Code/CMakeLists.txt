@@ -3627,11 +3627,14 @@ if(Python3_Interpreter_FOUND)
       set_tests_properties(test_mod_enospc PROPERTIES SKIP_RETURN_CODE 77)
     endif()
     if(ZH_PLATFORM_LINUX AND ZH_GAME_RENDERER STREQUAL "SDL_GPU")
+      add_test(NAME test_auto_building COMMAND "${Python3_EXECUTABLE}" -B
+        "${TESTS}/run_auto_building_check.py" "${_mod_test_game}" "${CMAKE_BINARY_DIR}/overlay")
+      set_tests_properties(test_auto_building PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 1200 RUN_SERIAL TRUE)
       add_test(NAME test_mod_profile_ui COMMAND "${Python3_EXECUTABLE}" -B
         "${TESTS}/run_mod_check.py" "${_mod_test_game}" $<TARGET_FILE:test_modmanager> "${CMAKE_BINARY_DIR}/overlay" --profiles)
       set_tests_properties(test_mod_profile_ui PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 360 RUN_SERIAL TRUE)
       if(ZH_GAME_DATA)
-        set_tests_properties(test_mod_profile_ui PROPERTIES ENVIRONMENT "ZH_DATA_DIR=${ZH_GAME_DATA}")
+        set_tests_properties(test_mod_profile_ui test_auto_building PROPERTIES ENVIRONMENT "ZH_DATA_DIR=${ZH_GAME_DATA}")
       endif()
       add_test(NAME test_tdr_deployment COMMAND "${Python3_EXECUTABLE}" -B
         "${TESTS}/run_tdr_deployment_check.py" "${_mod_test_game}" $<TARGET_FILE:test_modmanager> "${CMAKE_BINARY_DIR}/overlay")

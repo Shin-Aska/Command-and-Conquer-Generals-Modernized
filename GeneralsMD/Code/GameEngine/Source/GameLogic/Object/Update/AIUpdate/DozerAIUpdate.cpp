@@ -1082,6 +1082,14 @@ static Object *findUnfinishedStructureToContinue( Object *dozer )
 				obj->isEffectivelyDead() )
 			continue;
 
+		// Leave rebuilding holes to their own worker. A captured or specialist builder
+		// must actually have this building in its repertoire. The site is already paid
+		// for, so don't check funds, build limits or prerequisites a second time.
+		if( TheGameLogic->getMatchRulesVersion() != 0 &&
+				(obj->testStatus( OBJECT_STATUS_RECONSTRUCTING ) ||
+				 !TheBuildAssistant->findBuildButtonTemplate( dozer, obj->getTemplate() )) )
+			continue;
+
 		if( obj->getBuilderID() == dozer->getID() && obj->getConstructionPercent() == 0.0f )
 		{
 			if( queued == NULL || obj->getID() < queued->getID() )
@@ -1143,7 +1151,7 @@ protected:
 	UnsignedInt m_idleTooLongTimestamp;		///< when this is more than our idle too long time we try to do something about it
 	Int m_idlePlayerNumber;				///< Remeber what list we were added to.
 	Bool m_isMarkedAsIdle;
-	UnsignedInt m_nextUnfinishedScanFrame;	///< throttle for the unfinished-structure scan (not saved: a load just scans again)
+	UnsignedInt m_nextUnfinishedScanFrame;	///< next permitted scan, saved since version 2
 };
 EMPTY_DTOR(DozerPrimaryIdleState)
 
@@ -1274,12 +1282,19 @@ StateReturnType DozerPrimaryIdleState::update( void )
 	// (its own next one, an abandoned one, a dead dozer's) picks that job up.  A second's
 	// grace lets a follow-up order from the player win; the scan itself runs once a second.
 	//
-	if( Object_isAwaitingBuilder(TRUE, 0.0f) && ai->isIdle() && dozerAI->isAnyTaskPending() == FALSE &&
+	// Version zero had unconditional pickup, including computer players. In new
+	// games only human builders without a standing order or a Shift queue volunteer.
+	const Player *owner = dozer->getControllingPlayer();
+	const Bool legacy = TheGameLogic->getMatchRulesVersion() == 0;
+	if( (legacy || (TheGameLogic->isMatchRuleEnabled( MATCH_RULE_AUTO_BUILDING ) &&
+			owner && owner->getPlayerType() == PLAYER_HUMAN)) &&
+			ai->isIdle() && !dozerAI->isAnyTaskPending() &&
 			TheGameLogic->getFrame() - m_idleTooLongTimestamp > LOGICFRAMES_PER_GAME_SECOND &&
 			TheGameLogic->getFrame() >= m_nextUnfinishedScanFrame )
 	{
 		m_nextUnfinishedScanFrame = TheGameLogic->getFrame() + LOGICFRAMES_PER_GAME_SECOND;
-		Object *unfinished = findUnfinishedStructureToContinue( dozer );
+		const Bool hasOrders = !legacy && owner->getOrderQueue()->findChain( dozer->getID() );
+		Object *unfinished = hasOrders ? NULL : findUnfinishedStructureToContinue( dozer );
 		if( unfinished )
 		{
 			ai->aiResumeConstruction( unfinished, CMD_FROM_AI );

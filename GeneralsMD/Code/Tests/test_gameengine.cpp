@@ -30492,7 +30492,7 @@ TEST(handicap_rides_the_slot_entry_and_full_health_leaves_the_string_unchanged)
 	CHECK( ParseAsciiStringToGameInfo(&guest, legacyRoundTrip) );
 	CHECK_EQ( guest.getMatchRulesVersion(), 0 );
 
-	const char *badRules[] = { "RV=3;AT=0;PR=0;RG=0;ER=0;", "RV=2;AT=0;PR=0;RG=0;ER=2000;", "RV=1;PR=0;RG=0;",
+	const char *badRules[] = { "RV=3;AT=0;PR=0;RG=0;ER=0;", "RV=2;AT=0;PR=0;RG=0;ER=4000;", "RV=1;PR=0;RG=0;",
 		"RV=1;AT=1;RG=0;", "RV=1;AT=1;PR=0;", "AT=0;", "RV=1;AT=2;PR=0;RG=0;",
 		"RV=1;AT=0;PR=fish;RG=0;", "RV=1;AT=0;PR=0;RG=fish;", "RV=1;RV=1;AT=0;PR=0;RG=0;",
 		"RV=1;AT=0;PR=0;PR=1;RG=0;", "RV=1;AT=0;PR=0;RG=0;ER=1000;",
@@ -33274,6 +33274,23 @@ TEST(skirmish_start_spots_keep_each_team_in_its_own_corner)
 
 #include "GameLogic/DirectStrikeStats.h"
 
+TEST(auto_building_and_repeat_production_migrate_only_local_lobby_preferences)
+{
+  CHECK(bootOnce());
+  UserPreferences prefs;
+  CHECK_EQ(prefs.getEnhancedRules(), 0u);
+  prefs.setInt("EnhancedRules", MATCH_RULE_REPEAT_PRODUCTION | MATCH_RULE_CASH_TRANSFER);
+  const UnsignedInt both = MATCH_RULE_AUTO_BUILDING | MATCH_RULE_REPEAT_PRODUCTION;
+  CHECK_EQ(prefs.getEnhancedRules(), both | MATCH_RULE_CASH_TRANSFER);
+  prefs.setInt("Custom1EnhancedRules", MATCH_RULE_REPEAT_PRODUCTION);
+  CHECK_EQ(prefs.getEnhancedRules("Custom1EnhancedRules"), both);
+  prefs.setEnhancedRules(MATCH_RULE_REPEAT_PRODUCTION);
+  CHECK_EQ(prefs.getEnhancedRules(), (UnsignedInt)MATCH_RULE_REPEAT_PRODUCTION);
+  prefs.setEnhancedRules(MATCH_RULE_AUTO_BUILDING, "Custom1EnhancedRules");
+  CHECK_EQ(prefs.getEnhancedRules("Custom1EnhancedRules"), (UnsignedInt)MATCH_RULE_AUTO_BUILDING);
+  CHECK_EQ(prefs.getEnhancedRules(), (UnsignedInt)MATCH_RULE_REPEAT_PRODUCTION);
+}
+
 // This exercises the actual peer/world entry point, with identical inert worlds. No tunnel,
 // supply or combat action is needed before a different recorded rule becomes detectable.
 TEST(world_crc_includes_recorded_rules_before_their_first_use)
@@ -33310,11 +33327,12 @@ TEST(world_crc_includes_recorded_rules_before_their_first_use)
   const UnsignedInt classic = TheGameLogic->getCRC(CRC_RECALC);
   CHECK_EQ(TheGameLogic->getCRC(CRC_RECALC), classic);
   CHECK(!TheGameLogic->isRepeatProductionAllowed());
-  for (UnsignedInt bit = 1; bit <= (UnsignedInt)MATCH_RULE_REPEAT_PRODUCTION; bit <<= 1)
+  for (UnsignedInt bit = 1; bit <= MATCH_RULE_SUPPORTED_MASK; bit <<= 1)
   {
     rules.setEnhancedRulesMask(bit);
     TheGameLogic->initializeMatchRules(&rules, GAME_SKIRMISH);
     CHECK_EQ(TheGameLogic->isRepeatProductionAllowed(), bit == MATCH_RULE_REPEAT_PRODUCTION);
+    CHECK_EQ(TheGameLogic->isMatchRuleEnabled(MATCH_RULE_AUTO_BUILDING), bit == MATCH_RULE_AUTO_BUILDING);
     CHECK_NE(TheGameLogic->getCRC(CRC_RECALC), classic);
     rules.setEnhancedRulesMask(0);
   }

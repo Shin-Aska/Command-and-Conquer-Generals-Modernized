@@ -699,7 +699,8 @@ static const EnhancedRuleControl enhancedRuleControls[] = {
   { "CheckBoxEnhancedRallyOrders", MATCH_RULE_ENHANCED_RALLY_ORDERS },
   { "CheckBoxEnhancedProjectileFlight", MATCH_RULE_ENHANCED_PROJECTILE_FLIGHT },
   { "CheckBoxEnhancedAircraftFlight", MATCH_RULE_ENHANCED_AIRCRAFT_FLIGHT },
-  { "CheckBoxRepeatProduction", MATCH_RULE_REPEAT_PRODUCTION }
+  { "CheckBoxRepeatProduction", MATCH_RULE_REPEAT_PRODUCTION },
+  { "CheckBoxAutoBuilding", MATCH_RULE_AUTO_BUILDING }
 };
 }
 void UpdateEnhancedRulesControls(GameWindow *parent, const char *layoutFilename, GameInfo *game, Bool hostMayEdit)
@@ -1432,9 +1433,9 @@ void CreateClassicLobbyControls(GameWindow *parent, const char *layoutFilename)
   heading(RULES_GAMEPLAY, "LabelAdvancedMovement", "GUI:AdvancedMovement", left);
   heading(RULES_GAMEPLAY, "LabelAdvancedSupport", "GUI:AdvancedSupport", right);
   static const char *const movement[] = { "EnhancedGridPath", "EnhancedGroupSteering", "EnhancedRallyOrders",
-                                          "EnhancedProjectileFlight", "EnhancedAircraftFlight" };
-  static const char *const support[] = { "WorkerReturnToSupply", "CashTransfer", "SharedExperience",
-                                         "ExperienceHealing", "NormalizedTunnelHealing", "RepeatProduction" };
+                                          "EnhancedProjectileFlight", "EnhancedAircraftFlight", "NormalizedTunnelHealing" };
+  static const char *const support[] = { "WorkerReturnToSupply", "AutoBuilding", "RepeatProduction",
+                                         "CashTransfer", "SharedExperience", "ExperienceHealing" };
   for (Int i = 0; i < (Int)ARRAY_SIZE(movement); ++i)
     check(RULES_GAMEPLAY, movement[i], left, rowY(i, ARRAY_SIZE(movement)), inner);
   for (Int i = 0; i < (Int)ARRAY_SIZE(support); ++i)

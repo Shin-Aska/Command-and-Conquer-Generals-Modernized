@@ -25188,6 +25188,22 @@ GUI:AdvancedSupport
 "Ekonomi ve destek"
 END
 
+GUI:AutoBuilding
+"Otomatik inşaat"
+END
+
+TOOLTIP:AutoBuilding
+"Boştaki dozerler ve işçiler yakındaki yarım kalmış binaları tamamlar. İnşaatı süren bir binayı önce bitirirler."
+END
+
+GUI:RepeatProduction
+"Sürekli üretim"
+END
+
+TOOLTIP:RepeatProduction
+"Bir birimi sürekli üretmek için Ctrl+Alt tuşlarını basılı tutarak birimin düğmesine tıklayın veya kısayol tuşuna basın. Para yetersizse üretim bekler."
+END
+
 GUI:AdvancedPersonalityHelp
 "Stratejik yapay zekâ etkinken her bilgisayar oyuncusunun kişiliğini seçebilirsiniz."
 END

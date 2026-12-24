@@ -273,7 +273,7 @@ static AsciiString customKey( Int slot, const char *field )
 
 // StartShrouded is the retired Hidden Map box's, nothing reads it; a cleared slot still drops an old one
 static const char *const theCustomFields[] = { "SlotList", "Map", "Players", "StartingCash", "Superweapons",
-	"UnitLimit", "StartShrouded", "DayNight", "SupplyRegrow", "AutomaticTunnelRouting", "ProRules", "EnhancedRules", "IncomeSharing", "TechRespawn", "SupplyPileLimit", "GameSpeed", "SimulationTickRate" };
+	"UnitLimit", "StartShrouded", "DayNight", "SupplyRegrow", "AutomaticTunnelRouting", "ProRules", "EnhancedRules", "EnhancedRulesVersion", "IncomeSharing", "TechRespawn", "SupplyPileLimit", "GameSpeed", "SimulationTickRate" };
 
 /// seats in the slot, 0 when it is empty
 static Int customPresetPlayers( const UserPreferences &pref, Int slot )
@@ -297,7 +297,7 @@ static void saveCustomPreset( Int slot )
 	pref.setInt( customKey( slot, "DayNight" ), TheSkirmishGameInfo->getDayNight() ? 1 : 0 );
 	pref.setInt( customKey( slot, "SupplyRegrow" ), TheSkirmishGameInfo->getSupplyRegrow() ? 1 : 0 );
 	pref.setInt( customKey( slot, "AutomaticTunnelRouting" ), TheSkirmishGameInfo->getAutomaticTunnelRouting() ? 1 : 0 );
-	pref.setInt( customKey( slot, "EnhancedRules" ), TheSkirmishGameInfo->getEnhancedRulesMask() );
+	pref.setEnhancedRules( TheSkirmishGameInfo->getEnhancedRulesMask(), customKey( slot, "EnhancedRules" ) );
 	pref.setInt( customKey( slot, "ProRules" ), TheSkirmishGameInfo->getProRules() ? 1 : 0 );
 	pref.setInt( customKey( slot, "IncomeSharing" ), TheSkirmishGameInfo->getIncomeSharing() );
 	pref.setInt( customKey( slot, "TechRespawn" ), TheSkirmishGameInfo->getTechRespawn() );
@@ -346,7 +346,7 @@ static Bool loadCustomPreset( Int slot )
 	TheSkirmishGameInfo->setDayNight( pref.getInt( customKey( slot, "DayNight" ), 0 ) != 0 );
 	TheSkirmishGameInfo->setSupplyRegrow( pref.getInt( customKey( slot, "SupplyRegrow" ), 0 ) != 0 );
 	TheSkirmishGameInfo->setAutomaticTunnelRouting( pref.getInt( customKey( slot, "AutomaticTunnelRouting" ), 0 ) != 0 );
-	TheSkirmishGameInfo->setEnhancedRulesMask( pref.getInt( customKey( slot, "EnhancedRules" ), 0 ) );
+	TheSkirmishGameInfo->setEnhancedRulesMask( pref.getEnhancedRules( customKey( slot, "EnhancedRules" ) ) );
 	TheSkirmishGameInfo->setProRules( pref.getInt( customKey( slot, "ProRules" ), 0 ) != 0 );
 	TheSkirmishGameInfo->setIncomeSharing( pref.getInt( customKey( slot, "IncomeSharing" ), INCOME_SHARING_OFF ) );
 	TheSkirmishGameInfo->setTechRespawn( pref.getInt( customKey( slot, "TechRespawn" ), 0 ) );
@@ -812,7 +812,7 @@ Bool SkirmishPreferences::write(void)
   setInt( "DayNight", TheSkirmishGameInfo->getDayNight() ? 1 : 0 );
   setInt( "SupplyRegrow", TheSkirmishGameInfo->getSupplyRegrow() ? 1 : 0 );
   setInt( "AutomaticTunnelRouting", TheSkirmishGameInfo->getAutomaticTunnelRouting() ? 1 : 0 );
-  setInt( "EnhancedRules", TheSkirmishGameInfo->getEnhancedRulesMask() );
+  setEnhancedRules( TheSkirmishGameInfo->getEnhancedRulesMask() );
   setInt( "ProRules", TheSkirmishGameInfo->getProRules() ? 1 : 0 );
   setInt( "IncomeSharing", TheSkirmishGameInfo->getIncomeSharing() );
   setInt( "TechRespawn", TheSkirmishGameInfo->getTechRespawn() );
@@ -2266,7 +2266,7 @@ void SkirmishGameOptionsMenuInit( WindowLayout *layout, void *userData )
   TheSkirmishGameInfo->setDayNight( prefs.getInt( "DayNight", 0 ) != 0 );
   TheSkirmishGameInfo->setSupplyRegrow( prefs.getInt( "SupplyRegrow", 0 ) != 0 );
   TheSkirmishGameInfo->setAutomaticTunnelRouting( prefs.getInt( "AutomaticTunnelRouting", 0 ) != 0 );
-  TheSkirmishGameInfo->setEnhancedRulesMask( prefs.getInt( "EnhancedRules", 0 ) );
+  TheSkirmishGameInfo->setEnhancedRulesMask( prefs.getEnhancedRules() );
   TheSkirmishGameInfo->setIncomeSharing( prefs.getInt( "IncomeSharing", INCOME_SHARING_OFF ) );
   TheSkirmishGameInfo->setTechRespawn( prefs.getInt( "TechRespawn", 0 ) );
   TheSkirmishGameInfo->setSupplyPileLimit( prefs.getInt( "SupplyPileLimit", 0 ) );

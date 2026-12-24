@@ -393,7 +393,7 @@ void LANAPI::OnGameStart( void )
       pref.setInt( "DayNight", m_currentGame->getDayNight() ? 1 : 0 );
       pref.setInt( "SupplyRegrow", m_currentGame->getSupplyRegrow() ? 1 : 0 );
       pref.setInt( "AutomaticTunnelRouting", m_currentGame->getAutomaticTunnelRouting() ? 1 : 0 );
-      pref.setInt( "EnhancedRules", m_currentGame->getEnhancedRulesMask() );
+      pref.setEnhancedRules( m_currentGame->getEnhancedRulesMask() );
       pref.setInt( "IncomeSharing", m_currentGame->getIncomeSharing() );
       pref.setInt( "TechRespawn", m_currentGame->getTechRespawn() );
       pref.setInt( "SupplyPileLimit", m_currentGame->getSupplyPileLimit() );

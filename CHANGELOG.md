@@ -83,9 +83,13 @@ tracks which Linux features were accepted upstream.
   FramesPerSecondLimit. Moving the slider sets Game Speed to 100%. Choosing
   a percentage resets the slider to 30. The rendering frame cap is separate.
 
-- Enable Auto-building in Advanced Options, then hold Ctrl+Alt while clicking
-  a unit or pressing its hotkey to repeat production. With Cash Transfer
-  enabled, press Tab to choose an ally, set the amount and send money.
+- Enable Auto-building in Advanced Options to have idle workers and dozers
+  pick up nearby unfinished buildings. Busy builders finish their current
+  building before moving to the next one.
+
+- With Repeat production enabled, hold Ctrl+Alt while clicking a unit or
+  pressing its hotkey to keep producing it. With Cash Transfer enabled,
+  press Tab to choose an ally, set the amount and send money.
 
 - Skirmish warns when Strategic AI would replace a mod's required scripts.
   You can turn it off for that match and keep your usual setting.
