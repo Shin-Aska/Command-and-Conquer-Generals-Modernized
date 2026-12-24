@@ -8,40 +8,12 @@ extracts data from the installer into a disposable library without running it.
 
 import os
 from pathlib import Path
-import re
-import socket
 import subprocess
 import sys
 import tempfile
 import time
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "Tools"))
-from control_client import Control
-
-
-def send(control, command):
-    reply = control.send(command)
-    if not reply.get("ok"):
-        raise RuntimeError((command, reply))
-    return reply
-
-
-def advance(control, target):
-    # Step in bounded chunks so the control connection stays responsive.
-    while True:
-        frame = control.status()["frame"]
-        if frame >= target:
-            break
-        send(control, "step %d" % min(target - frame, 300))
-
-
-def inputs(control, *commands):
-    for command in commands:
-        send(control, command)
-        if command.startswith(("click ", "hover ", "pick ")):
-            # The UI dispatches mouse input on wall time, even in lockstep.
-            # Keep successive selection and placement clicks distinct.
-            time.sleep(.45 if command.startswith("click ") else .15)
+from controlled_match import advance, inputs, run_match, send
 
 
 def expect(control, side, **counts):
@@ -103,27 +75,6 @@ def redeploy(control, side):
     send(control, "step release")
 
 
-def play(child, port, scenario):
-    deadline = time.monotonic() + 180
-    while time.monotonic() < deadline and child.poll() is None:
-        try:
-            connection = Control(port=port, timeout=90)
-            break
-        except ConnectionRefusedError:
-            time.sleep(.1)
-    else:
-        raise RuntimeError("Game control did not start")
-    with connection as control:
-        while time.monotonic() < deadline:
-            state = control.status()
-            if state.get("inGame") and state.get("frame", 0) > 1:
-                send(control, "step 1")
-                scenario(control)
-                return
-            time.sleep(.05)
-        raise RuntimeError("Match did not start")
-
-
 def check(game, manager, overlay, user, root, installer):
     env = dict(os.environ, ZH_USER_DATA_DIR=str(user), ZH_UNATTENDED="1")
     mod = subprocess.check_output([manager, "--prepare-game-test", user, installer],
@@ -133,49 +84,18 @@ def check(game, manager, overlay, user, root, installer):
     (profile / "Options.ini").write_text(
         "HudPlacement = 1\nStaticGameLOD = Custom\nUseShadowDecals = yes\n")
 
-    def run(tag, args, scenario=None):
-        prefix = "tdr%d%s" % (os.getpid(), tag)
-        log = game.parent / (prefix + "DebugLogFile.txt")
-        command = [game, "-root", root, "-overlay", overlay, "-logPrefix", prefix,
-                   "-noaudio", "-quickstart", "-noshellmap", "-multiInstance",
-                   "-maxframes", "18000" if tag == "mission" else "2400"]
-        if scenario:
-            with socket.socket() as sock:
-                sock.bind(("127.0.0.1", 0))
-                port = sock.getsockname()[1]
-            command += ["-offscreen", "-win", "-xres", "1280", "-yres", "800",
-                        "-seed", "1", "-control", str(port)]
-        else:
-            command += ["-headless", "-noFPSLimit"]
-        print("Running %s, log %s" % (tag, log), flush=True)
-        with subprocess.Popen(command + args, env=env, cwd=user, stdout=subprocess.DEVNULL,
-                              stderr=subprocess.STDOUT) as child:
-            try:
-                if scenario:
-                    play(child, port, scenario)
-                if child.wait(timeout=240):
-                    raise RuntimeError("%s failed, see %s" % (tag, log))
-            finally:
-                if child.poll() is None:
-                    child.kill()
-        if tag != "mission":
-            crc = re.search(r"HEADLESS CRC AT LIMIT: (0x\w+) at frame 2400\b",
-                            log.read_text(errors="replace"))
-            if not crc:
-                raise RuntimeError("Missing checksum in %s" % log)
-            print(tag, crc[1], flush=True)
-            return crc[1]
-
-    run("mission", ["-campaign", "USA", "Mission01"], mission)
+    run_match(game, overlay, user, root, "mission", ["-campaign", "USA", "Mission01"],
+              mission, limit=18000, check_crc=False)
     for side, player, opponent in [("GDI", "America", "China"), ("NOD", "China", "America")]:
         replay = profile / "Replays" / "00000000.rep"
         if replay.exists():
             replay.unlink()
-        live = run(side, ["-map", r"Maps\Tournament Desert\Tournament Desert.map",
-                          "-autoskirmish", "2", "-aidiff", "easy", "-side", "0",
-                          "Faction" + player, "-side", "1", "Faction" + opponent],
-                   lambda control: redeploy(control, side))
-        if not replay.is_file() or run(side + "Replay", ["-replay", replay.stem]) != live:
+        args = ["-map", r"Maps\Tournament Desert\Tournament Desert.map",
+                "-autoskirmish", "2", "-aidiff", "easy", "-side", "0",
+                "Faction" + player, "-side", "1", "Faction" + opponent]
+        live = run_match(game, overlay, user, root, side, args, lambda control: redeploy(control, side))
+        if not replay.is_file() or run_match(game, overlay, user, root, side + "Replay",
+                                             ["-replay", replay.stem]) != live:
             raise RuntimeError("%s replay missing or diverged" % side)
 
 
