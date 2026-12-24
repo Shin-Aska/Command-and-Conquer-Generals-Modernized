@@ -49,6 +49,12 @@ def run(control, scratch, profile, output, select_template, power_selector=None)
                 hit = send("uihit %d %d" % (x + w // 2, y + h // 2))["hits"][0]
                 assert hit["hit"] == window["n"], (window, hit)
 
+    def check_separation(windows):
+        for first, second in combinations(windows, 2):
+            x, y, w, h = first["r"]
+            a, b, width, size = second["r"]
+            assert x + w <= a or a + width <= x or y + h <= b or b + size <= y, (first, second)
+
     def resume():
         if any(w["n"] == "QuitMenu.wnd:ButtonReturn" and not w.get("h") for w in tree()["windows"]):
             click("QuitMenu.wnd:ButtonReturn")
@@ -135,10 +141,7 @@ def run(control, scratch, profile, output, select_template, power_selector=None)
 
             # Check unoccupied slots too. A different selection can populate
             # those slots without going through the layout code again.
-            for first, second in combinations(commands + utilities, 2):
-                x, y, w, h = first["r"]
-                a, b, width, size = second["r"]
-                assert x + w <= a or a + width <= x or y + h <= b or b + size <= y, (first, second)
+            check_separation(commands + utilities)
 
             # Pro bars paint the shortcut frame outside the icon's hit box.
             # The frame must clear the promotions button as well.
@@ -155,10 +158,23 @@ def run(control, scratch, profile, output, select_template, power_selector=None)
             left, top, width, panel_height = panel["r"]
             assert 0 <= top < top + panel_height <= money["r"][1], (panel, money)
             assert 0 <= left < left + width <= menu["display"][0], panel
-            ranks = [w for w in menu["windows"] if w["n"].startswith("GeneralsExpPoints.wnd:ButtonRank")]
-            assert any(not w.get("h") for w in ranks)
+            # A native panel can pass the input checks too. Require the Unified
+            # frame, its header button and all visible choices inside the plate.
+            assert width == (392 * scaled + 300) // 600, panel
+            assert abs(2 * left + width - menu["display"][0]) <= 2, panel
+            ranks = [w for w in menu["windows"] if not w.get("h")
+                     and w["n"].startswith("GeneralsExpPoints.wnd:ButtonRank")]
+            assert ranks, panel
             done = "GeneralsExpPoints.wnd:ButtonExit"
-            check_targets(ranks + [find(done, menu)], menu["display"])
+            close = find(done, menu)
+            assert not close.get("h") and close["e"], close
+            assert close["r"][1] + close["r"][3] < min(w["r"][1] for w in ranks), close
+            choices = ranks + [close]
+            for choice in choices:
+                x, y, w, h = choice["r"]
+                assert left <= x < x + w <= left + width and top <= y < y + h <= top + panel_height, choice
+            check_separation(choices)
+            check_targets(choices, menu["display"])
             click(done)
             assert find(parent).get("h")
 

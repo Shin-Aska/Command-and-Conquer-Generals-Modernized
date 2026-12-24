@@ -57,8 +57,8 @@ struct ClassicHudLayout
 			split = placement != HUD_PLACEMENT_CENTERED
 				&& area.width() - viewport.w >= MAX( 2, 2 * scaledRoom );
 		}
-		// Unified frames are authored on the standard canvas. Keep the mod's
-		// own viewport for promotion screens, shortcuts and native fallbacks.
+		// Unified frames use the standard canvas. Keep the mod's own
+		// viewport for shortcuts and native fallbacks.
 		unified = placement == HUD_PLACEMENT_UNIFIED && split && !isWide();
 		if( !split )
 			area = { { viewport.x, viewport.y }, { viewport.x + viewport.w, viewport.y + viewport.h } };

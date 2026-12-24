@@ -70,6 +70,7 @@
 #include "GameClient/GameFont.h"
 #include "GameClient/GlobalLanguage.h"
 #include "GameClient/ClassicHudLayout.h"
+#include "GameClient/UnifiedPromotions.h"
 #include "GameClient/ControlBar.h"
 #include "GameClient/Image.h"
 #include "GameClient/GameWindowManager.h"
@@ -911,6 +912,8 @@ void ControlBarTooltipImages::find( const AsciiString& prefix )
 	findPieces( prefix, "", tabSuffix, 1, &tabPanel );
 }
 
+static Color unifiedHudAccent( Color factionColor );
+
 void ControlBarScheme::init(void)
 {
 	// before anything below lays the bar out: layoutPanels fits the radar's frame from these
@@ -1142,14 +1145,15 @@ void ControlBarScheme::init(void)
 		placeSchemeWindow( win, m_uAttackUL, m_uAttackLR, placement, TRUE );
 	}
 
-	win = TheWindowManager->winGetWindowFromId( NULL, TheNameKeyGenerator->nameToKey( "GeneralsExpPoints.wnd:GenExpParent" ) );
-	if(win)
+	GameWindow *promotions = TheWindowManager->winGetWindowFromId( NULL, NAMEKEY( "GeneralsExpPoints.wnd:GenExpParent" ) );
+	if( promotions )
 	{
-		win->winSetEnabledImage(0,m_powerPurchaseImage);
+		UnifiedPromotions::restore( promotions );
+		promotions->winSetEnabledImage( 0, m_powerPurchaseImage );
 		// Widescreen bars can keep the promotion buttons in 800x600 coordinates.
 		// As in Zero Hour, the frame itself is sized in the scheme's image pixels.
 		if( TheGlobalData->m_hudLayout == HUD_LAYOUT_RETAIL && placement.hud.isWide() && m_powerPurchaseImage )
-			win->winSetSize( m_powerPurchaseImage->getImageWidth() * placement.scale.x,
+			promotions->winSetSize( m_powerPurchaseImage->getImageWidth() * placement.scale.x,
 				m_powerPurchaseImage->getImageHeight() * placement.scale.y );
 	}
 	// its close button stands in the window's close boss, the same rect for every side
@@ -1192,7 +1196,12 @@ void ControlBarScheme::init(void)
 	}
 
 	if( TheControlBar && usesUnifiedHud() )
+	{
 		UnifiedHudWindows{ panels }.apply( m_unifiedGrid18 != NULL, placement.hud.isWide() );
+		if( UnifiedPromotions::apply( promotions, panels, unifiedHudAccent( m_commandBarBorderColor ) ) &&
+				TheControlBar->isPurchaseScienceVisible() )
+			UnifiedPromotions::refresh( promotions, TheControlBar->getWatchedPlayer() );
+	}
 
 	//
 	// The fork's layouts re-anchor the windows from the scheme's viewport. The retail bar

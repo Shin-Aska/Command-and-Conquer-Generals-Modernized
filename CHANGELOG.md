@@ -99,6 +99,11 @@ tracks which Linux features were accepted upstream.
   accents. The original Split layout keeps Russia's cables and ECA's stars
   clear of the command buttons.
 
+- In Split (Unified), the General Promotions screen follows HUD Scale and
+  your accent color. It shows rank progress, unspent points and a check
+  mark on purchased promotions. Choices that cost more than one point
+  show their price.
+
 - Split (Unified) fits all nine command columns in Contra 009 and Contra X.
   Their General Powers menus can show powers supplied by other units and
   buildings.

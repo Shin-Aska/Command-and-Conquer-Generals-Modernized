@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "GameClient/UnifiedPromotions.h"
+
 TEST(classic_hud_scale_keeps_input_art_and_gaps_in_one_viewport)
 {
 	using Layout = ClassicHudLayout;
@@ -92,4 +94,46 @@ TEST(unified_hud_preserves_native_wide_and_sidebar_layouts)
 	CHECK( !unified.isSplit() && !unified.isUnified() );
 	ClassicHudLayout small( 1024, 768, HUD_PLACEMENT_UNIFIED, HUD_WIDTH_FULL );
 	CHECK( !small.isSplit() && !small.isUnified() );
+}
+
+TEST(unified_promotion_trees_share_button_bounds_at_every_hud_scale)
+{
+	using Layout = UnifiedPromotionLayout;
+	for( ICoord2D size : { ICoord2D{1024, 576}, ICoord2D{1280, 720}, ICoord2D{1366, 768},
+		ICoord2D{1920, 1080}, ICoord2D{3440, 1440}, ICoord2D{3840, 2160} } )
+	for( Int step = 0; step < HUD_SCALE_COUNT; ++step )
+	for( auto tree : { Layout::TIERS, Layout::BRANCHES, Layout::FIVE_RANKS } )
+	{
+		const ClassicHudLayout hud( size.x, size.y, HUD_PLACEMENT_UNIFIED, HUD_WIDTH_FULL, {800,600}, step );
+		const Layout layout( hud, tree );
+		const auto &bounds = layout.bounds;
+		CHECK( bounds.lo.y > 0 && bounds.hi.y < hud.viewport.y + hud.scaleY( ClassicHudLayout::UNIFIED_COMMANDS_TOP ) );
+		CHECK( bounds.lo.x > 0 && bounds.hi.x < size.x );
+		CHECK( abs( bounds.lo.x + bounds.hi.x - size.x ) <= 2 );
+		const IRegion2D close = layout.closeButton();
+		CHECK( close.lo.x > 0 && close.lo.y > 0 && close.hi.x < bounds.width() );
+		if( tree != Layout::FIVE_RANKS )
+		{
+			for( Int first = 0; first < Layout::COLUMNS; ++first )
+			for( Int last = first; last < Layout::COLUMNS; ++last )
+			{
+				const auto left = layout.slot( first, 0, first, last );
+				const auto right = layout.slot( last, 0, first, last );
+				CHECK( abs( left.lo.x + right.hi.x - bounds.width() ) <= 1 );
+				CHECK( layout.slot( last, 1, first, last ).lo.x == right.lo.x );
+			}
+		}
+		for( Int row = 0; row < layout.rows(); ++row )
+		for( Int column = 0; column < Layout::COLUMNS; ++column )
+		{
+			const IRegion2D slot = layout.slot( column, row );
+			CHECK( slot.width() >= 39 && slot.height() >= 31 );
+			CHECK( slot.lo.x > 0 && slot.hi.x < bounds.width() );
+			CHECK( slot.lo.y > close.hi.y && slot.hi.y < bounds.height() );
+			if( column > 0 )
+				CHECK( layout.slot( column - 1, row ).hi.x < slot.lo.x );
+			if( row > 0 )
+				CHECK( layout.slot( column, row - 1 ).hi.y < slot.lo.y );
+		}
+	}
 }

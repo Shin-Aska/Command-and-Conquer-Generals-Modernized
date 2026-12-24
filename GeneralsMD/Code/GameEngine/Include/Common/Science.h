@@ -109,6 +109,9 @@ public:
 
 	Int getSciencePurchaseCost(ScienceType science) const;
 
+	/// Direct requirements, including any map override, for the promotion tree.
+	const ScienceVec &getPrerequisites( ScienceType science ) const;
+
 	/// GrantsUpgrade: the player upgrade that comes with the science, empty when none
 	AsciiString getGrantedUpgradeName(ScienceType science) const;
 

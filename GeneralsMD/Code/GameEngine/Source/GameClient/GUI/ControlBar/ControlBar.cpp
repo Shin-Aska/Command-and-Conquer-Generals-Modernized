@@ -77,6 +77,7 @@
 #include "GameClient/AnimateWindowManager.h"
 #include "Common/OptionsCatalog.h"
 #include "GameClient/ClassicHudLayout.h"
+#include "GameClient/UnifiedPromotions.h"
 #include "GameClient/ControlBar.h"
 #include "GameClient/ControlBarKeyGrid.h"
 #include "GameClient/ControlBarScheme.h"
@@ -1239,6 +1240,7 @@ void ControlBar::populatePurchaseScience( Player* player )
 	// to avoid a one frame delay where windows may become enabled/disabled, run the update
 	// at once to get it all in the correct state immediately
 	//
+	UnifiedPromotions::refresh( m_contextParent[ CP_PURCHASE_SCIENCE ], player );
 	updateContextPurchaseScience();
 /*
 	// get the side select buttons
@@ -2881,7 +2883,8 @@ void ControlBar::layoutPanels( void )
 		const ClassicHudLayout layout = ClassicHudLayoutForDisplay( unified );
 		if( unified && ClassicHudLayoutForDisplay().isWide() )
 		{
-			fitUnifiedPromotions( m_contextParent[ CP_PURCHASE_SCIENCE ], layout );
+			if( !UnifiedPromotions::active( m_contextParent[ CP_PURCHASE_SCIENCE ] ) )
+				fitUnifiedPromotions( m_contextParent[ CP_PURCHASE_SCIENCE ], layout );
 			fitUnifiedShortcutBar( m_specialPowerShortcutParent, layout );
 		}
 		const UIRect &viewport = layout.viewport;
@@ -3494,6 +3497,7 @@ void ControlBar::shutdownWindows( void )
 
 	if( m_scienceLayout )
 	{
+		UnifiedPromotions::restore( m_contextParent[ CP_PURCHASE_SCIENCE ] );
 		m_scienceLayout->destroyWindows();
 		m_scienceLayout->deleteInstance();
 	}
