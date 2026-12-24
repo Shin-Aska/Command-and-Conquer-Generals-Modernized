@@ -45,6 +45,43 @@ TEST(unified_hud_low_stage_shows_complete_headers_at_each_scale)
 	}
 }
 
+TEST(unified_hud_clears_the_shortcut_frame_without_clipping_the_first_icon)
+{
+	using Layout = ClassicHudLayout;
+	for( Int height : { 720, 1080, 1440, 2160 } )
+	for( Int step = 0; step < HUD_SCALE_COUNT; ++step )
+	{
+		const Layout hud( height * 16 / 9, height, HUD_PLACEMENT_UNIFIED, HUD_WIDTH_FULL, {800,600}, step );
+		const Int edge = hud.viewport.y + hud.scaleY( Layout::UNIFIED_SELECTION_TOP );
+		const Int bottom = edge + hud.scaleY( 20 );
+		const Int top = hud.scaleY( 48 );
+		const Int lift = hud.unifiedTrayLift( top, bottom );
+		CHECK( bottom - lift < edge );
+		CHECK_EQ( hud.unifiedTrayLift( top - lift, bottom - lift ), 0 );
+		CHECK_EQ( hud.unifiedTrayLift( 4, bottom ), 4 );
+		CHECK_EQ( hud.unifiedTrayLift( top, edge - 12 ), 0 );
+	}
+}
+
+TEST(unified_promotions_move_before_shrinking_and_clear_the_cash_display)
+{
+	using Layout = ClassicHudLayout;
+	const Layout hud( 2560, 1080, HUD_PLACEMENT_UNIFIED, HUD_WIDTH_FULL );
+	const auto small = hud.unifiedPromotionRect( { 1009, 180 }, 542, 598 );
+	CHECK_EQ( small.lo.x, 1009 );
+	CHECK_EQ( small.hi.y, hud.scaleY( Layout::UNIFIED_COMMANDS_TOP ) - hud.scaleY( 3 ) );
+	CHECK_EQ( small.height(), 598 );
+	const auto tall = hud.unifiedPromotionRect( { 1009, 58 }, 542, 804 );
+	CHECK( tall.lo.y >= 0 && tall.hi.y < hud.scaleY( Layout::UNIFIED_COMMANDS_TOP ) );
+	CHECK( tall.height() < 804 );
+	CHECK( abs( tall.width() * 804 - tall.height() * 542 ) < 804 );
+	CHECK( abs( tall.lo.x + tall.hi.x - 2560 ) <= 1 );
+	const auto again = hud.unifiedPromotionRect( tall.lo, tall.width(), tall.height() );
+	CHECK_EQ( tall.lo.x, again.lo.x );
+	CHECK_EQ( tall.lo.y, again.lo.y );
+	CHECK_EQ( tall.height(), again.height() );
+}
+
 TEST(unified_hud_preserves_native_wide_and_sidebar_layouts)
 {
 	ClassicHudLayout unified( 1920, 1080, HUD_PLACEMENT_UNIFIED, HUD_WIDTH_FULL );

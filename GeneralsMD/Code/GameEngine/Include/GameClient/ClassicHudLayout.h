@@ -12,6 +12,7 @@ struct ClassicHudLayout
 	enum { DESIGN_WIDTH = 800, DESIGN_HEIGHT = 600, RADAR_WIDTH = 182, SELECTION_WIDTH = 186 };
 	enum { JOIN_OUTSET = 7, RIM_OUTSET = 4, MIN_PANEL_GAP = 26 };
 	enum { GAP_SPACE = RIM_OUTSET + 2 * JOIN_OUTSET + MIN_PANEL_GAP };
+	enum { UNIFIED_COMMANDS_TOP = 429, UNIFIED_SELECTION_TOP = 430 };
 
 	UIRect viewport;
 	IRegion2D area;
@@ -56,7 +57,8 @@ struct ClassicHudLayout
 			split = placement != HUD_PLACEMENT_CENTERED
 				&& area.width() - viewport.w >= MAX( 2, 2 * scaledRoom );
 		}
-		// Wide and vertical mod layouts keep their native painting and geometry.
+		// Unified frames are authored on the standard canvas. Keep the mod's
+		// own viewport for promotion screens, shortcuts and native fallbacks.
 		unified = placement == HUD_PLACEMENT_UNIFIED && split && !isWide();
 		if( !split )
 			area = { { viewport.x, viewport.y }, { viewport.x + viewport.w, viewport.y + viewport.h } };
@@ -85,6 +87,31 @@ struct ClassicHudLayout
 	Int unifiedDrop( Panel panel ) const
 	{
 		return viewport.h - scaleY( panel == RADAR ? 438 : 481 );
+	}
+
+	// The shortcut's decorative frame can extend below its clickable icon.
+	// Leave the topmost icon usable even when a mod fills the whole column.
+	Int unifiedTrayLift( Int firstIconTop, Int lastFrameBottom ) const
+	{
+		const Int limit = viewport.y + scaleY( UNIFIED_SELECTION_TOP - 2 );
+		return MAX( 0, MIN( firstIconTop, lastFrameBottom - limit ) );
+	}
+
+	// Leave room above the cash display. Move tall promotion screens up
+	// first, shrinking them only if the full frame cannot fit at the top.
+	IRegion2D unifiedPromotionRect( ICoord2D pos, Int w, Int h ) const
+	{
+		const Int padding = scaleY( 3 );
+		const Int bottom = viewport.y + scaleY( UNIFIED_COMMANDS_TOP ) - padding;
+		if( h > bottom - padding )
+		{
+			const Int width = (Int)( (Real)w * (bottom - padding) / h );
+			pos.x += (w - width) / 2;
+			w = width;
+			h = bottom - padding;
+		}
+		pos.y = MIN( pos.y, bottom - h );
+		return { pos, { pos.x + w, pos.y + h } };
 	}
 
 	Panel panelForX( Real x ) const
@@ -125,5 +152,5 @@ struct ClassicHudLayout
 	}
 };
 
-ClassicHudLayout ClassicHudLayoutForDisplay();
+ClassicHudLayout ClassicHudLayoutForDisplay( Bool unifiedPanels = FALSE );
 Int ClassicHudFontSize( Int pointSize );

@@ -8,6 +8,7 @@ Pass its scratch root and active profile explicitly. No game assets are required
 by this driver, and no installed profile is opened or modified by the driver.
 """
 import argparse
+from itertools import combinations
 import json
 from pathlib import Path
 import sys
@@ -122,18 +123,38 @@ def run(control, scratch, profile, output, select_template, power_selector=None)
                       "PopupCommunicator", "ButtonLarge", "ButtonGeneral")]
         check_targets(commands + utilities, state["display"])
         if placement == 2 and state["display"][0] * 9 >= state["display"][1] * 16:
+            # A native mod bar can be perfectly clickable. Verify that these
+            # are the Unified sockets even when the source WND is 16:9.
+            height = state["display"][1]
+            percent = (100, 75, 80, 85, 90, 95, 100)[step]
+            scaled = max(min(height, 540), (height * percent + 50) // 100)
+            general = find("ControlBar.wnd:ButtonGeneral", state)
+            money = find("ControlBar.wnd:MoneyDisplay", state)
+            assert abs(general["r"][2] - scaled * 72 / 600) <= 1.1, general
+            assert abs(money["r"][2] - scaled * 118 / 600) <= 1.1, money
+
             # Check unoccupied slots too. A different selection can populate
             # those slots without going through the layout code again.
-            for command in commands:
-                x, y, w, h = command["r"]
-                for tool in utilities:
-                    a, b, width, height = tool["r"]
-                    assert (x + w <= a or a + width <= x or y + h <= b or b + height <= y), (command, tool)
+            for first, second in combinations(commands + utilities, 2):
+                x, y, w, h = first["r"]
+                a, b, width, size = second["r"]
+                assert x + w <= a or a + width <= x or y + h <= b or b + size <= y, (first, second)
+
+            # Pro bars paint the shortcut frame outside the icon's hit box.
+            # The frame must clear the promotions button as well.
+            for window in state["windows"]:
+                if "GenPowersShortcutBar" in window["n"] and ":ButtonParent" in window["n"] and not window.get("h"):
+                    x, y, w, h = window["r"]
+                    assert y + h <= general["r"][1], (window, general)
 
             parent = "GeneralsExpPoints.wnd:GenExpParent"
             click("ControlBar.wnd:ButtonGeneral")
             menu = tree()
-            assert not find(parent, menu).get("h")
+            panel = find(parent, menu)
+            assert not panel.get("h")
+            left, top, width, panel_height = panel["r"]
+            assert 0 <= top < top + panel_height <= money["r"][1], (panel, money)
+            assert 0 <= left < left + width <= menu["display"][0], panel
             ranks = [w for w in menu["windows"] if w["n"].startswith("GeneralsExpPoints.wnd:ButtonRank")]
             assert any(not w.get("h") for w in ranks)
             done = "GeneralsExpPoints.wnd:ButtonExit"
@@ -165,7 +186,6 @@ def run(control, scratch, profile, output, select_template, power_selector=None)
             before = rects()
             click("ControlBar.wnd:ButtonLarge")
             low = rects()
-            height = state["display"][1]
             for name in ("ButtonLarge", "MoneyDisplay", "WinUAttack", "PowerWindow"):
                 assert low[name][1] + low[name][3] <= height, (name, low[name])
             for name in ("LeftHUD", "ButtonCommand01", "RightHUD"):

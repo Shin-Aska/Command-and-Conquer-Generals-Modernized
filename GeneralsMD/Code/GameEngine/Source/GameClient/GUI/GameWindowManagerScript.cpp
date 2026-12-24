@@ -539,13 +539,15 @@ static LayoutPlacement theLayoutPlacement = LAYOUT_STRETCH;
 static ICoord2D theControlBarCreationRes = { ClassicHudLayout::DESIGN_WIDTH, ClassicHudLayout::DESIGN_HEIGHT };
 static Bool theControlBarHasSidebar = FALSE;
 
-ClassicHudLayout ClassicHudLayoutForDisplay()
+ClassicHudLayout ClassicHudLayoutForDisplay( Bool unifiedPanels )
 {
 	const Int width = TheDisplay ? TheDisplay->getWidth() : 0;
 	const Int height = TheDisplay ? TheDisplay->getHeight() : 0;
 	const Bool retail = TheGlobalData && TheGlobalData->m_hudLayout == HUD_LAYOUT_RETAIL;
+	const ICoord2D design = unifiedPanels
+		? ICoord2D{ ClassicHudLayout::DESIGN_WIDTH, ClassicHudLayout::DESIGN_HEIGHT } : theControlBarCreationRes;
 	ClassicHudLayout layout( width, height, retail ? TheGlobalData->m_hudPlacement : HUD_PLACEMENT_CENTERED,
-		retail ? TheGlobalData->m_hudWidth : HUD_WIDTH_FULL, theControlBarCreationRes,
+		retail ? TheGlobalData->m_hudWidth : HUD_WIDTH_FULL, design,
 		retail ? TheGlobalData->m_hudScale : 0 );
 	if( theControlBarHasSidebar )
 		layout.dockSidebar();

@@ -90,6 +90,7 @@
 #include "GameClient/GameText.h"
 #include "GameClient/GroupPanel.h"
 #include "GameClient/GrownRadarSize.h"
+#include "GameClient/Gadget.h"
 #include "GameClient/GadgetPushButton.h"
 #include "GameClient/GadgetProgressBar.h"
 #include "GameClient/GadgetStaticText.h"
@@ -1115,6 +1116,31 @@ void drawFittedLabel( FittedLabel &label, const UnicodeString &text, Int points,
 	label.string->draw( x, ( well.lo.y + well.hi.y - h ) / 2, color, GameMakeColor( 0, 0, 0, dropAlpha ) );
 }
 
+// Some wide promotion screens have a one-line title well but rank names
+// such as "Commander in Chief". Fit the translated text, leaving the WND's
+// font intact so shorter titles can use the original size on the next rank.
+static void fitPromotionTitle( GameWindow *win )
+{
+	if( !BitTest( win->winGetStyle(), GWS_STATIC_TEXT ) )
+		return;
+	TextData *data = (TextData *)win->winGetUserData();
+	GameFont *font = win->winGetFont();
+	if( !data || !data->text || !font )
+		return;
+	ICoord2D size;
+	win->winGetSize( &size.x, &size.y );
+	data->text->setWordWrap( 0 );
+	for( Int points = font->pointSize; points >= 6; --points )
+	{
+		data->text->setFont( TheFontLibrary->getFont( font->nameString, points, font->bold ) );
+		Int w, h;
+		data->text->getSize( &w, &h );
+		// Static text reserves five pixels on each side before wrapping.
+		if( w <= size.x - 10 && h <= size.y )
+			break;
+	}
+}
+
 void ControlBar::populatePurchaseScience( Player* player )
 {
 //	TheInGameUI->deselectAllDrawables();
@@ -1199,7 +1225,13 @@ void ControlBar::populatePurchaseScience( Player* player )
 		AsciiString tempAs;
 
 		tempAs.format("SCIENCE:Rank%d", player->getRankLevel());
-		GadgetStaticTextSetText(win, TheGameText->fetch(tempAs));
+		const UnicodeString title = TheGameText->fetch( tempAs );
+		if( GadgetStaticTextGetText( win ).compare( title ) != 0 )
+		{
+			GadgetStaticTextSetText( win, title );
+			if( m_controlBarSchemeManager && m_controlBarSchemeManager->usesUnifiedHud() )
+				fitPromotionTitle( win );
+		}
 	}
 	
 	
@@ -2762,6 +2794,63 @@ static void placeSplitClassicWindows( GameWindow *root )
 	}
 }
 
+// The scheme sets GenExpParent to the promotion image's size every time
+// it is applied. Its children, however, are loaded only once per WND.
+static void fitUnifiedPromotions( GameWindow *panel, const ClassicHudLayout &hud )
+{
+	if( !panel )
+		return;
+	ICoord2D pos, size;
+	panel->winGetPosition( &pos.x, &pos.y );
+	panel->winGetSize( &size.x, &size.y );
+	const IRegion2D fit = hud.unifiedPromotionRect( pos, size.x, size.y );
+	if( fit.height() < size.y )
+	{
+		// The placement cache is cleared by initWindows on a HUD rebuild.
+		ControlBarPanelPlacement &place = theControlBarPlacement[ panel ];
+		if( !place.known )
+		{
+			const Real scale = (Real)fit.height() / size.y;
+			for( GameWindow *child = panel->winGetChild(); child; child = child->winGetNext() )
+				layoutUniformWindow( child, 0, 0, scale, scale, 1, 1, 0, 0, 0, 0 );
+			place.known = TRUE;
+			place.placedX = fit.lo.x;
+		}
+		panel->winSetPosition( place.placedX, fit.lo.y );
+		panel->winSetSize( fit.width(), fit.height() );
+	}
+	else if( pos.y != fit.lo.y )
+		panel->winSetPosition( pos.x, fit.lo.y );
+}
+
+// The tray and the faction scheme can be loaded in either order. Measure
+// absolute edges so a second layout pass never adds the same lift twice.
+static void fitUnifiedShortcutBar( GameWindow *tray, const ClassicHudLayout &panels )
+{
+	if( !tray || !panels.isUnified() )
+		return;
+	Int top = panels.area.hi.y, bottom = 0;
+	for( GameWindow *frame = tray->winGetChild(); frame; frame = frame->winGetNext() )
+	{
+		GameWindow *icon = frame->winGetChild();
+		if( !icon )
+			continue;
+		ICoord2D pos, size;
+		frame->winGetScreenPosition( &pos.x, &pos.y );
+		frame->winGetSize( &size.x, &size.y );
+		bottom = MAX( bottom, pos.y + size.y );
+		icon->winGetScreenPosition( &pos.x, &pos.y );
+		top = MIN( top, pos.y );
+	}
+	const Int lift = panels.unifiedTrayLift( top, bottom );
+	if( lift > 0 )
+	{
+		ICoord2D origin;
+		tray->winGetPosition( &origin.x, &origin.y );
+		tray->winSetPosition( origin.x, origin.y - lift );
+	}
+}
+
 //-------------------------------------------------------------------------------------------------
 /** Re-anchor the control bar as three panels at one uniform scale. */
 //-------------------------------------------------------------------------------------------------
@@ -2788,7 +2877,13 @@ void ControlBar::layoutPanels( void )
 			m_animateWindowManager->reset();
 		parent->winGetScreenPosition( &m_panelOrigin.x, &m_panelOrigin.y );
 		parent->winGetPosition( &m_defaultControlBarPosition.x, &m_defaultControlBarPosition.y );
-		const ClassicHudLayout layout = ClassicHudLayoutForDisplay();
+		const Bool unified = m_controlBarSchemeManager && m_controlBarSchemeManager->usesUnifiedHud();
+		const ClassicHudLayout layout = ClassicHudLayoutForDisplay( unified );
+		if( unified && ClassicHudLayoutForDisplay().isWide() )
+		{
+			fitUnifiedPromotions( m_contextParent[ CP_PURCHASE_SCIENCE ], layout );
+			fitUnifiedShortcutBar( m_specialPowerShortcutParent, layout );
+		}
 		const UIRect &viewport = layout.viewport;
 		m_splitHud = layout.isSplit();
 		for( Int panel = 0; panel < CB_PANEL_COUNT; ++panel )
@@ -6324,7 +6419,7 @@ void ControlBar::setLowControlBarConfig( void )
 	Int top = REAL_TO_INT( TheDisplay->getHeight() - 0.1f * TheDisplay->getHeight() );
 	if( m_controlBarSchemeManager && m_controlBarSchemeManager->usesUnifiedHud() )
 	{
-		const ClassicHudLayout hud = ClassicHudLayoutForDisplay();
+		const ClassicHudLayout hud = ClassicHudLayoutForDisplay( TRUE );
 		const Int drop = hud.unifiedDrop( ClassicHudLayout::COMMANDS );
 		top = m_defaultControlBarPosition.y + drop;
 		m_controlBarSchemeManager->setUnifiedRadarOffset( hud.unifiedDrop( ClassicHudLayout::RADAR ) - drop );
@@ -6509,13 +6604,16 @@ void ControlBar::initSpecialPowershortcutBar( Player *player)
 		ControlBarLayoutUniform( m_specialPowerShortcutParent, 1.0f, 1.0f );
 	else if( m_specialPowerShortcutParent )
 	{
-		const ClassicHudLayout layout = ClassicHudLayoutForDisplay();
+		const Bool unified = m_controlBarSchemeManager && m_controlBarSchemeManager->usesUnifiedHud();
+		const ClassicHudLayout layout = ClassicHudLayoutForDisplay( unified );
 		if( layout.isSplit() )
 		{
 			ICoord2D position, size;
 			m_specialPowerShortcutParent->winGetPosition( &position.x, &position.y );
 			m_specialPowerShortcutParent->winGetSize( &size.x, &size.y );
 			m_specialPowerShortcutParent->winSetPosition( layout.area.hi.x - size.x, position.y );
+			if( unified && ClassicHudLayoutForDisplay().isWide() )
+				fitUnifiedShortcutBar( m_specialPowerShortcutParent, layout );
 		}
 	}
 
