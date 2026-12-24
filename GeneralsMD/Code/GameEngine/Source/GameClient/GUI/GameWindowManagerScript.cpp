@@ -539,26 +539,34 @@ static LayoutPlacement theLayoutPlacement = LAYOUT_STRETCH;
 static ICoord2D theControlBarCreationRes = { ClassicHudLayout::DESIGN_WIDTH, ClassicHudLayout::DESIGN_HEIGHT };
 static Bool theControlBarHasSidebar = FALSE;
 
-ClassicHudLayout ClassicHudLayoutForDisplay( Bool unifiedPanels )
+ClassicHudLayout ClassicHudLayoutForSettings( Int width, Int height, Int placement, Int hudWidth, Int hudScale,
+	Bool unifiedPanels )
 {
-	const Int width = TheDisplay ? TheDisplay->getWidth() : 0;
-	const Int height = TheDisplay ? TheDisplay->getHeight() : 0;
-	const Bool retail = TheGlobalData && TheGlobalData->m_hudLayout == HUD_LAYOUT_RETAIL;
 	const ICoord2D design = unifiedPanels
 		? ICoord2D{ ClassicHudLayout::DESIGN_WIDTH, ClassicHudLayout::DESIGN_HEIGHT } : theControlBarCreationRes;
-	ClassicHudLayout layout( width, height, retail ? TheGlobalData->m_hudPlacement : HUD_PLACEMENT_CENTERED,
-		retail ? TheGlobalData->m_hudWidth : HUD_WIDTH_FULL, design,
-		retail ? TheGlobalData->m_hudScale : 0 );
-	if( theControlBarHasSidebar )
-		layout.dockSidebar();
-	return layout;
+	return ClassicHudLayout( width, height, placement, hudWidth, design, hudScale, theControlBarHasSidebar );
+}
+
+ClassicHudLayout ClassicHudLayoutForDisplay( Bool unifiedPanels )
+{
+	const Bool retail = TheGlobalData && TheGlobalData->m_hudLayout == HUD_LAYOUT_RETAIL;
+	return ClassicHudLayoutForSettings( TheDisplay ? TheDisplay->getWidth() : 0, TheDisplay ? TheDisplay->getHeight() : 0,
+		retail ? TheGlobalData->m_hudPlacement : HUD_PLACEMENT_CENTERED,
+		retail ? TheGlobalData->m_hudWidth : HUD_WIDTH_FULL, retail ? TheGlobalData->m_hudScale : 0, unifiedPanels );
+}
+
+static Int scaledHudFontSize( Int pointSize, Real scale )
+{
+	const Int normal = TheGlobalLanguageData ? TheGlobalLanguageData->adjustFontSize( pointSize ) : pointSize;
+	if( scale == 1.0f )
+		return normal;
+	const Int minimum = scale >= 0.75f ? 8 : 4;
+	return MAX( minimum, (Int)(normal * scale + 0.5f) );
 }
 
 Int ClassicHudFontSize( Int pointSize )
 {
-	const Int normal = TheGlobalLanguageData ? TheGlobalLanguageData->adjustFontSize( pointSize ) : pointSize;
-	const ClassicHudLayout layout = ClassicHudLayoutForDisplay();
-	return layout.relativeScale < 1.0f ? MAX( 8, (Int)( normal * layout.relativeScale + 0.5f ) ) : normal;
+	return scaledHudFontSize( pointSize, ClassicHudLayoutForDisplay().relativeScale );
 }
 
 // Contra's weather is a screen overlay. Keep its vertical overscan while
@@ -657,6 +665,17 @@ static Bool theShellHasClassicControls = FALSE;
 static Real theWideFontScale = 0.0f;
 /// where a fitted layout stands: the same fraction of the screen and of the layout, (0.5,0.5) centred
 static Coord2D theLayoutAnchor = { 0.5f, 0.5f };
+
+// The promotion dialog and shortcuts can reach their size limits before
+// the bar does. Use the same viewport for their text and their controls.
+static Int retailWindowFontSize( Int pointSize )
+{
+	const ClassicHudLayout hud = ClassicHudLayoutForDisplay();
+	Real scale = hud.relativeScale;
+	if( theLayoutPlacement == LAYOUT_RETAIL_HUD && hud.viewport.h > 0 )
+		scale *= (Real)hud.overlayViewport( theLayoutAnchor.y == 0.0f ).h / hud.viewport.h;
+	return scaledHudFontSize( pointSize, scale );
+}
 
 // The dialogs a match opens over the battlefield are fitted in both interfaces, centred on a 4:3 panel
 // of their own; a root authored as the whole 800x600 is that panel's veil and covers the display.
@@ -881,11 +900,13 @@ static Bool parseScreenRect( File *file,
 		{
 			if( theLayoutPlacement == LAYOUT_RETAIL_BAR && !parent )
 				theControlBarCreationRes = createRes;
-			const UIRect viewport = ClassicHudLayoutForDisplay().viewport;
+			const ClassicHudLayout hud = ClassicHudLayoutForDisplay();
+			const UIRect viewport = theLayoutPlacement == LAYOUT_RETAIL_BAR
+				? hud.viewport : hud.overlayViewport( theLayoutAnchor.y == 0.0f );
 			xScale = (Real)viewport.w / createRes.x;
 			yScale = (Real)viewport.h / createRes.y;
 			xOffset = viewport.x;
-			yOffset = (Int)(viewport.y * theLayoutAnchor.y);
+			yOffset = viewport.y;
 		}
 		screenRegion.lo.x = xOffset + (Int)((Real)screenRegion.lo.x * xScale);
 		screenRegion.lo.y = yOffset + (Int)((Real)screenRegion.lo.y * yScale);
@@ -988,7 +1009,7 @@ static Bool parseFont( char *token, WinInstanceData *instData,
 	// FONT never were.
 	//
 	if( theLayoutPlacement == LAYOUT_RETAIL_BAR || theLayoutPlacement == LAYOUT_RETAIL_HUD )
-		fontSize = ClassicHudFontSize( fontSize );
+		fontSize = retailWindowFontSize( fontSize );
 	else if( theWideFontScale > 0.0f )
 		fontSize = REAL_TO_INT_FLOOR( fontSize * theWideFontScale );
 	else if( TheGlobalLanguageData )
@@ -2857,7 +2878,7 @@ static GameWindow *parseWindow( File *inFile, char *buffer )
 					if( theLayoutPlacement == LAYOUT_RETAIL_BAR || theLayoutPlacement == LAYOUT_RETAIL_HUD )
 					{
 						const HeaderTemplate *ht = TheHeaderTemplateManager->findHeaderTemplate( instData.m_headerTemplateName );
-						instData.m_font = TheFontLibrary->getFont( ht->m_fontName, ClassicHudFontSize( ht->m_point ), ht->m_bold );
+						instData.m_font = TheFontLibrary->getFont( ht->m_fontName, retailWindowFontSize( ht->m_point ), ht->m_bold );
 					}
 					else if( theWideFontScale > 0.0f )
 					{

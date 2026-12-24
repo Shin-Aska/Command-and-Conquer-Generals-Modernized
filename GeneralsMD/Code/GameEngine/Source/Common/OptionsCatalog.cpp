@@ -1273,6 +1273,15 @@ static Int parseOptionValue( const OptionDef& def, const AsciiString& stored )
 		if( percent < def.lo || percent > def.hi ) return percent < def.lo ? def.lo : def.hi;
 		return RenderScale::Normalize((Int)percent);
 	}
+	if( strcmp( def.iniKey, "HudScale" ) == 0 )
+	{
+		char *end;
+		const long percent = strtol( stored.str(), &end, 10 );
+		if( end == stored.str() || *end != '\0' || percent <= 0 ) return 0;
+		// Early 1.3.0 builds stored positions 1..6 for 75% through 100%.
+		if( percent <= 6 ) return hudScalePosition( 70 + 5 * (Int)percent );
+		return hudScalePosition( percent > HUD_SCALE_MAX ? HUD_SCALE_MAX : (Int)percent );
+	}
 	if( strcmp( def.iniKey, "WaterFftResolution" ) == 0 )
 	{
 		// Old files stored 0=128 and 1=256. New files use explicit dimensions so
@@ -1312,6 +1321,19 @@ Bool parseOptionText( const OptionDef& def, const char *text, Int *value )
 
 	char *end;
 	const long number = strtol( text, &end, 10 );
+	if( strcmp( def.iniKey, "HudScale" ) == 0 )
+	{
+		if( strcasecmp( text, "auto" ) == 0 )
+		{
+			*value = 0;
+			return TRUE;
+		}
+		if( end == text || *end != '\0' || (number != 0 &&
+			(number < HUD_SCALE_MIN || number > HUD_SCALE_MAX || number % HUD_SCALE_STEP != 0)) )
+			return FALSE;
+		*value = hudScalePosition( (Int)number );
+		return TRUE;
+	}
 	if( end == text || *end != '\0' || number < def.lo || number > def.hi )
 		return FALSE;
 
@@ -1328,7 +1350,10 @@ AsciiString formatOptionValue( const OptionDef& def, Int value )
 
 	AsciiString out;
 	const Int bounded = clampOptionValue( def, value );
-	out.format( "%d", strcmp( def.iniKey, "WaterFftResolution" ) == 0 ? (64 << bounded) : bounded );
+	if( strcmp( def.iniKey, "HudScale" ) == 0 )
+		out.format( "%d", bounded == 0 ? 0 : hudScalePercent( bounded ) );
+	else
+		out.format( "%d", strcmp( def.iniKey, "WaterFftResolution" ) == 0 ? (64 << bounded) : bounded );
 	return out;
 }
 

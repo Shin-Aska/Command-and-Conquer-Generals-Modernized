@@ -2639,8 +2639,12 @@ GUI:HudScaleAuto
 "Auto"
 END
 
+GUI:HudScaleFitted
+"HUD Scale (fits %d%%)"
+END
+
 TOOLTIP:HudScale
-"Auto uses the usual size. Choose 75% to 100% to resize the command bar without changing the available HUD width."
+"Auto uses the usual size. Choose 20% to 200% in 5% steps. If the bar would exceed the available width, the label shows what fits. Your chosen size is saved."
 END
 
 GUI:HudAccent

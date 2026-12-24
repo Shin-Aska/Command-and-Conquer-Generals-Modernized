@@ -430,7 +430,7 @@ public:
 	Int m_healthBarColors;				///< 0 the green-to-red health ramp, 1 the owner's player colour (client only)
 	Int m_hudLayout;							///< "HudLayout": HUD_LAYOUT_CLASSIC, _SIDEBAR, _RETAIL or _GRID (OptionsCatalog.h, client only)
 	Int m_hudPlacement;					///< "HudPlacement": centered or split Classic command bar (client only)
-	Int m_hudScale; // 0 Auto; 1..6 select 75..100 percent
+	Int m_hudScale; // Auto, then the manual HUD scale positions in OptionsCatalog.h
 	Int m_hudAccent; // HUD_ACCENT_PLAYER, _FACTION or _NEUTRAL
 	Int m_hudWidth;								///< "HudWidth": HUD_WIDTH_FULL, _21_9 or _16_9, the interface's centred area (client only)
 	Int m_hotkeyScheme;						///< "HotkeyScheme": HOTKEY_SCHEME_CLASSIC, _RED_ALERT or _GRID, independent of HUD layout (client only)

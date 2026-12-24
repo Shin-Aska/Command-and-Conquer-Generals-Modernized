@@ -56,6 +56,7 @@
 #include "PreRTS.h"	// This must go first in EVERY cpp file int the GameEngine
 #include "Lib/Clock.h"
 #include "Common/GlobalData.h"
+#include "Common/ModProfile.h"
 #include "Common/NameKeyGenerator.h"
 #include "Common/OptionsCatalog.h"
 
@@ -1096,10 +1097,24 @@ void ControlBarScheme::init(void)
 		enum { WND_MONEY_FONT_SIZE = 8 };
 		const Bool own = usesUnifiedHud() || m_moneyFontSize > 0;
 		const Int size = usesUnifiedHud() ? 11 : own ? m_moneyFontSize : WND_MONEY_FONT_SIZE;
+		Int points = ClassicHudFontSize( size );
+		// A 20% stock cash slot can be only 15 by 3 pixels. Centre a
+		// single readable line over the bezel, clear of the power meter.
+		const Bool small = !usesUnifiedHud() && !Mods::active() && placement.hud.relativeScale < 1.0f && points < 7;
+		if( small )
+		{
+			ICoord2D pos, slot;
+			win->winGetPosition( &pos.x, &pos.y );
+			win->winGetSize( &slot.x, &slot.y );
+			const Int width = MAX( slot.x, 54 ), height = MAX( slot.y, 10 );
+			win->winSetPosition( pos.x - (width - slot.x) / 2, pos.y - (height - slot.y + 1) / 2 );
+			win->winSetSize( width, height );
+			points = 6;
+		}
 		win->winSetFont( TheFontLibrary->getFont( win->winGetFont()->nameString,
-			ClassicHudFontSize( size ), own ) );
+			points, own ) );
 		win->winSetEnabledTextColors( usesUnifiedHud() ? GameMakeColor( 255, 238, 190, 255 ) :
-			GameMakeColor( 255, 255, 255, 255 ), GameMakeColor( 0, 0, 0, 0 ) );
+			GameMakeColor( 255, 255, 255, 255 ), GameMakeColor( 0, 0, 0, small ? 255 : 0 ) );
 		TextData *text = (TextData *)win->winGetUserData();
 		text->centered = usesUnifiedHud() || !m_moneySignPainted;
 		if( m_moneySignPainted )

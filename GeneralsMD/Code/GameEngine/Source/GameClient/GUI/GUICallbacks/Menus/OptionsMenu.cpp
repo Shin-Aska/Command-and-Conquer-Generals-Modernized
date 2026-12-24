@@ -72,6 +72,7 @@
 #include "GameClient/Mouse.h"
 #include "GameClient/GameText.h"
 #include "GameClient/Display.h"
+#include "GameClient/ClassicHudLayout.h"
 #include "GameClient/DisplayStringManager.h"
 #include "GameClient/GameFont.h"
 #include "GameClient/IMEManager.h"
@@ -129,7 +130,7 @@ static GameWindow *   comboBoxMonitor          = NULL;
 // whenever another monitor is picked.
 static MonitorEntry			menuMonitors[MAX_MONITOR_ENTRIES];
 static Int							menuMonitorCount = 0;
-static DisplayModeEntry	menuModes[MAX_DISPLAY_MODE_ENTRIES];
+static DisplayModeEntry	menuModes[MAX_DISPLAY_MODE_ENTRIES + 1]; // plus a custom window size
 static Int							menuModeCount = 0;
 
 static NameKeyType    comboBoxDetailID      = NAMEKEY_INVALID;
@@ -1324,6 +1325,8 @@ static void fillCatalogWidgets( void )
 			widget->winEnable(FALSE);
 #endif
 		}
+		else if (strcmp(def.iniKey, "HudScale") == 0)
+			GadgetSliderSetStep(widget, 1); // One stop per 5%, including the step from Auto to 20%.
 
 		if (isModernWaterOption(def))
 		{
@@ -1562,7 +1565,8 @@ static MonitorEntry selectedMonitor( void )
 	* monitor that does not have it gets its own desktop size instead, which is the one size every
 	* monitor is sure to show well. */
 //-------------------------------------------------------------------------------------------------
-static void fillResolutionList( const MonitorEntry &monitor, Int wantedWidth, Int wantedHeight )
+static void fillResolutionList( const MonitorEntry &monitor, Int wantedWidth, Int wantedHeight,
+	Bool keepCurrentWindow = FALSE )
 {
 	const Int desktopWidth = monitor.rect.right - monitor.rect.left;
 	const Int desktopHeight = monitor.rect.bottom - monitor.rect.top;
@@ -1583,6 +1587,16 @@ static void fillResolutionList( const MonitorEntry &monitor, Int wantedWidth, In
 			wanted = index;
 		if( mode.width == desktopWidth && mode.height == desktopHeight )
 			desktop = index;
+	}
+	// A manually resized window need not match a monitor mode. Keep that
+	// size for the HUD preview and for Accept when only the UI is changed.
+	if( wanted < 0 && keepCurrentWindow && wantedWidth > 0 && wantedHeight > 0 )
+	{
+		wanted = menuModeCount++;
+		menuModes[wanted] = { wantedWidth, wantedHeight };
+		UnicodeString text;
+		text.format( u"%d x %d", wantedWidth, wantedHeight );
+		GadgetComboBoxAddEntry( comboBoxResolution, text, MENU_ENTRY_COLOR );
 	}
 	GadgetComboBoxSetSelectedPos( comboBoxResolution, wanted >= 0 ? wanted : desktop );
 }
@@ -1639,14 +1653,12 @@ static void updateResolutionEnabled( void )
 		comboBoxResolution->winEnable( selectedWindowMode() != WINDOW_MODE_BORDERLESS );
 }
 
-// Preview the pending settings without reallocating render targets during a drag.
-static void updateRenderScaleNote( void )
+// Use the pending monitor and resolution for both scale previews.
+static void pendingDisplaySize( Int &width, Int &height )
 {
-	GameWindow *note = TheWindowManager->winGetWindowFromId( NULL, NAMEKEY("OptionsMenu.wnd:RenderScaleNote") );
-	GameWindow *slider = findOptionWidget( *findOptionDef("RenderScale") );
-	if( !note || !slider || !comboBoxResolution || !comboBoxMonitor ) return;
-
-	Int width = TheDisplay->getWidth(), height = TheDisplay->getHeight();
+	width = TheDisplay->getWidth();
+	height = TheDisplay->getHeight();
+	if( !comboBoxResolution || !comboBoxMonitor ) return;
 	if( selectedWindowMode() == WINDOW_MODE_BORDERLESS )
 	{
 		const MonitorEntry monitor = selectedMonitor();
@@ -1663,11 +1675,44 @@ static void updateRenderScaleNote( void )
 			height = menuModes[index].height;
 		}
 	}
+}
+
+// Preview the pending settings without reallocating render targets during a drag.
+static void updateRenderScaleNote( void )
+{
+	GameWindow *note = TheWindowManager->winGetWindowFromId( NULL, NAMEKEY("OptionsMenu.wnd:RenderScaleNote") );
+	GameWindow *slider = findOptionWidget( *findOptionDef("RenderScale") );
+	if( !note || !slider || !comboBoxResolution || !comboBoxMonitor ) return;
+	Int width, height;
+	pendingDisplaySize( width, height );
 	const Int percent = GadgetSliderGetPosition(slider);
 	UnicodeString text;
 	text.format( TheGameText->fetch("GUI:RenderScaleNote0"),
 		(Int)RenderScale::Dimension(width, percent), (Int)RenderScale::Dimension(height, percent) );
 	GadgetStaticTextSetText( note, text );
+}
+
+static void updateHudScaleLabel( void )
+{
+	GameWindow *label = TheWindowManager->winGetWindowFromId( NULL, NAMEKEY("OptionsMenu.wnd:LabelHudScale") );
+	GameWindow *slider = findOptionWidget( *findOptionDef("HudScale") );
+	if( !label || !slider ) return;
+	const Int position = GadgetSliderGetPosition( slider );
+	UnicodeString text = TheGameText->fetch( "GUI:HudScale" );
+	if( hudScalePercent( position ) > 100 )
+	{
+		Int width, height;
+		pendingDisplaySize( width, height );
+		Int placement = TheGlobalData->m_hudPlacement, hudWidth = TheGlobalData->m_hudWidth;
+		if( GameWindow *control = findOptionWidget( *findOptionDef("HudPlacement") ) )
+			GadgetComboBoxGetSelectedPos( control, &placement );
+		if( GameWindow *control = findOptionWidget( *findOptionDef("HudWidth") ) )
+			GadgetComboBoxGetSelectedPos( control, &hudWidth );
+		const ClassicHudLayout hud = ClassicHudLayoutForSettings( width, height, placement, hudWidth, position );
+		if( hud.fittedPercent < hudScalePercent( position ) )
+			text.format( TheGameText->fetch( "GUI:HudScaleFitted" ), hud.fittedPercent );
+	}
+	GadgetStaticTextSetText( label, text );
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -2778,6 +2823,7 @@ static void updateSliderReadouts( void )
 		GadgetStaticTextSetText( value, text );
 	}
 	updateRenderScaleNote();
+	updateHudScaleLabel();
 }
 
 static void updateDetailNote( void );
@@ -3350,7 +3396,8 @@ void OptionsMenuInit( WindowLayout *layout, void *userData )
 
 	// the monitor the game is on, and the size it is showing there
 	fillMonitorList();
-	fillResolutionList( selectedMonitor(), TheDisplay->getWidth(), TheDisplay->getHeight() );
+	fillResolutionList( selectedMonitor(), TheDisplay->getWidth(), TheDisplay->getHeight(),
+		TheGlobalData->m_windowMode == WINDOW_MODE_WINDOWED );
 	fillAudioOutputLists();
 
 	// set the display detail
@@ -3822,6 +3869,7 @@ WindowMsgHandledType OptionsMenuSystem( GameWindow *window, UnsignedInt msg,
 				updateResolutionEnabled();
 				updateResolutionNote();
 				updateRenderScaleNote();
+				updateHudScaleLabel();
 				// a choice another row waits on: window mode, water style
 				refreshOptionsDependencies();
 			break;

@@ -94,10 +94,13 @@ tracks which Linux features were accepted upstream.
 - Skirmish warns when Strategic AI would replace a mod's required scripts.
   You can turn it off for that match and keep your usual setting.
 
-- HUD Scale adjusts the command bar from 75% to 100%. Split (Unified) gives
-  supported factions a common steel frame with Player, Faction or Neutral
-  accents. The original Split layout keeps Russia's cables and ECA's stars
-  clear of the command buttons.
+- HUD Scale starts at Auto and offers 20% to 200% in 5% steps. If the bar
+  would be too wide, the label shows the size that fits. The game remembers
+  your selection when you change displays or layouts.
+
+- Split (Unified) gives supported factions a common steel frame with Player,
+  Faction or Neutral accents. The original Split layout keeps Russia's cables
+  and ECA's stars clear of the command buttons.
 
 - In the unmodded game, Centered and Split use USA, China and GLA command
   bars redrawn at four times the original resolution in each dimension.

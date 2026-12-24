@@ -65,6 +65,7 @@
 #include "W3DDevice/GameClient/W3DGameWindow.h"
 #include "W3DDevice/GameClient/W3DDisplay.h"
 #include "W3DDevice/GameClient/W3DGadget.h"
+#include "GameClient/ClassicHudLayout.h"
 
 
 #ifdef _INTERNAL
@@ -93,6 +94,14 @@ void W3DGadgetPushButtonImageDrawOne(GameWindow *window, WinInstanceData *instDa
 	* drags in the whole command-set machinery for one function that takes nothing and returns a
 	* float. */
 extern Real ControlBarHudScale( void );
+
+static Real badgeScale()
+{
+	const Real scale = ControlBarHudScale();
+	if( TheGlobalData && TheGlobalData->m_hudScale && TheGlobalData->m_hudLayout == HUD_LAYOUT_RETAIL )
+		return scale * ClassicHudLayoutForDisplay().relativeScale;
+	return scale;
+}
 
 /** Point size a corner marking wears on a command button at 800x600, which is the resolution the
 	* command bar and its 50x44 buttons were drawn for.  Everything else is this times the scale the
@@ -130,7 +139,7 @@ static GameFont *getBadgeFont( GameWindow *window, Real designPoints = BADGE_DES
 	if( font == NULL )
 		return NULL;
 
-	Int pointSize = REAL_TO_INT_FLOOR( designPoints * ControlBarHudScale() );
+	Int pointSize = REAL_TO_INT_FLOOR( designPoints * badgeScale() );
 	if( pointSize < BADGE_LEAST_POINTS )
 		pointSize = BADGE_LEAST_POINTS;
 
@@ -178,7 +187,7 @@ static void drawReadyCountBadge( GameWindow *window, const UnicodeString &text, 
 	cell.hi.x = cell.lo.x + size.x;
 	cell.hi.y = cell.lo.y + size.y;
 
-	const Int points = max( REAL_TO_INT_FLOOR( READY_COUNT_DESIGN_POINTS * ControlBarHudScale() ), BADGE_LEAST_POINTS );
+	const Int points = max( REAL_TO_INT_FLOOR( READY_COUNT_DESIGN_POINTS * badgeScale() ), BADGE_LEAST_POINTS );
 	GameFont *font = TheFontLibrary->getFont( AsciiString( "Arial" ), points, TRUE );
 	DisplayString *badge = badgeString( text, font );
 	if( badge == NULL )
@@ -389,7 +398,7 @@ static void drawClassicKeyBadge( GameWindow *window, const UnicodeString &text, 
 	const Int pad = 2;
 	const Int maxW = size.x - 2;
 	const Int maxH = min( size.x, size.y ) / 2;
-	while( font != NULL && font->pointSize > BADGE_LEAST_POINTS && textWidth + pad > maxW )
+	while( font != NULL && font->pointSize > BADGE_LEAST_POINTS && (textWidth + pad > maxW || textHeight > maxH) )
 	{
 		font = TheFontLibrary->getFont( font->nameString, font->pointSize - 1, TRUE );
 		badge = badgeString( text, font );
@@ -398,6 +407,10 @@ static void drawClassicKeyBadge( GameWindow *window, const UnicodeString &text, 
 		badge->getSize( &textWidth, &textHeight );
 	}
 
+	// A letter clipped to a few scanlines is unreadable and obscures the
+	// command underneath. The shortcut itself remains active.
+	if( textHeight > maxH + 1 || textWidth > maxW )
+		return;
 	const Int plateH = min( textHeight, maxH );
 	Int plateW = plateH;
 	if( textWidth + pad > plateW )

@@ -213,8 +213,22 @@ inline Bool hudLayoutHasCommandTabs( Int layout ) { return layout != HUD_LAYOUT_
 enum { HUD_PLACEMENT_CENTERED, HUD_PLACEMENT_SPLIT, HUD_PLACEMENT_UNIFIED, HUD_PLACEMENT_COUNT };
 
 enum { HUD_ACCENT_PLAYER, HUD_ACCENT_FACTION, HUD_ACCENT_NEUTRAL, HUD_ACCENT_COUNT };
-enum { HUD_SCALE_COUNT = 7 };
-inline Int hudScalePercent( Int value ) { return value > 0 && value < HUD_SCALE_COUNT ? 70 + value * 5 : 100; }
+// Position zero is Auto. Store manual choices as percentages in Options.ini
+// so that adding steps cannot silently change an existing preference.
+enum { HUD_SCALE_MIN = 20, HUD_SCALE_MAX = 200, HUD_SCALE_STEP = 5, HUD_SCALE_COUNT = 38 };
+static_assert( HUD_SCALE_MIN + (HUD_SCALE_COUNT - 2) * HUD_SCALE_STEP == HUD_SCALE_MAX,
+	"The HUD Scale slider must include Auto and both endpoints" );
+inline Int hudScalePercent( Int position )
+{
+	return position > 0 && position < HUD_SCALE_COUNT ? HUD_SCALE_MIN + (position - 1) * HUD_SCALE_STEP : 100;
+}
+inline Int hudScalePosition( Int percent )
+{
+	if( percent <= 0 ) return 0;
+	if( percent <= HUD_SCALE_MIN ) return 1;
+	if( percent >= HUD_SCALE_MAX ) return HUD_SCALE_COUNT - 1;
+	return 1 + (percent - HUD_SCALE_MIN + HUD_SCALE_STEP / 2) / HUD_SCALE_STEP;
+}
 
 // How wide the in-game interface may spread ("HudWidth", GlobalData m_hudWidth), for either layout: 0 the
 // whole screen, the default; 1 a centred 21:9 area, 2 a centred 16:9 one, so a player on a wider screen

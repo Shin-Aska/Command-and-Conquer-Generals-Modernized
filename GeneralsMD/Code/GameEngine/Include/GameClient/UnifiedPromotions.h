@@ -19,7 +19,7 @@ struct UnifiedPromotionLayout
 	IRegion2D bounds;
 
 	explicit UnifiedPromotionLayout( const ClassicHudLayout &hud, Tree kind )
-		: tree( kind ), scale( hud.viewport.h )
+		: tree( kind ), scale( hud.promotionHeight( ClassicHudLayout::UNIFIED_COMMANDS_TOP, height() + 6 ) )
 	{
 		const Int w = pixels( WIDTH ), h = pixels( height() );
 		const Int room = hud.viewport.y + hud.scaleY( ClassicHudLayout::UNIFIED_COMMANDS_TOP );

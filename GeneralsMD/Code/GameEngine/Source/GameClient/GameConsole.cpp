@@ -251,6 +251,9 @@ static AsciiString describeOption( const OptionDef &def )
 	AsciiString result;
 	if( def.kind == OPTION_BOOL )
 		result.format( "%s = %s (yes/no)", def.iniKey, formatOptionValue( def, def.get() ).str() );
+	else if( strcmp( def.iniKey, "HudScale" ) == 0 )
+		result.format( "%s = %s (0 for Auto, %d..%d in steps of %d)", def.iniKey,
+			formatOptionValue( def, def.get() ).str(), HUD_SCALE_MIN, HUD_SCALE_MAX, HUD_SCALE_STEP );
 	else
 		result.format( "%s = %d (%d..%d)", def.iniKey, clampOptionValue( def, def.get() ), def.lo, def.hi );
 	return result;
@@ -285,6 +288,9 @@ static AsciiString runSetOption( AsciiString arguments )
 	{
 		if( def->kind == OPTION_BOOL )
 			result.format( "set: %s takes yes or no, not '%s'", def->iniKey, arguments.str() );
+		else if( strcmp( def->iniKey, "HudScale" ) == 0 )
+			result.format( "Use Auto, 0 or a percentage from %d to %d in steps of %d for HudScale",
+				HUD_SCALE_MIN, HUD_SCALE_MAX, HUD_SCALE_STEP );
 		else
 			result.format( "set: %s takes a whole number from %d to %d, not '%s'", def->iniKey, def->lo, def->hi, arguments.str() );
 		return result;

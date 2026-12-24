@@ -81,11 +81,14 @@ def run(control, scratch, profile, output, select_template, power_selector=None)
         sx, sy, width, height = slider["r"]
         tx, ty, tw, th = thumb["r"]
         start_x, start_y = tx - sx + tw // 2, ty - sy + th // 2
-        target_x = tw // 2 + round(min(6, entry + .25) * (width - tw) / 6)
+        target_x = tw // 2 + round(entry * (width - tw) / 37)
         send("uidrag OptionsMenu.wnd:SliderHudScale %d %d %d %d" %
              (start_x, start_y, target_x, start_y))
         settle()
-        assert find(slider["n"])["v"] == entry
+        state = tree()
+        assert find(slider["n"], state)["v"] == entry
+        if entry:
+            assert find("OptionsMenu.wnd:ValueHudScale", state)["tx"] == f"{15 + 5 * entry}%"
 
     profile = profile.resolve()
     assert profile.is_relative_to(scratch.resolve()), "Profile must be inside the supplied scratch root"
@@ -94,15 +97,22 @@ def run(control, scratch, profile, output, select_template, power_selector=None)
         "Run a generated map inside the isolated scratch root before this test"
     status = send("status")
     assert status["inGame"], "A live isolated match is required"
+    initial_display = state["display"]
     if any(w["n"] == "OptionsMenu.wnd:SliderHudScale" and not w.get("h") for w in state["windows"]):
         click("OptionsMenu.wnd:ButtonBack")
     resume()
     evidence = []
-    # Rebuild all three placements, including Unified at 75%, 85% and 100%
-    # with a different accent each time.
-    layouts = [(0, 0), (2, 1), (1, 0), (2, 2), (0, 2), (1, 1), (2, 0)]
-    for step, (placement, accent) in enumerate(layouts):
+    # Cover Auto, both endpoints, and the six sizes from earlier builds.
+    # The slider uses positions while Options.ini stores percentages.
+    layouts = [(0, 0, 0), (20, 0, 2), (75, 2, 1), (80, 1, 0), (85, 2, 2),
+               (90, 0, 2), (95, 1, 1), (100, 2, 0), (200, 1, 0)]
+    for percent, placement, accent in layouts:
+        step = (percent - 20) // 5 + 1 if percent else 0
         open_options()
+        if not percent:
+            # The track has to reach every stop even at the minimum resolution.
+            for position in range(1, 38):
+                scale(position)
         scale(step)
         combo("OptionsMenu.wnd:ComboBoxHudPlacement", placement)
         combo("OptionsMenu.wnd:ComboBoxHudAccent", accent)
@@ -113,6 +123,7 @@ def run(control, scratch, profile, output, select_template, power_selector=None)
         assert picked.get("picked", 0) > 0, picked
         settle()
         state = tree()
+        assert state["display"] == initial_display, "Changing the HUD resized the game window"
         # Include the extra columns in mods such as Contra. Keep checking that
         # every stock slot exists even when a selection leaves some slots empty.
         prefix = "ControlBar.wnd:ButtonCommand"
@@ -132,8 +143,7 @@ def run(control, scratch, profile, output, select_template, power_selector=None)
             # A native mod bar can be perfectly clickable. Verify that these
             # are the Unified sockets even when the source WND is 16:9.
             height = state["display"][1]
-            percent = (100, 75, 80, 85, 90, 95, 100)[step]
-            scaled = max(min(height, 540), (height * percent + 50) // 100)
+            scaled = (height * percent + 50) // 100
             general = find("ControlBar.wnd:ButtonGeneral", state)
             money = find("ControlBar.wnd:MoneyDisplay", state)
             assert abs(general["r"][2] - scaled * 72 / 600) <= 1.1, general
@@ -160,7 +170,7 @@ def run(control, scratch, profile, output, select_template, power_selector=None)
             assert 0 <= left < left + width <= menu["display"][0], panel
             # A native panel can pass the input checks too. Require the Unified
             # frame, its header button and all visible choices inside the plate.
-            assert width == (392 * scaled + 300) // 600, panel
+            assert width == (392 * max(scaled, min(height, 540)) + 300) // 600, panel
             assert abs(2 * left + width - menu["display"][0]) <= 2, panel
             ranks = [w for w in menu["windows"] if not w.get("h")
                      and w["n"].startswith("GeneralsExpPoints.wnd:ButtonRank")]
@@ -208,12 +218,29 @@ def run(control, scratch, profile, output, select_template, power_selector=None)
                 assert low[name][1] >= height, (name, low[name])
             click("ControlBar.wnd:ButtonLarge")
             assert rects() == before, "Restoring the bar moved a control"
+        elif percent in (20, 200):
+            # A screen-height offset can raise a tiny bar or drop a large
+            # restore button offscreen. Check the collapsed state itself.
+            toggle = "ControlBar.wnd:ButtonLarge"
+            cash = "ControlBar.wnd:MoneyDisplay"
+            names = (toggle, cash, prefix + "01")
+            before = {name: find(name, state)["r"] for name in names}
+            click(toggle)
+            low = tree()
+            check_targets([find(toggle, low)], low["display"])
+            for name in (toggle, cash):
+                _, y, _, h = find(name, low)["r"]
+                assert before[name][1] < y and y + h <= low["display"][1], (name, y, h)
+            assert find(prefix + "01", low)["r"][1] >= low["display"][1]
+            click(toggle)
+            restored = tree()
+            assert {name: find(name, restored)["r"] for name in names} == before
         preferences = (profile / "Options.ini").read_text()
-        for key, value in (("HudScale", step), ("HudPlacement", placement), ("HudAccent", accent)):
+        for key, value in (("HudScale", percent), ("HudPlacement", placement), ("HudAccent", accent)):
             stored = next((line.split("=", 1)[1].strip() for line in preferences.splitlines()
                            if line.split("=", 1)[0].strip() == key), "0")
             assert int(stored) == value, (key, stored, value)
-        evidence.append({"scale": step, "placement": placement, "accent": accent,
+        evidence.append({"scale": percent, "placement": placement, "accent": accent,
                          "commands": commands, "state": {k: v for k, v in state.items() if k != "windows"}})
         # Reopening reads the accepted preference rather than retaining widgets.
         open_options()
@@ -222,9 +249,10 @@ def run(control, scratch, profile, output, select_template, power_selector=None)
         assert find("OptionsMenu.wnd:ComboBoxHudAccent")["v"] == accent
         click("OptionsMenu.wnd:ButtonBack")
         resume()
-        print("HUD: scale %d placement %d accent %d passed" % (step, placement, accent), flush=True)
+        print("HUD: scale %s placement %d accent %d passed" %
+              (f"{percent}%" if percent else "Auto", placement, accent), flush=True)
     output.write_text(json.dumps(evidence, indent=2))
-    print("HUD: all seven scale preferences, placements, accents and visible command hit targets passed")
+    print("HUD: scale preferences, placements, accents and visible command hit targets passed")
 
 
 def main():

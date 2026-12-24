@@ -6418,9 +6418,12 @@ void ControlBar::setLowControlBarConfig( void )
 
 	TheTacticalView->setHeight((Int)(TheDisplay->getHeight()));
 
-	// Retail leaves a tenth of the screen visible. Unified has two header
-	// heights, both scaled with the HUD rather than with the whole screen.
-	Int top = REAL_TO_INT( TheDisplay->getHeight() - 0.1f * TheDisplay->getHeight() );
+	// Keep the same header visible at every scale. Using a tenth of the
+	// whole screen would raise a small bar and clip a large one's buttons.
+	Int visibleHeight = TheDisplay->getHeight();
+	if( TheGlobalData->m_hudLayout == HUD_LAYOUT_RETAIL && TheGlobalData->m_hudScale )
+		visibleHeight = ClassicHudLayoutForDisplay().viewport.h;
+	Int top = REAL_TO_INT( TheDisplay->getHeight() - 0.1f * visibleHeight );
 	if( m_controlBarSchemeManager && m_controlBarSchemeManager->usesUnifiedHud() )
 	{
 		const ClassicHudLayout hud = ClassicHudLayoutForDisplay( TRUE );
