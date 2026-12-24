@@ -29,6 +29,22 @@ TEST(classic_hud_scale_keeps_input_art_and_gaps_in_one_viewport)
 	CHECK_EQ( hudScalePercent( 6 ), 100 );
 }
 
+TEST(unified_hud_low_stage_shows_complete_headers_at_each_scale)
+{
+	using Layout = ClassicHudLayout;
+	for( Int height : { 720, 1080, 1440, 2160 } )
+	for( Int step = 0; step < HUD_SCALE_COUNT; ++step )
+	{
+		const Layout hud( height * 16 / 9, height, HUD_PLACEMENT_UNIFIED, HUD_WIDTH_FULL, {800,600}, step );
+		const Int radar = hud.viewport.y + hud.unifiedDrop( Layout::RADAR );
+		const Int bar = hud.viewport.y + hud.unifiedDrop( Layout::COMMANDS );
+		CHECK( radar + hud.scaleY( 435 ) < height );
+		CHECK( radar + hud.scaleY( 443 ) > height );
+		CHECK( bar + hud.scaleY( 476 ) < height );
+		CHECK( bar + hud.scaleY( 487 ) > height );
+	}
+}
+
 TEST(unified_hud_preserves_native_wide_and_sidebar_layouts)
 {
 	ClassicHudLayout unified( 1920, 1080, HUD_PLACEMENT_UNIFIED, HUD_WIDTH_FULL );

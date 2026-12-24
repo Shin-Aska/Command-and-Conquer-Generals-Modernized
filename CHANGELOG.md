@@ -99,6 +99,10 @@ tracks which Linux features were accepted upstream.
   accents. The original Split layout keeps Russia's cables and ECA's stars
   clear of the command buttons.
 
+- Split (Unified) fits all nine command columns in Contra 009 and Contra X.
+  Their General Powers menus can show powers supplied by other units and
+  buildings.
+
 - The End of Days shows the General Powers menu when the first slot is a
   placeholder. In Tiberian Dawn Redux, the MCV can finish deploying its
   Construction Yard in the first GDI mission and after packing up a base.

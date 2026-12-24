@@ -80,6 +80,13 @@ struct ClassicHudLayout
 	Int scaleX( Real x ) const { return (Int)( x * viewport.w / designWidth ); }
 	Int scaleY( Int y ) const { return y * viewport.h / DESIGN_HEIGHT; }
 
+	// Stop below the alert lamp on the radar and below the power meter on the
+	// other two plates. The live map and command buttons then sit off screen.
+	Int unifiedDrop( Panel panel ) const
+	{
+		return viewport.h - scaleY( panel == RADAR ? 438 : 481 );
+	}
+
 	Panel panelForX( Real x ) const
 	{
 		const Real center = ( x - viewport.x ) * designWidth / viewport.w;

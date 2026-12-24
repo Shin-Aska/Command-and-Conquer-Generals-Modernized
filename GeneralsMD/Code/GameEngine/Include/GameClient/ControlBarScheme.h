@@ -159,6 +159,13 @@ public:
 	AsciiString m_name;												///< it's name
 	ICoord2D m_ScreenCreationRes;							///< Used to determine what screen res this will look the best on
 	IRegion2D m_clockBounds = {};						///< optional clock surround at the bar's default position
+	// Resolved at layout time, in ClassicHudLayout::Panel order. A scheme with
+	// its own geometry keeps its native art and control positions together.
+	struct UnifiedPanel { const Image *frame, *accent; };
+	UnifiedPanel m_unifiedPanels[3] = {};
+	const Image *m_unifiedGrid18 = NULL;
+	Int m_unifiedRadarOffset = 0;
+	Bool usesUnifiedHud() const { return m_unifiedPanels[0].frame != NULL; }
 	AsciiString m_side;												///< contain what faction type this command bar was made for (used when selecting command bar by template
 	Bool m_controlBarPro;											///< read from ControlBarProReforged.ini, the bar every side wears
 	Image *m_buttonQueueImage;								///< We'll probably want each one to have it's own image.
@@ -450,6 +457,8 @@ public:
 	Real getArtScale( void ) const;
 	/// its signal plate picture, NULL for none
 	const Image *getSignalPlateImage( void ) const { return m_currentScheme ? m_currentScheme->m_signalPlateImage : NULL; }
+	Bool usesUnifiedHud() const { return m_currentScheme && m_currentScheme->usesUnifiedHud(); }
+	void setUnifiedRadarOffset( Int offset );
 	/// the scheme on screen writes the money with thousands separators (MoneyThousands)
 	Bool isMoneyGrouped( void ) const;
 	/// the scheme on screen paints the currency sign itself (MoneySignPainted)

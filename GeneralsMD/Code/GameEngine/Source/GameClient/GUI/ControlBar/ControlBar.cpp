@@ -6291,6 +6291,8 @@ void ControlBar::setDefaultControlBarConfig( void )
 	//
 	TheTacticalView->setHeight((Int)(TheDisplay->getHeight()));
 	m_contextParent[ CP_MASTER ]->winSetPosition(m_defaultControlBarPosition.x, m_defaultControlBarPosition.y);
+	if( m_controlBarSchemeManager )
+		m_controlBarSchemeManager->setUnifiedRadarOffset( 0 );
 	m_contextParent[ CP_MASTER ]->winHide(FALSE);
 
 	repopulateBuildTooltipLayout();
@@ -6317,9 +6319,17 @@ void ControlBar::setLowControlBarConfig( void )
 
 	TheTacticalView->setHeight((Int)(TheDisplay->getHeight()));
 
-	// EA's: the whole bar drops to a tenth of the screen from the bottom, its top edge still showing
-	m_contextParent[ CP_MASTER ]->winSetPosition( m_defaultControlBarPosition.x,
-		REAL_TO_INT( TheDisplay->getHeight() - 0.1f * TheDisplay->getHeight() ) );
+	// Retail leaves a tenth of the screen visible. Unified has two header
+	// heights, both scaled with the HUD rather than with the whole screen.
+	Int top = REAL_TO_INT( TheDisplay->getHeight() - 0.1f * TheDisplay->getHeight() );
+	if( m_controlBarSchemeManager && m_controlBarSchemeManager->usesUnifiedHud() )
+	{
+		const ClassicHudLayout hud = ClassicHudLayoutForDisplay();
+		const Int drop = hud.unifiedDrop( ClassicHudLayout::COMMANDS );
+		top = m_defaultControlBarPosition.y + drop;
+		m_controlBarSchemeManager->setUnifiedRadarOffset( hud.unifiedDrop( ClassicHudLayout::RADAR ) - drop );
+	}
+	m_contextParent[ CP_MASTER ]->winSetPosition( m_defaultControlBarPosition.x, top );
 	m_contextParent[ CP_MASTER ]->winHide(FALSE);
 	setUpDownImages();
 

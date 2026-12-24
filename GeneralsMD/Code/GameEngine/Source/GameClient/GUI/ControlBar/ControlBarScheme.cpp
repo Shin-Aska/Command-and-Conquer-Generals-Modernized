@@ -647,6 +647,137 @@ static void findPieces( const AsciiString& prefix, const char *middle, const cha
 	}
 }
 
+struct ClassicHudJoin;
+static const ClassicHudJoin *classicHudJoin( const Image *image );
+static const Int UNIFIED_GRID_SLOTS = 18;
+
+static void loadUnifiedHud( ControlBarScheme &scheme, const ClassicHudLayout &hud )
+{
+	scheme.m_unifiedPanels[0].frame = NULL;
+	scheme.m_unifiedGrid18 = NULL;
+	if( !hud.isUnified() || TheGlobalData->m_hudLayout != HUD_LAYOUT_RETAIL )
+		return;
+
+	// Only replace a known bottom bar. Contra uses the same base images with
+	// nine columns of commands, including the space reserved for the tools.
+	Bool supported = FALSE;
+	for( const auto &layer : scheme.m_layer )
+		for( const auto *part : layer )
+			if( part && part->m_image && classicHudJoin( part->m_image ) )
+				supported = TRUE;
+	if( !supported )
+		return;
+	if( TheControlBar && TheControlBar->hasCommandWindow( UNIFIED_GRID_SLOTS - 1 )
+		&& !TheControlBar->hasCommandWindow( UNIFIED_GRID_SLOTS ) )
+	{
+		scheme.m_unifiedGrid18 = TheMappedImageCollection->findImageByName( "UnifiedGrid18" );
+		if( !scheme.m_unifiedGrid18 )
+			return;
+	}
+
+	static const char *const names[] = { "UnifiedRadar", "UnifiedCommands", "UnifiedSelection" };
+	static_assert( ARRAY_SIZE( names ) == ClassicHudLayout::PANEL_COUNT &&
+		ARRAY_SIZE( names ) == ARRAY_SIZE( scheme.m_unifiedPanels ), "Unified panel count" );
+	for( Int i = 0; i < ClassicHudLayout::PANEL_COUNT; ++i )
+	{
+		AsciiString name = names[i];
+		auto &panel = scheme.m_unifiedPanels[i];
+		panel.frame = TheMappedImageCollection->findImageByName( name );
+		name.concat( "Accent" );
+		panel.accent = TheMappedImageCollection->findImageByName( name );
+		if( !panel.frame || !panel.accent )
+		{
+			scheme.m_unifiedPanels[0].frame = NULL;
+			return;
+		}
+	}
+}
+
+// Match the live hit targets to the sockets on the three faceplates. All
+// positions are local to a panel in the same 800x600 space as ControlBar.wnd.
+// Keep the actual buttons (including their hotkeys, tooltips and callbacks).
+static void placeUnifiedControls( const ClassicHudLayout &hud, Bool grid18 )
+{
+	const auto place = [&]( const char *name, Int panel, Real x, Int y, Int w, Int h ) -> GameWindow *
+	{
+		GameWindow *win = TheWindowManager->winGetWindowFromId( NULL, TheNameKeyGenerator->nameToKey( name ) );
+		if( win )
+		{
+			ICoord2D parent = {};
+			if( win->winGetParent() )
+				win->winGetParent()->winGetScreenPosition( &parent.x, &parent.y );
+			const IRegion2D frame = hud.frameAtRest( panel );
+			win->winSetPosition( frame.lo.x + hud.scaleX( x ) - parent.x, frame.lo.y + hud.scaleY( y ) - parent.y );
+			win->winSetSize( hud.scaleX( w ), hud.scaleY( h ) );
+		}
+		return win;
+	};
+
+	static const char *const states[] = { "", "H", "P", "D" };
+	const auto key = [&]( const char *name, const char *art, Int x, Int y, Int w, Int h, Int panel,
+			const Image **images )
+	{
+		findPieces( "Unified", art, states, ARRAY_SIZE( states ), images );
+		GameWindow *win = place( name, panel, x, y, w, h );
+		if( win )
+		{
+			GadgetButtonSetEnabledImage( win, images[0] );
+			GadgetButtonSetHiliteImage( win, images[1] );
+			GadgetButtonSetHiliteSelectedImage( win, images[2] );
+			GadgetButtonSetDisabledImage( win, images[3] );
+		}
+	};
+
+	const Int commands = ClassicHudLayout::COMMANDS;
+	const Int selection = ClassicHudLayout::SELECTION;
+	const Image *images[4];
+	key( "ControlBar.wnd:ButtonOptions", "Options", 10, 493, 32, 22, commands, images );
+	key( "ControlBar.wnd:ButtonIdleWorker", "Worker", 10, 518, 32, 22, commands, images );
+	key( "ControlBar.wnd:ButtonPlaceBeacon", "Beacon", 10, 543, 32, 22, commands, images );
+	key( "ControlBar.wnd:PopupCommunicator", "Chat", 10, 568, 32, 22, commands, images );
+	place( "ControlBar.wnd:MoneyDisplay", commands, 164, 439, 118, 21 );
+	place( "ControlBar.wnd:PowerWindow", commands, 83, 469, 280, 7 );
+	if( grid18 )
+	{
+		// Slots run down each column. Keep the original command windows so
+		// orders, key bindings and tooltips all follow the visible icons.
+		for( Int i = 0; i < UNIFIED_GRID_SLOTS; ++i )
+		{
+			AsciiString name;
+			name.format( "ControlBar.wnd:ButtonCommand%02d", i + 1 );
+			place( name.str(), commands, 48 + (i / 2) * 42.5f, 495 + (i % 2) * 51, 39, 42 );
+		}
+		GameWindow *clock = place( "ControlBar.wnd:Clock", commands, 24, 434, 112, 30 );
+		const Image *image = TheMappedImageCollection->findImageByName( "UnifiedClock" );
+		if( clock && image )
+		{
+			clock->winSetStatus( WIN_STATUS_IMAGE );
+			clock->winSetEnabledImage( 0, image );
+			clock->winSetHiliteImage( 0, image );
+		}
+	}
+	const Image *down[4], *up[4], *rank[4];
+	key( "ControlBar.wnd:ButtonLarge", "Down", 50, 439, 51, 24, selection, down );
+	key( "ControlBar.wnd:ButtonGeneral", "General", 106, 439, 72, 24, selection, rank );
+	findPieces( "Unified", "Up", states, ARRAY_SIZE( states ), up );
+	// setUpDownImages expects the highlighted image before the normal one.
+	TheControlBar->updateUpDownImages( up[1], up[0], up[2], down[1], down[0], down[2], rank[0], rank[1] );
+
+	place( "ControlBar.wnd:LeftHUD", ClassicHudLayout::RADAR, 11, 443, 167, 152 );
+	GameWindow *alert = place( "ControlBar.wnd:WinUAttack", ClassicHudLayout::RADAR, 137, 421, 37, 14 );
+	if( alert )
+	{
+		alert->winSetEnabledImage( 0, TheMappedImageCollection->findImageByName( "UnifiedAlert" ) );
+		alert->winSetDisabledImage( 0, TheMappedImageCollection->findImageByName( "UnifiedAlertOn" ) );
+	}
+	GameWindow *experience = TheWindowManager->winGetWindowFromId( NULL, NAMEKEY( "ControlBar.wnd:ExpBarForeground" ) );
+	if( experience )
+		experience->winSetEnabledImage( 0, TheMappedImageCollection->findImageByName( "UnifiedExperience" ) );
+	TheControlBar->updateBuildQueueDisabledImages( TheMappedImageCollection->findImageByName( "UnifiedQueue" ) );
+	TheControlBar->updateRightHUDImage( TheMappedImageCollection->findImageByName( "UnifiedPortrait" ) );
+	TheControlBar->updateBorderColor( GameMakeColor( 55, 69, 80, 255 ) );
+}
+
 static const char *const theFrameSuffixes[ ControlBarScheme::FRAME_PIECE_COUNT ] = { "TL", "T", "TR", "L", "C", "R", "BL", "B", "BR" };
 
 void ControlBarTooltipImages::find( const AsciiString& prefix )
@@ -729,6 +860,7 @@ void ControlBarScheme::init(void)
 	GameWindow *win = NULL;
 
 	const ControlBarSchemePlacement placement = schemePlacement( m_ScreenCreationRes );
+	loadUnifiedHud( *this, placement.hud );
 
 	// The bar is at its default position now. Its painting and its windows
 	// move together when minimised, so apply the animation offset only at draw time.
@@ -840,11 +972,14 @@ void ControlBarScheme::init(void)
 		// set every time, so a scheme without the keys (the observer's, when a player is out) gets
 		// ControlBar.wnd's Arial 8 and centring back
 		enum { WND_MONEY_FONT_SIZE = 8 };
-		const Bool own = m_moneyFontSize > 0;
+		const Bool own = usesUnifiedHud() || m_moneyFontSize > 0;
+		const Int size = usesUnifiedHud() ? 11 : own ? m_moneyFontSize : WND_MONEY_FONT_SIZE;
 		win->winSetFont( TheFontLibrary->getFont( win->winGetFont()->nameString,
-			ClassicHudFontSize( own ? m_moneyFontSize : WND_MONEY_FONT_SIZE ), own ) );
+			ClassicHudFontSize( size ), own ) );
+		win->winSetEnabledTextColors( usesUnifiedHud() ? GameMakeColor( 255, 238, 190, 255 ) :
+			GameMakeColor( 255, 255, 255, 255 ), GameMakeColor( 0, 0, 0, 0 ) );
 		TextData *text = (TextData *)win->winGetUserData();
-		text->centered = !m_moneySignPainted;
+		text->centered = usesUnifiedHud() || !m_moneySignPainted;
 		if( m_moneySignPainted )
 			text->leftMargin = 0;
 	}
@@ -936,6 +1071,9 @@ void ControlBarScheme::init(void)
 			continue;
 		placeSchemeWindow( win, ul, lr, placement );
 	}
+
+	if( TheControlBar && usesUnifiedHud() )
+		placeUnifiedControls( placement.hud, m_unifiedGrid18 != NULL );
 
 	//
 	// The fork's layouts re-anchor the windows from the scheme's viewport. The retail bar
@@ -1212,86 +1350,52 @@ static Color unifiedHudAccent( Color factionColor )
 		return neutral;
 	// The native scheme declares the faction's trim; its preferred lobby
 	// colour can be a different shade. A scheme without trim falls back to Player.
-	if( TheGlobalData->m_hudAccent == HUD_ACCENT_FACTION && ( factionColor & 0x00ffffff ) != 0 )
-		return factionColor | 0xff000000;
-	return clientPlayerColor( player );
+	const Color color = TheGlobalData->m_hudAccent == HUD_ACCENT_FACTION && (factionColor & 0x00ffffff) != 0
+		? factionColor : clientPlayerColor( player );
+	// The trim is a narrow light on dark metal. Mix in a little white so
+	// dark player colours still have a visible edge against the plate.
+	UnsignedByte r, g, b, a;
+	GameGetColorComponents( color, &r, &g, &b, &a );
+	return GameMakeColor( (4 * r + 255) / 5, (4 * g + 255) / 5, (4 * b + 255) / 5, 255 );
 }
 
-static void drawUnifiedHudPanel( const ClassicHudLayout &hud, ICoord2D offset, Int panel, Color factionColor )
+void ControlBarSchemeManager::setUnifiedRadarOffset( Int offset )
 {
-	const IRegion2D frame = hud.frameAtRest( panel );
-	const Int x0 = frame.lo.x + offset.x, x1 = frame.hi.x + offset.x;
-	const Int bottom = frame.hi.y + offset.y;
-	const Int top = hud.viewport.y + offset.y + hud.scaleY( panel == ClassicHudLayout::RADAR ? 417 :
-		panel == ClassicHudLayout::COMMANDS ? 464 : 436 );
-	const Int bevel = MAX( 2, hud.scaleX( 8 ) );
-	const Int rim = MAX( 1, hud.scaleX( 2 ) );
-	const Color accent = unifiedHudAccent( factionColor );
+	if( !usesUnifiedHud() || offset == m_currentScheme->m_unifiedRadarOffset )
+		return;
+	// The radar and lamp are children of the moving bar. Apply only the
+	// difference so restoring a stage twice never walks either window.
+	for( const char *name : { "ControlBar.wnd:LeftHUD", "ControlBar.wnd:WinUAttack" } )
+	{
+		GameWindow *win = TheWindowManager->winGetWindowFromId( NULL, TheNameKeyGenerator->nameToKey( name ) );
+		if( win )
+		{
+			ICoord2D pos;
+			win->winGetPosition( &pos.x, &pos.y );
+			win->winSetPosition( pos.x, pos.y + offset - m_currentScheme->m_unifiedRadarOffset );
+		}
+	}
+	m_currentScheme->m_unifiedRadarOffset = offset;
+}
+
+static void drawUnifiedHud( const ControlBarScheme &scheme, const ClassicHudLayout &hud, ICoord2D offset )
+{
+	static const Int top[] = { 410, 429, 430 };
+	const Color accent = unifiedHudAccent( scheme.m_commandBarBorderColor );
 	TheDisplay->enableClipping( FALSE );
-	// Pixel-aligned bands form a brushed steel gradient without resampling art.
-	for( Int y = top; y < bottom; ++y )
+	for( Int panel = 0; panel < ClassicHudLayout::PANEL_COUNT; ++panel )
 	{
-		const Int inset = MAX( 0, bevel - ( y - top ) );
-		const Int depth = ( y - top ) * 100 / MAX( 1, bottom - top );
-		const Int shade = (depth < 7 ? 102 - depth * 6 : 47 - depth / 5)
-			+ ((y - top) % MAX( 2, hud.scaleY( 3 ) ) == 0 ? 3 : 0);
-		TheDisplay->drawFillRect( x0 + inset, y, x1 - x0 - 2 * inset, 1,
-			GameMakeColor( shade, shade + 9, shade + 16, 255 ) );
-	}
-	const Color edge = GameMakeColor( 9, 14, 18, 255 );
-	const Color light = GameMakeColor( 154, 167, 174, 255 );
-	TheDisplay->drawLine( x0, bottom, x0, top + bevel, rim, edge );
-	TheDisplay->drawLine( x0, top + bevel, x0 + bevel, top, rim, light );
-	TheDisplay->drawLine( x0 + bevel, top, x1 - bevel, top, rim, light );
-	TheDisplay->drawLine( x1 - bevel, top, x1, top + bevel, rim, light );
-	TheDisplay->drawLine( x1, top + bevel, x1, bottom, rim, edge );
-	TheDisplay->drawLine( x0 + bevel, top + rim * 2, x1 - bevel, top + rim * 2, rim, accent );
-	for( Int x : { x0 + bevel, x1 - bevel } )
-	{
-		TheDisplay->drawFillRect( x - rim, top + bevel, rim * 2 + 1, rim * 2 + 1, edge );
-		TheDisplay->drawLine( x - rim, top + bevel, x + rim, top + bevel, 1, light );
-	}
-	// Recess the live command rectangles rather than inventing a second grid.
-	// Empty sockets remain visible, including the final command slot.
-	if( panel == ClassicHudLayout::COMMANDS )
-	{
-		const Color well = GameMakeColor( 9, 16, 22, 255 );
-		const Color lip = GameMakeColor( 78, 92, 101, 255 );
-		for( Int slot = 1; slot <= 14; ++slot )
-		{
-			AsciiString name;
-			name.format( "ControlBar.wnd:ButtonCommand%02d", slot );
-			GameWindow *window = TheWindowManager->winGetWindowFromId( NULL, TheNameKeyGenerator->nameToKey( name ) );
-			if( !window )
-				continue;
-			IRegion2D cell;
-			ICoord2D size;
-			window->winGetScreenPosition( &cell.lo.x, &cell.lo.y );
-			window->winGetSize( &size.x, &size.y );
-			cell.hi = { cell.lo.x + size.x, cell.lo.y + size.y };
-			if( cell.lo.x < x0 || cell.hi.x > x1 || cell.lo.y < top || cell.hi.y > bottom )
-				continue;
-			TheDisplay->drawFillRect( cell.lo.x - rim, cell.lo.y - rim,
-				cell.width() + 2 * rim, cell.height() + 2 * rim, well );
-			TheDisplay->drawOpenRect( cell.lo.x - rim, cell.lo.y - rim,
-				cell.width() + 2 * rim, cell.height() + 2 * rim, MAX( 1, rim / 2 ), lip );
-		}
-		for( Int vent = 0; vent < 5; ++vent )
-		{
-			const Int x = x0 + hud.scaleX( 15 + vent * 6 );
-			TheDisplay->drawLine( x, top + hud.scaleY( 14 ), x + hud.scaleX( 3 ), top + hud.scaleY( 6 ), rim, edge );
-		}
-	}
-	// The command panel's raised money socket is separate from the grid rail.
-	if( panel == ClassicHudLayout::COMMANDS )
-	{
-		const Int cx = ( x0 + x1 ) / 2;
-		const Int half = hud.scaleX( 64 );
-		const Int y = hud.viewport.y + offset.y + hud.scaleY( 433 );
-		TheDisplay->drawFillRect( cx - half, y, half * 2, top - y,
-			GameMakeColor( 32, 43, 51, 255 ) );
-		TheDisplay->drawOpenRect( cx - half, y, half * 2, top - y, rim, light );
-		TheDisplay->drawLine( cx - half + rim, y + rim * 2, cx + half - rim, y + rim * 2, rim, accent );
+		const IRegion2D frame = hud.frameAtRest( panel );
+		const Int left = frame.lo.x + offset.x, right = frame.hi.x + offset.x;
+		const Int shift = offset.y + (panel == ClassicHudLayout::RADAR ? scheme.m_unifiedRadarOffset : 0);
+		const Int y = frame.lo.y + hud.scaleY( top[panel] ) + shift;
+		const Int bottom = frame.hi.y + shift;
+		const auto &art = scheme.m_unifiedPanels[panel];
+		TheDisplay->drawImage( art.frame, left, y, right, bottom );
+		if( panel == ClassicHudLayout::COMMANDS && scheme.m_unifiedGrid18 )
+			TheDisplay->drawImage( scheme.m_unifiedGrid18, left + hud.scaleX( 45 ), frame.lo.y + shift + hud.scaleY( 491 ),
+				left + hud.scaleX( 431 ), frame.lo.y + shift + hud.scaleY( 593 ) );
+		TheDisplay->drawImage( art.accent, left, y, right, bottom, accent );
 	}
 }
 
@@ -1324,13 +1428,12 @@ void ControlBarScheme::drawRetail( ICoord2D offset, Bool foreground )
 				continue;
 			}
 
-			if( placement.hud.isUnified() && classicHudJoin( part->m_image ) )
+			const ClassicHudJoin *join = classicHudJoin( part->m_image );
+			if( usesUnifiedHud() && join )
 			{
-				for( Int panel = 0; panel < ClassicHudLayout::PANEL_COUNT; ++panel )
-					drawUnifiedHudPanel( placement.hud, offset, panel, m_commandBarBorderColor );
+				drawUnifiedHud( *this, placement.hud, offset );
 				continue;
 			}
-			const ClassicHudJoin *join = classicHudJoin( part->m_image );
 			for( Int panel = 0; panel < ClassicHudLayout::PANEL_COUNT; ++panel )
 				drawSplitClassicHudPanel( part->m_image, rect, placement.hud, offset, panel, join, m_clockBounds );
 		}
@@ -1703,12 +1806,12 @@ void ControlBarSchemeManager::radarFrameRect( const Image *const *frame, const I
 
 Bool ControlBarSchemeManager::isMoneyGrouped( void ) const
 {
-	return m_currentScheme != NULL && m_currentScheme->m_moneyThousands;
+	return m_currentScheme && (m_currentScheme->usesUnifiedHud() || m_currentScheme->m_moneyThousands);
 }
 
 Bool ControlBarSchemeManager::isMoneySignPainted( void ) const
 {
-	return m_currentScheme != NULL && m_currentScheme->m_moneySignPainted;
+	return m_currentScheme && !m_currentScheme->usesUnifiedHud() && m_currentScheme->m_moneySignPainted;
 }
 
 Int ControlBarSchemeManager::radarArtTop( Int fallback ) const

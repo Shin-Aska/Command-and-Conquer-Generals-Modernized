@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Exercise HUD options and hit targets in an already running isolated match.
 
-Launch the candidate with -offscreen -control and an isolated ZH_USER_DATA_DIR.
+Launch the candidate with -hiddenwindow -control and an isolated ZH_USER_DATA_DIR.
+The options menu needs a display with the requested resolution available.
 Pass its scratch root and active profile explicitly. No game assets are required
 by this driver, and no installed profile is opened or modified by the driver.
 """
@@ -16,7 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "Tools"))
 from control_client import Control
 
 
-def run(control, scratch, profile, output, select_template):
+def run(control, scratch, profile, output, select_template, power_selector=None):
     def send(command):
         result = control.send(command)
         if not result.get("ok"):
@@ -36,6 +37,16 @@ def run(control, scratch, profile, output, select_template):
     def click(name):
         send("uiclick " + name)
         settle()
+
+    def check_targets(windows, display):
+        for window in windows:
+            if window.get("h"):
+                continue
+            x, y, w, h = window["r"]
+            assert 0 <= x < x + w <= display[0] and 0 <= y < y + h <= display[1], window
+            if window["e"]:
+                hit = send("uihit %d %d" % (x + w // 2, y + h // 2))["hits"][0]
+                assert hit["hit"] == window["n"], (window, hit)
 
     def resume():
         if any(w["n"] == "QuitMenu.wnd:ButtonReturn" and not w.get("h") for w in tree()["windows"]):
@@ -80,11 +91,12 @@ def run(control, scratch, profile, output, select_template):
         click("OptionsMenu.wnd:ButtonBack")
     resume()
     evidence = []
-    # All scale steps, all placement modes and all accents, with live rebuilding.
-    for step in range(7):
+    # Rebuild all three placements, including Unified at 75%, 85% and 100%
+    # with a different accent each time.
+    layouts = [(0, 0), (2, 1), (1, 0), (2, 2), (0, 2), (1, 1), (2, 0)]
+    for step, (placement, accent) in enumerate(layouts):
         open_options()
         scale(step)
-        placement, accent = step % 3, step % 3
         combo("OptionsMenu.wnd:ComboBoxHudPlacement", placement)
         combo("OptionsMenu.wnd:ComboBoxHudAccent", accent)
         click("OptionsMenu.wnd:ButtonAccept")
@@ -94,17 +106,72 @@ def run(control, scratch, profile, output, select_template):
         assert picked.get("picked", 0) > 0, picked
         settle()
         state = tree()
-        commands = [find("ControlBar.wnd:ButtonCommand%02d" % i, state) for i in range(1, 15)]
+        # Include the extra columns in mods such as Contra. Keep checking that
+        # every stock slot exists even when a selection leaves some slots empty.
+        prefix = "ControlBar.wnd:ButtonCommand"
+        slots = {int(w["n"][len(prefix):]): w for w in state["windows"]
+                 if w["n"].startswith(prefix) and w["n"][len(prefix):].isdigit()}
+        assert set(range(1, 15)) <= slots.keys(), slots.keys()
+        commands = [slots[i] for i in sorted(slots)]
         assert all(w["r"][2] > 0 and w["r"][3] > 0 for w in commands)
         assert commands[-1]["r"][0] + commands[-1]["r"][2] <= state["display"][0]
         # Any currently visible command must receive input at its own centre.
         assert any(not w.get("h") for w in commands), "The selected object has no command grid"
-        for window in commands:
-            if window.get("h") or not window["e"]:
-                continue
-            x, y, w, h = window["r"]
-            hit = send("uihit %d %d" % (x + w // 2, y + h // 2))["hits"][0]
-            assert hit["hit"] == window["n"], (window, hit)
+        utilities = [find("ControlBar.wnd:" + name, state) for name in
+                     ("ButtonOptions", "ButtonIdleWorker", "ButtonPlaceBeacon",
+                      "PopupCommunicator", "ButtonLarge", "ButtonGeneral")]
+        check_targets(commands + utilities, state["display"])
+        if placement == 2 and state["display"][0] * 9 >= state["display"][1] * 16:
+            # Check unoccupied slots too. A different selection can populate
+            # those slots without going through the layout code again.
+            for command in commands:
+                x, y, w, h = command["r"]
+                for tool in utilities:
+                    a, b, width, height = tool["r"]
+                    assert (x + w <= a or a + width <= x or y + h <= b or b + height <= y), (command, tool)
+
+            parent = "GeneralsExpPoints.wnd:GenExpParent"
+            click("ControlBar.wnd:ButtonGeneral")
+            menu = tree()
+            assert not find(parent, menu).get("h")
+            ranks = [w for w in menu["windows"] if w["n"].startswith("GeneralsExpPoints.wnd:ButtonRank")]
+            assert any(not w.get("h") for w in ranks)
+            done = "GeneralsExpPoints.wnd:ButtonExit"
+            check_targets(ranks + [find(done, menu)], menu["display"])
+            click(done)
+            assert find(parent).get("h")
+
+            if power_selector:
+                # Some mods expose a separate menu of powers provided by
+                # other objects. Clicking its selector must populate the grid.
+                selector = find(power_selector)
+                assert selector["e"] and not selector.get("h"), selector
+                check_targets([selector], state["display"])
+                click(power_selector)
+                powers = [w for w in tree()["windows"] if w["n"].startswith(prefix) and not w.get("h")]
+                assert powers, "The selector opened an empty powers menu"
+                assert {w["n"] for w in powers} != {w["n"] for w in commands if not w.get("h")}, \
+                    "The selected unit's commands are still showing"
+                check_targets(powers, state["display"])
+                assert send("pick " + select_template).get("picked", 0) > 0
+                settle()
+            names = ("ButtonLarge", "MoneyDisplay", "WinUAttack", "PowerWindow",
+                     "LeftHUD", "ButtonCommand01", "RightHUD")
+
+            def rects():
+                current = tree()
+                return {name: find("ControlBar.wnd:" + name, current)["r"] for name in names}
+
+            before = rects()
+            click("ControlBar.wnd:ButtonLarge")
+            low = rects()
+            height = state["display"][1]
+            for name in ("ButtonLarge", "MoneyDisplay", "WinUAttack", "PowerWindow"):
+                assert low[name][1] + low[name][3] <= height, (name, low[name])
+            for name in ("LeftHUD", "ButtonCommand01", "RightHUD"):
+                assert low[name][1] >= height, (name, low[name])
+            click("ControlBar.wnd:ButtonLarge")
+            assert rects() == before, "Restoring the bar moved a control"
         preferences = (profile / "Options.ini").read_text()
         for key, value in (("HudScale", step), ("HudPlacement", placement), ("HudAccent", accent)):
             stored = next((line.split("=", 1)[1].strip() for line in preferences.splitlines()
@@ -131,9 +198,10 @@ def main():
     parser.add_argument("--profile", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--select-template", required=True, help="A local object with a command grid, e.g. RussiaCommandCenter")
+    parser.add_argument("--power-selector", help="A visible menu shortcut, e.g. GenPowersShortcutBarUS.wnd:ButtonCommand1 for Contra Air Force")
     args = parser.parse_args()
     with Control(args.port, timeout=60) as control:
-        run(control, args.scratch_root, args.profile, args.output, args.select_template)
+        run(control, args.scratch_root, args.profile, args.output, args.select_template, args.power_selector)
 
 
 if __name__ == "__main__":
