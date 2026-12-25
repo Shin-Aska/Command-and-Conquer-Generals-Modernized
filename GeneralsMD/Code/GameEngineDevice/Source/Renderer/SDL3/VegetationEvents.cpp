@@ -171,7 +171,7 @@ int Battlefield::toxinStart(Vec at,WeaponMark::Kind kind,unsigned owner,std::vec
         if(hit.owner==owner) return hit.tick;
         // The initial FX and its cleanup object can arrive a tick apart.
         // Never bind a later spray or missile to an old, empty crater.
-        if(!hit.owner && tick>=hit.tick && tick-hit.tick<=4) fresh=&hit;
+        if(!hit.owner && tick>=hit.tick && tick-hit.tick<=clock.ticks(4)) fresh=&hit;
     }
     if(!fresh) return -1;
     fresh->owner=owner;
@@ -187,9 +187,7 @@ void Battlefield::remember(const WeaponMark& mark,size_t index) {
     }
 }
 
-static int mergeWindow(float ticksPerGameSecond) {
-    return int(ceilf(.30f*ticksPerGameSecond));
-}
+constexpr int MergeFrames=9; // 0.3 game seconds
 
 void Battlefield::restore(const WeaponMark& mark,size_t index,int now,float ticksPerGameSecond) {
     if(!surface.contains(mark.x,mark.y)) return;
@@ -198,7 +196,7 @@ void Battlefield::restore(const WeaponMark& mark,size_t index,int now,float tick
     // Later stages are often a fraction of a unit away from the initial
     // centre. Resume the merge window without replaying pressure or fire.
     if(mark.kind==WeaponMark::Heavy && mark.tick>0 && now>=mark.tick &&
-       now-mark.tick<=mergeWindow(ticksPerGameSecond) && recent.size()<256) {
+       now-mark.tick<=Clock(ticksPerGameSecond).ticks(MergeFrames) && recent.size()<256) {
         Detonation d{{mark.x,mark.y,0},mark.tick};
         d.scar=mark.radius;
         d.mark=index;
@@ -284,13 +282,13 @@ RadiationZone* Battlefield::radiation(uint32_t owner,Vec at,float radius,int bor
         }
         if(!waitingRadiation.erase(owner)) surface.fallout(at,radius);
         const int seed=surface.cell(at.y)*surface.cellsX+surface.cell(at.x);
-        radiationZones.push_back({owner,at,radius,born,expires,tick-150,false,falloutPatches(at,radius,seed)});
+        radiationZones.push_back({owner,at,radius,born,expires,-1,false,falloutPatches(at,radius,seed)});
         it=radiationZones.end()-1;
         // Only an impact may knock down trees. A delayed radiation pulse,
         // a revealed field or a loaded save must never create another wave.
-        if(tick-born<=2) {
+        if(tick-born<=clock.ticks(2)) {
             auto hit=std::find_if(shocks.begin(),shocks.end(),[&](const Wave& w) {
-                return tick-w.start<6 && distance2(at,w.origin)<100;
+                return tick-w.start<clock.ticks(6) && distance2(at,w.origin)<100;
             });
             if(hit!=shocks.end()) hit->radius=std::max(hit->radius,radius*.91f);
         }
@@ -298,9 +296,14 @@ RadiationZone* Battlefield::radiation(uint32_t owner,Vec at,float radius,int bor
     it->active=true;
     it->born=std::min(it->born,born);
     it->expires=expires;
-    if(tick-it->lastStamp>=150 || (tick+1>=expires && tick!=it->lastStamp)) {
-        it->lastStamp=tick;
-        if(contacts.size()<256) contacts.push_back({at,radius});
+    // The source already saves its start tick. Reconstruct the latest
+    // five-second pulse even if a load or slow draw lands between pulses.
+    constexpr int interval=5*30;
+    const int elapsed=clock.frame(tick-it->born);
+    const int pulse=tick+1>=expires ? tick : it->born+clock.ticks(elapsed/interval*interval);
+    if(pulse>it->lastStamp) {
+        it->lastStamp=pulse;
+        if(contacts.size()<256) contacts.push_back({at,radius,pulse});
         ++scorches;
     }
     return &*it;
@@ -310,6 +313,7 @@ Battlefield::Battlefield(int w,int h,int border,std::vector<uint8_t> wet,int vie
     :surface(w,h,border,std::move(wet)),observer(viewer) {}
 
 bool Battlefield::advance(int now,int viewer,float ticksPerGameSecond) {
+    clock=Clock(ticksPerGameSecond);
     if(viewer!=observer || now<tick) {
         surface.reset();
         treads.clear();
@@ -332,7 +336,7 @@ bool Battlefield::advance(int now,int viewer,float ticksPerGameSecond) {
     if(tick==now) return false;
     // Consecutive pulses are about 0.3 game seconds apart. At 60 Hz and
     // half speed that is 36 ticks, while at 15 Hz and double speed it is 2-3.
-    const int maxGap=int(ceilf(.5f*ticksPerGameSecond));
+    const int maxGap=clock.ticks(15);
     for(auto it=beamTips.begin();it!=beamTips.end();) {
         if(now<it->second.tick || now-it->second.tick>maxGap) it=beamTips.erase(it);
         else ++it;
@@ -340,35 +344,54 @@ bool Battlefield::advance(int now,int viewer,float ticksPerGameSecond) {
     // Expire a hidden vehicle's anchor before accepting another sample.
     // Never join a line through fog, a teleport or a gap in the replay.
     for(auto i=treads.begin();i!=treads.end();) {
-        if(i->second.last!=tick || now-tick>4) i=treads.erase(i);
+        if(i->second.last!=tick || now-tick>clock.ticks(4)) i=treads.erase(i);
         else ++i;
     }
     for(auto i=burnt.begin();i!=burnt.end();) {
         if(now>=i->second) i=burnt.erase(i);
         else ++i;
     }
-    const int mergeTicks=mergeWindow(ticksPerGameSecond);
+    const int mergeTicks=clock.ticks(MergeFrames);
     recent.erase(std::remove_if(recent.begin(),recent.end(),[&](const Detonation& d) {
         return now-d.start>mergeTicks;
     }),recent.end());
+    const int previous=tick;
     tick=now;
     remaining=128;
+    crossed.clear();
     for(auto& wave:shocks) {
-        const int age=std::clamp(now-wave.start,0,15);
-        if(age<1 || wave.last==age) continue;
-        // The wave only presses the grass. The original impact owns all scorch.
-        if(age-wave.last>=3 || age==15) {
-            // A replay seek may skip the whole wave. Date its last ring
-            // at the actual arrival, so a late render cannot revive it.
-            const Surface::Stamp ring{Surface::Gust,wave.origin,{1,0,0},wave.radius*age/15.f,0,wave.start+age};
-            if(now<ring.end()) surface.add(ring);
-            wave.last=age;
+        // Five rings over half a game second, including any crossed by a
+        // coarse tick. Date each at its own arrival even after a seek.
+        while(wave.last<15 && now-wave.start>=clock.ticks(wave.last+3)) {
+            wave.last+=3;
+            const Surface::Stamp ring{Surface::Gust,wave.origin,{1,0,0},wave.radius*wave.last/15.f,0,
+                clock.frame(wave.start)+wave.last};
+            if(clock.frame(now)<ring.end()) surface.add(ring);
         }
     }
     shocks.erase(std::remove_if(shocks.begin(),shocks.end(),[&](const Wave& wave){
-        return now-wave.start>15;
+        if(now-wave.start<=clock.ticks(15)) return false;
+        if(previous-wave.start<clock.ticks(15)) crossed.push_back(wave);
+        return true;
     }),shocks.end());
     return true;
+}
+
+// A slow render can miss the last tick of a wave. Use the arrival time
+// at the root, even when the wave has left the active list by this draw.
+bool Battlefield::treeHit(Vec root,int previous,int& arrival,Vec& direction) const {
+    for(const auto* waves:{&crossed,&shocks}) for(const auto& wave:*waves) {
+        const float d2=distance2(root,wave.origin);
+        if(d2>wave.radius*wave.radius) continue;
+        const float distance=sqrtf(d2);
+        const int when=wave.arrival(distance,clock);
+        if(when<=previous || when>tick) continue;
+        arrival=when;
+        direction=distance>.01f ? (root-wave.origin)*(1/distance) : Vec{1,0,0};
+        direction.z=0;
+        return true;
+    }
+    return false;
 }
 
 void Battlefield::vehicle(uint32_t id,Vec at,float halfWidth,bool snow) {
@@ -393,7 +416,7 @@ void Battlefield::vehicle(uint32_t id,Vec at,float halfWidth,bool snow) {
     const float width=std::clamp(halfWidth,2.5f,12.f);
     for(float offset:{-.70f,.70f}) {
         const Vec track=middle+side*(offset*width);
-        if(surface.add({Surface::Track,track,along,std::max(1.25f,.33f*width),length*.5f,tick,snow}))
+        if(surface.add({Surface::Track,track,along,std::max(1.25f,.33f*width),length*.5f,clock.frame(tick),snow}))
             ++tracks;
     }
     --remaining;
@@ -407,20 +430,20 @@ void Battlefield::scorch(Vec at,float radius) {
     const int y=int(floorf(at.y*2/CellSize))+surface.border*2;
     const int key=y*surface.cellsX*2+x;
     if(burnt.count(key) || burnt.size()>=4096) return;
-    burnt[key]=tick+90;
+    burnt[key]=tick+clock.ticks(90);
     radius=std::min(radius,55.f);
-    if(surface.impact(Surface::Scorch,at,radius,tick)) {
+    if(surface.impact(Surface::Scorch,at,radius,clock.frame(tick))) {
         ++scorches;
-        if(contacts.size()<256) contacts.push_back({at,radius});
+        if(contacts.size()<256) contacts.push_back({at,radius,tick});
     }
 }
 
 void Battlefield::pressure(Vec at,float radius,float wave) {
     if(!surface.contains(at.x,at.y) || !(radius>=4) || tick<0) return;
-    if(surface.impact(Surface::Blast,at,std::min(55.f,radius),tick)) ++blasts;
+    if(surface.impact(Surface::Blast,at,std::min(55.f,radius),clock.frame(tick))) ++blasts;
     if(wave<=0 || shocks.size()>=24) return;
     for(auto& active:shocks) {
-        if(tick-active.start<4 && distance2(at,active.origin)<16) {
+        if(tick-active.start<clock.ticks(4) && distance2(at,active.origin)<16) {
             active.radius=std::max(wave,active.radius);
             return;
         }
@@ -487,15 +510,16 @@ void Battlefield::finish() {
         else continue;
         d.painted=true;
     }
-    surface.update(tick);
+    surface.update(clock.frame(tick));
 }
 
-bool TreeReaction::expired(int now) const {
-    return consumed<0 && (scorched<0 || now-scorched>=720) && (start<0 || now-start>=600);
+bool TreeReaction::expired(int now,Clock clock) const {
+    return consumed<0 && (scorched<0 || now-scorched>=clock.ticks(720)) &&
+        (start<0 || now-start>=clock.ticks(600));
 }
-bool TreeReaction::step(int now) {
+bool TreeReaction::step(int now,Clock clock) {
     const float oldSin=sine,oldShade=shade,oldGrowth=growth;
-    const int age=now-start;
+    const float age=clock.age(now-start);
     if(start>=0 && age>=0) {
         // Settle with a short rebound, then shrink the old trunk before
         // regrowing the original map tree at the same root.
@@ -507,11 +531,11 @@ bool TreeReaction::step(int now) {
         down=age>=24 && age<510;
         growth=age<510 ? 1-art::smooth((age-450)/60.f) : art::smooth((age-510)/90.f);
     }
-    shade=scorched<0?1.f:.32f+.68f*art::smooth((now-scorched-480)/240.f);
+    shade=scorched<0?1.f:.32f+.68f*art::smooth((clock.age(now-scorched)-480)/240.f);
     if(consumed>=0) {
         // Keep the initial shock wave, then consume the crown during the
         // fire. A restored cold scar starts in the final pose.
-        growth=art::smooth((consumed-now)/90.f);
+        growth=art::smooth(clock.age(consumed-now)/90.f);
         shade=.21f;
         if(!growth) down=true;
     }

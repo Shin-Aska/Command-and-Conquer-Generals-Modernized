@@ -26,7 +26,7 @@ public:
         Kind kind;
         Vec p,dir;
         float radius,length;
-        int birth;
+        int birth; // 30 Hz game frames, as are all surface update times.
         bool onSnow=false;
         int end() const;
     };

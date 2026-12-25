@@ -2554,11 +2554,12 @@ void W3DTreeBuffer::reactToVegetation(veg::Battlefield *field)
 		m_observer = field->observer;
 	}
 	const int now = field->tick;
+	const auto clock = field->clock;
 	if (now == m_reactionFrame) return;
 	const int previous = m_reactionFrame;
 	m_reactionFrame = now;
 	const bool newAsh = m_ashVersion != field->surface.ashVersion;
-	if (field->shocks.empty() && field->contacts.empty() && !newAsh && !m_animatingReactions) return;
+	if (!field->hasWaves() && field->contacts.empty() && !newAsh && !m_animatingReactions) return;
 	m_ashVersion = field->surface.ashVersion;
 	m_animatingReactions = false;
 	for (Int i=0; i<m_numTrees; ++i) {
@@ -2572,7 +2573,7 @@ void W3DTreeBuffer::reactToVegetation(veg::Battlefield *field)
 		const veg::Vec root{tree.location.X,tree.location.Y,tree.location.Z};
 		if (newAsh && !tree.hasWaterForDraw && field->surface.consumesTree(root)) {
 			auto &pose = m_reactions[id];
-			if (pose.consumed<0) pose.consumed = previous<0 ? now : now+180;
+			if (pose.consumed<0) pose.consumed = previous<0 ? now : now+clock.ticks(180);
 		}
 		const auto visible = [&]() {
 			Coord3D pos;
@@ -2585,38 +2586,36 @@ void W3DTreeBuffer::reactToVegetation(veg::Battlefield *field)
 			if (veg::dot(d,d) <= fire.radius*fire.radius && visible()) {
 				auto &state = m_reactions[id];
 				if (state.scorched < 0) ++field->singed;
-				state.scorched = now;
-				break;
+				// An older radiation pulse must not rewind newer fire damage.
+				state.scorched = (std::max)(state.scorched,fire.tick);
+				if (state.scorched==now) break;
 			}
 		}
 		const float height = std::clamp(tree.bounds.Radius*1.7f,8.f,70.f);
-		for (const auto &wave : field->shocks) {
-			veg::Vec d = root-wave.origin;
-			d.z = 0;
-			const float distance = sqrtf(veg::dot(d,d));
-			if (distance > wave.radius) continue;
-			const int arrival = wave.start+1+int(14*distance/wave.radius);
-			if (arrival <= previous || arrival > now || !visible()) continue;
+		Int arrival;
+		veg::Vec direction;
+		if (field->hasWaves() && field->treeHit(root,previous,arrival,direction) && visible()) {
 			auto &pose = m_reactions[id];
-			if (pose.start >= 0 && now-pose.start<600) break;
-			pose.start = arrival;
-			++field->toppled;
-			pose.direction = distance>.01f ? d*(1/distance) : veg::Vec{1,0,0};
-			const veg::Vec tip = root+pose.direction*height;
-			const Real floor = TheTerrainRenderObject->getDrawnHeight(tip.x,tip.y);
-			pose.rest = 1.48f - std::clamp(atan2f(floor-root.z,height),-.5f,.65f);
-			break;
+			if (pose.start<0 || arrival-pose.start>=clock.ticks(600)) {
+				pose.start = arrival;
+				++field->toppled;
+				pose.direction = direction;
+				const veg::Vec tip = root+pose.direction*height;
+				const Real floor = TheTerrainRenderObject->getDrawnHeight(tip.x,tip.y);
+				pose.rest = 1.48f - std::clamp(atan2f(floor-root.z,height),-.5f,.65f);
+			}
 		}
 		auto state = m_reactions.find(id);
 		if (state==m_reactions.end()) continue;
 		auto &pose = state->second;
 		const bool settled = pose.down;
-		const bool changed = pose.step(now);
+		const bool changed = pose.step(now,clock);
 		if (!settled && pose.down && !pose.gone(now)) {
 			const float length = height*.45f;
-			field->surface.add({veg::Surface::Trunk,root+pose.direction*length,pose.direction,3,length,now});
+			field->surface.add({veg::Surface::Trunk,root+pose.direction*length,pose.direction,3,length,
+				clock.frame(pose.start)+24});
 		}
-		if (pose.expired(now)) m_reactions.erase(state);
+		if (pose.expired(now,clock)) m_reactions.erase(state);
 		else if (!pose.gone(now)) m_animatingReactions = true;
 		if (changed) {
 			if (!tree.moved) {

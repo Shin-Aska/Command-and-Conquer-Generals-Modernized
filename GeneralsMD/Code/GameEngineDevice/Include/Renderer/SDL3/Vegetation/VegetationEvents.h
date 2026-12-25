@@ -4,6 +4,21 @@
 #include <unordered_map>
 
 namespace veg {
+// The logic clock includes both the selected tick rate and game speed.
+// Keep event dates in logic ticks. The sparse surface works in 30 Hz game
+// frames, so its fade buckets have the same cost at every simulation rate.
+struct Clock {
+    // Half, quarter-step and double speeds give tick rates with denominators
+    // 2, 3 or 5. Thirtieths represent all of them without long-match drift.
+    Clock(float rate=30.f) : units((std::max)(1,int(std::lround(rate*30)))) {}
+    int ticks(int frames) const { return int((frames*int64_t(units)+scale-1)/scale); }
+    float age(int ticks) const { return float(ticks*scale)/units; }
+    int frame(int tick) const { return int(tick*scale/units); }
+private:
+    static constexpr int64_t scale=30*30;
+    int units;
+};
+
 // An active visual emitter. Size zero leaves the stock particle path alone.
 // Only a live Fire Wall segment deposits local heat. Fallout has its own cold mask.
 struct FireSite {
@@ -46,9 +61,19 @@ constexpr unsigned MaxRadiationZones=8;
 // contacts enter here. There is no unit ownership, damage or ignition timer.
 class Battlefield {
 public:
-    struct Wave { Vec origin; float radius; int start; int last=0; };
+    struct Wave {
+        Vec origin;
+        float radius;
+        int start;
+        int last=0;
+        int arrival(float distance,Clock clock) const {
+            return start+clock.ticks(1+int(14*distance/radius));
+        }
+    };
     Battlefield(int width,int height,int border,std::vector<uint8_t> water,int viewer);
     bool advance(int frame,int viewer,float ticksPerGameSecond=30.f);
+    bool hasWaves() const { return !shocks.empty() || !crossed.empty(); }
+    bool treeHit(Vec root,int previous,int& arrival,Vec& direction) const;
     void vehicle(uint32_t id,Vec at,float halfWidth,bool snow);
     void scorch(Vec at,float radius);
     void blast(Vec at,float radius);
@@ -71,11 +96,12 @@ public:
     std::vector<RadiationZone> radiationZones;
     void finish();
     Surface surface;
+    Clock clock;
     int observer;
     int tick=-1;
     unsigned tracks=0,scorches=0,blasts=0,toppled=0,singed=0;
     std::vector<Wave> shocks;
-    struct Contact { Vec center; float radius; };
+    struct Contact { Vec center; float radius; int tick; };
     std::vector<Contact> contacts;
     std::unordered_map<unsigned,FireSite> fires;
     struct WallPlume { unsigned newer,older,index; float gain; FireSite site; };
@@ -92,6 +118,7 @@ private:
     };
     Detonation* findStrike(Vec at);
     std::vector<Detonation> recent;
+    std::vector<Wave> crossed; // Last arrivals between two rendered frames.
     void pressure(Vec at,float radius,float wave);
     struct Tread {Vec at; int last=-1;};
     std::unordered_map<uint32_t,Tread> treads;
@@ -111,9 +138,9 @@ struct TreeReaction {
     int start=-1,scorched=-1,consumed=-1;
     float sine=0,cosine=1,shade=1,rest=0,growth=1;
     bool down=false;
-    bool step(int now);
+    bool step(int now,Clock clock={});
     bool gone(int now) const {return consumed>=0 && now>=consumed;}
-    bool expired(int now) const;
+    bool expired(int now,Clock clock={}) const;
     Vec rotate(Vec local) const;
 };
 } // namespace veg
