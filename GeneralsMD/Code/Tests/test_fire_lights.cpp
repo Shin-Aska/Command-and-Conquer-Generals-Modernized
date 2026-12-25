@@ -60,6 +60,20 @@ TEST(submerged_flames_contribute_no_firelight)
 	CHECK_EQ(gather.pick(VIEW_CENTER, VIEW_EXTENT, 0, lights), 1);
 }
 
+TEST(black_napalm_particle_palette_depends_only_on_the_weapon_template)
+{
+	using FireSmokePolicy::blueFlame;
+	CHECK(blueFlame("firewallsegmentUPGRADEDsystem"));
+	CHECK(blueFlame("FlameThrowerSprayUpgraded"));
+	CHECK(blueFlame("FlamethrowerTargetUpgraded"));
+	CHECK(blueFlame("FlameThrowerTrail02Upgraded"));
+	CHECK(!blueFlame("FireWallSegmentSystem"));
+	CHECK(!blueFlame("FlameThrowerSpray"));
+	CHECK(!blueFlame("FlameThrowerSprayUpgradedSmoke"));
+	CHECK(!blueFlame("FlameThrowerTrail04Upgraded"));
+	CHECK(!blueFlame(NULL));
+}
+
 TEST(water_extinguishes_combustion_smoke_without_hiding_other_cloud_effects)
 {
 	CHECK(FireSmokePolicy::knownSource("SmokeFactionSmall"));

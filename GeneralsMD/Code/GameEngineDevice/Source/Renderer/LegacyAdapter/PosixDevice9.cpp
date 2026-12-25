@@ -180,6 +180,7 @@ PosixDevice9::~PosixDevice9()
 	// cache is alive; if command acquisition fails, explicitly discard CPU packets before freeing them.
 	if (Gpu && Gpu->Has_Pending_Work() && !Gpu->Flush() && Gpu->Has_Pending_Work())
 		Gpu->Discard_Pending_Work_For_Teardown();
+	Vegetation.reset();
 	if (Gpu) Gpu->Release_Owner_Hooks_For_Teardown();
 	Release_Post();
 	// The retained source must die while its resource mirror/lifetime callback is alive.
@@ -662,6 +663,7 @@ RenderResult PosixDevice9::Reset(D3DPRESENT_PARAMETERS *parameters)
 	Shore_End();
 	Clear_Sun_Shadow();
 	Sun.reset();
+	Vegetation.reset();
 	// A failed flush must never drop these bindings: a standalone target can have no other owner,
 	// while the retained batch still references its mirror. Resize has now submitted that batch.
 	Release_Surfaces();

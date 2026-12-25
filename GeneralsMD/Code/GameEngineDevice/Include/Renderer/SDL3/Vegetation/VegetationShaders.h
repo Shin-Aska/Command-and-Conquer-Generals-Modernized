@@ -1,0 +1,439 @@
+#pragma once
+namespace veg::shader {
+// One disjoint write per changed clump. A uint4 packs four destination
+// indices. The array of 32-byte plant records follows the padded header.
+constexpr char scatter[]=R"(
+StructuredBuffer<uint4> Changes : register(t0,space0);
+RWStructuredBuffer<uint4> Plants : register(u0,space1);
+cbuffer Edits : register(b0,space2) { uint Count; };
+[numthreads(64,1,1)]
+void main(uint3 tid:SV_DispatchThreadID) {
+    uint i=tid.x;
+    if(i>=Count) return;
+    uint dst=Changes[i/4][i%4]*2;
+    uint src=(Count+3)/4+i*2;
+    Plants[dst]=Changes[src];
+    Plants[dst+1]=Changes[src+1];
+}
+)";
+
+// The directory and page payloads share a texture. Keeping them separate
+// from plant storage lets a falling tree affect every LOD without rebaking.
+constexpr char surface[]=R"(
+#ifdef SURFACE_VERTEX
+Texture2D<float4> Imprint:register(t0,space0);
+SamplerState Linear:register(s0,space0);
+#else
+#ifdef GROUND_IMPRESSIONS
+Texture2D<float4> Imprint:register(t0,space2);
+SamplerState Linear:register(s0,space2);
+#else
+Texture2D<float4> Imprint:register(t1,space2);
+SamplerState Linear:register(s1,space2);
+#endif
+#endif
+float4 samplePage(float2 page,float2 local,float2 layout) {
+    float2 uv=(page-1)*34+float2(1,layout.x+1)+local*32;
+    return Imprint.SampleLevel(Linear,uv*float2(1./544,layout.y),0);
+}
+#if defined(SURFACE_VERTEX) || defined(GROUND_IMPRESSIONS)
+float2 pageAt(float2 origin) {
+    return round(Imprint.Load(int3(origin,0)).rg*255);
+}
+float4 impression(float4 coords) {
+#ifdef GAME_VEGETATION
+    if(coords.w<=0) return 0;
+#endif
+    float2 page=pageAt(floor(coords.xy));
+    if(page.x==0) return float4(0,0,0,0);
+    float4 a=samplePage(page,frac(coords.xy),coords.zw);
+    return float4((a.rg*255-128)/127,a.ba);
+}
+#endif
+)";
+constexpr char common[]=R"(
+cbuffer View : register(b0,space1) {
+    float4 Eye, Right, Up, Forward;
+    float4 Params;  // sun, field spread, field cutoff, field lean
+    float4 Detail;  // instance base, contact strength, atlas rows, tree flag
+    float4 Wind[11];
+    float4 Marks; // world offset, reciprocal tile width, directory rows, reciprocal texture height
+#ifdef GAME_VEGETATION
+    float4 Fog, Sun;
+#endif
+};
+#ifdef GAME_VEGETATION
+#ifdef SURFACE_VERTEX
+Texture2D<float4> Shroud:register(t1,space0);
+SamplerState FogSampler:register(s1,space0);
+float visibility(float2 xy) {return Shroud.SampleLevel(FogSampler,(xy+Fog.xy)*Fog.zw,0).r;}
+#endif
+#endif
+#if defined(WINTER) || defined(GAME_VEGETATION)
+// A thin layer buries the bases of blades. The same world-space root drives
+// the tracks and soot for both the expanded and instanced topologies.
+void frost(float height,inout float3 p,inout float3 colour) {
+    float luma=dot(colour,float3(.26,.58,.16));
+    float tips=smoothstep(.08,1.9,height);
+    p.z-=height*.51;
+    float3 dry=lerp(float3(.30,.315,.295),float3(.64,.625,.50),luma);
+    colour=lerp(dry,float3(.85,.92,1.)*(.86+.29*luma),.60+.36*tips);
+}
+#endif
+float4 sheet(float2 world) { return float4((world+Marks.x)*Marks.y,Marks.zw); }
+#ifdef SURFACE_VERTEX
+void press(float2 root,float height,inout float3 p,inout float3 colour) {
+    float4 mask=impression(sheet(root));
+    float load=saturate(max(length(mask.xy),mask.z));
+    p.xy+=mask.xy*height*.85;
+    p.z-=load*height*.94+(mask.w>.86?8:0);
+    colour=lerp(colour,float3(.085,.058,.033),saturate(mask.z*1.27));
+    // Tiny hot stalks stay visible against the ash without lighting the entire stamp.
+    float glow=mask.w*mask.w*smoothstep(.63,.93,mask.z);
+    colour+=float3(.58,.144,.019)*glow;
+}
+#endif
+struct Input {
+    [[vk::location(0)]] float3 p:POSITION;
+    [[vk::location(1)]] float3 a:NORMAL;
+    [[vk::location(2)]] float4 c:COLOR0;
+    [[vk::location(3)]] float2 t:TEXCOORD0;
+};
+float4 project(float3 p) {
+#ifdef GAME_VEGETATION
+    float4 q=float4(p,1);
+    return float4(dot(q,Eye),dot(q,Right),dot(q,Up),dot(q,Forward));
+#else
+    float3 d=p-Eye.xyz;
+    float z=dot(d,Forward.xyz);
+    return float4(dot(d,Right.xyz),dot(d,Up.xyz),z*1.0001-1,z);
+#endif
+}
+struct ColourOut { float4 p:SV_Position; [[vk::location(0)]] float3 c:COLOR0; };
+ColourOut blade(float3 p,float3 colour,float height,float facing,float tip,uint band,float stiffness) {
+    float4 sway=Wind[band]*(1-stiffness);
+    ColourOut o;
+    o.p=project(p+height*sway.xyz);
+    float gleam=saturate(.39+.82*facing+1.85*sway.w);
+    float detail=1-.5*saturate((o.p.w-78)/175);
+    o.c=colour*(1+Params.x*detail*(.44*facing+.18*tip*gleam*gleam));
+    return o;
+}
+struct UVOut {
+    float4 p:SV_Position;
+    [[vk::location(0)]] float2 uv:TEXCOORD0;
+    [[vk::location(1)]] float4 c:COLOR0;
+};
+)";
+
+constexpr char instanced[]=R"(
+#ifdef GAME_VEGETATION
+StructuredBuffer<uint4> Plants : register(t2,space0);
+#elif defined(SURFACE_VERTEX)
+StructuredBuffer<uint4> Plants : register(t1,space0);
+#else
+StructuredBuffer<uint4> Plants : register(t0,space0);
+#endif
+static const float tau=6.28318530718;
+uint hashSite(uint seed,uint salt) {
+    uint h=seed^(salt*0xcb1ab31fu);
+    h^=h>>16; h*=0x7feb352du; h^=h>>15; h*=0x846ca68bu;
+    return h^(h>>16);
+}
+float unit(uint value) { return (value>>8)*(1./16777216.); }
+float rnd(uint seed,uint salt) { return unit(hashSite(seed,salt)); }
+float3 rgb(uint c) { return float3(c&255u,(c>>8)&255u,(c>>16)&255u)/255.; }
+float2 direction(float a) { float s,c; sincos(a,s,c); return float2(c,s); }
+float2 perpendicular(float2 d) { return float2(-d.y,d.x); }
+static const float widths[6]={1,1.75,1.07,.90,.83,.86};
+static const float leans[6]={1,1.45,.80,1.10,.64,1.33};
+static const float3 petals[4]={float3(1,.97,.83),float3(1,.73,.13),float3(.77,.63,.98),float3(1,.96,.89)};
+
+#ifdef GAME_VEGETATION
+ColourOut main([[vk::location(0)]] uint vertex:TEXCOORD0,uint instance:SV_InstanceID) {
+#else
+ColourOut main(uint vertex:SV_VertexID,uint instance:SV_InstanceID) {
+#endif
+    uint slot=(uint(Detail.x)+instance)*2;
+    float4 anchor=asfloat(Plants[slot]);
+    uint4 material=Plants[slot+1];
+    uint seed=material.z,flags=material.w,kind=flags&7u;
+    float3 p=anchor.xyz, col;
+    float facing=0,tip=0,shade=1;
+    float ao=((flags>>17)&255u)/255.;
+    if (vertex<35) {
+        uint k=vertex/5,part=vertex%5;
+        float2 dir=direction(tau*(rnd(seed,36)+k*.382+.1*rnd(seed,41+k)));
+        float h=anchor.w*(.50+.68*rnd(seed,51+k));
+        float lean=(.14+.42*rnd(seed,81+k))*leans[kind];
+        float w=(.10+.09*rnd(seed,71+k))*widths[kind];
+        float side=(part==4?0:((part&1)?-1:1))*(part<2?1:.69);
+        p.xy+=dir*(.33*rnd(seed,61+k)+h*lean*(part==4?1:part>=2?.23:0))
+              +perpendicular(dir)*w*side;
+        p.z+=h*(part==4?1:part>=2?.66:0);
+        col=lerp(rgb(material.x),rgb(material.y),part==4?1:part>=2?.69:0)*(.80+.34*rnd(seed,91+k));
+        if (part<2) shade=ao;
+#ifdef GAME_VEGETATION
+        facing=dot(normalize(float3(-dir,lean)),Sun.xyz)-.26;
+#else
+        facing=dot(normalize(float3(-dir,lean)),float3(-.55,-.31,.78))-.26;
+#endif
+        tip=part==4?1:part>=2?.48:0;
+    } else {
+        float2 dir=direction(tau*rnd(seed,107));
+        float h=anchor.w*(1.13+.33*rnd(seed,108));
+        float3 side=float3(perpendicular(dir)*.047,0),delta=float3(dir*h*.2,h);
+        float3 head=p+delta;
+        uint value=hashSite(seed,109);
+        float rand=unit(value);
+        if(vertex<39) {
+            if(vertex<37) {p+=side*(vertex==35?-1:1);col=float3(.31,.39,.095);shade=ao;}
+            else {p=head+side*(vertex==37?.55:-.55);col=float3(.77,.71,.31);}
+        } else if(kind==3) {
+            float radius=.32+.19*rand;
+            p=head+float3(0,0,radius*.18);
+            col=float3(1,.55,.04);
+            if(vertex!=39) {
+                float2 rot=direction(tau*rand),a=direction(tau*((vertex-40)/3)/5.);
+                float3 u=float3(rot,.34),v=float3(perpendicular(rot),-.25);
+                float3 axis=u*a.x+v*a.y,across=v*a.x-u*a.y;
+                uint part=(vertex-40)%3;
+                p=head+axis*(radius*(part==0?.31:1));
+                col=float3(1,.77,.2);
+                if(part!=0) {
+                    p+=across*(radius*(part==1?.34:-.34))+float3(0,0,radius*.15);
+                    col=petals[(value>>8)&3u]*(part==1?1:.93);
+                }
+            }
+        } else {
+            float3 axis=normalize(delta);
+            col=float3(.96,.84,.51);
+            p=head+axis*.39+side*((2.4+1.65*rand)*(vertex==40?1:-1));
+            if(vertex==39) {p=head;col=float3(.77,.71,.31);}
+            if(vertex==41) {p=head+axis*(.83+.49*rand);col=float3(1,.93,.66);}
+        }
+    }
+    float stiff=kind==1||kind==2?.36:kind==5?.20:0;
+#ifdef GAME_VEGETATION
+    // Root and tip already carry the map's RGB illumination, including night maps.
+    if((material.x>>24)==0) frost(p.z-anchor.z,p,col);
+    shade*=visibility(anchor.xy);
+#else
+    col=saturate(col*(((flags>>9)&255u)/192.));
+#endif
+#ifdef WINTER
+    frost(p.z-anchor.z,p,col);
+#endif
+#ifdef SURFACE_VERTEX
+    press(anchor.xy,p.z-anchor.z,p,col);
+#endif
+    return blade(p,col*shade,p.z-anchor.z,facing,tip,flags>>25,stiff);
+}
+)";
+
+// A field patch shares one index list and one 32-byte record per site at any zoom.
+// Preserve the two ground heights independently, including on sloped terrain.
+constexpr char fieldInstance[]=R"(
+StructuredBuffer<uint4> Plants:register(t2,space0);
+UVOut main([[vk::location(0)]] uint vertex:TEXCOORD0,uint instance:SV_InstanceID) {
+    uint slot=(uint(Detail.x)+instance)*2;
+    float4 anchor=asfloat(Plants[slot]);
+    uint4 a=Plants[slot+1];
+    float side=vertex>=2?1.:-1.;
+    float2 delta=float2(int(a.y<<16)>>16,int(a.y)>>16)*(side/2048.);
+    float h=(vertex&1u)?anchor.w:0;
+    float foot=anchor.z+side*asfloat(a.z);
+    float2 lean=Forward.xy/max(length(Forward.xy),.01);
+    float3 p=float3(anchor.xy+delta*(1+Params.y)+lean*(h>0?Params.w:0),foot+h);
+    p+=Wind[a.w>>25].xyz*h*(1-((a.w>>16)&255u)/255.);
+    float3 c=float3(a.x&255u,(a.x>>8)&255u,(a.x>>16)&255u)*(2./255.);
+    bool snow=(a.x>>24)==0;
+    if(snow) frost(h,p,c);
+    press(anchor.xy,p.z-foot,p,c);
+    UVOut o;
+    o.p=project(p);
+    o.uv=(float2((a.w>>9)&7u,(a.w>>12)&7u)+float2(vertex>=2?.94:.06,h>0?.94:.06))*.125;
+    o.c=float4(c*visibility(anchor.xy),snow?-Params.z:Params.z);
+    return o;
+}
+)";
+// The same leaf and branch mesh is reused at every site. Only a root,
+// yaw, tint and size are streamed. The moving mask is sampled in world space.
+constexpr char coverVertex[]=R"(
+StructuredBuffer<uint4> Plants:register(t2,space0);
+struct CoverOut {
+    float4 p:SV_Position;
+    [[vk::location(0)]] float2 uv:TEXCOORD0;
+    [[vk::location(1)]] float3 colour:COLOR0;
+    [[vk::location(2)]] nointerpolation float2 state:TEXCOORD1;
+};
+float3 orientCover(float3 p,float2 yaw,float2 axis,float2 fall) {
+    float2 h=p.xy*yaw.x+float2(-p.y,p.x)*yaw.y;
+    float along=dot(h,axis);
+    return float3(h+axis*(along*(fall.y-1)+p.z*fall.x),p.z*fall.y-along*fall.x);
+}
+CoverOut main(Input i,uint instance:SV_InstanceID) {
+    uint slot=(uint(Detail.x)+instance)*2;
+    float4 root=asfloat(Plants[slot]);
+    uint4 a=Plants[slot+1];
+    float4 mask=impression(sheet(root.xy));
+    float load=length(mask.xy);
+    float2 axis=mask.xy/max(.001,load),yaw,fall;
+    sincos((a.z&255u)*.0245436926,yaw.y,yaw.x);
+    sincos(saturate(load)*1.12,fall.x,fall.y);
+    float3 n=orientCover(i.a,yaw,axis,fall);
+    float variation=((a.z>>8)&255u)/255.;
+    float3 local=i.p;
+    local.xy+=Wind[a.w>>25].xy*local.z*local.z*.133*(1-mask.z)*fall.y;
+    float scale=root.w*(1-.47*saturate(load)-.25*mask.z);
+    float3 p=root.xyz+orientCover(local,yaw,axis,fall)*scale;
+    float3 col=i.c.rgb*lerp(float3(.77,.86,.84),float3(1.14,1.04,.91),variation);
+    col*=.74+.31*saturate(local.z*1.12);
+    float luma=dot(col,float3(.28,.59,.13));
+    col=lerp(col,luma.xxx,.23)*float3(.99,.85,.78);
+    if((a.x>>24)==0) {
+        float upward=smoothstep(-.34,.64,n.z+.35*local.z);
+        float snow=(i.c.a>.5?.26+.71*upward:.55*upward)*saturate(1-2.9*mask.z)*saturate(fall.y*1.7-.7);
+        col=lerp(col,float3(.82,.9,.98),snow);
+    }
+    float key=dot(n,Sun.xyz);
+    float light=i.c.a>.5?.72+.50*key+.13*abs(key):.71+.47*key;
+    float3 tint=float3(a.x&255u,(a.x>>8)&255u,(a.x>>16)&255u)/255.;
+    col=lerp(col,float3(.082,.063,.052),saturate(mask.z*1.25))*max(.32,light);
+    CoverOut o;
+    o.p=project(p);
+    o.uv=i.t;
+    o.colour=col*tint*visibility(root.xy);
+    o.state=float2(mask.z,i.c.a);
+    return o;
+}
+)";
+constexpr char coverFragment[]=R"(
+Texture2D<float4> Atlas:register(t0,space2);
+SamplerState Linear:register(s0,space2);
+float4 main([[vk::location(0)]] float2 uv:TEXCOORD0,[[vk::location(1)]] float3 c:COLOR0,
+            [[vk::location(2)]] nointerpolation float2 state:TEXCOORD1):SV_Target0 {
+    float4 texel=Atlas.Sample(Linear,uv);
+    if(state.y<.5) return float4(c,1);
+    clip(texel.a-.35);
+    clip(.14+.64*texel.g-state.x);
+    return float4(texel.rgb*c,1);
+}
+)";
+constexpr char fieldFragment[]=R"(
+Texture2D<float4> Atlas:register(t0,space2);
+SamplerState Linear:register(s0,space2);
+float4 main([[vk::location(0)]] float2 uv:TEXCOORD0,[[vk::location(1)]] float4 c:COLOR0):SV_Target0 {
+    float4 a=Atlas.Sample(Linear,uv);
+    clip(a.a-abs(c.w));
+    float3 tint=c.w<0?float3(.95,.98,1.)*(.57+.59*dot(a.rgb,float3(.28,.59,.13))):a.rgb;
+    return float4(c.rgb*tint,1);
+}
+)";
+constexpr char markVertex[]=R"(
+Texture2D<float4> Shroud:register(t0,space0);
+SamplerState FogSampler:register(s0,space0);
+struct MarkOut {
+    float4 p:SV_Position;
+    [[vk::location(0)]] float4 coords:TEXCOORD0;
+    [[vk::location(1)]] float2 terrain:TEXCOORD1;
+};
+MarkOut main([[vk::location(0)]] float4 vertex:POSITION) {
+    MarkOut o;
+    o.p=project(vertex.xyz);
+    o.coords=sheet(vertex.xy);
+    o.terrain=float2(vertex.w,Shroud.SampleLevel(FogSampler,(vertex.xy+Fog.xy)*Fog.zw,0).r);
+    return o;
+}
+)";
+constexpr char soil[]=R"(
+float soilNoise(float2 p) {
+    float2 c=floor(p),t=frac(p);
+    t=t*t*(3.-2.*t);
+    uint h=asuint((int)c.x)*0x8da6b343u+asuint((int)c.y)*0xd8163841u;
+    uint4 a=h+uint4(0u,0x8da6b343u,0xd8163841u,0x65bceb84u);
+    a=(a^(a>>16))*0x7feb352du;
+    a=(a^(a>>15))*0x846ca68bu;
+    float4 n=float4(a>>8)*(1./16777216.);
+    return lerp(lerp(n.x,n.y,t.x),lerp(n.z,n.w,t.x),t.y);
+}
+#if defined(SURFACE_PIXEL) || defined(GROUND_IMPRESSIONS)
+// Loose ash merges with exposed soil in uneven drifts. A low, oblique sun
+// catches the far lip of the shallow impact bowl.
+float4 falloutSoil(float2 p,float grain,float soot,float age) {
+    float wide=soilNoise(p*7.3+19.2)-.5;
+    float grit=soilNoise(p*41.3)-.5;
+    float fines=soilNoise(p*152.)-.5;
+    float r=length(p);
+    float2 ray=p/(.17+r)+float2(wide,grit)*.053;
+    float streak=soilNoise(ray*40+p*11)-.5;
+    float drift=soilNoise(p*17.+float2(grit,wide)*.68)-.5;
+    float surface=wide*.40+drift*.31+grit*.23+fines*.19+streak*.14;
+    float d=r+.23*surface;
+    float core=1-smoothstep(.11,.43,d);
+    float outer=smoothstep(.37,.97,d);
+    float ridge=1-smoothstep(0.,.078,abs(d-.19));
+    float sun=dot(p/max(r,.06),float2(-.83,-.56));
+    float3 coal=float3(.156,.131,.119);
+    float3 soil=lerp(coal,float3(.306,.236,.168),outer);
+    float3 ash=float3(.268,.254,.24)+.11*sun;
+    float3 shade=lerp(soil,ash,core)+ridge*(.086-.112*sun);
+    shade=shade*(.52+.55*grain+.32*soot+surface*1.7)
+          +(.08*grit+.069*fines+.046*streak);
+    // The front lights scattered fuel in the soil as the shock passes.
+    // Age is zero for a cold scar, cleanup and the haze-only control.
+    if(age>0.) {
+        float advance=age-r*.74;
+        float pulse=sin(age*3.3+wide*16.+grit*7.);
+        float flash=1.-smoothstep(.8,4.8,advance);
+        float fuel=saturate(.4+drift*1.35+grit*.73+streak*.51+pulse*.15);
+        float heat=smoothstep(0.,.34,advance)*(1.-smoothstep(28.7,30.,age));
+        float glow=(.085+.81*flash)*fuel+smoothstep(.55,.89,fuel)*(.22+.33*fines);
+        shade+=float3(.87,.19,.016)*glow*heat*(1.-smoothstep(.76,1.,r));
+    }
+    float rim=1.-smoothstep(.76,1.,r+.24*wide+.18*streak+.09*drift);
+    return float4(shade,.43+.57*rim);
+}
+#endif
+)";
+constexpr char markFragment[]=R"(
+cbuffer Radiation:register(b0,space3) {
+    float4 Zones[8]; // centre in sheet units, reciprocal radius, positive age only while live
+};
+float grain(float2 p) {
+    float3 q=frac(float3(p.xyx)*float3(.1031,.11369,.13787));
+    q+=dot(q,q.yzx+19.19);
+    return frac((q.x+q.y)*q.z);
+}
+float4 main([[vk::location(0)]] float4 coords:TEXCOORD0,[[vk::location(1)]] float2 terrain:TEXCOORD1):SV_Target0 {
+    float4 mask=impression(coords);
+    float compact=saturate(length(mask.xy));
+    float snow=terrain.x,light=terrain.y;
+    float2 world=coords.xy*40;
+    // Dampen fine detail as it shrinks below one pixel. The same grain stays
+    // on each patch as the camera pans and across unrelated atlas pages.
+    float pixel=max(length(ddx(world)),length(ddy(world)));
+    float grit=(grain(floor(world*1.4))-.5)*(1-smoothstep(.35,1.2,pixel));
+    float broken=(grain(floor(world*.48))-.5)*(1-smoothstep(1.,3.,pixel));
+    // A tire leaves compressed powder, not a strip of melted soil. Areas
+    // exposed to heat darken unevenly, retaining the underlying terrain detail.
+    float melt=smoothstep(.14,.60,mask.z*(1+.34*broken+.48*grit));
+    float ash=mask.z*lerp(.69,.77,snow)+snow*.14*melt;
+    float trench=compact*lerp(.08,.20,snow);
+    float opacity=(ash+trench*(1-ash))*(1+.25*grit+.16*broken);
+    float3 powder=float3(.20,.235,.29);
+    float3 earth=float3(.138,.106,.084)*(.84+.46*grit+.35*broken);
+    float3 tint=lerp(earth*.59,lerp(powder,earth,melt),snow);
+    opacity=min(.86,opacity);
+    [loop] for(int i=0;i<8 && Zones[i].z>0;i++) {
+        float2 p=(world-Zones[i].xy)*Zones[i].z;
+        if(dot(p,p)>=1 || mask.z<=0) continue;
+        float4 scar=falloutSoil(p,.5+grit,mask.z,Zones[i].w);
+        float damage=smoothstep(.015,.54,.72*mask.z+.28*compact);
+        tint=lerp(tint,scar.rgb,damage);
+        opacity=lerp(opacity,scar.a,damage);
+    }
+    return float4(tint*light,opacity*smoothstep(.015,.32,light));
+}
+)";
+} // namespace veg::shader

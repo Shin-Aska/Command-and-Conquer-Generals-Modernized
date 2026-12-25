@@ -64,8 +64,23 @@ endfunction()
 function(zh_add_sdl_gpu_renderer)
   zh_add_sdl_gpu_dependencies()
   set(_sdl_native ${CMAKE_CURRENT_SOURCE_DIR}/GameEngineDevice/Source/Renderer/SDL3)
+  # Only the three cells used by the procedural shrubs are needed by the
+  # native renderer. The standalone preview also uses these without a VFS.
+  set(shrub_atlas "${CMAKE_CURRENT_SOURCE_DIR}/Data/Art/Textures/ReforgedFoliage.tga")
+  set(shrub_script "${CMAKE_CURRENT_SOURCE_DIR}/cmake/ShrubTiles.cmake")
+  set(shrub_tiles "${CMAKE_CURRENT_BINARY_DIR}/sdlgpu-sidecar/ShrubTiles.inc")
+  add_custom_command(OUTPUT "${shrub_tiles}"
+    COMMAND "${CMAKE_COMMAND}" "-DATLAS=${shrub_atlas}" "-DOUT=${shrub_tiles}"
+            -P "${shrub_script}"
+    DEPENDS "${shrub_atlas}" "${shrub_script}" VERBATIM)
   # This is the single native implementation source list, shared with target-only builds.
   add_library(sdlgpu STATIC
+    ${_sdl_native}/VegetationCover.cpp "${shrub_tiles}"
+    ${_sdl_native}/VegetationEvents.cpp
+    ${_sdl_native}/VegetationGpu.cpp
+    ${_sdl_native}/FireVolume.cpp
+    ${_sdl_native}/VegetationTypes.cpp
+    ${_sdl_native}/VegetationSurface.cpp
     ${_sdl_native}/SdlCreationLog.cpp
     ${_sdl_native}/SdlGpuFrame.cpp
     ${_sdl_native}/SdlGpuFrameBatch.cpp
@@ -107,6 +122,11 @@ function(zh_add_sdl_gpu_renderer)
   add_test(NAME sdlgpu_standalone_smoke COMMAND sdlgpu_standalone_smoke)
   if(ZH_PLATFORM_WINDOWS AND NOT ZH_TARGET_WINDOWS_ARM64)
     add_test(NAME sdlgpu_vulkan_device_smoke COMMAND sdlgpu_standalone_smoke --gpu)
+  endif()
+
+  # Standalone only. Also available when configuring with ZH_SDL_GPU_ONLY.
+  if(ZH_SDL_GPU_DRIVER STREQUAL "vulkan" AND (ZH_PLATFORM_LINUX OR ZH_PLATFORM_WINDOWS))
+    add_subdirectory(Tools/vegetation_gpu EXCLUDE_FROM_ALL)
   endif()
 endfunction()
 

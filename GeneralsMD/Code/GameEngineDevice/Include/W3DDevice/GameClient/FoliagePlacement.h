@@ -100,6 +100,7 @@ namespace FoliagePlacement
 		KIND_BARE_MASK = 0x07,
 		KIND_BORDER = 0x08,		///< outside the playable map, in the border strip no unit reaches
 		KIND_HUG = 0x10,				///< beside an impassable cell, above it or below
+		KIND_STEPPE = 0x40,		///< dry painted grass, only used by interactive vegetation
 		KIND_BLADES = 0x20			///< a grass texture on open ground, cleared with the rest of the cell
 	};
 

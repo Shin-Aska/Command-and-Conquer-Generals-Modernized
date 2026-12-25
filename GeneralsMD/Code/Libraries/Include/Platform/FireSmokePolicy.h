@@ -7,6 +7,7 @@
 namespace FireSmokePolicy {
 
 static const char SteamTemplate[] = "ReforgedFireExtinguishSteam";
+static const char BlueWallTemplate[] = "FireWallSegmentUpgradedSystem";
 
 inline bool sameName(const char *a, const char *b)
 {
@@ -19,6 +20,14 @@ inline bool sameName(const char *a, const char *b)
 			return false;
 	}
 	return *a == *b;
+}
+
+// The weapon selects its palette even when the fire is entirely billboarded.
+// Only the blue flame systems change ramp. Smoke and white flashes keep their art.
+inline bool blueFlame(const char *name)
+{
+	return sameName(name, BlueWallTemplate) || sameName(name, "FlameThrowerSprayUpgraded")
+		|| sameName(name, "FlamethrowerTargetUpgraded") || sameName(name, "FlameThrowerTrail02Upgraded");
 }
 
 inline bool knownSource(const char *name)

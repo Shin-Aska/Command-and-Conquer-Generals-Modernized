@@ -1,6 +1,13 @@
 // Capability honesty, capture identity, explicit target formats, and delayed native uniforms.
 #include "PosixDevice9.h"
 #include "SdlGpuFrame.h"
+#include "Vegetation/FireVolume.h"
+#include "Platform/HazardCloud.h"
+#include "Vegetation/VegetationDraw.h"
+#include "Vegetation/VegetationCover.h"
+#include "Vegetation/CoverRules.h"
+#include "Vegetation/VegetationEvents.h"
+#include "Vegetation/InstanceStream.h"
 #include "SdlSceneCapture.h"
 #include "SdlRenderMatrix.h"
 #include "SdlSceneContext.h"
@@ -51,8 +58,260 @@ static std::vector<uint16_t> read_half(SdlGpuFrame &frame, const SdlTarget &targ
     return result;
 }
 
+static void check_interactive_vegetation()
+{
+    using namespace veg;
+    Battlefield field(48,48,0,{},5);
+    CHECK(field.advance(1,5));
+    field.vehicle(3,{60,80,0},6,false);
+    CHECK(!field.advance(1,5));
+    field.vehicle(3,{67,80,0},6,false);
+    CHECK(!field.tracks);
+    CHECK(field.advance(2,5));
+    field.vehicle(3,{67,80,0},6,false);
+    CHECK(field.tracks==2);
+    field.advance(3,5); // unit hidden
+    field.advance(4,5);
+    field.vehicle(3,{74,80,0},6,false);
+    field.advance(5,5);
+    field.vehicle(3,{350,80,0},6,false); // teleport
+    CHECK(field.tracks==2);
+
+    const Vec hit{180,150,0};
+    field.blast(hit,40);
+    field.blast(hit,40);
+    CHECK(field.shocks.size()==1 && field.fires.empty());
+    field.scorch(hit,10);
+    field.scorch(hit,10);
+    CHECK(field.scorches==1 && field.contacts.size()==1 && field.fires.empty());
+    field.finish();
+    const auto ash=field.surface.sample(hit);
+    CHECK((ash>>24)==0 && (ash&0xff0000)!=0); // no heat after the real source stops
+    const auto revision=field.surface.revision;
+    field.finish();
+    CHECK(field.surface.revision==revision);
+    field.advance(22,5);
+    field.finish();
+    CHECK(field.shocks.empty() && field.surface.occupied!=0);
+    field.fires.emplace(9,FireSite::identify("FireWallSegmentSystem"));
+    CHECK(field.advance(22,6)); // switching a paused observer
+    CHECK(!field.surface.occupied && !field.tracks && !field.scorches && !field.blasts);
+    CHECK(field.fires.empty() && field.contacts.empty());
+    field.scorch(hit,10);
+    field.finish();
+    CHECK(field.surface.occupied);
+    CHECK(field.advance(1,6) && !field.surface.occupied); // backward seek
+
+    // Repeated hits straddling four pages must refresh the same footprint.
+    // New damage in a different spot and tracks can still enter this page.
+    Surface scars(48,48,3,{});
+    const Vec seam{130,130,0};
+    CHECK(scars.impact(Surface::Scorch,seam,10,1));
+    scars.update(1);
+    const auto original=scars.sample(seam);
+    const auto ink=scars.cacheBytes;
+    CHECK(scars.occupied==4 && original!=Surface::Neutral);
+    for(int now=2;now<=900;++now) {
+        CHECK(scars.impact(Surface::Scorch,{129,129,0},10,now));
+        scars.update(now);
+    }
+    CHECK(scars.cacheBytes==ink && !scars.rejected);
+    scars.update(1500); // partly faded
+    CHECK(scars.sample(seam)!=original);
+    CHECK(scars.impact(Surface::Scorch,seam,10,1501));
+    scars.update(1501);
+    CHECK(scars.sample(seam)==original);
+    for(const auto& page:scars.pages)
+        CHECK(page.stamps.size()==1 && page.stamps[0].birth==1501);
+    CHECK(scars.impact(Surface::Scorch,{140,140,0},10,1502));
+    CHECK(scars.impact(Surface::Blast,seam,10,1502));
+    CHECK(scars.add({Surface::Track,seam,{1,0,0},2,9,1502}));
+    scars.update(1502);
+    CHECK(!scars.rejected && scars.cacheBytes>ink);
+    scars.update(2600);
+    CHECK(!scars.occupied && !scars.cacheBytes);
+
+    Battlefield lake(48,48,0,std::vector<uint8_t>(48*48,1),0);
+    lake.advance(1,0);
+    lake.scorch(hit,10);
+    lake.finish();
+    CHECK(lake.surface.sample(hit)==Surface::Neutral);
+    CHECK(!FireSite::identify("DragonTankFlameProjectile").radius);
+    CHECK(!FireSite::identify("NukeBlastWave").radius);
+    CHECK(!FireSite::identify("FireTankSmall").wall);
+    CHECK(FireSite::identify("FireTankSmall").spriteWeight()==0);
+    for(const auto *name : {"FlameThrowerSprayUpgraded", "FlamethrowerTargetUpgraded", "FlameThrowerTrail02Upgraded"})
+        CHECK(!FireSite::identify(name).radius);
+    auto wall=FireSite::identify("firewallsegmentUPGRADEDsystem");
+    CHECK(wall.wall && wall.blue);
+    std::vector<Emitter> cloud;
+    wall.append(cloud,4,0,0,.5f);
+    CHECK(cloud.empty());
+    wall.append(cloud,4,1,1,.5f);
+    const auto dry=cloud.size();
+    CHECK(dry>0 && cloud.front().strength>=Emitter::Blue);
+    cloud.clear();
+    wall.snow=true;
+    wall.append(cloud,4,1,1,.5f);
+    CHECK(cloud.size()==dry+1 && cloud.back().strength<0);
+
+    TreeReaction tree;
+    tree.direction={1,0,0};
+    tree.start=tree.scorched=3;
+    tree.rest=1.48f;
+    CHECK(tree.step(27) && tree.down);
+    CHECK(tree.rotate({0,0,20}).x>19 && tree.shade<.5f);
+    CHECK(tree.step(724) && tree.expired(724) && !tree.down);
+    CHECK(tree.rotate({0,0,20}).z==20 && tree.shade==1);
+
+    // One cache slot was rebuilt in place under a new building. The count
+    // stayed the same, but its new roots and topology must reach the GPU.
+    InstanceStream stream;
+    Plant plant{};
+    auto update=[&](unsigned revision) {
+        stream.begin(1);
+        stream.select(0,&plant,1,revision);
+        stream.finish(true);
+    };
+    update(1);
+    CHECK(stream.count(0)==1 && stream.replace());
+    update(1);
+    CHECK(!stream.replace() && stream.changes()==0);
+    plant.root=hit;
+    plant.flags=2;
+    update(2);
+    CHECK(stream.size()==1 && !stream.count(0) && stream.count(2)==1);
+    CHECK(stream.replace() || stream.changes());
+    std::vector<Plant> copy(stream.span());
+    stream.writeAll(copy.data());
+    CHECK(stream.matches(copy.data(),copy.size()*sizeof(Plant)));
+}
+
+static void check_wall_growth()
+{
+    using namespace veg;
+    for(const char *name:{"FireWallSegmentSystem","FireWallSegmentUpgradedSystem"}) {
+        auto wall=FireSite::identify(name);
+        wall.center={256,340,18};
+        std::vector<Emitter> ignition,building,full,paused;
+        // Hold animation time and the seed constant to isolate individual
+        // segment age from the movement and flicker of the entire wall.
+        const float firstLayer=wall.spriteWeight();
+        wall.append(ignition,41,67,1,.78f);
+        wall.wallAge=.65f;
+        const float middleLayer=wall.spriteWeight();
+        wall.append(building,41,67,1,.78f);
+        wall.wallAge=2.1f;
+        CHECK(1.f>firstLayer && firstLayer>middleLayer);
+        CHECK(middleLayer>wall.spriteWeight() && wall.spriteWeight()>0.f);
+        wall.append(full,41,67,1,.78f);
+        wall.append(paused,41,67,1,.78f);
+        CHECK(ignition.size()==4 && full.size()==7);
+        CHECK(full.size()==paused.size() && std::memcmp(full.data(),paused.data(),full.size()*sizeof(Emitter))==0);
+        if(ignition.empty() || building.empty() || full.empty()) continue;
+        const Vec first=ignition.front().radius,mid=building.front().radius,last=full.front().radius;
+        CHECK(first.x<mid.x && mid.x<last.x && first.y<mid.y && mid.y<last.y);
+        CHECK(first.z<mid.z && mid.z<last.z);
+        CHECK(last.x>wall.radius && last.y>wall.radius && last.z>2*first.z);
+        CHECK(full.front().center.x==wall.center.x && full.front().center.y==wall.center.y);
+        CHECK(full.back().strength<0 && full.back().center.z>wall.center.z);
+        for(const auto& source:full) if(source.strength>0)
+            CHECK((source.strength>=Emitter::Blue)==wall.blue);
+        full.clear();
+        wall.append(full,41,67,0,.78f);
+        CHECK(full.empty());
+    }
+}
+
+static void check_cover_and_radiation()
+{
+    using namespace veg;
+    CHECK(!fp::nameHasGrass("SandType6") && steppePaint("SandType6"));
+    CHECK(steppePaint("SANDTYPE6") && !steppePaint("SandType60"));
+    CHECK(!steppePaint("SandType5") && !steppePaint("WetSandType6") && !steppePaint(nullptr));
+    CHECK(coverSpan(450,false)==450 && coverSpan(450,true)<355);
+    CHECK(coverBudget(true)==3*coverBudget(false));
+    CHECK(!artwork::isCover(0));
+    for(int m=artwork::Bush;m<=artwork::Fern;++m) {
+        const auto model=artwork::Model(m);
+        const auto shape=artwork::coverShape(model);
+        CHECK(shape<Shapes && artwork::isCover(shape) && artwork::coverModel(shape)==model);
+        unsigned body=0;
+        const Mesh mesh=model==artwork::Fern ? artwork::fern() : artwork::shrub(model,body);
+        CHECK(!mesh.vertices.empty() && !mesh.indices.empty());
+        for(const auto index:mesh.indices) CHECK(index<mesh.vertices.size());
+        if(model!=artwork::Fern) {
+            CHECK(body!=0 && body<=mesh.indices.size());
+            CHECK(artwork::shrubIndices(body,mesh.indices.size(),100)==mesh.indices.size());
+            CHECK(artwork::shrubIndices(body,mesh.indices.size(),400)==body);
+        }
+    }
+    for(int i=fp::WOODLAND;i<=fp::DRY_GRASS;++i)
+        CHECK(!artwork::isCover(topology(i,13,27,true,1)));
+    float density=1, taper=1;
+    auto noise=[](float,float,int){ return .1f; };
+    CHECK(!adjustCover(fp::DRY_GRASS,false,false,true,0,0,.2f,noise,density,taper));
+    CHECK(density==1 && taper==1);
+    CHECK(adjustCover(fp::DRY_GRASS,false,true,false,0,0,.2f,noise,density,taper));
+    CHECK(density<.5f && taper<.7f);
+
+    std::vector<uint8_t> water(64*64);
+    water[32*64+35]=1;
+    Battlefield ground(64,64,0,std::move(water),1);
+    const Vec center{320,320,0};
+    ground.advance(12,1);
+    ground.beginRadiation();
+    CHECK(!ground.radiation(7,center,50,12,912)); // a small puddle
+    CHECK(!ground.radiation(7,center,200,0,12));  // expired
+    CHECK(ground.radiationZones.empty());
+    ground.blast(center,130);
+    auto* zone=ground.radiation(7,center,200,12,912);
+    CHECK(zone && zone->active && !zone->sites.empty());
+    CHECK(ground.shocks.size()==1 && ground.shocks[0].radius>=181);
+    CHECK(ground.radiation(7,center,200,12,912)==zone && ground.scorches==1);
+    std::vector<Emitter> high,ultra;
+    for(const auto& site:zone->sites) {
+        Vec delta=site.root-center;
+        CHECK(sqrtf(dot(delta,delta))+site.radius<=200.01f);
+        CHECK(!site.append(high,center,200,1,0,1,1));
+        CHECK(!site.append(high,center,200,31,30,0,1));
+        CHECK(site.append(high,center,200,2,2,1,1,false));
+        CHECK(site.append(ultra,center,200,2,2,1,1,true));
+    }
+    CHECK(high.size()==zone->sites.size() && ultra.size()>=4*high.size());
+    ground.finish();
+    CHECK((ground.surface.sample(center)&0xff0000)!=0);
+    CHECK(ground.surface.sample({355,325,0})==Surface::Neutral); // water stays clear
+    const auto bytes=ground.surface.cacheBytes;
+    ground.advance(162,1);
+    ground.beginRadiation();
+    CHECK(!zone->active && ground.shocks.empty()); // removed source leaves a cold scar
+    CHECK(ground.radiation(7,center,200,12,912)==zone);
+    CHECK(ground.shocks.empty() && ground.scorches==2);
+    ground.finish();
+    CHECK(!ground.surface.rejected && ground.surface.cacheBytes<=bytes);
+    ground.advance(912,1);
+    ground.beginRadiation();
+    CHECK(!zone->active && !ground.radiation(7,center,200,12,912));
+    ground.advance(912,2);
+    CHECK(ground.radiationZones.empty() && !ground.surface.occupied);
+    // A missile can leave its radiation field well after the pressure wave.
+    ground.blast(center,130);
+    ground.advance(990,2);
+    ground.beginRadiation();
+    CHECK(ground.radiation(12,center,200,990,1890));
+    CHECK(ground.shocks.empty() && ground.scorches==1);
+    auto* restored=ground.radiation(12,center,200,960,1890);
+    CHECK(restored && restored->born==960);
+    CHECK(ground.radiation(12,center,200,990,1890)->born==960); // later pulse
+    CHECK(ground.shocks.empty() && ground.scorches==1);
+}
+
 static void check_cpu()
 {
+    check_interactive_vegetation();
+    check_wall_growth();
+    check_cover_and_radiation();
     float identity[16] = {}, worldFromTexture[16], projectionScale[2];
     for (unsigned i = 0; i < 4; ++i) identity[i*5] = 1;
     const float viewport[] = {4, 2, 8, 4, 0.2f, 0.8f};
@@ -105,6 +364,103 @@ static void check_cpu()
     CHECK(SdlGpuFrame::Target_Colour_Format(other.Source) == SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT);
     other.Source.Colour = nullptr;
     CHECK(SdlGpuFrame::Target_Colour_Format(other.Source) == 0);
+}
+
+// Move a compact wall between opposite corners. The ray window must
+// follow the source, without moving it on screen or reusing the old flame.
+static void check_wall_window(SdlGpuFrame &frame)
+{
+    using namespace veg;
+    constexpr unsigned width=256, height=144;
+    SDL_GPUTextureCreateInfo desc{};
+    desc.type=SDL_GPU_TEXTURETYPE_2D;
+    desc.format=SDL_GPUTextureFormat(frame.Target_Format());
+    desc.usage=SDL_GPU_TEXTUREUSAGE_COLOR_TARGET|SDL_GPU_TEXTUREUSAGE_SAMPLER;
+    desc.width=width; desc.height=height;
+    desc.layer_count_or_depth=desc.num_levels=1;
+    auto colour=gpu::take(frame,SDL_CreateGPUTexture(frame.Device(),&desc));
+    SdlTarget scene{colour.get(),frame.Depth_For(width,height),width,height};
+    gpu::FireVolume volume(frame);
+    const gpu::FireView view{{0,0,320},{0,0,-1},{1,0,0},{0,1,0},1,1,
+                             0,0,width,height,1,1,2,.5f,false,true};
+    for(int side:{-1,1}) {
+        auto wall=FireSite::identify("FireWallSegmentUpgradedSystem");
+        wall.center={side*224.f,-side*224.f,0};
+        wall.wallAge=1.5f;
+        std::vector<Emitter> sources;
+        wall.append(sources,4,view.seconds,1,view.wind);
+        frame.Set_Target(scene);
+        frame.Clear_Back_Buffer(true,true,false,0xff000000,1,0);
+        CHECK(volume.draw(scene,frame.Scene_Depth(scene),view,sources)>0);
+        std::vector<uint8_t> pixels;
+        CHECK(frame.Read_Back(scene.Colour,width,height,pixels));
+        unsigned inside=0, outside=0;
+        for(size_t i=0;i+3<pixels.size();i+=4) {
+            if(pixels[i]+pixels[i+1]+pixels[i+2]<80) continue;
+            const bool right=(i/4)%width>=width/2, bottom=(i/4)/width>=height/2;
+            if(right==(side>0) && bottom==(side>0)) ++inside;
+            else ++outside;
+        }
+        CHECK(inside>2 && !outside);
+    }
+    frame.Set_Target(frame.Back_Buffer_Target());
+}
+
+static void check_vegetation_gpu(PosixDevice9 *device, SdlGpuFrame &frame)
+{
+    using namespace veg;
+    frame.Set_Target(frame.Back_Buffer_Target());
+    frame.Clear_Back_Buffer(true, true, false, 0xff202020, 1, 0);
+    Battlefield field(12,12,0,{},0);
+    field.advance(1,0);
+    field.scorch({20,20,0},10);
+    field.finish();
+    Marks marks;
+    marks.vertices={{{0,0,0},0},{{40,0,0},0},{{40,40,0},1},{{0,40,0},1}};
+    marks.indices={0,1,2,2,3,0};
+    marks.revision=1;
+    SceneGrass grass;
+    grass.surface=&field.surface;
+    grass.marks=&marks;
+    grass.slots=3;
+    grass.zones[0][2]=1.f/200;
+    grass.zones[0][3]=1.2f;
+    grass.clip[0]=grass.clip[5]=.05f;
+    grass.clip[3]=grass.clip[7]=-1;
+    grass.clip[10]=-.01f;
+    grass.clip[11]=.75f;
+    grass.clip[15]=1;
+    Plant blades{{20,20,0},3,0xff354123,0xff69af84,8,fp::TURF};
+    Plant tuft{{23,20,0},3,0xff334155,2048,0,fp::TURF<<12};
+    Plant cover{{25,25,0},4,0xffffffffu,0,13,artwork::coverShape(artwork::Bush)};
+    grass.batches={{&blades,0,1,1},{&tuft,1,1,1},{&cover,2,1,1}};
+    CHECK(drawGrass(device,grass));
+    CHECK(frame.Flush());
+    // Reuse the same slot and frame, changing only its revision.
+    blades.root.x+=4;
+    ++grass.batches.front().revision;
+    CHECK(drawGrass(device,grass));
+    CHECK(frame.Flush());
+
+    HazardCloud::Camera camera{};
+    camera.view[0]=camera.view[5]=camera.view[10]=camera.view[15]=1;
+    camera.view[12]=camera.view[13]=-20;
+    camera.view[14]=-80;
+    camera.projection[0]=camera.projection[5]=1;
+    camera.projection[10]=-1.01f;
+    camera.projection[11]=camera.projection[14]=-1;
+    std::vector<Emitter> cloud;
+    for(auto name:{"FireWallSegmentSystem","FireWallSegmentUpgradedSystem"}) {
+        auto source=FireSite::identify(name);
+        source.center={20,20,0};
+        source.wallAge=1.8f;
+        source.append(cloud,7,1,1,.5f);
+        CHECK(drawFire(device,camera,cloud,1,.5f,source.blue,true));
+        CHECK(frame.Flush());
+    }
+    releaseScene(device);
+    CHECK(!device->Vegetation);
+    check_wall_window(frame);
 }
 
 static int check_gpu()
@@ -161,6 +517,12 @@ static int check_gpu()
     CHECK(!PosixRenderer_Supports_Feature(device, RendererFeature::Count));
     CHECK(PosixRenderer_Supports_Feature(device, RendererFeature::SoftParticles) == frame->Supports_Scene_Depth());
     CHECK(PosixRenderer_Supports_Feature(device, RendererFeature::ProceduralFire));
+    if (PosixRenderer_Supports_Feature(device, RendererFeature::InteractiveVegetation))
+        check_vegetation_gpu(device, *frame);
+    CHECK(PosixRenderer_Supports_Feature(device, RendererFeature::InteractiveVegetation) ==
+        bool(frame->Supports_Scene_Depth() && SDL_GPUTextureSupportsFormat(frame->Device(),
+            SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTURETYPE_2D,
+            SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER)));
     CHECK(PosixRenderer_Supports_Feature(device, RendererFeature::WaterFoam) == frame->Supports_Scene_Depth());
     CHECK(PosixRenderer_Supports_Feature(device, RendererFeature::ModelEffects));
     CHECK(PosixRenderer_Supports_Feature(device, RendererFeature::TeamGlow) == PosixRenderer_Supports_Feature(device, RendererFeature::InternalHDR));

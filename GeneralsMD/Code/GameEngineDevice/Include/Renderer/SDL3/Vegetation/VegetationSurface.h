@@ -1,0 +1,87 @@
+#pragma once
+#include "VegetationTypes.h"
+
+namespace veg {
+// A sparse, world-anchored attribute map. Each 4x4-cell page has a one-pixel
+// gutter, so filtering matches even when adjacent pages are far apart on GPU.
+// RG = signed lay direction and amount, B = soot, A = heat or a foundation.
+class Surface {
+public:
+    static constexpr int Cells=4, Interior=32, Side=Interior+2, Columns=16;
+    static constexpr unsigned MaxPages=1024, MaxStamps=384;
+    static constexpr float Size=Cells*CellSize, Step=Size/Interior;
+    static constexpr Pixel Neutral=0x8080;
+    enum Kind { Blast, Burn, Track, Trunk, Foundation, Clearing, Scorch, Gust };
+    struct Stamp {
+        Kind kind;
+        Vec p,dir;
+        float radius,length;
+        int birth;
+        bool onSnow=false;
+        int end() const;
+    };
+    struct Ink {
+        uint16_t offset,power;
+        int8_t x,y;
+        uint8_t soot,glow;
+    };
+    static_assert(sizeof(Ink)==8);
+    struct Brush : Stamp {
+        std::vector<Ink> ink;
+        bool cached=false;
+    };
+    struct Page {
+        int index=-1,nextFade=0,nextHeat=0;
+        unsigned applied=0;
+        int due() const {return (std::min)(nextFade,nextHeat);}
+        uint64_t version=0,previous=0;
+        int x0=0,y0=0,x1=Side,y1=Side;
+        std::vector<Brush> stamps;
+        std::array<Pixel,Side*Side> pixels;
+    };
+    Surface(int cellsX,int cellsY,int border,std::vector<uint8_t> water);
+    template<class Map> explicit Surface(const Map& map)
+        : Surface(map.width,map.height,map.border,{}) {
+        water.reserve(map.cells.size());
+        for(const auto& cell:map.cells) water.push_back(cell.water);
+    }
+    Surface(const Surface&)=delete;
+    Surface& operator=(const Surface&)=delete;
+    void reset();
+    void setSnow(bool enabled,int now);
+    // Optional, immutable per-observer test mask. Empty means a fully visible
+    // sandbox. A camera leaving a cell is never a visibility change.
+    void setVisibility(std::vector<uint8_t> cells);
+    bool wet(int cell) const {return !water.empty() && water[cell];}
+    bool observable(int cell) const {return visibility.empty() || visibility[cell];}
+    bool add(const Stamp&);
+    bool impact(Kind kind, Vec at, float radius, int now);
+    void remove(Vec center,int now);
+    void cool(Vec center,float radius,int now);
+    void update(int now);
+    Pixel sample(Vec p) const;
+
+    const int cellsX,cellsY,border;
+    float world(int i) const {return (i-border)*CellSize;}
+    int cell(float v) const {return int(floorf(v/CellSize))+border;}
+    bool contains(float x,float y) const {
+        return x>=world(0) && y>=world(0) && x<world(cellsX-1) && y<world(cellsY-1);
+    }
+    const uint64_t id;
+    const int width,height;
+    std::vector<Pixel> directory;
+    std::vector<Page> pages;
+    uint64_t revision=0,directoryVersion=0;
+    unsigned occupied=0,rejected=0;
+    size_t cacheBytes=0;
+private:
+    bool dirty=false,snow=false;
+    int next=0;
+    std::vector<unsigned> free;
+    std::vector<uint8_t> visibility,water;
+    std::vector<Ink> scratch;
+    void paint(int index,const Stamp&);
+    static unsigned slot(Pixel addr) {return (addr&255)-1+Columns*((addr>>8)-1);}
+    void raster(Page&,int now);
+};
+} // namespace veg

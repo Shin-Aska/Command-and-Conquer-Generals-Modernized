@@ -1,0 +1,80 @@
+#pragma once
+#include "VegetationSurface.h"
+#include <unordered_map>
+
+namespace veg {
+// An active visual emitter. Size zero leaves the stock particle path alone.
+// Only a live Fire Wall segment deposits local heat. Fallout uses cold blast marks.
+struct FireSite {
+    Vec center{};
+    float radius=0;
+    bool wall=false,blue=false,snow=false;
+    float wallAge=0; // Game seconds since the live particle system started.
+    static FireSite identify(const char* name);
+    float spriteWeight() const;
+    void append(std::vector<Emitter>& medium,int id,float seconds,float visibility,float wind) const;
+};
+
+struct FalloutPatch {
+    Vec root{};
+    float radius=0;
+    unsigned seed=0;
+    bool snow=false,visible=false;
+    bool append(std::vector<Emitter>& out,Vec center,float reach,float seconds,float age,
+                float fade,float wind,bool full=true) const;
+};
+std::vector<FalloutPatch> falloutPatches(Vec center,float radius,int seed);
+void falloutScorch(Surface& ground,Vec center,float radius,int seed,int tick);
+
+// Only the owner can keep a field hot. Leaving sight or cleaning it up
+// immediately removes live fire. The cold scar fades with the ground mask.
+struct RadiationZone {
+    uint32_t owner;
+    Vec center;
+    float radius;
+    int born,expires,lastStamp;
+    bool active=false;
+    std::vector<FalloutPatch> sites;
+};
+constexpr unsigned MaxRadiationZones=8;
+
+// Disposable view state for one map and one observer. Only visible, dry ground
+// contacts enter here. There is no unit ownership, damage or ignition timer.
+class Battlefield {
+public:
+    struct Wave { Vec origin; float radius; int start; int last=0; };
+    Battlefield(int width,int height,int border,std::vector<uint8_t> water,int viewer);
+    bool advance(int frame,int viewer);
+    void vehicle(uint32_t id,Vec at,float halfWidth,bool snow);
+    void scorch(Vec at,float radius);
+    void blast(Vec at,float radius);
+    void beginRadiation();
+    RadiationZone* radiation(uint32_t owner,Vec center,float radius,int born,int expires);
+    std::vector<RadiationZone> radiationZones;
+    void finish();
+    Surface surface;
+    int observer;
+    int tick=-1;
+    unsigned tracks=0,scorches=0,blasts=0,toppled=0,singed=0;
+    std::vector<Wave> shocks;
+    struct Contact { Vec center; float radius; };
+    std::vector<Contact> contacts;
+    std::unordered_map<unsigned,FireSite> fires;
+private:
+    struct Tread {Vec at; int last=-1;};
+    std::unordered_map<uint32_t,Tread> treads;
+    std::unordered_map<int,int> burnt;
+    unsigned remaining=0;
+};
+
+// Separate from a map tree's saved topple transform. A genuine topple always wins.
+struct TreeReaction {
+    Vec direction{};
+    int start=-1,scorched=-1;
+    float sine=0,cosine=1,shade=1,rest=0,growth=1;
+    bool down=false;
+    bool step(int now);
+    bool expired(int now) const;
+    Vec rotate(Vec local) const;
+};
+} // namespace veg

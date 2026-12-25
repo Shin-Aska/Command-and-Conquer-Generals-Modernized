@@ -70,6 +70,7 @@ struct SdlGpuParticlesContext;
 class SdlGpuFrame;
 class SdlPipelineCache;
 class SdlProgramCache;
+namespace veg { class SceneRenderer; }
 class SdlResourceMirrors;
 class SdlSamplerCache;
 namespace SunShadow { struct InstancedCasterRun; }
@@ -334,6 +335,8 @@ public:
 	// Standalone preview only; injects exact sampled inputs for the currently bound target.
 	bool Inject_Water_Snapshot(const std::vector<uint8_t> &bgra, const std::vector<float> &depth);
 	SdlResourceMirrors * Get_Mirrors() const { return Mirrors; }
+	const D3DVIEWPORT9 &Raster_Viewport() const { return Viewport; }
+	std::shared_ptr<veg::SceneRenderer> Vegetation;
 	/// Draws recorded on the GPU, and the draws refused, by reason.
 	unsigned int Draws_Recorded() const { return DrawsRecorded; }
 	unsigned int Main_Water_Draws_Recorded() const { return MainWaterDrawsRecorded; }
