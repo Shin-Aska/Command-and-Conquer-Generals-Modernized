@@ -733,6 +733,7 @@ UpdateSleepTime ParticleUplinkCannonUpdate::update()
 					}
 				} 
 
+				ObjectID remnantID = INVALID_ID;
 				if( data->m_damagePulseRemnantObjectName.isNotEmpty() )
 				{
 					//Create a remnant damaging object that will fade over time to represent the burning trail.
@@ -744,9 +745,16 @@ UpdateSleepTime ParticleUplinkCannonUpdate::update()
 						if( remnant )
 						{
 							remnant->setPosition( &m_currentTargetPosition );
+							remnantID = remnant->getID();
 						}
 					}
 				}
+
+				// Only the cosmetic trail follows this notification. Keep the
+				// exact path, including manual steering and scripted waypoints.
+				if (TheGameClient && scorchRadius > 0)
+					TheGameClient->weaponGroundHit(m_currentTargetPosition, WeaponMark::Beam,
+						scorchRadius, me->getID(), remnantID);
 
 				//Calculate next damage pulse frame.
 				Real nextFactor = (Real)m_damagePulsesMade / (Real)data->m_totalDamagePulses;
