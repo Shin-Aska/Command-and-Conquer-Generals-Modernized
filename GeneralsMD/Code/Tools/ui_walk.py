@@ -130,7 +130,7 @@ SCREENS = {
     "classic": dict(args=["-skirmishlobby"], nav=[]),
     "advanced": dict(args=["-skirmishlobby"], nav=[SKIRMISH + "TabAdvancedRules"],
                      reopen=SKIRMISH + "TabAdvancedRules", accept=SKIRMISH + "ButtonAdvancedClose", parts_only=True,
-                     escape_after=SKIRMISH + "ComboBoxHandicap0",
+                     escape_after=(SKIRMISH + "ComboBoxHandicap0", SKIRMISH + "SliderSimulationTickRate"),
                      checked_if_nonzero={SKIRMISH + "ComboBoxSuperweapons": SKIRMISH + "CheckboxLimitSuperweapons"},
                      enabled_if_checked={SKIRMISH + "CheckBoxEnhancedStrategicAI": SKIRMISH + "ComboBoxAIPersona1"},
                      independent=(SKIRMISH + "ComboBoxGameSpeed", SKIRMISH + "SliderSimulationTickRate"),
@@ -1105,11 +1105,33 @@ class Walk(object):
         after = settle(self.game)
         return w.get("v"), named(after).get(name, {}).get("v")
 
+    def check_saved_timing(self, values, tab):
+        """Reopening Advanced reuses the controls. A new room reads Skirmish.ini."""
+        row, slider = values
+        speeds = (50, 100, 125, 150, 200)
+        if row not in range(len(speeds)) or slider is None:
+            self.record("Skirmish.ini timing", "lost", "missing speed or tick control", [leaf(tab)])
+            return
+        expected = (str(speeds[row]), str(15 + (slider + 1) // 2))
+        path = os.path.join(self.game.userdir, "Skirmish.ini")
+        try:
+            with open(path, encoding="latin1") as f:
+                prefs = dict(re.findall(r"^(\w+) *= *(.*)$", f.read(), re.M))
+        except OSError as exc:
+            self.record("Skirmish.ini timing", "lost", str(exc), [leaf(tab)])
+            return
+        saved = (prefs.get("GameSpeed"), prefs.get("SimulationTickRate"))
+        # A current skirmish omits SP for the default 100 percent.
+        speed = re.search(r"(?:^|;)SP=(\d+)(?:;|$)", prefs.get("SlotList", ""))
+        slot = speed.group(1) if speed else ("100" if prefs.get("SlotList") else None)
+        self.record("Skirmish.ini timing", "ok" if saved == expected and slot == expected[0] else "lost",
+                    "selected %s, saved %s, slot speed %s" % (expected, saved, slot), [leaf(tab)])
+
     def walk_persist(self):
         """Values set, accepted, and read back once the screen is opened again."""
         spec = self.game.spec
         for tab, name in spec.get("persist", []):
-            escape = name == spec.get("escape_after")
+            escape = name in spec.get("escape_after", ())
             label = "%s survives %s" % (leaf(name), "Escape" if escape else leaf(spec["accept"]))
             try:
                 self.reach([])
@@ -1139,6 +1161,7 @@ class Walk(object):
                     other = pair[1] if name == pair[0] else pair[0]
                     kept = before.get(other, {}).get("v")
                     actual = named(back).get(other, {}).get("v")
+                    self.check_saved_timing((new, kept) if name == pair[0] else (kept, new), tab)
                     self.record("%s preserves %s" % (leaf(name), leaf(other)),
                                 "ok" if kept is not None and kept == actual else "lost",
                                 "%s -> %s" % (kept, actual), [leaf(tab)])

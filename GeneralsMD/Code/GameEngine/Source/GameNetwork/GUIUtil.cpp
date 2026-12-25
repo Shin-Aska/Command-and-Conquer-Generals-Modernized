@@ -1046,7 +1046,7 @@ static void showClassicAdvanced(Bool show)
   TheWindowManager->winSetFocus(show ? theLobbyAdvancedPage : theLobbyAdvancedTab);
 }
 
-static WindowMsgHandledType classicAdvancedInput(GameWindow *, UnsignedInt msg,
+static WindowMsgHandledType classicAdvancedInput(GameWindow *page, UnsignedInt msg,
                                                  WindowMsgData key, WindowMsgData state)
 {
   // Treat idle pointer updates like the stock room. Handling them counts as a click outside
@@ -1054,7 +1054,13 @@ static WindowMsgHandledType classicAdvancedInput(GameWindow *, UnsignedInt msg,
   if (msg == GWM_NONE || msg == GWM_MOUSE_POS) return MSG_IGNORED;
   // The room's Back key also acts on release. Consume that release here before restoring focus.
   if (msg == GWM_CHAR && key == KEY_ESC && BitTest(state, KEY_STATE_UP))
-    showClassicAdvanced(FALSE);
+  {
+    // Use the same close path so the room can save accepted match rules.
+    if (GameWindow *close = TheWindowManager->winGetWindowFromId(page, theLobbyAdvancedCloseID))
+      TheWindowManager->winSendSystemMsg(page, GBM_SELECTED, (WindowMsgData)close, theLobbyAdvancedCloseID);
+    else
+      showClassicAdvanced(FALSE);
+  }
   return MSG_HANDLED;
 }
 
