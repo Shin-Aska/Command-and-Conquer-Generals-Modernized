@@ -67,6 +67,10 @@ public:
 
 	virtual UpdateSleepTime update();
 
+	// The renderer reads the same field and start time after a save is restored.
+	const Weapon *getFieldWeapon() const { return m_weapon; }
+	UnsignedInt getInitialDelayFrame() const { return m_initialDelayFrame; }
+
 protected:
 
 	Bool isOkayToFire();

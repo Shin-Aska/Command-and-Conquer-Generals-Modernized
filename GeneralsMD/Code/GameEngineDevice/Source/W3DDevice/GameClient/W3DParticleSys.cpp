@@ -57,6 +57,9 @@
 #include "GameLogic/Object.h"
 #include "GameLogic/TerrainLogic.h"
 #include "GameLogic/Module/LifetimeUpdate.h"
+#include "GameLogic/Module/FireWeaponUpdate.h"
+#include "GameLogic/Module/BodyModule.h"
+#include "GameClient/VegetationEffects.h"
 #include "GameLogic/Module/DeletionUpdate.h"
 #include "GameLogic/PartitionManager.h"
 #include "GameClient/ObserverCamera.h"
@@ -2141,70 +2144,137 @@ bool drawModernCloud(const FieldKey &key, FieldState &state, float fade, float s
 } // namespace
 
 #if defined(ZH_RENDERER_SDL_GPU)
-// Particle systems can outlive both cleanup and the final damage tick. Snapshot
-// the live owner and visible sites here, never from the parallel render window.
+static constexpr size_t MaxFieldFires = 64;
+
+// Follow the damaging module. Custom art, a camera change and reloading
+// an active field must all produce the same exposure.
+static void collectWeaponFields(W3DGrassBuffer &grass,veg::Battlefield &field,int now,
+	std::vector<veg::Surface::Exposure> &exposure)
+{
+	using namespace VegetationEffects;
+	static NameKeyType lifetime=NAMEKEY("LifetimeUpdate"), deletion=NAMEKEY("DeletionUpdate"),
+		fire=NAMEKEY("FireWeaponUpdate");
+	const float fps=LOGICFRAMES_PER_GAME_SECOND_REAL;
+	auto &history=TheTerrainVisual->weaponScars.marks;
+	for (Object *owner=TheGameLogic->getFirstObject(); owner; owner=owner->getNextObject()) {
+		// Retail poison and radiation have CLEANUP_HAZARD. Fire patches
+		// commonly just have NO_COLLIDE and a timed deletion.
+		if ((!owner->isKindOf(KINDOF_CLEANUP_HAZARD) && !owner->isKindOf(KINDOF_NO_COLLIDE)) ||
+			owner->isDestroyed() || owner->getContainedBy() ||
+			owner->isKindOf(KINDOF_PROJECTILE) || owner->isKindOf(KINDOF_AIRCRAFT)) continue;
+		auto *life=static_cast<LifetimeUpdate *>(owner->findUpdateModule(lifetime));
+		auto *remove=static_cast<DeletionUpdate *>(owner->findUpdateModule(deletion));
+		if (!life && !remove) continue;
+		// InactiveBody marks a timed flame patch effectively dead at birth.
+		// Its damage module still fires until deletion. A killed, damageable
+		// field must stop contributing as soon as cleanup reaches it.
+		if (owner->isEffectivelyDead() && (!owner->getBodyModule() ||
+			owner->getBodyModule()->getMaxHealth()>0)) continue;
+		int expires=int(life ? life->getDieFrame() : remove->getDieFrame());
+		if (life && remove) expires=(std::min)(expires,int(remove->getDieFrame()));
+		if (now>=expires) continue;
+		const Coord3D &p=*owner->getPosition();
+		const auto *draw=owner->getDrawable();
+		if ((draw && (draw->getStealthLook()==STEALTHLOOK_INVISIBLE || draw->getFullyObscuredByShroud())) ||
+			!field.surface.contains(p.x,p.y) || TheTerrainLogic->isUnderwater(p.x,p.y) ||
+			ThePartitionManager->getShroudStatusForPlayer(field.observer,&p)!=CELLSHROUD_CLEAR) continue;
+		const float z=TheTerrainRenderObject->getDrawHeight(p.x,p.y);
+		if (fabsf(p.z-z)>FIELD_ON_GROUND) continue;
+		const veg::Vec at{p.x,p.y,z};
+		const unsigned id=unsigned(owner->getID());
+		const auto objectName=owner->getTemplate()->getName();
+		// The cleanup pulse can precede the damage weapon. Never assume
+		// the first FireWeaponUpdate is the one that affects vegetation.
+		for (auto **module=owner->getBehaviorModules(); module && *module; ++module) {
+			if ((*module)->getModuleNameKey()!=fire) continue;
+			const auto *update=static_cast<FireWeaponUpdate *>(*module);
+			const auto *gun=update->getFieldWeapon();
+			const int born=int(update->getInitialDelayFrame());
+			if (!gun || now<born || !gun->getLastShotFrame() || int(gun->getLastShotFrame())<born) continue;
+			const auto *weapon=gun->getTemplate();
+			if (!weapon || weapon->getDamageType()==DAMAGE_HAZARD_CLEANUP || weapon->getProjectileTemplate()) continue;
+			WeaponBonus bonus;
+			gun->computeBonus(owner,{},bonus);
+			const auto hit=VegetationEffects::fieldWeapon(*weapon,{Effect::Auto,
+				weapon->getPrimaryDamage(bonus),weapon->getPrimaryDamageRadius(bonus),
+				weapon->getSecondaryDamage(bonus),weapon->getSecondaryDamageRadius(bonus)},objectName.str());
+			if (hit.radius<4) continue;
+			static const bool report = std::getenv("ZH_VEGETATION_REPORT")!=nullptr;
+			if (report && now%90==0)
+				std::fprintf(stderr,"Vegetation field: tick=%d owner=%s weapon=%s type=%d radius=%.1f expires=%d\n",
+					now,objectName.str(),weapon->getName().str(),int(hit.effect),hit.radius,expires);
+			if (toxin(hit.effect)) {
+				const auto kind=hit.effect==Effect::Gamma ? WeaponMark::Gamma :
+					hit.effect==Effect::Beta ? WeaponMark::Beta : WeaponMark::Scud;
+				const int contact=field.toxinStart(at,kind,id,history);
+				const float fade=veg::art::smooth((now-(contact>=0 ? contact : born))/(1.5f*fps))*
+					veg::art::smooth((expires-now)/(2.5f*fps));
+				const unsigned strength=unsigned(255.f*fade+.5f);
+				if (strength && exposure.size()<256) exposure.push_back({p.x,p.y,hit.radius,kind,strength});
+			} else if (flame(hit.effect)) {
+				field.scorch(at,hit.radius);
+				const float radius=(std::min)(12.f,.34f*hit.radius);
+				if (!grass.fireGround(p.x,p.y,radius*.6f)) continue;
+				// An owner can pulse several weapons. Share one plume at its root.
+				auto &sites=field.fieldFires;
+				const bool blue=hit.effect==Effect::BlueFlame;
+				if (!sites.empty() && sites.back().source==id) {
+					sites.back().radius=(std::max)(radius,sites.back().radius);
+					sites.back().blue|=blue;
+				} else if (sites.size()<MaxFieldFires) {
+					sites.push_back({at,radius,false,blue,grass.snowy(p.x,p.y),0.f,id});
+				}
+			} else if (hit.effect==Effect::Radiation) {
+				if (hit.radius<100) {
+					field.radiationContact(id,at,hit.radius,expires,TheTerrainVisual->areaScars.marks);
+					continue;
+				}
+				const auto previous=field.surface.ashVersion;
+				auto *zone=field.radiation(id,at,hit.radius,born,expires);
+				if (previous!=field.surface.ashVersion)
+					TheTerrainVisual->nuclearScars.strikes.push_back({p.x,p.y,hit.radius});
+				if (!zone) continue;
+				for (auto &site : zone->sites) {
+					auto &root=site.root;
+					site.visible=false;
+					if (!grass.fireGround(root.x,root.y,site.radius*.6f)) continue;
+					root.z=TheTerrainRenderObject->getDrawHeight(root.x,root.y);
+					Coord3D pos;
+					pos.set(root.x,root.y,root.z);
+					if (ThePartitionManager->getShroudStatusForPlayer(field.observer,&pos)!=CELLSHROUD_CLEAR) continue;
+					site.visible=true;
+					site.snow=grass.snowy(root.x,root.y);
+				}
+			}
+		}
+	}
+}
+
 static void updateWeaponFields(int now)
 {
 	auto *grass=TheTerrainRenderObject?TheTerrainRenderObject->grassBuffer():nullptr;
 	auto *field=grass?grass->interactions():nullptr;
-	if (field) field->beginRadiation();
+	for (auto &entry : s_fieldStates) entry.second.radiationFire=false;
+	if (!field) return;
+	field->beginRadiation();
+	field->fieldFires.clear();
 	std::vector<veg::Surface::Exposure> exposure;
-	static NameKeyType key=NAMEKEY("LifetimeUpdate");
+	if (TheGlobalData->m_interactiveVegetation && TheTerrainVisual && TheTerrainLogic && ThePartitionManager &&
+		field->observer==TheObserverCamera.getShroudPlayerIndex())
+		collectWeaponFields(*grass,*field,now,exposure);
+	// If the original radiation cloud exists, keep its haze and heat in sync
+	// with the active owner. The vegetation does not require that particle.
 	for (auto &entry : s_fieldStates) {
 		auto &state=entry.second;
-		state.radiationFire=false;
-		if (!field || !TheGlobalData->m_interactiveVegetation || !ThePartitionManager ||
-			state.particleSource || state.gone>=0 || state.stealth<=0 || state.object==INVALID_ID ||
-			state.cloudReportPalette<0 || state.radius<100.f ||
-			field->observer!=TheObserverCamera.getShroudPlayerIndex()) continue;
-		auto *owner=TheGameLogic->findObjectByID(state.object);
-		if (!owner || owner->isDestroyed() || owner->isEffectivelyDead() ||
-			!owner->isKindOf(KINDOF_CLEANUP_HAZARD) ||
-			HazardCloudPolicy::paletteForOwner(owner->getTemplate()->getName().str())!=state.cloudReportPalette) continue;
-		auto *life=static_cast<LifetimeUpdate *>(owner->findUpdateModule(key));
-		if (!life || Int(life->getDieFrame())<=now) continue;
-		const auto &p=state.centre;
-		const float z=TheTerrainRenderObject->getDrawHeight(p.x,p.y);
-		if (p.z-z>=FIELD_ON_GROUND) continue;
-		// Restoring or revealing an established field keeps its phase.
-		// Leave the normal visibility fade on its separate clock.
-		const Int born=(std::min)(state.visualBorn,state.sourceStart);
-		if (state.cloudReportPalette!=1) {
-			const auto kind=state.cloudReportPalette==3 ? WeaponMark::Gamma :
-				state.cloudReportPalette==2 ? WeaponMark::Beta : WeaponMark::Scud;
-			if (!TheTerrainVisual) continue;
-			const int hit=field->toxinStart({p.x,p.y,z},kind,unsigned(state.object),TheTerrainVisual->weaponScars.marks);
-			if (hit>=0 && state.lifeFade>0.f) {
-				const float fps=LOGICFRAMES_PER_GAME_SECOND_REAL;
-				const float fade=veg::art::smooth((now-hit)/(1.5f*fps))*
-					veg::art::smooth((Int(life->getDieFrame())-now)/(2.5f*fps));
-				const unsigned strength=unsigned(255.f*fade+.5f);
-				if (strength) exposure.push_back({p.x,p.y,state.radius,kind,strength});
-			}
-			continue;
-		}
-		const auto previous=field->surface.ashVersion;
-		auto *zone=field->radiation(unsigned(state.object),{p.x,p.y,z},state.radius,
-			born,Int(life->getDieFrame()));
-		if (previous!=field->surface.ashVersion && TheTerrainVisual)
-			TheTerrainVisual->nuclearScars.strikes.push_back({p.x,p.y,(std::min)(state.radius,300.f)});
-		if (!zone) continue;
-		state.visualBorn=born;
-		state.radiationFire=state.radiationScar=true;
-		state.cloudDieFrame=Int(life->getDieFrame());
-		for (auto &site : zone->sites) {
-			auto &root=site.root;
-			site.visible=false;
-			if (!grass->fireGround(root.x,root.y,site.radius*.6f)) continue;
-			root.z=TheTerrainRenderObject->getDrawHeight(root.x,root.y);
-			Coord3D pos;
-			pos.set(root.x,root.y,root.z);
-			if (ThePartitionManager->getShroudStatusForPlayer(field->observer,&pos)!=CELLSHROUD_CLEAR) continue;
-			site.visible=true;
-			site.snow=grass->snowy(root.x,root.y);
+		if (state.particleSource || state.gone>=0 || state.stealth<=0 || state.cloudReportPalette!=1) continue;
+		for (const auto &zone : field->radiationZones) {
+			if (!zone.active || unsigned(state.object)!=zone.owner) continue;
+			state.visualBorn=zone.born;
+			state.radiationFire=state.radiationScar=true;
+			state.cloudDieFrame=zone.expires;
+			break;
 		}
 	}
-	if (!field) return;
 	field->surface.setExposure(exposure);
 	// The beam moves away before the last pulse stops doing damage. Its
 	// real remnant owns the fire, including after a save or a graphics toggle.
@@ -3339,10 +3409,12 @@ void W3DParticleSystemManager::drawVegetationFire(RenderInfoClass &rinfo, const 
                                                   const W3DGrassBuffer &grass)
 {
     const auto *field = grass.interactions();
-    if (field->fires.empty() && field->radiationZones.empty() && field->beamPulses.empty()) return;
+    if (field->fires.empty() && field->radiationZones.empty() && field->beamPulses.empty() &&
+        field->fieldFires.empty()) return;
 
     const float seconds = float(field->tick) / LOGICFRAMES_PER_GAME_SECOND_REAL;
     std::unordered_map<unsigned, float> visibleWalls;
+    std::array<bool,MaxFieldFires> covered{};
     const float wind = .78f;
     std::vector<veg::Emitter> sources;
     bool winter = false, wall = false;
@@ -3363,6 +3435,12 @@ void W3DParticleSystemManager::drawVegetationFire(RenderInfoClass &rinfo, const 
         if (std::fabs(bbox.Center.X - site.center.x) > bbox.Extent.X + 55.f ||
             std::fabs(bbox.Center.Y - site.center.y) > bbox.Extent.Y + 55.f) continue;
         site.append(sources, sys->getSystemID(), seconds, m_frameView[v].fade, wind);
+        // Only an actual rendered source can replace a generic one. A small
+        // mod fire is not necessarily a segment of the moving Dragon wall.
+        for (size_t i=0; i<field->fieldFires.size(); ++i) {
+            const auto offset=site.center-field->fieldFires[i].center;
+            if (offset.x*offset.x+offset.y*offset.y<4.f) covered[i]=true;
+        }
         if (site.source && !field->wallPlumes.empty())
             visibleWalls.emplace(sys->getSystemID(), m_frameView[v].fade);
         winter |= site.snow;
@@ -3376,6 +3454,14 @@ void W3DParticleSystemManager::drawVegetationFire(RenderInfoClass &rinfo, const 
         plume.site.append(sources, int(plume.newer * 7 + plume.index), seconds,
                           plume.gain * (std::min)(a->second, b->second), wind);
         winter |= plume.site.snow;
+    }
+    for (size_t i=0; i<field->fieldFires.size(); ++i) {
+        if (covered[i]) continue;
+        const auto &site=field->fieldFires[i];
+        if (std::fabs(bbox.Center.X-site.center.x)>bbox.Extent.X+36.f ||
+            std::fabs(bbox.Center.Y-site.center.y)>bbox.Extent.Y+36.f) continue;
+        site.append(sources,int(site.source),seconds,.82f,wind);
+        winter |= site.snow;
     }
     for (const auto &pulse : field->beamPulses) {
         if (!pulse.visible || field->tick>=pulse.expires ||
