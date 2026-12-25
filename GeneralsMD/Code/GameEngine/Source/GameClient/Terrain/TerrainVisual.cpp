@@ -79,6 +79,7 @@ void TerrainVisual::reset( void )
 
 	nuclearScars.clear();
 	weaponScars.clear();
+	areaScars.clear();
 	m_filenameString.clear();
 
 }  // end reset
@@ -106,8 +107,11 @@ void TerrainVisual::NuclearScars::xfer(Xfer *xfer)
 //-------------------------------------------------------------------------------------------------
 void TerrainVisual::WeaponScars::xfer(Xfer *xfer)
 {
-	XferVersion version = 1;
-	xfer->xferVersion(&version, 1);
+	// Area v2 stores the impact frame so a load between damage stages
+	// can finish the original strike. The SCUD/beam block stays at v1.
+	const XferVersion current = areaOnly ? 2 : 1;
+	XferVersion version = current;
+	xfer->xferVersion(&version, current);
 	xfer->xferInt(&observer);
 	UnsignedInt count = UnsignedInt(marks.size());
 	xfer->xferUnsignedInt(&count);
@@ -121,11 +125,14 @@ void TerrainVisual::WeaponScars::xfer(Xfer *xfer)
 		xfer->xferReal(&mark.x);
 		xfer->xferReal(&mark.y);
 		xfer->xferReal(&mark.radius);
-		if (kind > WeaponMark::Beam || !std::isfinite(mark.x) || !std::isfinite(mark.y) ||
+		const bool validKind = areaOnly ? (kind == WeaponMark::Heavy || kind == WeaponMark::Heat)
+		                                : kind <= WeaponMark::Beam;
+		if (!validKind || !std::isfinite(mark.x) || !std::isfinite(mark.y) ||
 			!(mark.radius >= 4 && mark.radius <= 96)) throw XFER_INVALID_PARAMETERS;
 		mark.kind = WeaponMark::Kind(kind);
-		if (mark.kind != WeaponMark::Demolition) {
-			xfer->xferUnsignedInt(&mark.owner);
+		const bool hasOwner = !areaOnly && mark.kind != WeaponMark::Demolition;
+		if (hasOwner) xfer->xferUnsignedInt(&mark.owner);
+		if (hasOwner || (areaOnly && version >= 2)) {
 			xfer->xferInt(&mark.tick);
 			if (mark.tick < 0) throw XFER_INVALID_PARAMETERS;
 		}

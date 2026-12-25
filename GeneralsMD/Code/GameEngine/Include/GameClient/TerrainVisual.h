@@ -230,15 +230,18 @@ public:
 		void loadPostProcess() override {}
 	} nuclearScars;
 
-	// A separate, skippable block keeps the original nuclear save format.
+	// Keep the existing SCUD/beam layout. Earlier clients can skip the
+	// independent ownerless area marks without losing the other scars.
 	struct WeaponScars : Snapshot {
+		explicit WeaponScars(bool areaOnly=false) : areaOnly(areaOnly) {}
+		const bool areaOnly;
 		std::vector<WeaponMark> marks;
 		Int observer = -1;
 		void clear() { marks.clear(); observer=-1; }
 		void xfer(Xfer *xfer) override;
 		void crc(Xfer *) override {}
 		void loadPostProcess() override {}
-	} weaponScars;
+	} weaponScars, areaScars{true};
 
 	TerrainVisual();
 	virtual ~TerrainVisual();

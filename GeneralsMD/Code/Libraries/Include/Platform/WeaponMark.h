@@ -3,7 +3,7 @@
 // A visible, dry ground contact. Keep the serialized values independent of
 // weapon template IDs, which can change when the player switches mods.
 struct WeaponMark {
-    enum Kind : unsigned char { Scud, Beta, Gamma, Demolition, Beam };
+    enum Kind : unsigned char { Scud, Beta, Gamma, Demolition, Beam, Heavy, Heat };
     float x=0, y=0, radius=0;
     Kind kind=Scud;
     unsigned owner=0; // Live toxin field or beam remnant. Zero on an interpolated cut.
