@@ -405,12 +405,96 @@ static void check_cover_and_radiation()
     CHECK(!rebuilt.fallout({320,320,0},240) && rebuilt.ash.empty());
 }
 
+static void check_weapon_marks()
+{
+    using namespace veg;
+    Battlefield field(160,160,0,{},0);
+    field.advance(17,0);
+    std::vector<WeaponMark> history;
+    field.impact({100,100,45,WeaponMark::Scud},1,false,history);
+    CHECK(history.empty() && field.surface.ash.empty());
+    for (int k=0;k<4;++k) {
+        const auto kind=WeaponMark::Kind(k);
+        const float x=100+200*k;
+        field.impact({x,100,kind==WeaponMark::Demolition?67.5f:45.f,kind},k,true,history);
+        CHECK(field.surface.burnAt({x,100,0})==1);
+        CHECK(field.toxinStart({x,100,0},kind,k+1,history)==(kind==WeaponMark::Demolition?-1:17));
+        CHECK(field.toxinStart({x,120,0},kind,k+1,history)<0);
+    }
+    CHECK(field.toxinStart({100,100,0},WeaponMark::Gamma,1,history)<0);
+    CHECK(field.toxinStart({100,100,0},WeaponMark::Scud,7,history)<0);
+    CHECK(field.surface.burnAt({147,100,0})==0 && field.surface.burnAt({747,100,0})>.5f);
+    CHECK(field.shocks.size()==2 && field.shocks[0].radius<field.shocks[1].radius);
+
+    const Surface::Exposure base{100,100,140,WeaponMark::Scud,255};
+    const Surface::Exposure gamma{100,100,140,WeaponMark::Gamma,183};
+    const int cell=2*field.surface.width+2;
+    field.surface.setExposure({base,gamma});
+    CHECK(field.surface.wilt[cell]==(255u|(183u<<16)));
+    const auto version=field.surface.wiltVersion;
+    field.surface.setExposure({base,gamma});
+    CHECK(field.surface.wiltVersion==version);
+    field.surface.setExposure({base});
+    CHECK(field.surface.wilt[cell]==255);
+    field.surface.setExposure({});
+    CHECK(field.surface.wilt.empty() && field.surface.burnAt({100,100,0})==1);
+
+    // The two sources cross the same area without joining their cuts.
+    field.impact({100,410,12,WeaponMark::Beam,91},11,true,history);
+    field.impact({100,470,12,WeaponMark::Beam,92},12,true,history);
+    auto snapshot=history;
+    Battlefield resumed(160,160,0,{},0);
+    for(size_t i=0;i<snapshot.size();++i) resumed.restore(snapshot[i],i);
+    resumed.advance(25,0);
+    resumed.impact({157,410,12,WeaponMark::Beam,93},11,true,snapshot);
+    field.advance(25,0);
+    field.impact({157,410,12,WeaponMark::Beam,93},11,true,history);
+    CHECK(history.size()==snapshot.size() && resumed.surface.burnAt({130,410,0})>.7f);
+    for (int x=100;x<=157;++x) CHECK(field.surface.burnAt({float(x),410,0})>.7f);
+    CHECK(field.surface.burnAt({100,440,0})==0);
+    field.impact({179,410,12,WeaponMark::Beam,94},11,false,history);
+    field.impact({201,410,12,WeaponMark::Beam,95},11,true,history);
+    CHECK(field.surface.burnAt({179,410,0})==0);
+    CHECK(field.beamPulses.size()==4);
+    field.advance(100,0);
+    field.impact({245,410,12,WeaponMark::Beam},11,true,history);
+    CHECK(field.surface.burnAt({222,410,0})==0);
+    field.advance(30000,0);
+    field.finish();
+    Battlefield loaded(160,160,0,{},0);
+    for(size_t i=0;i<history.size();++i) loaded.restore(history[i],i);
+    CHECK(loaded.shocks.empty() && loaded.contacts.empty() && loaded.surface.wilt.empty());
+    CHECK(loaded.toxinStart({500,100,0},WeaponMark::Gamma,3,history)==17);
+    CHECK(loaded.toxinStart({500,100,0},WeaponMark::Gamma,4,history)<0);
+    CHECK(loaded.surface.ash.size()==field.surface.ash.size());
+    for(size_t i=0;i<loaded.surface.ash.size();++i)
+        CHECK(loaded.surface.ash[i].pixels==field.surface.ash[i].pixels);
+    loaded.advance(900,2);
+    CHECK(loaded.surface.ash.empty() && loaded.beamPulses.empty() &&
+        loaded.toxinStart({500,100,0},WeaponMark::Gamma,3,history)<0);
+
+    // The same half-second continuity window applies at both slider extremes.
+    for(float rate:{7.5f,120.f}) {
+        Battlefield sweep(50,50,0,{},0);
+        std::vector<WeaponMark> marks;
+        sweep.advance(0,0,rate);
+        sweep.impact({100,100,12,WeaponMark::Beam,1},9,true,marks);
+        sweep.advance(int(ceilf(.3f*rate)),0,rate);
+        sweep.impact({155,100,12,WeaponMark::Beam,2},9,true,marks);
+        CHECK(sweep.surface.burnAt({127,100,0})>.7f);
+        sweep.advance(int(ceilf(1.2f*rate)),0,rate);
+        sweep.impact({210,100,12,WeaponMark::Beam,3},9,true,marks);
+        CHECK(sweep.surface.burnAt({182,100,0})==0);
+    }
+}
+
 static void check_cpu()
 {
     check_interactive_vegetation();
     check_wall_spacing();
     check_wall_growth();
     check_cover_and_radiation();
+    check_weapon_marks();
     float identity[16] = {}, worldFromTexture[16], projectionScale[2];
     for (unsigned i = 0; i < 4; ++i) identity[i*5] = 1;
     const float viewport[] = {4, 2, 8, 4, 0.2f, 0.8f};
@@ -561,6 +645,19 @@ static void check_vegetation_gpu(PosixDevice9 *device, SdlGpuFrame &frame)
     for(auto& wind:grass.wind) wind[0]=wind[1]=wind[3]=1;
     grass.tick=18000;
     CHECK(capture()==cold);
+    // A living plant wilts only while its cloud is present. Reusing the
+    // texture for a different palette or clearing it must leave no trace.
+    Battlefield garden(12,12,0,{},0);
+    grass.surface=&garden.surface;
+    const auto green=capture();
+    garden.surface.setExposure({{20,20,140,WeaponMark::Scud,255}});
+    const auto dry=capture();
+    CHECK(dry!=green);
+    garden.surface.setExposure({{20,20,140,WeaponMark::Gamma,255}});
+    CHECK(capture()!=dry);
+    garden.surface.setExposure({});
+    CHECK(capture()==green);
+    grass.surface=&field.surface;
     grass.batches.clear();
     CHECK(capture()==cold);
 
