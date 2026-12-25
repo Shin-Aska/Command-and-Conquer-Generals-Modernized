@@ -30,6 +30,7 @@ enum class RendererFeature
     SunShafts,
     SoftShroud,
     TerrainRelief, // atlas-derived ground normals, local occlusion and height-aware blends
+    InteractiveVegetation, // instanced grass, surface impressions and volumetric fire
     Count
 };
 

@@ -17725,6 +17725,18 @@ OPTIONTIP:EnhancedTrees
 "Variiert die Baumfarben und verdunkelt die unteren Äste. Funktioniert unabhängig von 3D-Gras und Bodenbewuchs."
 END
 
+GUI:InteractiveVegetation
+"Interaktive Vegetation"
+END
+
+TOOLTIP:InteractiveVegetation
+"Ersetzt 3D-Gras. Fahrzeuge drücken Gras flach, Explosionen werfen Bäume um und Feuer hinterlässt Brandspuren. Mit volumetrischen Flammen und Rauch. Benötigt moderne Grafik und volle Geländedetails."
+END
+
+OPTIONTIP:InteractiveVegetation
+"Fahrzeuge hinterlassen Spuren, Explosionen werfen Bäume um und Feuer versengt den Boden. Mit 3D-Gras und volumetrischem Feuer."
+END
+
 GUI:EnhancedGrass
 "3D-Gras"
 END

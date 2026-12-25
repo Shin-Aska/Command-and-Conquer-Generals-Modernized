@@ -1264,6 +1264,7 @@ static Bool nativeRendererOptionAvailable(const OptionDef &def, Bool &supported)
         {"StructureCollapse", RendererFeature::BuildingCollapse},
         {"GroundFoliage", RendererFeature::GroundFoliage},
         {"EnhancedGrass", RendererFeature::GroundFoliage},
+        {"InteractiveVegetation", RendererFeature::InteractiveVegetation},
         {"EnhancedTrees", RendererFeature::GroundFoliage},
         {"LeafLightingMotion", RendererFeature::GroundFoliage},
         {"TerrainRelief", RendererFeature::TerrainRelief},
@@ -1450,13 +1451,16 @@ static Bool readCatalogWidgets( OptionPreferences &out )
 	for( Int i = 0; i < TheOptionCatalogCount; ++i )
 	{
 		const OptionDef& def = TheOptionCatalog[ i ];
+		// Pin the first accepted choice, including a pending Modern choice.
+		// Otherwise selecting High then unchecking can re-enable it on restart.
+		const Bool firstVegetation = strcmp(def.iniKey, "InteractiveVegetation") == 0 && out.find(def.iniKey) == out.end();
 		// Disabled controls show Classic values. Save any edits made before the switch
 		// without activating them or replacing an untouched Modern preference.
 		if( classic && classicGraphicsValue(def) >= 0 )
 		{
 			if( optionsControlLocked(findOptionWidget(def)) ) continue;
 			const Int pending = pendingModernValues.empty() ? -1 : pendingModernValues[i];
-			if( pending >= 0 && pending != savedModernOptionValue(out, def, wasClassic) )
+			if( pending >= 0 && (firstVegetation || pending != savedModernOptionValue(out, def, wasClassic)) )
 				out[ AsciiString(def.iniKey) ] = formatOptionValue(def, pending);
 			else if( defaultsPressed && pending < 0 )
 				out[ AsciiString(def.iniKey) ] = formatOptionValue(def, optionDefaultValue(def));
@@ -1519,8 +1523,10 @@ static Bool readCatalogWidgets( OptionPreferences &out )
 #endif
 
 		// These valid, supported controls may still have legacy keys on disk even when
-		// their selected values have not changed. Preserve every other row's dirty-only save.
+		// their selected values have not changed.
 		saveAcceptedWaterPreference( out, def, value );
+		if( firstVegetation )
+			out[def.iniKey] = formatOptionValue( def, value );
 		if( strcmp( def.iniKey, "HeatHaze" ) == 0 && out.erase( AsciiString( "HeatEffects" ) ) )
 			out[ AsciiString( def.iniKey ) ] = formatOptionValue( def, value );
 
@@ -2903,6 +2909,8 @@ static void showClassicGraphicsChoice( void )
 			Int value = pendingModernValues.empty() ? -1 : pendingModernValues[i];
 			if( value < 0 && !defaultsPressed ) value = savedOptionValue( *pref, def, -1 );
 			if( value >= 0 ) restored = TRUE;
+			else if( strcmp(def.iniKey, "InteractiveVegetation") == 0 )
+				value = findGraphicsQualityRow("CheckInteractiveVegetation")->values[GadgetSliderGetPosition(graphicsQualitySlider())];
 			else value = isModernWaterOption(def) && !defaultsPressed ? def.get() : optionDefaultValue(def);
 			if( rayTracedShadowsHidden(def) ) value = min( value, (Int)SHADOW_QUALITY_HIGH );
 			setGraphicsQualityControl( control, value );
@@ -3076,6 +3084,12 @@ static void refreshOptionsDependencies( void )
 			if( strcmp(def.iniKey, "WaterReflection") == 0 || strcmp(def.iniKey, "WaterReflectionDetail") == 0 )
 				enabled = enabled && reflections;
 		}
+		else if( strcmp(def.iniKey, "EnhancedGrass") == 0 )
+		{
+			// Only a usable interactive renderer supersedes the saved 3D Grass choice.
+			GameWindow *interactive = findOptionWidget(*findOptionDef("InteractiveVegetation"));
+			enabled = enabled && (optionsControlLocked(interactive) || optionsControlValue(interactive) == 0);
+		}
 		else if( strcmp(def.iniKey, "UseShadowVolumesForSkins") == 0 )
 			enabled = enabled && check3DShadows && GadgetCheckBoxIsChecked(check3DShadows);
 		else if( strcmp(def.iniKey, "WaterFoam") == 0 )
@@ -3129,7 +3143,7 @@ static void forgetOptionsControls( void )
 
 #if !defined(ZH_RENDERER_SDL_GPU)
 static const char *const TheDirect3D11OnlyRows[] = { "MapLight", "TeamGlow", "WaterFoam", "GroundMarks", "Firelight", "HemiAmbient",
-	"AmbientOcclusion", "InternalHdr", "Weather", "WaterSplashes", "Atmosphere", "StructureCollapse", "GroundFoliage", "EnhancedGrass", "EnhancedTrees", "LeafLightingMotion", "SunShafts", "TerrainRelief" };
+	"AmbientOcclusion", "InternalHdr", "Weather", "WaterSplashes", "Atmosphere", "StructureCollapse", "GroundFoliage", "EnhancedGrass", "InteractiveVegetation", "EnhancedTrees", "LeafLightingMotion", "SunShafts", "TerrainRelief" };
 #endif
 
 //-------------------------------------------------------------------------------------------------

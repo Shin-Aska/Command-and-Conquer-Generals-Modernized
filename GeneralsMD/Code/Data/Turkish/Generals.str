@@ -17000,6 +17000,18 @@ OPTIONTIP:EnhancedTrees
 "Ağaçların renk tonlarını çeşitlendirir ve alt dalları koyulaştırır. 3B çimen ve yer bitki örtüsünden bağımsız çalışır."
 END
 
+GUI:InteractiveVegetation
+"Etkileşimli Bitki Örtüsü"
+END
+
+TOOLTIP:InteractiveVegetation
+"3B çimin yerini alır. Araçlar çimi ezer, patlamalar ağaçları devirir ve ateş yanık izleri bırakır. Hacimsel alev ve duman ekler. Modern grafikler ve tam arazi ayrıntısı gerektirir."
+END
+
+OPTIONTIP:InteractiveVegetation
+"Araçlar iz bırakır, patlamalar ağaçları devirir ve ateş zemini yakar. 3B çim ve hacimsel ateş içerir."
+END
+
 GUI:EnhancedGrass
 "3B Çimen"
 END

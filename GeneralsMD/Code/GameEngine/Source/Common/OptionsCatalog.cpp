@@ -210,6 +210,7 @@ OPTION_BOOL_ACCESSORS( m_waterFoam )
 OPTION_BOOL_ACCESSORS( m_underwaterClarity )
 OPTION_BOOL_ACCESSORS( m_groundFoliage )
 OPTION_BOOL_ACCESSORS( m_enhancedGrass )
+OPTION_BOOL_ACCESSORS( m_interactiveVegetation )
 OPTION_BOOL_ACCESSORS( m_enhancedTrees )
 OPTION_BOOL_ACCESSORS( m_leafLightingMotion )
 OPTION_BOOL_ACCESSORS( m_terrainRelief )
@@ -933,6 +934,10 @@ const OptionDef TheOptionCatalog[] =
 		OPTION_BOOL, APPLY_LIVE, 0, 1,
 		get_m_enhancedGrass, set_m_enhancedGrass },
 
+	{ "InteractiveVegetation",		OPT_WND( "CheckInteractiveVegetation" ), "GUI:InteractiveVegetation",
+		OPTION_BOOL, APPLY_LIVE, 0, 1,
+		get_m_interactiveVegetation, set_m_interactiveVegetation },
+
 	{ "EnhancedTrees",						OPT_WND( "CheckEnhancedTrees" ), "GUI:EnhancedTrees",
 		OPTION_BOOL, APPLY_LIVE, 0, 1,
 		get_m_enhancedTrees, set_m_enhancedTrees },
@@ -1085,7 +1090,7 @@ const Int TheOptionCatalogCount = (sizeof( TheOptionCatalog ) / sizeof( TheOptio
 // Low, Medium, High and Ultra are steps 0, 4, 7 and 10. Some water controls list their
 // best option first, so the entry numbers for those rows decrease as quality rises.
 // The menu fills in a column and saves the player's choices on Accept. A preset name
-// alone in Options.ini sets only the GameLOD fields (applyGraphicsQualityStep).
+// alone sets the GameLOD fields. Older Modern profiles also inherit Interactive Vegetation below.
 //
 // costMs records the savings from lowering one setting with the rest at maximum
 // in a 900-unit, four-army fight at 1920x1080 on a GeForce RTX 2060 (Direct3D 11,
@@ -1133,7 +1138,9 @@ const GraphicsQualityRow TheGraphicsQualityTable[] =
 	{ "CheckInternalHdr",				0.0f,  {    0,    0,    0,    0,    0,    0,    0,    0,    1,    1,    1 } },
 	{ "CheckHemiAmbient",				0.0f,  {    0,    0,    0,    0,    0,    0,    0,    0,    1,    1,    1 } },
 	{ "CheckStructureCollapse",	0.0f,  {    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    1 } },
-	// Each vegetation layer can be switched independently. Ultra enables all four.
+	// Interactive Vegetation supplies the grass from High up. Ultra also
+	// enables 3D Grass as a fallback if the interactive renderer is unavailable.
+	{ "CheckInteractiveVegetation",	0.0f,  {    0,    0,    0,    0,    0,    0,    0,    1,    1,    1,    1 } },
 	{ "CheckGroundFoliage",			0.0f,  {    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    1 } },
 	{ "CheckEnhancedGrass",			0.0f,  {    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    1 } },
 	{ "CheckEnhancedTrees",			0.0f,  {    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    1 } },
@@ -1487,6 +1494,22 @@ void loadOptionsFromPreferences( UserPreferences& pref )
 
 		def.set( parseOptionValue( def, it->second ) );
 	}
+	// Profiles saved before Interactive Vegetation have no key. Use the same
+	// column as the menu, including a Custom slider position. A saved choice
+	// (even an in-match opt-out that kept the preset name) always wins.
+	if( !TheGlobalData->m_classicGraphics && pref.find("InteractiveVegetation") == pref.end() )
+	{
+		const auto lod = pref.find("StaticGameLOD");
+		const Int level = lod == pref.end() ? STATIC_GAME_LOD_CUSTOM : GameLODManager::getStaticGameLODIndex(lod->second);
+		Int step = -1;
+		if( level >= STATIC_GAME_LOD_LOW && level < STATIC_GAME_LOD_CUSTOM )
+			step = TheGraphicsQualityAnchors[level];
+		else if( level == STATIC_GAME_LOD_CUSTOM && pref.find("GraphicsQuality") != pref.end() )
+			step = TheGlobalData->m_graphicsQuality;
+		if( step >= 0 && step < GRAPHICS_QUALITY_STEPS )
+			set_m_interactiveVegetation( findGraphicsQualityRow("CheckInteractiveVegetation")->values[step] );
+	}
+
 	// Older profiles could enable either effect independently. Preserve either opt-in,
 	// and treat HeatEffects alone as the original player's preference.
 	const auto heat = pref.find( AsciiString( "HeatEffects" ) );

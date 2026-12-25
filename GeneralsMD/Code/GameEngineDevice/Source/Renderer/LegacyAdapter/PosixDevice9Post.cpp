@@ -56,6 +56,14 @@ bool supports_ao(IDirect3DDevice9 *device) {
             SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER)) return false;
     return true;
 }
+bool supports_interactive_vegetation(IDirect3DDevice9 *device) {
+    auto *frame = provider_frame(device);
+    return frame && frame->Supports_Scene_Depth() && SDL_GPUTextureSupportsFormat(frame->Device(),
+        SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTURETYPE_2D,
+        SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER);
+}
+const bool InteractiveVegetationRegistered = PosixRenderer_Register_Feature_Provider(
+    RendererFeature::InteractiveVegetation, supports_interactive_vegetation);
 const bool ModelsRegistered = PosixRenderer_Register_Feature_Provider(RendererFeature::ModelEffects, supports_post);
 const bool TeamRegistered = PosixRenderer_Register_Feature_Provider(RendererFeature::TeamGlow, supports_hdr);
 const bool SoftRegistered = PosixRenderer_Register_Feature_Provider(RendererFeature::SoftParticles, supports_depth_capture);

@@ -19373,6 +19373,18 @@ OPTIONTIP:EnhancedTrees
 "Varie les teintes des arbres et assombrit les branches basses. Fonctionne indépendamment de l’herbe 3D et de la végétation au sol."
 END
 
+GUI:InteractiveVegetation
+"Végétation interactive"
+END
+
+TOOLTIP:InteractiveVegetation
+"Remplace l’herbe 3D. Les véhicules couchent l’herbe, les explosions abattent les arbres et le feu brûle le sol. Ajoute des flammes et de la fumée volumétriques. Nécessite les graphismes modernes et le niveau de détail du terrain maximal."
+END
+
+OPTIONTIP:InteractiveVegetation
+"Les véhicules laissent des traces, les explosions abattent les arbres et le feu brûle le sol. Inclut l’herbe 3D et le feu volumétrique."
+END
+
 GUI:EnhancedGrass
 "Herbe 3D"
 END

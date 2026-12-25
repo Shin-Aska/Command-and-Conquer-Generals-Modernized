@@ -2486,6 +2486,18 @@ OPTIONTIP:EnhancedTrees
 "Varies colour between trees and darkens the lower canopy. Works independently of 3D Grass and Ground Foliage."
 END
 
+GUI:InteractiveVegetation
+"Interactive Vegetation"
+END
+
+TOOLTIP:InteractiveVegetation
+"Replaces 3D Grass. Vehicles flatten grass, blasts knock down trees, and fire leaves scorch marks. Adds volumetric flames and smoke. Requires Modern graphics and full terrain detail."
+END
+
+OPTIONTIP:InteractiveVegetation
+"Vehicles leave tracks, trees react to blasts, and fire scorches the ground. Includes 3D grass and volumetric fire."
+END
+
 GUI:EnhancedGrass
 "3D Grass"
 END

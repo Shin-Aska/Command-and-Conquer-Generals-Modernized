@@ -266,6 +266,7 @@ NEW_CONTROLS = [
     (CHECK,  "CheckHeatHaze",          "GUI:HeatHaze"),
     (CHECK,  "CheckGroundFoliage",     "GUI:GroundFoliage"),
     (CHECK,  "CheckEnhancedGrass",     "GUI:EnhancedGrass"),
+    (CHECK,  "CheckInteractiveVegetation", "GUI:InteractiveVegetation"),
     (CHECK,  "CheckEnhancedTrees",     "GUI:EnhancedTrees"),
     (CHECK,  "CheckLeafLightingMotion","GUI:LeafLightingMotion"),
     (LABEL,  "LabelGraphicsQuality",   "GUI:GraphicsQuality"),
@@ -442,6 +443,7 @@ GROUP_LAYOUT = [
             ("check", "CheckShowProps"),
             ("check", "CheckGroundFoliage"),
             ("check", "CheckEnhancedGrass"),
+            ("check", "CheckInteractiveVegetation"),
             ("check", "CheckEnhancedTrees"),
             ("check", "CheckLeafLightingMotion"),
             ("check", "CheckTerrainRelief"),
@@ -1023,12 +1025,12 @@ def build(layout):
                 pages[page_name].children.append(heading)
                 top = heading_top + HEADING_PITCH - (4 if page_name == "PageInterface" and heading_key == "GUI:OptionsGroupMenus" else 0)
                 # Keep the check boxes and hit areas inside the page even in
-                # the thirteen-row Battlefield column. The glyph itself is 18px.
+                # the fourteen-row Battlefield column. The glyph itself is 18px.
                 pitch = CHECK_PITCH
                 if len(stack) == 1 and items and all(item[0] == "check" for item in items):
                     bottom = PAGE[1] + PAGE[3]
                     top = max(heading_top + ROW_HEIGHT, min(top, bottom - len(items) * ROW_HEIGHT))
-                    pitch = max(22, min(CHECK_PITCH, (bottom - top) // len(items)))
+                    pitch = max(20, min(CHECK_PITCH, (bottom - top) // len(items)))
                 for item in items:
                     kind = item[0]
                     if kind == "setting":
@@ -1164,7 +1166,7 @@ def graphics_text_problems():
     obsolete = re.compile(r'Direct\s*3D|DirectX|\b(?:D3D|DX)\s*(?:9|11)\b|SDL GPU', re.I)
     required = ("GUI:RenderScale", "GUI:RenderScaleNote0", "TOOLTIP:RenderScale",
                 "TOOLTIP:Bloom", "TOOLTIP:ShadowQuality", "TOOLTIP:SunShafts",
-                "TOOLTIP:GroundFoliage", "TOOLTIP:EnhancedGrass", "TOOLTIP:EnhancedTrees", "TOOLTIP:LeafLightingMotion", "TOOLTIP:UseHardwareRayTracing",
+                "TOOLTIP:GroundFoliage", "TOOLTIP:EnhancedGrass", "TOOLTIP:InteractiveVegetation", "TOOLTIP:EnhancedTrees", "TOOLTIP:LeafLightingMotion", "TOOLTIP:UseHardwareRayTracing",
                 "ERROR:VulkanFailurePrompt", "ERROR:VulkanFailureMessage")
     for path in [Path(STRINGS), *sorted(data.glob("*/Generals.str"))]:
         name = path.relative_to(data)
@@ -1350,7 +1352,7 @@ def selfcheck():
         problems.append("Effects must fit on its first page")
     for page_name, column, names in (
         ("PageGraphics", 2, ("CheckHeatHaze", "CheckHemiAmbient", "CheckAmbientOcclusion", "CheckInternalHdr", "CheckFirelight")),
-        ("PageEffects", 1, ("CheckTerrainRelief", "CheckGroundFoliage", "CheckEnhancedGrass", "CheckEnhancedTrees", "CheckLeafLightingMotion", "CheckStructureCollapse", "CheckRagdoll")),
+        ("PageEffects", 1, ("CheckTerrainRelief", "CheckGroundFoliage", "CheckEnhancedGrass", "CheckInteractiveVegetation", "CheckEnhancedTrees", "CheckLeafLightingMotion", "CheckStructureCollapse", "CheckRagdoll")),
         ("PageEffects", 2, ("ComboBoxSmoke", "LabelCloudStyle", "ComboBoxCloudStyle", "CheckAircraftSurfaceEffects")),
         ("PageWater", 0, ("LabelWaterStyle", "ComboBoxWaterStyle", "CheckSmoothWater", "CheckWaterFoam", "CheckWaterSplashes")),
         ("PageWater", 1, ("CheckWaterShoreWaveTurning", "CheckWaterWaveFiltering",

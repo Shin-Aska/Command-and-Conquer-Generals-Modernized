@@ -661,6 +661,7 @@ public:
 	Bool m_teamGlow;								///< "TeamGlow": bright house colour glows (Direct3D 11, client only)
 	Bool m_underwaterClarity;				///< "UnderwaterClarity": shallow shelves and ruins show through Modern water (SDL, client only)
 	Bool m_waterFoam;								///< "WaterFoam": foam, shore band and the sun's shadow on water (Direct3D 11, client only)
+	Bool m_interactiveVegetation;		///< Client-side grass, tracks, tree and fire reactions
 	Bool m_enhancedGrass;						///< Terrain-matched grass blades, independent of ground foliage (client only)
 	Bool m_enhancedTrees;						///< Canopy lighting and smoother leaf edges in Modern graphics (client only)
 	Bool m_leafLightingMotion;				///< Light transmission, colour variation and flutter on leaves (client only)
