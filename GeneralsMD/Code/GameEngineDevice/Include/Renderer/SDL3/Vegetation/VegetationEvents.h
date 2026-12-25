@@ -10,6 +10,10 @@ struct FireSite {
     float radius=0;
     bool wall=false,blue=false,snow=false;
     float wallAge=0; // Game seconds since the live particle system started.
+    unsigned source=0; // Launcher of the live wall segment, zero if unknown.
+    struct WallSpacing { int intervals=1; float gain=0; };
+    WallSpacing spacingFrom(const FireSite& older) const;
+    FireSite between(const FireSite& older,float fraction) const;
     static FireSite identify(const char* name);
     float spriteWeight() const;
     void append(std::vector<Emitter>& medium,int id,float seconds,float visibility,float wind) const;
@@ -60,6 +64,8 @@ public:
     struct Contact { Vec center; float radius; };
     std::vector<Contact> contacts;
     std::unordered_map<unsigned,FireSite> fires;
+    struct WallPlume { unsigned newer,older,index; float gain; FireSite site; };
+    std::vector<WallPlume> wallPlumes;
 private:
     struct Tread {Vec at; int last=-1;};
     std::unordered_map<uint32_t,Tread> treads;

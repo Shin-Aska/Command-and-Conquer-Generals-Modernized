@@ -810,6 +810,7 @@ public:
 	void takeAttachForUpdate( Int localPlayerIndex );
 	const Coord3D *getWindOriginOffset( void ) const { return m_attachWindOffsetSet ? &m_attachWindOffset : NULL; }
 	ObjectID getAttachedDrawableObjectForDraw( void ) const { return m_attachedDrawableObjectForDraw; }
+	ObjectID getFireWallLauncher() const { return m_fireWallLauncher; }
 	void updateParticlesMark( void );			///< job-safe: integrate every particle and mark the ones that die
 	Bool reapAndFinishUpdate( void );			///< remove the marked particles and finish; return false if the system is done
 	/// Exact survivor bounds gathered by the independent particle update. False after list changes,
@@ -1055,6 +1056,7 @@ protected:
 	Coord3D						m_attachPos;
 	Coord3D						m_attachWindOffset;							///< what Particle::doWindMotion adds to the system's place
 	ObjectID					m_attachedDrawableObjectForDraw;	///< the attached drawable's object, for the frame view's owner
+	ObjectID m_fireWallLauncher = INVALID_ID;	///< visual source captured before the projectile disappears
 
 	Matrix3D					m_localTransform;								///< local orientation & position of system
 	Matrix3D					m_transform;										///< composite transform of parent Drawable and local

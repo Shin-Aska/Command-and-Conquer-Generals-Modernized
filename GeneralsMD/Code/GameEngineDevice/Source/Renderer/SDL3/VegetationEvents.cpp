@@ -8,7 +8,7 @@ FireSite FireSite::identify(const char* name) {
     // FireLook also tags exhausts, transient weapon flashes and explosions.
     // Those must keep their original art and never ignite vegetation.
     const bool blue=sameName(name,FireSmokePolicy::BlueWallTemplate);
-    if(blue || sameName(name,"FireWallSegmentSystem")) return {{},10.f,true,blue};
+    if(blue || sameName(name,FireSmokePolicy::WallTemplate)) return {{},10.f,true,blue};
     if(sameName(name,"FireFactionLarge")) return {{},10.f};
     if(sameName(name,"FireFactionMedium") || sameName(name,"FireTreeSmall")
             || sameName(name,"FireBurningBarricade01") || sameName(name,"FireBurningBarricade02"))
@@ -18,6 +18,30 @@ FireSite FireSite::identify(const char* name) {
             || sameName(name,"FireSmallContinuous"))
         return {{},4.5f};
     return {};
+}
+
+// A sweeping turret normally deposits one segment every two retail frames.
+// On a coarse clock the aim/fire cycle still needs two ticks. Resample only
+// the visible plume between consecutive live impacts from the same tank.
+FireSite::WallSpacing FireSite::spacingFrom(const FireSite& older) const {
+    if(!wall || !older.wall || !source || source!=older.source || blue!=older.blue) return {};
+    const float gap=older.wallAge-wallAge;
+    const Vec d=center-older.center;
+    const float span=d.x*d.x+d.y*d.y;
+    if(gap<=.07f || gap>.30f || fabsf(d.z)>radius || span<radius*radius ||
+        span>radius*radius*100.f) return {};
+    // Match 15 deposits per game second. Split fractional gaps without
+    // assigning a whole extra flame to a fraction of a missed deposit.
+    const float desired=gap*15.f;
+    const int intervals=std::min(4,int(ceilf(desired-.01f)));
+    return {intervals,std::min(1.f,(desired-1.f)/(intervals-1))};
+}
+
+FireSite FireSite::between(const FireSite& older,float fraction) const {
+    FireSite sample=*this;
+    sample.center=center+(older.center-center)*fraction;
+    sample.wallAge=wallAge+(older.wallAge-wallAge)*fraction;
+    return sample;
 }
 
 // Let the original curls lead the ignition, then dim them as the hot core
@@ -198,6 +222,7 @@ bool Battlefield::advance(int now,int viewer) {
         shocks.clear();
         contacts.clear();
         fires.clear();
+        wallPlumes.clear();
         radiationZones.clear();
         observer=viewer;
         tick=-1;

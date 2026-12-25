@@ -33523,6 +33523,56 @@ TEST(skirmish_timing_scales_each_tick_independently_of_the_pacer)
 	CHECK_EQ(SIMULATION_TICK_RATE, 30);
 }
 
+TEST(dragon_jet_survives_fast_ticks_without_changing_normal_or_classic_bursts)
+{
+	CHECK(bootOnce());
+	ClassicGameplayWorld world;
+	LatchRestore<GameSpeedState> timing(TheGameSpeed, TheGameSpeed);
+	LatchRestore<GameClient *> client(TheGameClient, getTestGameClient());
+	TestParticleSystemManager mgr;
+	LatchRestore<ParticleSystemManager *> manager(TheParticleSystemManager, &mgr);
+	struct Jet : ParticleSystemTemplate
+	{
+		explicit Jet(const char *name) : ParticleSystemTemplate(AsciiString(name))
+		{
+			m_fireLook = TRUE;
+			m_initialDelay.raw().setRange(1.f, 1.f);
+			m_lifetime.raw().setRange(7.f, 7.f);
+			m_burstCount.setRange(3.f, 4.f);
+		}
+	};
+
+	for (const char *name : {"FlameThrowerTrail02", "FlameThrowerTrail02Upgraded", "FlameThrowerTrail01"})
+	{
+		Jet jet(name);
+		for (Bool classic : {FALSE, TRUE})
+		for (Int speed : {50, 100, 125, 150, 200})
+		for (Int hz = SKIRMISH_MIN_TICK_RATE; hz <= SKIRMISH_MAX_TICK_RATE; ++hz)
+		{
+			GameSpeed_set(speed, hz);
+			TheWritableGlobalData->m_classicGraphics = classic;
+			ParticleSystem *sys = mgr.createParticleSystem(&jet, FALSE);
+			MemoryPoolObjectHolder hold(sys);
+			if (!classic && speed * 30 > hz * 100 && strcmp(name, "FlameThrowerTrail01") != 0)
+			{
+				CHECK_EQ(sys->getInitialDelayLeft(), 0u);
+				CHECK(sys->m_burstCount.getMinimumValue() > 3.f);
+				CHECK(sys->m_burstCount.getMaximumValue() <= 24.f);
+				// Exclude the birth update and the frame that has faded to zero.
+				const int visibleTicks = int(sys->m_lifetime.getMinimumValue()) - 2;
+				CHECK(visibleTicks >= (speed * 30 > hz * 200 ? 3 : 2));
+			}
+			else
+			{
+				CHECK_EQ(sys->getInitialDelayLeft(), (UnsignedInt)ConvertRetailFrames(1.f));
+				CHECK_EQ(sys->m_burstCount.getMinimumValue(), 3.f);
+				CHECK_EQ(sys->m_burstCount.getMaximumValue(), 4.f);
+				CHECK_EQ(sys->m_lifetime.raw().getMinimumValue(), 7.f);
+			}
+		}
+	}
+}
+
 TEST(skirmish_timing_save_and_replay_preserve_both_inputs)
 {
 	CHECK(bootOnce());

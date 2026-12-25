@@ -2371,7 +2371,7 @@ bool W3DGrassBuffer::drawInstances(CameraClass *camera, const Matrix3D &world, c
 		scar[0]=zone.center.x+m_border*MAP_XY_FACTOR;
 		scar[1]=zone.center.y+m_border*MAP_XY_FACTOR;
 		scar[2]=1.f/zone.radius;
-		scar[3]=zone.active && scene.tick<zone.expires ? (scene.tick-zone.born)/LOGICFRAMES_PER_GAME_SECOND : 0.f;
+		scar[3]=zone.active && scene.tick<zone.expires ? (scene.tick-zone.born)/LOGICFRAMES_PER_GAME_SECOND_REAL : 0.f;
 	}
 	scene.tracks = m_field->tracks;
 	scene.scorches = m_field->scorches;

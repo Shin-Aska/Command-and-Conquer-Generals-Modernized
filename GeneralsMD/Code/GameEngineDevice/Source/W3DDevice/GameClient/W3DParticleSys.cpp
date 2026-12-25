@@ -2824,6 +2824,27 @@ void W3DParticleSystemManager::releaseGpuResources()
 	GpuParticles::ReleaseDevice();
 }
 
+#if defined(ZH_RENDERER_SDL_GPU)
+static void fillWallGap(veg::Battlefield &field, const W3DGrassBuffer &grass,
+                        unsigned id, const veg::FireSite &site, unsigned olderID)
+{
+    const auto &older = field.fires.at(olderID);
+    const auto spacing = site.spacingFrom(older);
+    for (int i = 1; i < spacing.intervals; ++i) {
+        auto plume = site.between(older, float(i) / spacing.intervals);
+        auto &p = plume.center;
+        if (!grass.fireGround(p.x, p.y, plume.radius * .5f)) continue;
+        const float z = TheTerrainLogic->getGroundHeight(p.x, p.y);
+        if (std::fabs(p.z - z) > 6.f) continue;
+        p.z = z;
+        const Coord3D pos = {p.x, p.y, p.z};
+        if (ThePartitionManager->getShroudStatusForPlayer(field.observer, &pos) != CELLSHROUD_CLEAR) continue;
+        plume.snow = grass.snowy(p.x, p.y);
+        field.wallPlumes.push_back({id, olderID, unsigned(i), spacing.gain, plume});
+    }
+}
+#endif
+
 /** LOGIC-THREAD.md phase 3.  A system's stealth fade asks its object's drawable, and a field asks for
 	* its object, its life and the fog, so the frame view and the fields are taken here, before the
 	* render; the render's own refreshFrameView finds the view still valid. */
@@ -2843,7 +2864,11 @@ void W3DParticleSystemManager::takeReadsForRender( void )
 #if defined(ZH_RENDERER_SDL_GPU)
         W3DGrassBuffer *grass = TheTerrainRenderObject ? TheTerrainRenderObject->grassBuffer() : nullptr;
         auto *field = grass ? grass->interactions() : nullptr;
-        if (field) field->fires.clear();
+        std::unordered_map<unsigned, unsigned> lastWall;
+        if (field) {
+            field->wallPlumes.clear();
+            field->fires.clear();
+        }
 #endif
 		if (TheTerrainLogic && !TheGlobalData->m_classicGraphics)
 			for (ParticleSystemListIt it = m_allParticleSystemList.begin(); it != m_allParticleSystemList.end(); ++it)
@@ -2902,6 +2927,15 @@ void W3DParticleSystemManager::takeReadsForRender( void )
                             const UnsignedInt now = TheGameClient->getFrame();
                             if (now >= sys->getStartFrame())
                                 site.wallAge = (now - sys->getStartFrame()) * GAME_SECONDS_PER_LOGICFRAME_REAL;
+                            if (grounded && GAME_SPEED_READ.perFrameRate != 1.f) {
+                                const unsigned id = sys->getSystemID();
+                                site.source = unsigned(sys->getFireWallLauncher());
+                                if (site.source) {
+                                    unsigned &prior = lastWall[site.source];
+                                    if (prior) fillWallGap(*field, *grass, id, site, prior);
+                                    prior = id;
+                                }
+                            }
                         }
                         field->fires.emplace(sys->getSystemID(), site);
                         if (site.wall && grounded)
@@ -3264,7 +3298,8 @@ void W3DParticleSystemManager::drawVegetationFire(RenderInfoClass &rinfo, const 
     const auto *field = grass.interactions();
     if (field->fires.empty() && field->radiationZones.empty()) return;
 
-    const float seconds = float(field->tick) / LOGICFRAMES_PER_GAME_SECOND;
+    const float seconds = float(field->tick) / LOGICFRAMES_PER_GAME_SECOND_REAL;
+    std::unordered_map<unsigned, float> visibleWalls;
     const float wind = .78f;
     std::vector<veg::Emitter> sources;
     bool winter = false, wall = false;
@@ -3285,14 +3320,24 @@ void W3DParticleSystemManager::drawVegetationFire(RenderInfoClass &rinfo, const 
         if (std::fabs(bbox.Center.X - site.center.x) > bbox.Extent.X + 55.f ||
             std::fabs(bbox.Center.Y - site.center.y) > bbox.Extent.Y + 55.f) continue;
         site.append(sources, sys->getSystemID(), seconds, m_frameView[v].fade, wind);
+        if (site.source && !field->wallPlumes.empty())
+            visibleWalls.emplace(sys->getSystemID(), m_frameView[v].fade);
         winter |= site.snow;
         wall |= site.wall;
         m_fireSpriteWeights[v] = site.spriteWeight();
     }
+    // Both ends must still be drawn. No extra contact, heat or damage.
+    for (const auto &plume : field->wallPlumes) {
+        const auto a = visibleWalls.find(plume.newer), b = visibleWalls.find(plume.older);
+        if (a == visibleWalls.end() || b == visibleWalls.end()) continue;
+        plume.site.append(sources, int(plume.newer * 7 + plume.index), seconds,
+                          plume.gain * (std::min)(a->second, b->second), wind);
+        winter |= plume.site.snow;
+    }
     for (const auto &zone : field->radiationZones) {
         if (!zone.active || field->tick>=zone.expires) continue;
-        const float age=(field->tick-zone.born)/LOGICFRAMES_PER_GAME_SECOND;
-        const float fade=veg::art::smooth(.75f*(zone.expires-field->tick)/LOGICFRAMES_PER_GAME_SECOND);
+        const float age=(field->tick-zone.born)/LOGICFRAMES_PER_GAME_SECOND_REAL;
+        const float fade=veg::art::smooth(.75f*(zone.expires-field->tick)/LOGICFRAMES_PER_GAME_SECOND_REAL);
         for (const auto &site : zone.sites) {
             if (!site.visible || std::fabs(bbox.Center.X-site.root.x)>bbox.Extent.X+55.f ||
                     std::fabs(bbox.Center.Y-site.root.y)>bbox.Extent.Y+55.f) continue;

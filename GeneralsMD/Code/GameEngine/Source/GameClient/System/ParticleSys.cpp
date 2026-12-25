@@ -1667,6 +1667,27 @@ void ParticleSystem::buildClientPart( Bool createSlaves )
 	if (!m_initialDelaySet)
 		m_delayLeft = delay;
 
+	// A fast tick moves a jet farther and leaves fewer shots along the sweep.
+	// Let the existing trail spread its burst over that travel, starting at the muzzle.
+	const Real step = GAME_SPEED_READ.perFrameRate;
+	if (step > 1.f && sysTemplate->isFireLook() && TheGlobalData && !TheGlobalData->m_classicGraphics &&
+		FireSmokePolicy::flameJet(sysTemplate->getName().str()))
+	{
+		if (!m_initialDelaySet && m_delayLeft == 1)
+			m_delayLeft = 0;
+		// Cover the distance per tick, with at most 50% extra for the wider shot spacing.
+		const Real density = min(6.f, step * min(step, 1.5f));
+		m_burstCount.setRange(m_burstCount.getMinimumValue() * density, m_burstCount.getMaximumValue() * density,
+		                      m_burstCount.getDistributionType());
+		// Birth consumes a tick and the final tick fades to zero. When a
+		// step spans more than one two-frame firing cycle, keep a third
+		// visible tick so the back of a jet survives until its tip arrives.
+		const Real minLife = ceilf((step > 2.f ? 5.f : 4.f) * step);
+		auto &life = m_lifetime.raw();
+		life.setRange(max(minLife, life.getMinimumValue()), max(minLife, life.getMaximumValue()),
+		              life.getDistributionType());
+	}
+
 	m_startTimestamp = TheGameClient->getFrame();
 
 	m_windMotionStartAngle = GameClientRandomValueReal( m_windMotionStartAngleMin, m_windMotionStartAngleMax );
@@ -2651,6 +2672,7 @@ void ParticleSystem::takeAircraftWaterFoamForUpdate()
 void ParticleSystem::takeAttachForUpdate( Int localPlayerIndex )
 {
 	if (m_aircraftSurfaceEffect && !TheGlobalData->m_aircraftSurfaceEffects) return;
+	const Bool firstAttachment = !m_attachFound;
 	m_attachTakenFrame = TheGameLogic->getFrame();
 	m_attachFound = FALSE;
 	m_attachShrouded = FALSE;
@@ -2700,6 +2722,16 @@ void ParticleSystem::takeAttachForUpdate( Int localPlayerIndex )
 			m_attachTransform = draw ? *draw->getTransformMatrix() : *objectAttachedTo->getTransformMatrix();
 			m_attachPos = *objectAttachedTo->getPosition();
 		}
+	}
+
+	// A Fire Wall segment is made by a projectile that can disappear on the
+	// very next tick. Remember its tank here, even when a draw is skipped.
+	if (firstAttachment && m_attachFound && m_template->isFireLook() && FireSmokePolicy::wallFlame(m_template->getName().str()))
+	{
+		const ObjectID owner = m_attachedToDrawableID ? m_attachedDrawableObjectForDraw : m_attachedToObjectID;
+		const Object *segment = TheGameLogic->findObjectByID(owner);
+		const Object *projectile = segment ? TheGameLogic->findObjectByID(segment->getProducerID()) : NULL;
+		m_fireWallLauncher = projectile ? projectile->getProducerID() : INVALID_ID;
 	}
 }
 

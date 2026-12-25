@@ -94,9 +94,10 @@ static void check_interactive_vegetation()
     field.finish();
     CHECK(field.shocks.empty() && field.surface.occupied!=0);
     field.fires.emplace(9,FireSite::identify("FireWallSegmentSystem"));
+    field.wallPlumes.push_back({9,7,1,1.f,field.fires.at(9)});
     CHECK(field.advance(22,6)); // switching a paused observer
     CHECK(!field.surface.occupied && !field.tracks && !field.scorches && !field.blasts);
-    CHECK(field.fires.empty() && field.contacts.empty());
+    CHECK(field.fires.empty() && field.wallPlumes.empty() && field.contacts.empty());
     field.scorch(hit,10);
     field.finish();
     CHECK(field.surface.occupied);
@@ -185,6 +186,49 @@ static void check_interactive_vegetation()
     std::vector<Plant> copy(stream.span());
     stream.writeAll(copy.data());
     CHECK(stream.matches(copy.data(),copy.size()*sizeof(Plant)));
+}
+
+static void check_wall_spacing()
+{
+    using namespace veg;
+    auto head=FireSite::identify("FireWallSegmentUpgradedSystem");
+    head.source=7;
+    head.center={100,110,4};
+    auto tail=head;
+    tail.center={132,110,6};
+    tail.wallAge=2.f/30;
+    CHECK(head.spacingFrom(tail).intervals==1); // the original 30 Hz sweep
+    tail.wallAge=2.f/15;
+    CHECK(head.spacingFrom(tail).intervals==2);
+    CHECK(head.spacingFrom(tail).gain==1.f);
+    tail.wallAge=.1f;
+    CHECK(head.spacingFrom(tail).intervals==2);
+    CHECK(head.spacingFrom(tail).gain==.5f);
+    const auto mid=head.between(tail,.5f);
+    CHECK(mid.center.x==116 && mid.center.z==5);
+    CHECK(mid.wallAge==tail.wallAge*.5f && mid.blue && mid.wall);
+    tail.wallAge=4.f/15;
+    tail.center.x=170;
+    CHECK(head.spacingFrom(tail).intervals==4);
+    tail.source=8;
+    CHECK(head.spacingFrom(tail).intervals==1);
+    tail.source=7;
+    tail.blue=false;
+    CHECK(head.spacingFrom(tail).intervals==1);
+    tail.blue=true;
+    tail.wallAge=1.f;
+    CHECK(head.spacingFrom(tail).intervals==1); // a later sweep
+    tail.wallAge=2.f/15;
+    tail.center.z=30;
+    CHECK(head.spacingFrom(tail).intervals==1); // cliff
+    tail.center.z=6;
+    head.source=tail.source=0;
+    CHECK(head.spacingFrom(tail).intervals==1); // unknown launchers
+    head.source=tail.source=7;
+    tail.center.x=300;
+    CHECK(head.spacingFrom(tail).intervals==1);
+    tail.center.x=101;
+    CHECK(head.spacingFrom(tail).intervals==1); // already overlaps
 }
 
 static void check_wall_growth()
@@ -310,6 +354,7 @@ static void check_cover_and_radiation()
 static void check_cpu()
 {
     check_interactive_vegetation();
+    check_wall_spacing();
     check_wall_growth();
     check_cover_and_radiation();
     float identity[16] = {}, worldFromTexture[16], projectionScale[2];
