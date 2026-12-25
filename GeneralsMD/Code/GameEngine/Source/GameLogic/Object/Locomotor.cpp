@@ -393,7 +393,7 @@ static void calcDirectionToApplyThrust(
 		direction comes out, so nothing has to go back.  Left per logic frame, gravity and the thrust
 		counted half as much against the speed as they did in 2003.
 	*/
-	const Real RETAIL_VEL = (Real)LOGICFRAMES_PER_GAME_SECOND / (Real)RETAIL_LOGICFRAMES_PER_SECOND;	// logic frames per retail frame of game time
+	const Real RETAIL_VEL = LOGICFRAMES_PER_GAME_SECOND_REAL / (Real)RETAIL_LOGICFRAMES_PER_SECOND;	// logic frames per retail frame of game time
 	const Real RETAIL_ACCEL = RETAIL_VEL * RETAIL_VEL;
 	Vector3 curVel(physics->getVelocity()->x, physics->getVelocity()->y, physics->getVelocity()->z);
 	curVel *= RETAIL_VEL;
@@ -1912,7 +1912,7 @@ void Locomotor::moveTowardsPositionWheels(Object* obj, PhysicsBehavior *physics,
 /// the hardest a vehicle brakes: its Braking, or whatever stops it from top speed in VEHICLE_STOP_SECONDS
 Real Locomotor::getVehicleStopDecel(BodyDamageType condition) const
 {
-	Real decel = getMaxSpeedForCondition(condition) / (VEHICLE_STOP_SECONDS * LOGICFRAMES_PER_GAME_SECOND);
+	Real decel = getMaxSpeedForCondition(condition) / (VEHICLE_STOP_SECONDS * LOGICFRAMES_PER_GAME_SECOND_REAL);
 	if (decel < getBraking())
 		decel = getBraking();
 	return decel;
@@ -2300,7 +2300,7 @@ Bool Locomotor::fixInvalidPosition(Object* obj, PhysicsBehavior *physics)
 
 		if (dot<0) {
 			// EA's push is the root of the retail speed into the bad ground, applied every frame
-			dot = ConvertRetailPerFrameSquared(sqrt(-dot * ((Real)LOGICFRAMES_PER_GAME_SECOND / (Real)RETAIL_LOGICFRAMES_PER_SECOND)));
+			dot = ConvertRetailPerFrameSquared(sqrt(-dot * (LOGICFRAMES_PER_GAME_SECOND_REAL / (Real)RETAIL_LOGICFRAMES_PER_SECOND)));
 			correctionNormalized.x *= dot*physics->getMass();
 			correctionNormalized.y *= dot*physics->getMass();
 			physics->applyMotiveForce(&correctionNormalized);

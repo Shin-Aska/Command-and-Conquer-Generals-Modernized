@@ -44,6 +44,7 @@ private:
 	GameSlot m_ReplaySlot[MAX_SLOTS];
 
 public:
+	Bool supportsHalfSpeed() const override { return TRUE; }
 	ReplayGameInfo()
 	{
 		for (Int i = 0; i< MAX_SLOTS; ++i)
@@ -236,6 +237,7 @@ public:
 		Bool playerDiscons[MAX_SLOTS];
 		AsciiString gameOptions;
 		Int localPlayerIndex;
+		Int simulationTickRate;			///< "TICK=", default 30 for legacy replays
 		Int gameSpeedPercent;			///< "GS=", the match's game speed; 0 when the replay wrote none
 		Int peaceTime;					///< "PTM=", local skirmish's effective truce; -1 when absent
 
@@ -244,8 +246,9 @@ public:
 	};
 	Bool readReplayHeader( ReplayHeader& header );
 
-	static AsciiString replayLogicRateField( Int gameSpeedPercent );	///< "HZ=<logic rate>;GS=<game speed>;", appended to the recorded slot list
+	static AsciiString replayLogicRateField( Int gameSpeedPercent, Int tickRate = LOGICFRAMES_PER_SECOND );	///< "HZ=<logic rate>;GS=<game speed>;", appended to the recorded slot list
 	static Int takeReplayLogicRate( AsciiString& options );		///< cuts that field off the options and returns its rate, 60 when absent
+	static Int takeReplayTickRate( AsciiString& options );
 	static Int takeReplayGameSpeed( AsciiString& options );		///< cuts "GS=<percent>;" off the options and returns it, 0 when absent; take it before the rate
 	static AsciiString replayPeaceTimeField(Int originalGameMode, Int peaceTime);
 	static Int takeReplayPeaceTime(AsciiString& options);	///< removes PTM=; -1 absent, -2 malformed
@@ -270,7 +273,7 @@ public:
 
 	void stopRecording();															///< Stop recording and close m_file.
 protected:
-	void startRecording(GameDifficulty diff, Int originalGameMode, Int rankPoints, Int maxFPS, Int gameSpeedPercent);					///< Start recording to m_file.
+	void startRecording(GameDifficulty diff, Int originalGameMode, Int rankPoints, Int maxFPS, Int gameSpeedPercent, Int tickRate);					///< Start recording to m_file.
 	void writeToFile(GameMessage *msg);								///< Write this GameMessage to m_file.
 	void archiveReplay(const AsciiString& fileName);	///< Copy the given replay to the archive directory under a timestamped name.
 
@@ -279,7 +282,7 @@ protected:
 
 	AsciiString readAsciiString();										///< Read the next string from m_file using ascii characters.
 	UnicodeString readUnicodeString();								///< Read the next string from m_file using unicode characters.
-	Bool openPlayback(AsciiString filename, Int &difficulty, Int &rankPoints, Int &maxFPS, Int &gameSpeedPercent);	///< Open a replay and read up to its first command.
+	Bool openPlayback(AsciiString filename, Int &difficulty, Int &rankPoints, Int &maxFPS, Int &gameSpeedPercent, Int &tickRate);	///< Open a replay and read up to its first command.
 	void readNextFrame();															///< Read the next frame number to execute a command on.
 	void appendNextCommand();													///< Read the next GameMessage and append it to TheCommandList.
 	void writeArgument(GameMessageArgumentDataType type, const GameMessageArgumentType arg);

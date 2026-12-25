@@ -62,12 +62,13 @@ comes from your own installation.
 
 ## Simulation speed
 
-The current integration runs the simulation at 30 ticks per wall-clock second. Game speed controls
-how much game time each tick advances: **100%, 125%, 150% (default) or 200%**. The campaign and
-Generals' Challenge use **Options → Interface → Game Speed in Missions**; a change applies to the
-next mission. Skirmish has its own lobby control, and network games use 150%.
-The former campaign Turbo Mode checkbox has been replaced by these speed choices. Rendering and
-its frame-rate limit remain separate from the simulation clock.
+In Skirmish, open **Advanced → Match rules** to set **Game Speed** and **Simulation ticks**
+independently. Speed choices are 0.5×, 1.0×, 1.25×, 1.5× and 2.0×. The tick rate ranges from 15 to
+60 updates per second. At the default 1.0× speed, a 10-second build takes 10 seconds at either
+30 or 60 ticks per second. The rendering frame limit is separate.
+
+Campaign and Generals' Challenge use **Options → Interface → Game Speed in Missions**.
+Changes apply to the next mission.
 
 ## Terrain and ground foliage
 

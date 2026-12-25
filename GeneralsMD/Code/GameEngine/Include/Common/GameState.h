@@ -118,7 +118,9 @@ public:
 	AsciiString missionMapName;				// used for mission saves
 	Int framesPerSecond;							// ticks a wall second the match was paced at when saved, 0 in saves older than that; a load takes the match pace instead
 	Int version;											// GameState block version the file was written with, read with the header
-	Int logicFramesPerSecond;					// ticks per game second the file's frame counts are in (LOGICFRAMES_PER_GAME_SECOND): the logic rate and the game speed in one; this build's until a header is read
+	Int logicFramesPerSecond;			// whole ticks per game second, the speed key for legacy saves
+	Int simulationTickRate;				// tick frequency used to convert game time, independent of playback
+	Int speedPercent;						// explicit in saves with independent timing
 
 	Mods::RecordedMod recordedMod;
 
@@ -142,6 +144,7 @@ Int GameState_speedForTicksPerGameSecond( Int ticksPerGameSecond );
 	* fifty), none are kept and the details go without them. */
 struct SaveGameExtras
 {
+	Int playerTemplate = -1;			///< distinguishes generals that share a Challenge campaign
 	AsciiString campaign;					///< the campaign's name, empty for a skirmish
 	Int difficulty;								///< a GameDifficulty
 	UnsignedInt frames;						///< the logic frame the save was made on, 0 when the file holds none

@@ -807,7 +807,7 @@ void Player::update()
 	if( TheGlobalData->m_moneyPerMinute > 0 && isPlayableSide() && isPlayerActive() )
 	{
 		const UnsignedInt now = TheGameLogic->getFrame();
-		const UnsignedInt minute = LOGICFRAMES_PER_GAME_SECOND * 60;
+		const UnsignedInt minute = ConvertRetailFrames( 60u * RETAIL_LOGICFRAMES_PER_SECOND );
 
 		if( now > 0 && (now % minute) == 0 )
 			m_money.deposit( (UnsignedInt)TheGlobalData->m_moneyPerMinute, FALSE );
@@ -826,7 +826,7 @@ void Player::update()
 		// China's first mission they killed the bomb truck short of the area its detonation waits for, so the
 		// cinematic never ended.
 		const Bool inputHeldByMission = TheGameLogic->isInSinglePlayerGame() && TheScriptEngine->isInputHeldByScript();
-		if( now % LOGICFRAMES_PER_SECOND == 0 && !inputHeldByMission )
+		if( now % SIMULATION_TICK_RATE == 0 && !inputHeldByMission )
 		{
 			if( TheGlobalData->m_clientRetaliationModeEnabled != isLogicalRetaliationModeEnabled() )
 			{

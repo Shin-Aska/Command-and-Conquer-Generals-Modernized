@@ -2499,7 +2499,7 @@ static Int displayRefreshHz()
 		DX8Wrapper::_Get_D3D()->GetAdapterDisplayMode(WW3D::Get_Render_Device(), &mode);
 		refresh = (Int)mode.RefreshRate;
 		DEBUG_LOG(("smooth motion: the display refreshes at %d Hz, the logic ticks at %d: %s\n", refresh,
-			LOGICFRAMES_PER_SECOND, refresh > LOGICFRAMES_PER_SECOND ? "models drawn between ticks" : "no blend"));
+			SIMULATION_TICK_RATE, refresh > SIMULATION_TICK_RATE ? "models drawn between ticks" : "no blend"));
 	}
 	return refresh;
 }
@@ -2508,7 +2508,7 @@ static Bool displayOutpacesLogic()
 {
 	if (smoothMotionLiveRateRequested())
 		return s_smoothLiveRate.enabled();
-	return displayRefreshHz() > LOGICFRAMES_PER_SECOND;
+	return displayRefreshHz() > SIMULATION_TICK_RATE;
 }
 
 /* With ZH_SMOOTH_MOTION_STATS, how evenly the picture's game time follows the wall clock: per window of 120
@@ -2525,7 +2525,7 @@ static void notePacing(UnsignedInt frame)
 	// sums over the window, game time and wall time each counted from the window's start to keep them small
 	static double wallStart, wallLast, x, xx, shownStart[SHOWN], y[SHOWN], yy[SHOWN], xy[SHOWN];
 	static Int pictures = 0;
-	const double tickMs = 1000.0 / (double)LOGICFRAMES_PER_SECOND;
+	const double tickMs = 1000.0 / (double)SIMULATION_TICK_RATE;
 	const double wallMs = (double)Clock_Ticks() * 1000.0 / (double)Clock_Ticks_Per_Second();
 	const double shown[SHOWN] = { (double)frame * tickMs,
 		((double)frame - 1.0 + (double)GameEngine_logicTickFraction()) * tickMs };
@@ -2894,7 +2894,7 @@ void W3DDisplay::draw( void )
 			const Int frame = (Int)TheGameLogic->getFrame();
 			if (frame >= TheGlobalData->m_videoStartFrame) {
 				if (!haveBase) { haveBase = TRUE; baseAngle = TheTacticalView->getAngle(); }
-				const Real seconds = (Real)(frame - TheGlobalData->m_videoStartFrame) / LOGICFRAMES_PER_SECOND;
+				const Real seconds = (Real)(frame - TheGlobalData->m_videoStartFrame) / SIMULATION_TICK_RATE;
 				const Real degrees = (yawText ? (Real)atof(yawText) : 0.0f) + (spinText ? (Real)atof(spinText) : 0.0f) * seconds;
 				TheTacticalView->setAngle(baseAngle + degrees * 3.14159265f / 180.0f);
 				// ZH_AB_CAMERA_LOOK_PIXEL="x,y": once the turned view has been drawn, centre on the terrain
@@ -3028,19 +3028,19 @@ AGAIN:
 		if (cameraRetailFrame != lastCameraRetailFrame)
 		{
 			lastCameraRetailFrame = cameraRetailFrame;
-			// a retail frame of game time is GAME_SPEED_PERCENT / 100 steps, the script's timers' clock
-			static Int cameraStepHundredths = 0;
-			cameraStepHundredths += GAME_SPEED_PERCENT;
-			while (cameraStepHundredths >= 100)
+			// Each tick advances the camera by the same fraction as script timers.
+			static Int cameraStepPhase = 0;
+			cameraStepPhase += GAME_SPEED_READ.retailStep;
+			while (cameraStepPhase >= GAME_SPEED_READ.retailPeriod)
 			{
-				cameraStepHundredths -= 100;
+				cameraStepPhase -= GAME_SPEED_READ.retailPeriod;
 				primaryW3DView->updateCameraMovements();  // Update camera motion effects.
 			}
 		}
 		// a tick's length is no whole number of milliseconds at every rate (33.3 at 30), so the remainder
 		// is carried rather than dropped
 		static Real fastRemainderMs = 0.0f;
-		fastRemainderMs += TheW3DFrameLengthInMsec * ( (Real)GAME_SPEED_PERCENT / 100.0f );	// a tick of game time, as below
+		fastRemainderMs += GAME_MSEC_PER_LOGICFRAME_REAL;	// a tick of game time, as below
 		const UnsignedInt fastStepMs = (UnsignedInt)fastRemainderMs;
 		fastRemainderMs -= (Real)fastStepMs;
 		syncTime += fastStepMs;
@@ -3125,7 +3125,7 @@ AGAIN:
 			const UnsignedInt pictureMs = GameEngine_pictureMilliseconds();
 			deltaMs = pictureMs - prevPictureMs;
 			if (pictureMs < prevPictureMs || deltaMs > MAX_SYNC_STEP_MS)
-				deltaMs = (UnsignedInt)( TheW3DFrameLengthInMsec / (Real)GameEngine_videoPictures() );	// the first recorded picture
+				deltaMs = (UnsignedInt)( 1000.0f / ( SIMULATION_TICK_RATE * GameEngine_videoPictures() ) );	// the first recorded picture
 			prevPictureMs = pictureMs;
 		}
 		// the game speed: a unit covers GAME_SPEED_PERCENT of a wall second's game time each wall second,
@@ -5858,7 +5858,7 @@ void W3DDisplay::prewarmMapView(unsigned maxPasses)
 
 	Thing::CachePeek loadReadsLeaveNoCache;
 	const UnsignedInt start = Clock_Milliseconds();
-	const UnsignedInt tick = 1000 / LOGICFRAMES_PER_SECOND;
+	const UnsignedInt tick = 1000 / SIMULATION_TICK_RATE;
 	// Loading UI repaints do not run the normal scene setup. Capture the
 	// current water and lighting inputs without stepping the world.
 	RenderLighting::AllowTeamGlow(TheGlobalData->m_teamGlow != FALSE);

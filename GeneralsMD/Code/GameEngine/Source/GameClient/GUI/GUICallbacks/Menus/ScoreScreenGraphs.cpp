@@ -161,9 +161,6 @@ static const Int LOBBY_MAP_PREVIEW = 410;
 /// numbered rings on the map up to this many players; past it a dot each
 static const Int MAP_RINGS_MOST = 8;
 
-/// the 0:00 to 5:00 opening the build order lights, and the lane gap between its pictures
-static const UnsignedInt OPENING_FRAMES = 5 * 60 * LOGICFRAMES_PER_SECOND;
-
 /// U+2026, U+00B7 and U+2013 by number: a u"" literal is read in the machine's code page by MSVC
 static const WideChar SCORE_ELLIPSIS[] = { 0x2026, 0 };
 static const WideChar SCORE_DOT[] = { u' ', 0x00B7, u' ', 0 };
@@ -426,7 +423,7 @@ static void pickFonts( void )
 
 static UnicodeString clockText( UnsignedInt frame )
 {
-	const UnsignedInt seconds = frame / LOGICFRAMES_PER_SECOND;
+	const UnsignedInt seconds = frame / SIMULATION_TICK_RATE;
 	UnicodeString text;
 	if( seconds >= 3600 )
 		text.format( u"%d:%02d:%02d", seconds / 3600, seconds / 60 % 60, seconds % 60 );
@@ -765,7 +762,7 @@ static Int niceStep( Int raw )
 static Int minuteStep( UnsignedInt frames, Int most )
 {
 	static const Int steps[] = { 1, 2, 5, 10, 15, 20, 30, 60 };
-	const Int minutes = frames / ( 60 * LOGICFRAMES_PER_SECOND ) + 1;
+	const Int minutes = frames / ( 60 * SIMULATION_TICK_RATE ) + 1;
 	for( Int each = 0; each < ARRAY_SIZE( steps ); each++ )
 	{
 		if( minutes / steps[ each ] <= most )
@@ -1077,7 +1074,7 @@ static std::vector< Int > chartValues( Int chart, const GraphPlayer &player )
 		std::vector< UnsignedInt > frames( count, 0 );
 		for( Int sample = 0; sample < count; sample++ )
 			frames[ sample ] = history.getSampleFrame( sample );
-		values = ScoreScreen_incomePerMinute( frames, values, 30 * LOGICFRAMES_PER_SECOND, 60 * LOGICFRAMES_PER_SECOND );
+		values = ScoreScreen_incomePerMinute( frames, values, 30 * SIMULATION_TICK_RATE, 60 * SIMULATION_TICK_RATE );
 	}
 	for( Int sample = lastSampleOf( player ) + 1; sample < count; sample++ )
 		values[ sample ] = 0;
@@ -1190,7 +1187,7 @@ static void layoutChart( Int chart, Bool share, Int x0, Int y0, Int x1, Int y1, 
 	}
 
 	const Int minutes = minuteStep( end, 10 );
-	for( UnsignedInt frame = 0; frame <= end; frame += minutes * 60 * LOGICFRAMES_PER_SECOND )
+	for( UnsignedInt frame = 0; frame <= end; frame += minutes * 60 * SIMULATION_TICK_RATE )
 	{
 		const Int x = plotLeft + (Int)( (Real)frame / end * plotWidth );
 		addRule( x, plotBottom, x, plotBottom + pad / 2, UIStyle::GRID );
@@ -1480,16 +1477,8 @@ static void layoutHeader( void )
 	if( !s_campaign )
 	{
 		std::vector< UnicodeString > labels, values;
-		Int speed = 0;
-		for( Int each = 0; each < PLAYER_GAME_SPEED_COUNT; each++ )
-		{
-			if( PLAYER_GAME_SPEED_PERCENTS[ each ] == GAME_SPEED_PERCENT )
-				speed = each;
-		}
-		AsciiString speedLabel;
-		speedLabel.format( "GUI:GameSpeedMissions%d", speed );
 		labels.push_back( fetchText( "GUI:GameSpeed" ) );
-		values.push_back( fetchText( speedLabel.str() ) );
+		values.push_back( GameSpeedText( GAME_SPEED_PERCENT ) );
 		if( TheGameInfo )
 		{
 			const Money &cash = TheGameInfo->getStartingCash();
@@ -1739,8 +1728,8 @@ static void cardChart( const GraphPlayer &player, Real x0, Real y0, Real x1, Rea
 	s_lines.push_back( graph );
 	if( !axis )
 		return;
-	const Int minutes = end / ( 60 * LOGICFRAMES_PER_SECOND ) <= 30 ? 5 : 10;
-	for( UnsignedInt frame = 0; frame <= end; frame += minutes * 60 * LOGICFRAMES_PER_SECOND )
+	const Int minutes = end / ( 60 * SIMULATION_TICK_RATE ) <= 30 ? 5 : 10;
+	for( UnsignedInt frame = 0; frame <= end; frame += minutes * 60 * SIMULATION_TICK_RATE )
 	{
 		const Real x = x0 + ( x1 - x0 ) * (Real)frame / end;
 		putRule( x, plotBottom, x, plotBottom + 4.0f, UIStyle::withAlpha( UIStyle::INK, 60 ) );
@@ -2399,7 +2388,8 @@ static void layoutBuildWing( const std::vector< const GraphPlayer * > &players, 
 			lastBuild = max( lastBuild, builds[ each ][ b ].frame );
 		}
 	}
-	const UnsignedInt fps = LOGICFRAMES_PER_SECOND;
+	const UnsignedInt fps = SIMULATION_TICK_RATE;
+	const UnsignedInt OPENING_FRAMES = 5 * 60 * fps;
 	const UnsignedInt end = buildAxisEnd( lastBuild, fps, 30 );
 	const Bool crowded = count >= 16;
 	const std::vector< AxisStretch > axis = foldAxis( frames, end, ( crowded ? 12 : 20 ) * fps, ( crowded ? 24 : 40 ) * fps, ll( (Real)FOLD_PX ), left,
@@ -2566,7 +2556,7 @@ static void layoutBuildOrder( void )
 			lastBuild = max( lastBuild, shown.back().frame );
 	}
 	UnicodeString note;
-	note.format( fetchText( "GUI:BuildOrderAxis" ), clockText( buildAxisEnd( lastBuild, LOGICFRAMES_PER_SECOND, 30 ) ).str(),
+	note.format( fetchText( "GUI:BuildOrderAxis" ), clockText( buildAxisEnd( lastBuild, SIMULATION_TICK_RATE, 30 ) ).str(),
 		clockText( matchEndFrame() ).str() );
 	putText( fittedLabel( note, s_fSub, lx( INSET_RIGHT ) - everyWidth - ll( 24.0f ) - lx( INSET_LEFT ) ), s_fSub, INSET_LEFT,
 		CONTENT_TOP + CHIP_HEIGHT * 0.5f, UIStyle::MUTED );

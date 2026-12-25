@@ -1492,7 +1492,7 @@ Bool Network::findRejoinCheckpoint()
 			refusal = "it is of another match or seat";
 		else if (meta.exeCRC != TheGlobalData->m_exeCRC || meta.iniCRC != TheGlobalData->m_iniCRC)
 			refusal = "another build or other data wrote it";
-		else if (meta.logicRate != LOGICFRAMES_PER_SECOND || !GameSpeed_isAllowed( meta.gameSpeed ) || meta.localSlot != slot)
+		else if (meta.logicRate != LOGICFRAMES_PER_SECOND || !GameSpeed_isRoomSpeed( meta.gameSpeed ) || meta.localSlot != slot)
 			refusal = "another logic rate, game speed or slot";
 		else if (rejoinFileLength( rejoinCheckpointFile( folder, meta.frame, "sav" ) ) != (long)meta.savBytes
 						 || rejoinFileLength( rejoinCheckpointFile( folder, meta.frame, "rep" ) ) != (long)meta.repBytes)

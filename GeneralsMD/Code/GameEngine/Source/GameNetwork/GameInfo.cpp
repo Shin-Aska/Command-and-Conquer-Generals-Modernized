@@ -1978,7 +1978,7 @@ Bool ParseAsciiStringToGameInfo(GameInfo *game, AsciiString options)
       // a speed that is not one of ours refuses the string: setGameSpeedPercent would round it to a
       // neighbour, and this machine would play another speed than the host's
       gameSpeedPercent = atoi(val.str());
-      if (!GameSpeed_isAllowed(gameSpeedPercent))
+      if (!GameSpeed_isRoomSpeed(gameSpeedPercent) && !(game->supportsHalfSpeed() && gameSpeedPercent == SKIRMISH_HALF_SPEED_PERCENT))
       {
         optionsOk = FALSE;
         DEBUG_LOG(("ParseAsciiStringToGameInfo - game speed %d is not one of ours, quitting\n", gameSpeedPercent));

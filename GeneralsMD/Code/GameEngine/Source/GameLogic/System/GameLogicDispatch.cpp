@@ -857,8 +857,9 @@ void GameLogic::logicMessageDispatcher( GameMessage *msg, AIGroup *orderedGroup 
 			Int gameSpeedPercent = RETAIL_GAME_SPEED_PERCENT;
 			if ( msg->getArgumentCount() >= 5 && GameSpeed_isAllowed( msg->getArgument( 4 )->integer ) )
 				gameSpeedPercent = msg->getArgument( 4 )->integer;
-			GameSpeed_set( gameSpeedPercent );
-			DEBUG_LOG(("MSG_NEW_GAME: mode %d at game speed %d, %d ticks a game second\n", gameMode, gameSpeedPercent, (Int)LOGICFRAMES_PER_GAME_SECOND));
+			const Int tickRate = msg->getArgumentCount() >= 6 ? msg->getArgument( 5 )->integer : LOGICFRAMES_PER_SECOND;
+			GameSpeed_set( gameSpeedPercent, tickRate );
+			DEBUG_LOG(("MSG_NEW_GAME: mode %d at game speed %d, %g ticks a game second (%d Hz)\n", gameMode, gameSpeedPercent, LOGICFRAMES_PER_GAME_SECOND_REAL, SIMULATION_TICK_RATE));
 
 			// prepare for new game
 			prepareNewGame( gameMode, diff, rankPoints );

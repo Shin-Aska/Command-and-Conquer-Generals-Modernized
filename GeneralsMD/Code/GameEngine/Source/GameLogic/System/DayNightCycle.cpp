@@ -19,8 +19,7 @@
 // FILE: DayNightCycle.cpp ////////////////////////////////////////////////////////////////////////
 //
 // The day and night cycle; DayNightCycle.h says what it does.  Every answer is a function of the
-// logic frame, the match's speed and an ObjectID, all read fresh on every call: a game second is
-// LOGICFRAMES_PER_GAME_SECOND ticks of this match, never a value kept from another one.
+// logic frame, the match's timing and an ObjectID, all read fresh on every call.
 //
 ///////////////////////////////////////////////////////////////////////////////////////////////////
 
@@ -43,25 +42,25 @@ static Int theOverrideForTests = -1;
 
 static void handLight( UnsignedInt now );
 
-/// ticks a game second at this match's speed, read every time
-static UnsignedInt gameSecond( void )
+// Round only after converting the whole interval. For instance, at 23 Hz
+// and 1.25x a game second spans 18.4 ticks, so a minute spans 1,104.
+static UnsignedInt cycleTicks( UnsignedInt seconds )
 {
-	const UnsignedInt frames = (UnsignedInt)LOGICFRAMES_PER_GAME_SECOND;
-	return frames > 0 ? frames : 1;
+	return ConvertRetailFrames( seconds * RETAIL_LOGICFRAMES_PER_SECOND );
 }
 
 /// the wall second the re-looks of one step are spread over, in ticks
 static UnsignedInt spreadFrames( void )
 {
-	return LOGICFRAMES_PER_SECOND > 0 ? (UnsignedInt)LOGICFRAMES_PER_SECOND : 1;
+	return (UnsignedInt)SIMULATION_TICK_RATE;
 }
 
 /// where that frame falls in its cycle, in ticks from the start of the day; frame 0 is noon
 static UnsignedInt intoCycle( UnsignedInt frame )
 {
-	const UnsignedInt cycle = (UnsignedInt)DAYNIGHT_CYCLE_SECONDS * gameSecond();
+	const UnsignedInt cycle = cycleTicks( DAYNIGHT_CYCLE_SECONDS );
 	// the offset is under one cycle, so the sum wraps the same way on every machine (UnsignedInt)
-	return ( frame % cycle + (UnsignedInt)DAYNIGHT_START_SECONDS * gameSecond() ) % cycle;
+	return ( frame % cycle + cycleTicks( DAYNIGHT_START_SECONDS ) ) % cycle;
 }
 
 static const UnsignedInt DUSK_START = DAYNIGHT_DAY_SECONDS;
@@ -97,7 +96,7 @@ void DayNight_setOverrideForTests( Int on )
 //-------------------------------------------------------------------------------------------------
 UnsignedInt DayNight_cycleFrames( void )
 {
-	return (UnsignedInt)DAYNIGHT_CYCLE_SECONDS * gameSecond();
+	return cycleTicks( DAYNIGHT_CYCLE_SECONDS );
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -106,12 +105,11 @@ Int DayNight_phase( UnsignedInt frame )
 	if( !DayNight_isOn() )
 		return DAYNIGHT_DAY;
 	const UnsignedInt t = intoCycle( frame );
-	const UnsignedInt s = gameSecond();
-	if( t < DUSK_START * s )
+	if( t < cycleTicks( DUSK_START ) )
 		return DAYNIGHT_DAY;
-	if( t < NIGHT_START * s )
+	if( t < cycleTicks( NIGHT_START ) )
 		return DAYNIGHT_DUSK;
-	if( t < DAWN_START * s )
+	if( t < cycleTicks( DAWN_START ) )
 		return DAYNIGHT_NIGHT;
 	return DAYNIGHT_DAWN;
 }
@@ -125,10 +123,9 @@ Real DayNight_amount( UnsignedInt frame )
 	if( phase == DAYNIGHT_NIGHT )
 		return 1.0f;
 	const UnsignedInt t = intoCycle( frame );
-	const UnsignedInt s = gameSecond();
 	const Bool dusk = phase == DAYNIGHT_DUSK;
-	const UnsignedInt start = ( dusk ? DUSK_START : DAWN_START ) * s;
-	const UnsignedInt length = ( dusk ? DAYNIGHT_DUSK_SECONDS : DAYNIGHT_DAWN_SECONDS ) * s;
+	const UnsignedInt start = cycleTicks( dusk ? DUSK_START : DAWN_START );
+	const UnsignedInt length = cycleTicks( dusk ? DAYNIGHT_DUSK_SECONDS : DAYNIGHT_DAWN_SECONDS );
 	const Real u = (Real)( t - start ) / (Real)length;
 	const Real eased = u * u * ( 3.0f - 2.0f * u );
 	return dusk ? eased : 1.0f - eased;
@@ -140,14 +137,13 @@ Int DayNight_sightStep( UnsignedInt frame )
 	if( !DayNight_isOn() )
 		return 0;
 	const UnsignedInt t = intoCycle( frame );
-	const UnsignedInt s = gameSecond();
-	if( t < STEP_SECONDS[ 0 ] * s )
+	if( t < cycleTicks( STEP_SECONDS[ 0 ] ) )
 		return 0;
-	if( t < STEP_SECONDS[ 1 ] * s )
+	if( t < cycleTicks( STEP_SECONDS[ 1 ] ) )
 		return 1;
-	if( t < STEP_SECONDS[ 2 ] * s )
+	if( t < cycleTicks( STEP_SECONDS[ 2 ] ) )
 		return 2;
-	if( t < STEP_SECONDS[ 3 ] * s )
+	if( t < cycleTicks( STEP_SECONDS[ 3 ] ) )
 		return 1;
 	return 0;
 }
@@ -185,7 +181,7 @@ UnsignedInt DayNight_lightDelayFrames( ObjectID id, Int kind, Bool dawn )
 		{ DAYNIGHT_BUILDING_DELAY_SECONDS, DAYNIGHT_LAMP_DELAY_SECONDS, DAYNIGHT_VEHICLE_DELAY_SECONDS };
 	const UnsignedInt longest = LONGEST[ kind >= 0 && kind < DAYNIGHT_LIGHT_KINDS ? kind : DAYNIGHT_LIGHT_BUILDING ];
 	const UnsignedInt salt = dawn ? 0x5bd1e995U : 0x1b873593U;
-	return mixId( (UnsignedInt)id ^ salt ) % ( longest * gameSecond() + 1 );
+	return mixId( (UnsignedInt)id ^ salt ) % ( cycleTicks( longest ) + 1 );
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -197,9 +193,8 @@ Bool DayNight_lightsOn( ObjectID id, Int kind, UnsignedInt frame )
 	if( !DayNight_isOn() )
 		return FALSE;
 	const UnsignedInt t = intoCycle( frame );
-	const UnsignedInt s = gameSecond();
-	const UnsignedInt on = ( DUSK_START + DAYNIGHT_LIGHTS_ON_SECONDS ) * s + DayNight_lightDelayFrames( id, kind, FALSE );
-	const UnsignedInt off = ( DAWN_START + DAYNIGHT_LIGHTS_OFF_SECONDS ) * s + DayNight_lightDelayFrames( id, kind, TRUE );
+	const UnsignedInt on = cycleTicks( DUSK_START + DAYNIGHT_LIGHTS_ON_SECONDS ) + DayNight_lightDelayFrames( id, kind, FALSE );
+	const UnsignedInt off = cycleTicks( DAWN_START + DAYNIGHT_LIGHTS_OFF_SECONDS ) + DayNight_lightDelayFrames( id, kind, TRUE );
 	return t >= on && t < off;
 }
 
@@ -228,10 +223,9 @@ Bool DayNight_lightsMayTurn( UnsignedInt frame )
 	if( !DayNight_isOn() )
 		return FALSE;
 	const UnsignedInt t = intoCycle( frame );
-	const UnsignedInt s = gameSecond();
-	const UnsignedInt longest = (UnsignedInt)DAYNIGHT_BUILDING_DELAY_SECONDS * s;	// a delay runs 0 to this, both ends in
-	const UnsignedInt on = ( DUSK_START + DAYNIGHT_LIGHTS_ON_SECONDS ) * s;
-	const UnsignedInt off = ( DAWN_START + DAYNIGHT_LIGHTS_OFF_SECONDS ) * s;
+	const UnsignedInt longest = cycleTicks( DAYNIGHT_BUILDING_DELAY_SECONDS );	// a delay runs 0 to this, both ends in
+	const UnsignedInt on = cycleTicks( DUSK_START + DAYNIGHT_LIGHTS_ON_SECONDS );
+	const UnsignedInt off = cycleTicks( DAWN_START + DAYNIGHT_LIGHTS_OFF_SECONDS );
 	return ( t >= on && t - on <= longest ) || ( t >= off && t - off <= longest );
 }
 
@@ -246,11 +240,10 @@ Int DayNight_relookSlot( UnsignedInt frame )
 	if( !DayNight_isOn() )
 		return -1;
 	const UnsignedInt t = intoCycle( frame );
-	const UnsignedInt s = gameSecond();
 	const UnsignedInt spread = spreadFrames();
 	for( Int i = 0; i < 4; ++i )
 	{
-		const UnsignedInt step = STEP_SECONDS[ i ] * s;
+		const UnsignedInt step = cycleTicks( STEP_SECONDS[ i ] );
 		if( t >= step && t - step < spread )
 			return (Int)( t - step );	// the steps lie further apart than the spread
 	}
@@ -368,7 +361,7 @@ void DayNight_sky( UnsignedInt frame, Real noonBearing, DayNightSky &out )
 	out.look = 0.0f;
 	if( !DayNight_isOn() )
 		return;
-	const Real t = (Real)intoCycle( frame ) / (Real)gameSecond();	// game seconds into the cycle
+	const Real t = (Real)intoCycle( frame ) / LOGICFRAMES_PER_GAME_SECOND_REAL;	// game seconds into the cycle
 	// the night look eases in round the turn of the light, centred on it
 	const Real ease = (Real)DAYNIGHT_LOOK_EASE_SECONDS;
 	if( t >= (Real)NIGHT_START && t < (Real)DAWN_START )

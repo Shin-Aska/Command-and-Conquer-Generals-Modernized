@@ -133,10 +133,12 @@ SCREENS = {
                      escape_after=SKIRMISH + "ComboBoxHandicap0",
                      checked_if_nonzero={SKIRMISH + "ComboBoxSuperweapons": SKIRMISH + "CheckboxLimitSuperweapons"},
                      enabled_if_checked={SKIRMISH + "CheckBoxEnhancedStrategicAI": SKIRMISH + "ComboBoxAIPersona1"},
+                     independent=(SKIRMISH + "ComboBoxGameSpeed", SKIRMISH + "SliderSimulationTickRate"),
                      persist=[(SKIRMISH + "AdvancedTabMatch", SKIRMISH + "ComboBoxSuperweapons"),
                               (SKIRMISH + "AdvancedTabGameplay", SKIRMISH + "CheckBoxEnhancedAircraftFlight"),
                               (SKIRMISH + "AdvancedTabGameplay", SKIRMISH + "CheckBoxAutoBuilding"),
                               (SKIRMISH + "AdvancedTabGameplay", SKIRMISH + "CheckBoxRepeatProduction"),
+                              (SKIRMISH + "AdvancedTabMatch", SKIRMISH + "ComboBoxGameSpeed"),
                               (SKIRMISH + "AdvancedTabMatch", SKIRMISH + "SliderSimulationTickRate"),
                               (SKIRMISH + "AdvancedTabPlayers", SKIRMISH + "CheckBoxEnhancedStrategicAI"),
                               (SKIRMISH + "AdvancedTabPlayers", SKIRMISH + "ComboBoxHandicap0")]),
@@ -1112,7 +1114,7 @@ class Walk(object):
             try:
                 self.reach([])
                 self.game.send("uiclick " + tab)
-                settle(self.game)
+                before = named(settle(self.game))
                 values = self.change_value(name)
                 if values is None:
                     self.record(label, "blocked", "not on the page or disabled", [leaf(tab)])
@@ -1132,6 +1134,14 @@ class Walk(object):
                 self.game.send("uiclick " + tab)
                 back = settle(self.game)
                 read = named(back).get(name, {}).get("v")
+                pair = spec.get("independent", ())
+                if name in pair:
+                    other = pair[1] if name == pair[0] else pair[0]
+                    kept = before.get(other, {}).get("v")
+                    actual = named(back).get(other, {}).get("v")
+                    self.record("%s preserves %s" % (leaf(name), leaf(other)),
+                                "ok" if kept is not None and kept == actual else "lost",
+                                "%s -> %s" % (kept, actual), [leaf(tab)])
                 dependent = spec.get("enabled_if_checked", {}).get(name)
                 if dependent:
                     enabled = named(back).get(dependent, {}).get("e")

@@ -318,7 +318,7 @@ static UnicodeString boardClock( Int seconds )
 /// wall seconds at the native speed, DirectStrike_gameFrames)
 static Int boardDirectStrikeSeconds( UnsignedInt frames )
 {
-	return (Int)( ( frames + LOGICFRAMES_PER_SECOND / 2 ) / LOGICFRAMES_PER_SECOND );
+	return (Int)( ( frames + SIMULATION_TICK_RATE / 2 ) / SIMULATION_TICK_RATE );
 }
 
 /// a key's words with a trailing colon taken off, for a head ("Observers:" is a label elsewhere)
@@ -649,20 +649,6 @@ static UnicodeString boardCash( const GameInfo *game )
 	return words;
 }
 
-/** The game speed as the lobby words it. */
-static UnicodeString boardSpeed( void )
-{
-	Int speed = 0;
-	for( Int each = 0; each < PLAYER_GAME_SPEED_COUNT; each++ )
-	{
-		if( PLAYER_GAME_SPEED_PERCENTS[ each ] == GAME_SPEED_PERCENT )
-			speed = each;
-	}
-	AsciiString label;
-	label.format( "GUI:GameSpeedMissions%d", speed );
-	return TheGameText->fetch( label );
-}
-
 GameWindow *LoadScreenBoard::create( GameInfo *game, const char *modeLabel, Bool cardBars )
 {
 	m_kind = BOARD_MATCH;
@@ -851,7 +837,7 @@ GameWindow *LoadScreenBoard::create( GameInfo *game, const char *modeLabel, Bool
 
 	// the rules: a mode's own, else the lobby's with the lobby's words
 	m_rulesHead = UIStyle::capitals( TheGameText->fetch( "GUI:LoadRules" ) );
-	addFact( m_facts, TheGameText->fetch( "GUI:GameSpeed" ), boardSpeed() );
+	addFact( m_facts, TheGameText->fetch( "GUI:GameSpeed" ), GameSpeedText( GAME_SPEED_PERCENT ) );
 	if( IsAodMap( game->getMap() ) )
 		addFact( m_facts, TheGameText->fetch( "GUI:AodLevelLabel" ), TheGameText->fetch( AodLevelNameKey( game->getAodLevel() ) ) );
 	if( directStrike )
@@ -2980,8 +2966,10 @@ void ChallengeLoadScreen::init( GameInfo *game )
 	const Campaign *campaign = TheCampaignManager->getCurrentCampaign();
 	const Mission *mission = TheCampaignManager->getCurrentMission();
 
-	// the player general is tied to the campaign
-	const GeneralPersona* generalPlayer = TheChallengeGenerals->getPlayerGeneralByCampaignName( campaign->m_name );
+	const Int selected = TheChallengeGenerals->getCurrentPlayerTemplateNum();
+	const PlayerTemplate *player = selected >= 0 ? ThePlayerTemplateStore->getNthPlayerTemplate(selected) : NULL;
+	const GeneralPersona *generalPlayer = TheChallengeGenerals->getPlayerGeneralByCampaignName(
+		campaign->m_name, player ? player->getName() : AsciiString::TheEmptyString);
 
 	// the opponent general is tied to the mission
 	DEBUG_ASSERTCRASH(mission->m_generalName.isNotEmpty(), ("No GeneralName associated with this mission, check Campaign.ini"));

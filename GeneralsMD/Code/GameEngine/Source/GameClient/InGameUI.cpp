@@ -438,13 +438,13 @@ static Int incomeReadoutRate( const Player *player, Int *mode )
 	if( player == NULL )
 		return -1;
 	s_incomeReadings.sample( TheGameLogic->getFrameForClient(),
-		const_cast< Player * >( player )->getScoreKeeper()->getTotalMoneyEarned(), LOGICFRAMES_PER_SECOND );
+		const_cast< Player * >( player )->getScoreKeeper()->getTotalMoneyEarned(), SIMULATION_TICK_RATE );
 	const Int option = TheGlobalData->m_incomeReadout;
 	if( option != INCOME_READOUT_PER_SECOND && option != INCOME_READOUT_PER_MINUTE )
 		return -1;
 	*mode = option;
-	const UnsignedInt unit = ( option == INCOME_READOUT_PER_MINUTE ? 60 : 1 ) * LOGICFRAMES_PER_SECOND;
-	return s_incomeReadings.rate( unit, LOGICFRAMES_PER_SECOND );
+	const UnsignedInt unit = ( option == INCOME_READOUT_PER_MINUTE ? 60 : 1 ) * SIMULATION_TICK_RATE;
+	return s_incomeReadings.rate( unit, SIMULATION_TICK_RATE );
 }
 
 UnicodeString HudMoney_format( Int amount )
@@ -2483,7 +2483,6 @@ static const std::string FOG_ACTION = "fog";
 
 enum
 {
-	FRAMES_PER_MINUTE					= LOGICFRAMES_PER_SECOND * 60,
 	SECONDS_IN_MINUTE					= 60,
 	SECONDS_PER_HOUR					= 60 * 60,
 	PERCENT										= 100
@@ -2559,7 +2558,7 @@ static void addObjectStats( Object *obj, void *userData )
 		// a crush or the sell-off)
 		const BodyModuleInterface *body = obj->getBodyModule();
 		const UnsignedInt hit = body != NULL ? body->getLastDamageTimestamp() : 0;
-		if( hit > 0 && hit <= TheGameLogic->getFrame() && hit + 3 * LOGICFRAMES_PER_SECOND >= TheGameLogic->getFrame() )
+		if( hit > 0 && hit <= TheGameLogic->getFrame() && hit + 3 * SIMULATION_TICK_RATE >= TheGameLogic->getFrame() )
 		{
 			const DamageInfo *damage = body->getLastDamageInfo();
 			const Object *source = damage != NULL ? TheGameLogic->findObjectByID( damage->in.m_sourceID ) : NULL;
@@ -2621,7 +2620,7 @@ static std::vector< SpectatorStats > gatherSpectatorStats( const SpectatorStat &
 		stats.cash = player->getMoney()->countMoney();
 		stats.unlimited = player->getMoney()->isUnlimited();
 		stats.networth = stats.unlimited ? 0 : stats.cash;
-		stats.income = frame > 0 ? (Int)( (Int64)score->getTotalMoneyEarned() * FRAMES_PER_MINUTE / frame ) : 0;
+		stats.income = frame > 0 ? (Int)( (Int64)score->getTotalMoneyEarned() * 60 * SIMULATION_TICK_RATE / frame ) : 0;
 		stats.army = 0;
 		stats.kills = score->getTotalUnitsDestroyed() + score->getTotalBuildingsDestroyed();
 		stats.losses = score->getTotalUnitsLost() + score->getTotalBuildingsLost();
@@ -2653,7 +2652,7 @@ static std::vector< SpectatorStats > gatherSpectatorStats( const SpectatorStat &
 /** m:ss of match time, or h:mm:ss once it runs past the hour. */
 static std::string spectatorClock( UnsignedInt frame )
 {
-	const UnsignedInt seconds = frame / LOGICFRAMES_PER_SECOND;
+	const UnsignedInt seconds = frame / SIMULATION_TICK_RATE;
 	char text[ sizeof( "000:00:00" ) ];
 	if( seconds >= SECONDS_PER_HOUR )
 		sprintf( text, "%u:%02u:%02u", seconds / SECONDS_PER_HOUR, seconds / SECONDS_IN_MINUTE % SECONDS_IN_MINUTE, seconds % SECONDS_IN_MINUTE );
@@ -2710,7 +2709,7 @@ Bool ReplayControlSingleStepPending()
 static Int replayNormalFramesPerSecond( void )
 {
 	const Int recorded = TheRecorder->getPlaybackFramesPerSecond();
-	return recorded > 0 ? recorded : LOGICFRAMES_PER_SECOND;
+	return recorded > 0 ? recorded : SIMULATION_TICK_RATE;
 }
 
 /** A rewind checkpoint: the world saved between two logic frames, where playback stood in the
@@ -12337,7 +12336,7 @@ void InGameUI::drawHudOverlay( void )
 	//
 	// Two rates, both sampled over half a second of wall clock so the numbers are readable, and
 	// they are not the same thing. Client frames are the render rate. Logic frames are the
-	// simulation, which is *supposed* to run at LOGICFRAMES_PER_SECOND and drops below it exactly
+	// simulation, which is *supposed* to run at the selected tick rate and drops below it exactly
 	// when a frame overruns its budget - so a reading under the nominal rate is the stutter,
 	// measured, rather than something the render rate can be blamed for.
 	//
@@ -12376,7 +12375,7 @@ void InGameUI::drawHudOverlay( void )
 	// is meant to be simulation lag - time spent in the menu is not lag. So the base is walked
 	// forward by every paused frame's worth of wall clock and both readouts stand still.
 	//
-	UnsignedInt gameSecs = logicFrame / LOGICFRAMES_PER_SECOND;
+	UnsignedInt gameSecs = logicFrame / SIMULATION_TICK_RATE;
 	if( m_hudRealClockBaseMs == 0 )
 		m_hudRealClockBaseMs = nowMs - gameSecs * 1000;
 	else if( TheGameLogic->isGamePaused() )
@@ -14546,7 +14545,7 @@ void InGameUI::drawObserverTab( const IRegion2D &panel )
 		values[ 0 ].translate( AsciiString( slash != NULL ? slash + 1 : file.str() ) );
 	}
 	values[ 1 ].translate( AsciiString( spectatorClock( frame ).c_str() ) );
-	const Real pace = (Real)TheGameEngine->getFramesPerSecondLimit() / LOGICFRAMES_PER_SECOND * GAME_SPEED_PERCENT / 100.0f;
+	const Real pace = (Real)TheGameEngine->getFramesPerSecondLimit() / SIMULATION_TICK_RATE * GAME_SPEED_PERCENT / 100.0f;
 	const Int hundredths = REAL_TO_INT( pace * 100.0f + 0.5f );
 	if( hundredths % 10 == 0 )
 		values[ 2 ].format( u"%d.%dx", hundredths / 100, hundredths / 10 % 10 );

@@ -75,7 +75,7 @@
 // ----------------------------------------------------------------------------------------------
 enum
 {
-	LOGICFRAMES_PER_SECOND = 30,				///< the logic tick; the one place it is set. 30 or 60, everything else derives from it
+	LOGICFRAMES_PER_SECOND = 30,				///< default tick rate and network protocol clock
 	RETAIL_LOGICFRAMES_PER_SECOND = 30,	///< the rate every hard-coded frame count and per-frame amount in EA's code and data was written for
 	MSEC_PER_SECOND = 1000
 };
@@ -85,110 +85,104 @@ const Real LOGICFRAMES_PER_SECONDS_REAL = (Real)LOGICFRAMES_PER_SECOND;
 const Real SECONDS_PER_LOGICFRAME_REAL = 1.0f / LOGICFRAMES_PER_SECONDS_REAL;
 
 // ----------------------------------------------------------------------------------------------
-// Logic runs at the retail rate or twice it. At twice, a frame count written for 30 Hz is doubled,
-// an amount added every frame is halved, an acceleration quartered, and a factor multiplied in every
-// frame becomes its square root; at the retail rate every conversion is the identity. Each is exact
-// in IEEE arithmetic (sqrt included), so all machines agree. Any other ratio would need a power
-// for the factor, which is not bit-identical across machines, hence the assert.
+// Legacy wall-clock conversions use the protocol clock. Match-specific durations
+// and rates use GameSpeedState below.
 enum { LOGICFRAMES_PER_RETAIL_FRAME = LOGICFRAMES_PER_SECOND / RETAIL_LOGICFRAMES_PER_SECOND };
 static_assert( LOGICFRAMES_PER_SECOND == LOGICFRAMES_PER_RETAIL_FRAME * RETAIL_LOGICFRAMES_PER_SECOND
 	&& ( LOGICFRAMES_PER_RETAIL_FRAME == 1 || LOGICFRAMES_PER_RETAIL_FRAME == 2 ),
-	"the Retail conversions are exact only with logic at the retail rate or exactly twice it" );
+	"unsupported protocol clock" );
 
 // ----------------------------------------------------------------------------------------------
-// Game speed: the logic still ticks LOGICFRAMES_PER_SECOND times a wall second, but each tick
-// advances GAME_SPEED_PERCENT / 100 of a retail tick's game time. At 150 a game second is 20 ticks,
-// so everything moves and builds half again as fast on the same wall clock. LOGICFRAMES_PER_SECOND
-// keeps meaning wall ticks (pacing, render, audio, network, HUD); a duration in game time is
-// seconds times LOGICFRAMES_PER_GAME_SECOND.
-//
-// The speed is chosen per match: TheGameSpeed holds the percent and every value derived from it,
-// and GameSpeed_set changes them between matches. New matches and startup use 100% retail pace.
-// NATIVE_GAME_SPEED_PERCENT keeps the historical fork's 150% identifier for old save/replay and
-// unversioned room decoding. Hosts may explicitly select another supported speed through SP=.
-// Ranked matches use retail pace. TheGameSpeed is constant-initialised before dynamic initialisers
-// runs; a value captured from it once (a namespace const, a function-local static, a ctor of
-// something built at engine start) goes stale at the next speed, which is why nothing is.
-//
-// The allowed percents are those where every conversion below rounds the same on every machine: a
-// whole number of ticks to the game second, a per-frame factor raised to a power in eighths
-// (multiplies and sqrtf, IEEE-exact), per-frame rates scaled by quarters (exact floats) and integer
-// frame counts rounded in integers. Below 100 two (rate, speed) pairs would write the same ticks per
-// game second into a save (30 Hz at 50 and 60 Hz at 100 both 60, which is also what a version 5 save
-// is read as) and load each other's games, so 100 is the floor, and at twice the retail rate a
-// speed may not come down to retail's 30 ticks. At 200 a Real count of 2 retail frames is one tick,
-// so a gain of 1/frames reaches 1 there; the owner took that for the feel of 2.0x.
+// A skirmish chooses its simulation frequency and speed independently. The wall pacer
+// can temporarily change (replay controls, cinematics) without changing the value of a
+// simulation tick. Campaign and network selectors keep their original indices.
 #define NATIVE_GAME_SPEED_PERCENT 150
 #define RETAIL_GAME_SPEED_PERCENT 100
 static constexpr Int PLAYER_GAME_SPEED_PERCENTS[] = { 100, 125, 150, 200 };
 enum { PLAYER_GAME_SPEED_COUNT = sizeof( PLAYER_GAME_SPEED_PERCENTS ) / sizeof( PLAYER_GAME_SPEED_PERCENTS[ 0 ] ) };
-enum { MAX_LOGICFRAMES_PER_GAME_SECOND = LOGICFRAMES_PER_SECOND };	///< at 100, the slowest; sizes anything indexed by tick in a game second
+enum
+{
+	SKIRMISH_HALF_SPEED_PERCENT = 50,
+	GAME_SPEED_FACTOR_ONE = 1 << 16,
+	SKIRMISH_MIN_TICK_RATE = 15,
+	SKIRMISH_MAX_TICK_RATE = 60,
+	MAX_LOGICFRAMES_PER_GAME_SECOND = SKIRMISH_MAX_TICK_RATE * 100 / SKIRMISH_HALF_SPEED_PERCENT
+};
 
-constexpr Bool GameSpeed_rulesHold( Int percent )
+constexpr Bool GameSpeed_validTickRate( Int hz )
 {
-	return ( LOGICFRAMES_PER_SECOND * 100 / percent ) * percent == LOGICFRAMES_PER_SECOND * 100
-		&& ( percent * 8 ) % ( 100 * LOGICFRAMES_PER_RETAIL_FRAME ) == 0
-		&& percent % 25 == 0
-		&& percent >= 100
-		&& LOGICFRAMES_PER_SECOND * 100 / percent <= MAX_LOGICFRAMES_PER_GAME_SECOND
-		&& ( LOGICFRAMES_PER_RETAIL_FRAME == 1 || LOGICFRAMES_PER_SECOND * 100 / percent != RETAIL_LOGICFRAMES_PER_SECOND );
+	return hz >= SKIRMISH_MIN_TICK_RATE && hz <= SKIRMISH_MAX_TICK_RATE;
 }
-constexpr Bool GameSpeed_isAllowed( Int percent )
+
+constexpr Bool GameSpeed_isRoomSpeed( Int percent )
 {
-	for( Int i = 0; i < PLAYER_GAME_SPEED_COUNT; ++i )
-		if( PLAYER_GAME_SPEED_PERCENTS[ i ] == percent )
+	for( Int speed : PLAYER_GAME_SPEED_PERCENTS )
+		if( speed == percent )
 			return true;
 	return false;
 }
+
+constexpr Bool GameSpeed_isAllowed( Int percent )
+{
+	return percent == SKIRMISH_HALF_SPEED_PERCENT || GameSpeed_isRoomSpeed( percent );
+}
+
+// The legacy rate must still encode every original speed exactly in old save headers.
+// All supported timer increments are multiples of 1/2 retail frames per second.
 constexpr Bool GameSpeed_allAllowedHold()
 {
-	for( Int i = 0; i < PLAYER_GAME_SPEED_COUNT; ++i )
-		if( !GameSpeed_rulesHold( PLAYER_GAME_SPEED_PERCENTS[ i ] ) )
+	for( Int percent : PLAYER_GAME_SPEED_PERCENTS )
+		if( percent < 100 || percent % 25 != 0 || LOGICFRAMES_PER_SECOND * 100 % percent != 0 )
 			return false;
 	return true;
 }
-static_assert( GameSpeed_allAllowedHold() && GameSpeed_isAllowed( NATIVE_GAME_SPEED_PERCENT ) && GameSpeed_isAllowed( RETAIL_GAME_SPEED_PERCENT ),
-	"every speed in PLAYER_GAME_SPEED_PERCENTS must round alike everywhere and write its own save field, and the native and ranked ones must be among them" );
+static_assert( GameSpeed_allAllowedHold() && GameSpeed_isRoomSpeed( NATIVE_GAME_SPEED_PERCENT )
+	&& GameSpeed_isRoomSpeed( RETAIL_GAME_SPEED_PERCENT ) && 2 * SKIRMISH_MAX_TICK_RATE <= 256,
+	"game speeds must preserve legacy timing and the saved script timer phase must fit in a byte" );
 
-// Every value derived from the percent, each computed with exactly the expression the compile-time
-// constants used, so the native set is the old constants bit for bit.
 struct GameSpeedState
 {
-	Int percent;									///< GAME_SPEED_PERCENT
-	Int ticksPerGameSecond;				///< LOGICFRAMES_PER_GAME_SECOND
-	Real ticksPerGameSecondReal;	///< LOGICFRAMES_PER_GAME_SECOND_REAL
-	Real gameSecondsPerTick;			///< GAME_SECONDS_PER_LOGICFRAME_REAL
-	Real gameMsecPerTick;					///< GAME_MSEC_PER_LOGICFRAME_REAL
-	Real ticksPerGameMsec;				///< ConvertDurationFromMsecsToFrames
-	Real gameSecondsPerTickSqr;		///< ConvertAccelerationInSecsToFrames
-	Real radsPerTickPerDegPerSec;	///< ConvertAngularVelocityInDegreesPerSecToRadsPerFrame
-	Real retailFrameRatio;				///< ConvertRetailFrames( Real ), ConvertRetailFrameRatio
-	Real perFrameRate;						///< ConvertRetailPerFrameRate
-	Real perFrameSquared;					///< ConvertRetailPerFrameSquared
-	Int factorExponentEighths;		///< GAME_FACTOR_EXPONENT_EIGHTHS
+	Int percent;
+	Int tickRate;							///< simulation ticks per wall second at normal playback
+	Int ticksPerGameSecond;		///< nearest whole tick for periodic counters and buckets
+	Real ticksPerGameSecondReal;	///< durations scale before rounding, including fractional rates
+	Real gameSecondsPerTick;
+	Real gameMsecPerTick;
+	Real ticksPerGameMsec;
+	Real gameSecondsPerTickSqr;
+	Real radsPerTickPerDegPerSec;
+	Real retailFrameRatio;
+	Real perFrameRate;
+	Real perFrameSquared;
+	Int retailStep;						///< retail frames per tick as the fraction retailStep / retailPeriod
+	Int retailPeriod;
+	Int factorExponent;				///< fixed point, 16 fractional bits for non-dyadic rates
 };
-constexpr GameSpeedState GameSpeed_compute( Int percent )
+
+constexpr GameSpeedState GameSpeed_compute( Int percent, Int tickRate = LOGICFRAMES_PER_SECOND )
 {
-	const Int ticks = LOGICFRAMES_PER_SECOND * 100 / percent;
-	const Real secondsPerTick = 1.0f / (Real)ticks;
+	// At 30 Hz retain the script phase byte in hundredths for existing saves. At
+	// other rates 2*Hz is an exact denominator for all five speeds (at most 120).
+	const Int step = tickRate == RETAIL_LOGICFRAMES_PER_SECOND ? percent : percent * RETAIL_LOGICFRAMES_PER_SECOND / 50;
+	const Int period = tickRate == RETAIL_LOGICFRAMES_PER_SECOND ? 100 : 2 * tickRate;
+	const Real ticks = (Real)( tickRate * 100 ) / (Real)percent;
+	const Real secondsPerTick = 1.0f / ticks;
 	return GameSpeedState{
-		percent,
-		ticks,
-		(Real)ticks,
+		percent, tickRate, ( tickRate * 100 + percent / 2 ) / percent, ticks,
 		secondsPerTick,
-		( ( (Real)MSEC_PER_SECOND ) / ( (Real)ticks ) ),
-		( ( (Real)ticks ) / ( (Real)MSEC_PER_SECOND ) ),
-		( secondsPerTick * secondsPerTick ),
-		( secondsPerTick * ( PI / 180.0f ) ),
-		( (Real)( 100 * LOGICFRAMES_PER_RETAIL_FRAME ) / (Real)percent ),
-		( (Real)percent / (Real)( 100 * LOGICFRAMES_PER_RETAIL_FRAME ) ),
-		( (Real)( percent * percent ) / (Real)( 10000 * LOGICFRAMES_PER_RETAIL_FRAME * LOGICFRAMES_PER_RETAIL_FRAME ) ),
-		percent * 8 / ( 100 * LOGICFRAMES_PER_RETAIL_FRAME )
+		(Real)MSEC_PER_SECOND / ticks,
+		ticks / (Real)MSEC_PER_SECOND,
+		secondsPerTick * secondsPerTick,
+		secondsPerTick * ( PI / 180.0f ),
+		(Real)period / (Real)step,
+		(Real)step / (Real)period,
+		(Real)( step * step ) / (Real)( period * period ),
+		step, period, ( step * GAME_SPEED_FACTOR_ONE + period / 2 ) / period
 	};
 }
 
-extern GameSpeedState TheGameSpeed;		///< write only through GameSpeed_set; GameCommon.cpp
-void GameSpeed_set( Int percent );		///< asserts an allowed percent; between matches only
+extern GameSpeedState TheGameSpeed;
+void GameSpeed_set( Int percent, Int tickRate = LOGICFRAMES_PER_SECOND );	///< between matches only
 
 // A debug build counts reads that happen before main, where only a dynamic initialiser can be
 // reading, and main asserts there were none once the debug system is up: such a read caches the
@@ -211,7 +205,7 @@ inline const void *GameSpeed_firstReaderBeforeMain() { return NULL; }
 #define LOGICFRAMES_PER_GAME_SECOND_REAL ( GAME_SPEED_READ.ticksPerGameSecondReal )
 #define GAME_SECONDS_PER_LOGICFRAME_REAL ( GAME_SPEED_READ.gameSecondsPerTick )
 #define GAME_MSEC_PER_LOGICFRAME_REAL ( GAME_SPEED_READ.gameMsecPerTick )
-#define GAME_FACTOR_EXPONENT_EIGHTHS ( GAME_SPEED_READ.factorExponentEighths )
+#define SIMULATION_TICK_RATE ( GAME_SPEED_READ.tickRate )
 
 // The Wall forms convert for the logic rate only: a frame count or rate tied to the wall clock
 // (frame pacing, the network's run-ahead, -fps). Everything in game time takes the plain forms.
@@ -229,29 +223,26 @@ constexpr UnsignedInt ConvertRetailFramesWall( UnsignedInt frames )
 }
 constexpr Real ConvertRetailFramesWall( Real frames ) { return frames * (Real)LOGICFRAMES_PER_RETAIL_FRAME; }
 
-// Game-time frame counts: the wall conversion, then divided by the speed, rounded to the nearest
-// tick in integers (half away from zero). A nonzero count never becomes 0, and a sentinel past half
-// the range is left as the rate made it. At 100 each is exactly its Wall form.
+// Round the complete duration once, half away from zero. Keep sentinels and
+// saturate long durations that grow beyond the type at low speeds.
 inline Int ConvertRetailFrames( Int frames )
 {
-	const Int percent = GAME_SPEED_PERCENT;
-	const Int wall = ConvertRetailFramesWall( frames );
-	if( wall > INT_MAX / 2 || wall < INT_MIN / 2 ) return wall;
-	const Int64 n = (Int64)wall * 100;
-	const Int scaled = (Int)( ( n >= 0 ? n + percent / 2 : n - percent / 2 ) / percent );
-	return scaled != 0 ? scaled : ( wall > 0 ? 1 : wall < 0 ? -1 : 0 );
+	if( frames > INT_MAX / 2 || frames < INT_MIN / 2 ) return frames;
+	const GameSpeedState &s = GAME_SPEED_READ;
+	const Int64 n = (Int64)frames * s.retailPeriod;
+	const Int64 scaled = ( n >= 0 ? n + s.retailStep / 2 : n - s.retailStep / 2 ) / s.retailStep;
+	if( scaled > INT_MAX ) return INT_MAX;
+	if( scaled < INT_MIN ) return INT_MIN;
+	return scaled != 0 ? (Int)scaled : ( frames > 0 ? 1 : frames < 0 ? -1 : 0 );
 }
 inline UnsignedInt ConvertRetailFrames( UnsignedInt frames )
 {
-	const Int percent = GAME_SPEED_PERCENT;
-	const UnsignedInt wall = ConvertRetailFramesWall( frames );
-	if( wall > UINT_MAX / 2 ) return wall;
-	const UnsignedInt scaled = (UnsignedInt)( ( (UnsignedInt64)wall * 100 + percent / 2 ) / percent );
-	return scaled != 0 || wall == 0 ? scaled : 1;
+	if( frames > UINT_MAX / 2 ) return frames;
+	const GameSpeedState &s = GAME_SPEED_READ;
+	const UnsignedInt64 scaled = ( (UnsignedInt64)frames * s.retailPeriod + s.retailStep / 2 ) / s.retailStep;
+	if( scaled > UINT_MAX ) return UINT_MAX;
+	return scaled != 0 || frames == 0 ? (UnsignedInt)scaled : 1;
 }
-// The ratio 100 * R / P is computed once per speed (TheGameSpeed.retailFrameRatio), so every target
-// rounds it and the multiply the same way; it is exact only at 100 and 200, while at 125 0.8f and
-// 1.6f are the nearest floats, not the true ratios. A count of at least one tick stays at least one tick.
 inline Real ConvertRetailFrames( Real frames )
 {
 	const Real wall = ConvertRetailFramesWall( frames );
@@ -264,48 +255,44 @@ inline Real ConvertRetailFrames( Real frames )
 // count (exact for the counts the game passes), the Real one may land an ulp off.
 inline UnsignedInt ConvertFramesToRetail( UnsignedInt frames )
 {
-	return (UnsignedInt)( ( (UnsignedInt64)frames * GAME_SPEED_PERCENT + 50 * LOGICFRAMES_PER_RETAIL_FRAME ) / ( 100 * LOGICFRAMES_PER_RETAIL_FRAME ) );
+	const GameSpeedState &s = GAME_SPEED_READ;
+	return (UnsignedInt)( ( (UnsignedInt64)frames * s.retailStep + s.retailPeriod / 2 ) / s.retailPeriod );
 }
 inline Real ConvertFramesToRetail( Real frames ) { return frames / GAME_SPEED_READ.retailFrameRatio; }
 // A multiplier in frames rather than a count (frames of prone time per point of damage, frames of
 // velocity to lead a target by): scaled like any duration, with no one-tick floor, which would make
-// a ratio between 1 and the speed's share longer in game time than retail's.  At 100 it is the Wall form.
+// a ratio between 1 and the speed's share longer in game time than retail's.
 inline Real ConvertRetailFrameRatio( Real framesPerUnit )
 {
 	return framesPerUnit * GAME_SPEED_READ.retailFrameRatio;
 }
 
-// An amount added every frame scales by speed / rate, an acceleration by its square. With the
-// percent a multiple of 25 both factors are exact floats (1, 1/2, 1/4, 5/4, 25/16 ...), and x * 1.0f
-// is x, so at 100 these give what a literal 0.5f and 0.25f (or no conversion) would.
+// Scale per-frame rates by elapsed game time and accelerations by its square.
 inline Real ConvertRetailPerFrameRate( Real perFrame ) { return perFrame * GAME_SPEED_READ.perFrameRate; }
 inline Real ConvertRetailPerFrameSquared( Real perFrameSqr ) { return perFrameSqr * GAME_SPEED_READ.perFrameSquared; }
 
-// A factor multiplied in every frame is raised to speed / rate, a power in eighths: the whole part
-// by multiplies, the rest as f^(1/2), f^(1/4), f^(1/8) by repeated sqrtf, always in this order.
-// At 100 and the retail rate it is the factor untouched, at twice the rate sqrtf of it as before.
-// The roots stop once no lower bit is left, which skips only square roots nothing multiplies in.
+// Raise a per-frame factor to the retail frames in this tick. Binary roots keep
+// the original multiply order for the legacy speeds without platform-specific pow.
 inline Real ConvertRetailPerFrameFactor( Real factor )
 {
-	const Int eighths = GAME_FACTOR_EXPONENT_EIGHTHS;
-	if( eighths == 8 ) return factor;
+	const Int exponent = GAME_SPEED_READ.factorExponent;
+	if( exponent == GAME_SPEED_FACTOR_ONE ) return factor;
 	const Real f = factor > 0.0f ? factor : 0.0f;
 	Real result = 1.0f;
-	for( Int i = 0; i < eighths / 8; ++i )
+	for( Int i = 0; i < exponent / GAME_SPEED_FACTOR_ONE; ++i )
 		result *= f;
 	Real root = f;
-	for( Int bit = 4; bit >= 1 && ( eighths & ( bit * 2 - 1 ) ) != 0; bit /= 2 )
+	for( Int bit = GAME_SPEED_FACTOR_ONE / 2; bit >= 1 && ( exponent & ( bit * 2 - 1 ) ) != 0; bit /= 2 )
 	{
 		root = sqrtf( root );
-		if( eighths & bit )
+		if( exponent & bit )
 			result *= root;
 	}
 	return result;
 }
 
 // ----------------------------------------------------------------------------------------------
-// The speeds a skirmish or a mission can be played at, in percent of retail's pace (the list sits
-// above, with the rules each passes). Network games use their host's recorded choice.
+// The default and the original mission/room speed list.
 enum { PLAYER_GAME_SPEED_PERCENT_DEFAULT = RETAIL_GAME_SPEED_PERCENT };
 // the allowed percent nearest the one asked for, the lower on a tie
 inline Int ClampPlayerGameSpeedPercent( Int percent )
@@ -322,14 +309,24 @@ inline Int ClampPlayerGameSpeedPercent( Int percent )
 	return best;
 }
 
+inline Int ClampSkirmishGameSpeedPercent( Int percent )
+{
+	return percent == SKIRMISH_HALF_SPEED_PERCENT ? percent : ClampPlayerGameSpeedPercent( percent );
+}
+
 // ----------------------------------------------------------------------------------------------
 // note that this returns a REAL value, not an int... most callers will want to
 // call ceil() on the result, so that partial frames get converted to full frames!
-// These four take game time (data durations and speeds); at GAME_SPEED_PERCENT 100 each is the
+// These four take game time (data durations and speeds). At 30 Hz and 100% each is the
 // wall-rate expression it always was, bit for bit.
 inline Real ConvertDurationFromMsecsToFrames(Real msec)
 {
-	return (msec * GAME_SPEED_READ.ticksPerGameMsec);
+	const GameSpeedState &s = GAME_SPEED_READ;
+	// Keep old replays bit-identical. At custom rates do the division last so an
+	// exact whole number of ticks cannot round slightly up before ceil().
+	if( s.tickRate == LOGICFRAMES_PER_SECOND )
+		return msec * s.ticksPerGameMsec;
+	return ( msec * s.tickRate ) / ( ( MSEC_PER_SECOND / 100 ) * s.percent );
 }
 
 // ----------------------------------------------------------------------------------------------
@@ -385,7 +382,14 @@ template <> inline Real SpeedConvertReal< SPEED_RETAIL_FRAME_RATIO >( Real raw )
 template <> inline Real SpeedConvertReal< SPEED_RETAIL_PER_FRAME >( Real raw ) { return ConvertRetailPerFrameRate( raw ); }
 template <> inline Real SpeedConvertReal< SPEED_RETAIL_PER_FRAME_SQUARED >( Real raw ) { return ConvertRetailPerFrameSquared( raw ); }
 template <> inline Real SpeedConvertReal< SPEED_RETAIL_PER_FRAME_FACTOR >( Real raw ) { return ConvertRetailPerFrameFactor( raw ); }
-template <> inline Real SpeedConvertReal< SPEED_RETAIL_BURST_DELAY >( Real raw ) { return ConvertRetailFrames( raw ) + (Real)( LOGICFRAMES_PER_RETAIL_FRAME - 1 ); }
+// A burst waits the delay plus one tick. Scale the extra tick as well when
+// a retail frame spans multiple simulation ticks.
+inline Real BurstDelayExtraTicks()
+{
+	const Real ratio = GAME_SPEED_READ.retailFrameRatio;
+	return ratio > 1.0f ? ratio - 1.0f : 0.0f;
+}
+template <> inline Real SpeedConvertReal< SPEED_RETAIL_BURST_DELAY >( Real raw ) { return ConvertRetailFrames( raw ) + BurstDelayExtraTicks(); }
 
 // one per (kind, type) a parser ever wrote; the integer ones round as their parsers did
 template < SpeedKind K, typename T > struct SpeedConvert;
@@ -439,7 +443,7 @@ template < SpeedKind K > Real SpeedInverseReal( Real converted )
 				memcpy( &raw, &lo, sizeof( raw ) );
 			}
 			break;
-		case SPEED_RETAIL_BURST_DELAY: raw = ( converted - (Real)( LOGICFRAMES_PER_RETAIL_FRAME - 1 ) ) / s.retailFrameRatio; break;
+		case SPEED_RETAIL_BURST_DELAY: raw = ( converted - BurstDelayExtraTicks() ) / s.retailFrameRatio; break;
 	}
 	for( Int i = 0; i < 8; ++i )
 	{
@@ -455,7 +459,7 @@ template < SpeedKind K > struct SpeedInverse< K, Real > { static Real raw( Real 
 template <> struct SpeedInverse< SPEED_DURATION, UnsignedInt >
 {
 	// msec of game time, floored: ceil of it times the ticks a msec gives the frames back
-	static UnsignedInt raw( UnsignedInt frames ) { return frames >= 0x7fffffffu ? frames : (UnsignedInt)( (UnsignedInt64)frames * MSEC_PER_SECOND / LOGICFRAMES_PER_GAME_SECOND ); }
+	static UnsignedInt raw( UnsignedInt frames ) { return frames >= 0x7fffffffu ? frames : (UnsignedInt)( (UnsignedInt64)frames * MSEC_PER_SECOND * GAME_SPEED_PERCENT / ( 100 * SIMULATION_TICK_RATE ) ); }
 };
 template <> struct SpeedInverse< SPEED_DURATION, Int > { static Int raw( Int frames ) { return (Int)SpeedInverse< SPEED_DURATION, UnsignedInt >::raw( (UnsignedInt)frames ); } };
 template <> struct SpeedInverse< SPEED_DURATION, UnsignedShort >

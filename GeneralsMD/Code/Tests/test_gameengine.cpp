@@ -24590,7 +24590,7 @@ TEST(classic_graphics_disables_modern_effects_but_keeps_shared_controls)
         "UseShadowVolumesForSkins", "ShadowsForProjectiles", "ShadowsForProps", "ShadowsForParticles",
         "VolumetricSmokeShadows", "Smoke", "ParticleBounce", "SmokeFireLighting", "DebrisTrails",
         "MapLight", "TeamGlow", "Firelight", "GroundMarks", "Weather", "GroundFoliage", "TerrainRelief",
-        "EnhancedGrass", "EnhancedTrees", "LeafLightingMotion", "FullDetailAtDistance", "WaterStyle",
+        "EnhancedGrass", "InteractiveVegetation", "EnhancedTrees", "LeafLightingMotion", "FullDetailAtDistance", "WaterStyle",
         "WaterFoam", "WaterSplashes", "WaterShadingResolution", "WaterReflectionEnabled",
         "WaterReflection", "WaterReflectionDetail", "WaterRefractionQuality", "UnderwaterClarity",
         "WaterShoreWaveTurning", "WaterWaveFiltering", "WaterFftResolution", "StructureCollapse",
@@ -26068,17 +26068,70 @@ TEST(aircraft_altitude_lines_are_a_check_box_that_starts_on)
 	delete scratch;
 }
 
+TEST(older_modern_profiles_inherit_interactive_vegetation_until_the_player_chooses)
+{
+	GlobalData *saved = TheWritableGlobalData;
+	TheWritableGlobalData = NEW GlobalData;
+	UserPreferences pref;
+	pref["ClassicGraphics"] = "no";
+	pref["StaticGameLOD"] = "High";
+	loadOptionsFromPreferences( pref );
+	CHECK( TheGlobalData->m_interactiveVegetation );
+	pref["StaticGameLOD"] = "Medium";
+	loadOptionsFromPreferences( pref );
+	CHECK( !TheGlobalData->m_interactiveVegetation );
+	pref["StaticGameLOD"] = "ultra";
+	loadOptionsFromPreferences( pref );
+	CHECK( TheGlobalData->m_interactiveVegetation );
+	CHECK( pref.find("InteractiveVegetation") == pref.end() );
+
+	pref["StaticGameLOD"] = "Custom";
+	pref["GraphicsQuality"] = "6";
+	loadOptionsFromPreferences( pref );
+	CHECK( !TheGlobalData->m_interactiveVegetation );
+	pref["GraphicsQuality"] = "9";
+	loadOptionsFromPreferences( pref );
+	CHECK( TheGlobalData->m_interactiveVegetation );
+	pref["InteractiveVegetation"] = "no";
+	loadOptionsFromPreferences( pref );
+	CHECK( !TheGlobalData->m_interactiveVegetation );
+	pref["StaticGameLOD"] = "Ultra";
+	loadOptionsFromPreferences( pref );
+	CHECK( !TheGlobalData->m_interactiveVegetation );
+	pref["StaticGameLOD"] = "Low";
+	pref["InteractiveVegetation"] = "yes";
+	loadOptionsFromPreferences( pref );
+	CHECK( TheGlobalData->m_interactiveVegetation );
+
+	delete TheWritableGlobalData;
+	TheWritableGlobalData = saved;
+}
+
 TEST(vegetation_layers_are_independent_live_options)
 {
 	const OptionDef *grass = findOptionDef( "EnhancedGrass" );
+	const OptionDef *interactive = findOptionDef( "InteractiveVegetation" );
 	const OptionDef *trees = findOptionDef( "EnhancedTrees" );
 	const OptionDef *leaves = findOptionDef( "LeafLightingMotion" );
 	const OptionDef *props = findOptionDef( "GroundFoliage" );
-	CHECK( grass && trees && leaves && props );
-	if( !grass || !trees || !leaves || !props ) return;
+	CHECK( grass && interactive && trees && leaves && props );
+	if( !grass || !interactive || !trees || !leaves || !props ) return;
 	CHECK_EQ( (Int)grass->kind, (Int)OPTION_BOOL );
 	CHECK_EQ( (Int)grass->apply, (Int)APPLY_LIVE );
 	CHECK_STR( grass->widgetName, "OptionsMenu.wnd:CheckEnhancedGrass" );
+	CHECK_EQ( (Int)interactive->kind, (Int)OPTION_BOOL );
+	CHECK_EQ( (Int)interactive->apply, (Int)APPLY_LIVE );
+	CHECK_STR( interactive->widgetName, "OptionsMenu.wnd:CheckInteractiveVegetation" );
+	const GraphicsQualityRow *quality = findGraphicsQualityRow( "CheckInteractiveVegetation" );
+	CHECK( quality != NULL );
+	if( quality )
+	{
+		const Int high = TheGraphicsQualityAnchors[STATIC_GAME_LOD_HIGH];
+		for( Int step = 0; step < GRAPHICS_QUALITY_STEPS; ++step )
+			CHECK_EQ( quality->values[step], step >= high ? 1 : 0 );
+		CHECK( graphicsQualityRowIsReforged( *quality ) );
+		CHECK_EQ( classicGraphicsValue( *interactive ), 0 );
+	}
 	CHECK_EQ( (Int)trees->kind, (Int)OPTION_BOOL );
 	CHECK_EQ( (Int)trees->apply, (Int)APPLY_LIVE );
 	CHECK_STR( trees->widgetName, "OptionsMenu.wnd:CheckEnhancedTrees" );
@@ -26088,24 +26141,28 @@ TEST(vegetation_layers_are_independent_live_options)
 
 	GlobalData *saved = TheWritableGlobalData;
 	TheWritableGlobalData = NEW GlobalData;
+	CHECK_EQ( interactive->get(), 0 );
 	CHECK_EQ( trees->get(), 0 );
 	CHECK_EQ( leaves->get(), 0 );
-	for( Int state = 0; state < 16; ++state )
+	for( Int state = 0; state < 32; ++state )
 	{
 		UserPreferences pref;
 		props->set( state & 1 );
 		grass->set( (state >> 1) & 1 );
 		trees->set( (state >> 2) & 1 );
-		leaves->set( state >> 3 );
+		leaves->set( (state >> 3) & 1 );
+		interactive->set( state >> 4 );
 		saveOptionsToPreferences( pref );
 		grass->set( 0 );
+		interactive->set( 0 );
 		trees->set( 0 );
 		leaves->set( 0 );
 		props->set( 0 );
 		loadOptionsFromPreferences( pref );
 		CHECK_EQ( grass->get(), (state >> 1) & 1 );
 		CHECK_EQ( trees->get(), (state >> 2) & 1 );
-		CHECK_EQ( leaves->get(), state >> 3 );
+		CHECK_EQ( leaves->get(), (state >> 3) & 1 );
+		CHECK_EQ( interactive->get(), state >> 4 );
 		CHECK_EQ( props->get(), state & 1 );
 	}
 	delete TheWritableGlobalData;
@@ -26257,6 +26314,7 @@ TEST(a_preset_in_the_file_turns_on_no_row_without_a_line)
 	loadOptionsFromPreferences( pref );
 	CHECK( !TheGlobalData->m_teamGlow );
 	CHECK( !TheGlobalData->m_waterFoam );
+	CHECK( !TheGlobalData->m_interactiveVegetation );
 	CHECK_EQ( findOptionDef( "Smoke" )->get(), 0 );
 	CHECK_EQ( findOptionDef( "MSAA" )->get(), 0 );
 	CHECK( TheGlobalData->m_mapLight );
@@ -29844,7 +29902,7 @@ TEST(game_speed_native_is_the_old_constants_bit_for_bit)
 	GameSpeed_set( NATIVE_GAME_SPEED_PERCENT );
 	CHECK_EQ( GAME_SPEED_PERCENT, 150 );
 	CHECK_EQ( LOGICFRAMES_PER_GAME_SECOND, 20 );
-	CHECK_EQ( GAME_FACTOR_EXPONENT_EIGHTHS, 12 );
+	CHECK_EQ( TheGameSpeed.factorExponent, 3 * GAME_SPEED_FACTOR_ONE / 2 );
 	const Real OLD_SECONDS = 1.0f / (Real)20;
 	CHECK( sameBits( LOGICFRAMES_PER_GAME_SECOND_REAL, (Real)20 ) );
 	CHECK( sameBits( GAME_SECONDS_PER_LOGICFRAME_REAL, OLD_SECONDS ) );
@@ -29978,7 +30036,8 @@ TEST(speed_scaled_set_converted_reads_back_what_the_old_save_held)
 TEST(game_speed_set_to_200_and_back_reads_what_it_read)
 {
 	CHECK( GameSpeed_isAllowed( 100 ) && GameSpeed_isAllowed( 125 ) && GameSpeed_isAllowed( 150 ) && GameSpeed_isAllowed( 200 ) );
-	CHECK( !GameSpeed_isAllowed( 175 ) && !GameSpeed_isAllowed( 50 ) && !GameSpeed_isAllowed( 0 ) );
+	CHECK( GameSpeed_isAllowed( 50 ) && !GameSpeed_isRoomSpeed( 50 ) );
+	CHECK( !GameSpeed_isAllowed( 175 ) && !GameSpeed_isAllowed( 0 ) );
 
 	GameSpeed_set( NATIVE_GAME_SPEED_PERCENT );
 	const GameSpeedState before = TheGameSpeed;
@@ -29992,7 +30051,7 @@ TEST(game_speed_set_to_200_and_back_reads_what_it_read)
 
 	GameSpeed_set( 200 );
 	CHECK_EQ( LOGICFRAMES_PER_GAME_SECOND, 15 );
-	CHECK_EQ( GAME_FACTOR_EXPONENT_EIGHTHS, 16 );
+	CHECK_EQ( TheGameSpeed.factorExponent, 2 * GAME_SPEED_FACTOR_ONE );
 	CHECK( sameBits( ConvertRetailPerFrameRate( 1.0f ), 2.0f ) );
 	CHECK( sameBits( ConvertRetailPerFrameSquared( 1.0f ), 4.0f ) );
 	CHECK( sameBits( ConvertRetailPerFrameFactor( 0.97f ), 0.97f * 0.97f ) );
@@ -30637,6 +30696,22 @@ TEST(handicap_rides_the_slot_entry_and_full_health_leaves_the_string_unchanged)
 	CHECK_EQ( RecorderClass::takeReplayGameSpeed( spedRecorded ), 200 );
 	CHECK_EQ( RecorderClass::takeReplayLogicRate( spedRecorded ), (Int)LOGICFRAMES_PER_SECOND );
 	CHECK_STR( spedRecorded.str(), sped.str() );
+	// Half speed is available to a local preset or replay, never negotiated in a network room.
+	host.setGameSpeedPercent(50);
+	const AsciiString halfSpeed = GameInfoOptionsString(&host, mapPath, 0);
+	host.setGameSpeedPercent(host.getDefaultGameSpeedPercent());
+	GameSpyStagingRoom room;
+	room.init();
+	room.setGameSpeedPercent(50);
+	CHECK_EQ(room.getGameSpeedPercent(), 100);
+	CHECK(!ParseAsciiStringToGameInfo(&room, halfSpeed));
+	ReplayGameInfo replay;
+	replay.init();
+	CHECK(ParseAsciiStringToGameInfo(&replay, halfSpeed));
+	CHECK_EQ(replay.getGameSpeedPercent(), 50);
+	CHECK(ParseAsciiStringToGameInfo(&guest, halfSpeed));
+	CHECK_EQ(guest.getGameSpeedPercent(), 50);
+	CHECK(ParseAsciiStringToGameInfo(&guest, picked));
 	// a speed no build offers refuses the string rather than playing a neighbour of the host's
 	std::string oddSpeed = odd.str();
 	oddSpeed.insert( oddSpeed.find( ";S=H" ) + 1, "SP=130;" );
@@ -33388,6 +33463,122 @@ TEST(world_crc_includes_recorded_rules_before_their_first_use)
 }
 
 #include "test_classic_gameplay.inc"
+
+TEST(skirmish_timing_scales_each_tick_independently_of_the_pacer)
+{
+	CHECK(bootOnce());
+	ClassicGameplayWorld world;
+	RankInfoStore ranks;
+	LatchRestore<RankInfoStore *> rankBinding(TheRankInfoStore, &ranks);
+	PlayerList players;
+	LatchRestore<PlayerList *> playerBinding(ThePlayerList, &players);
+	LatchRestore<GameSpeedState> timing(TheGameSpeed, TheGameSpeed);
+	const VelocityPerFrame velocity = VelocityPerFrame::fromRaw(30.0f);
+	const DurationFrames duration = DurationFrames::fromRaw(10000);
+	const RetailFrames delay = RetailFrames::fromRaw(300);
+	SkirmishGameInfo lobby;
+	lobby.init();
+	for (Int percent : {50, 100, 125, 150, 200})
+	{
+		lobby.setGameSpeedPercent(percent);
+		CHECK_EQ(lobby.getGameSpeedPercent(), percent);
+		for (Int rate = 15; rate <= 60; ++rate)
+		{
+			GameMessage *msg = newInstance(GameMessage)(GameMessage::MSG_NEW_GAME);
+			MemoryPoolObjectHolder hold(msg);
+			msg->appendIntegerArgument(GAME_SKIRMISH);
+			msg->appendIntegerArgument(DIFFICULTY_NORMAL);
+			msg->appendIntegerArgument(0);
+			GameEngine_appendNewGameRates(msg, lobby.getGameSpeedPercent(), rate);
+			CHECK_EQ(msg->getArgumentCount(), 6);
+			CHECK_EQ(msg->getArgument(3)->integer, rate);
+			CHECK_EQ(msg->getArgument(4)->integer, percent);
+			CHECK_EQ(msg->getArgument(5)->integer, rate);
+			GameSpeed_set(msg->getArgument(4)->integer, msg->getArgument(5)->integer);
+			CHECK(LOGICFRAMES_PER_GAME_SECOND > 0 && LOGICFRAMES_PER_GAME_SECOND <= MAX_LOGICFRAMES_PER_GAME_SECOND);
+			CHECK_NEAR(rate * GAME_MSEC_PER_LOGICFRAME_REAL, percent * 10.0f, 0.001f);
+			CHECK_EQ(DayNight_cycleFrames(), (UnsignedInt)(DAYNIGHT_CYCLE_SECONDS * rate * 100 / percent));
+			CHECK_NEAR(rate * (Real)velocity, 30.0f * percent / 100, 0.0001f);
+			CHECK_NEAR(rate * rate * ConvertAccelerationInSecsToFrames(16.0f),
+				16.0f * percent * percent / 10000, 0.0001f);
+			CHECK_EQ((UnsignedInt)delay, (UnsignedInt)((rate * 1000 + percent / 2) / percent));
+			CHECK_EQ((UnsignedInt)duration, (UnsignedInt)((rate * 1000 + percent - 1) / percent));
+			Real damping = 1.0f;
+			const Real perTick = ConvertRetailPerFrameFactor(0.98f);
+			for (Int t = 0; t < rate; ++t) damping *= perTick;
+			CHECK_NEAR(damping, powf(0.98f, 30.0f * percent / 100), 0.0001f);
+		}
+	}
+	GameSpeed_set(100, 60);
+	CHECK_EQ((UnsignedInt)duration, 600u);
+	CHECK_EQ(ConvertRetailFrames(30), 60);
+	CHECK_EQ(SpeedConvertReal<SPEED_RETAIL_BURST_DELAY>(0.0f), 1.0f);
+	CHECK_EQ(ConvertFramesToRetail(60u), 30u);
+	GameSpeed_set(50, 60);
+	CHECK_EQ((UnsignedInt)duration, 1200u);
+	CHECK_EQ(ConvertRetailFrames(INT_MAX / 2), INT_MAX);
+	CHECK_EQ(ConvertRetailFrames(UINT_MAX / 2), UINT_MAX);
+	GameSpeed_set(100);
+	CHECK_EQ((UnsignedInt)duration, 300u);
+	CHECK_EQ(SIMULATION_TICK_RATE, 30);
+}
+
+TEST(skirmish_timing_save_and_replay_preserve_both_inputs)
+{
+	CHECK(bootOnce());
+	ClassicGameplayWorld world;
+	CampaignManager campaigns;
+	LatchRestore<CampaignManager *> campaignBinding(TheCampaignManager, &campaigns);
+	LatchRestore<GameSpeedState> timing(TheGameSpeed, TheGameSpeed);
+	LatchRestore<GameEngine *> engineBinding(TheGameEngine, NULL);
+	struct Header : GameState { using GameState::xfer; };
+	const char *path = "test_skirmish_timing.bin";
+	for (Int rate : {30, 60, 23})
+	for (Int percent : {50, 100, 125, 150, 200})
+	{
+		TheWritableGlobalData->m_framesPerSecondLimit = rate;
+		GameSpeed_set(percent, rate);
+		Header writer;
+		XferSave save;
+		save.open(AsciiString(path));
+		writer.xfer(&save);
+		save.close();
+		GameSpeed_set(100);
+		Header reader;
+		XferLoad load;
+		load.setOptions(XO_NO_POST_PROCESSING);
+		load.open(AsciiString(path));
+		reader.xfer(&load);
+		load.close();
+		SaveGameInfo &info = *reader.getSaveGameInfo();
+		CHECK(info.isLoadable());
+		CHECK_EQ(info.simulationTickRate, rate);
+		CHECK_EQ(info.framesPerSecond, rate);
+		CHECK_EQ(info.gameSpeedPercent(), percent);
+		CHECK_EQ(info.version, rate == 30 && percent != 50 ? 6 : 8);
+		if (info.version == 8)
+		{
+			info.simulationTickRate = 61;
+			CHECK(!info.isLoadable());
+			info.simulationTickRate = rate;
+			info.speedPercent = 0;
+			CHECK(!info.isLoadable());
+		}
+		AsciiString options("TR=1;");
+		options.concat(RecorderClass::replayLogicRateField(percent, rate));
+		CHECK_EQ(RecorderClass::takeReplayGameSpeed(options), percent);
+		CHECK_EQ(RecorderClass::takeReplayLogicRate(options), 30);
+		CHECK_EQ(RecorderClass::takeReplayTickRate(options), rate);
+		CHECK_STR(options.str(), "TR=1;");
+	}
+	remove(path);
+	SaveGameInfo legacy;
+	legacy.version = 6;
+	legacy.framesPerSecond = 60;
+	legacy.logicFramesPerSecond = 30;
+	CHECK_EQ(legacy.simulationTickRate, 30);
+	CHECK_EQ(legacy.gameSpeedPercent(), 100);
+}
 
 TEST(save_load_preloads_the_restored_shortcut_images_once_before_play)
 {

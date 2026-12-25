@@ -395,7 +395,11 @@ public:
   // not the room kind's own (getDefaultGameSpeedPercent), so a room left at its default writes what it
   // always wrote; it reaches the engine as MSG_NEW_GAME's game speed and the replay as its GS= field.
   Int getGameSpeedPercent( void ) const { return m_gameSpeedPercent; }
-  void setGameSpeedPercent( Int percent ) { m_gameSpeedPercent = ClampPlayerGameSpeedPercent( percent ); }
+  virtual Bool supportsHalfSpeed() const { return FALSE; }
+  void setGameSpeedPercent( Int percent )
+  {
+    m_gameSpeedPercent = supportsHalfSpeed() ? ClampSkirmishGameSpeedPercent( percent ) : ClampPlayerGameSpeedPercent( percent );
+  }
   // New rooms start at retail pace. Supported unversioned historical custom/skirmish rooms
   // retain their 150% omitted-speed meaning; LAN and Quick Match retain 100%.
   virtual Int getDefaultGameSpeedPercent( void ) const { return m_matchRulesVersion == 0 ? NATIVE_GAME_SPEED_PERCENT : RETAIL_GAME_SPEED_PERCENT; }
@@ -578,6 +582,7 @@ protected:
 	virtual void loadPostProcess( void );
 
 public:
+	Bool supportsHalfSpeed() const override { return TRUE; }
 	SkirmishGameInfo()
 	{
 		for (Int i = 0; i< MAX_SLOTS; ++i)

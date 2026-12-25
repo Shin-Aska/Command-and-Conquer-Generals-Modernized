@@ -63,7 +63,7 @@
 	* that has wrapped below zero divides as it did before. */
 static UnsignedInt deployAnimationFrame( UnsignedInt logicFrames )
 {
-	return (UnsignedInt)( (UnsignedInt64)logicFrames * RETAIL_LOGICFRAMES_PER_SECOND / LOGICFRAMES_PER_GAME_SECOND );
+	return (UnsignedInt)( (UnsignedInt64)logicFrames * GAME_SPEED_READ.retailStep / GAME_SPEED_READ.retailPeriod );
 }
 
 //-------------------------------------------------------------------------------------------------

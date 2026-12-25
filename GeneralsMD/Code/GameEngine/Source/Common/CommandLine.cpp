@@ -2652,17 +2652,13 @@ Int parseAutomaticTunnels(char *args[], int num) { return parseRecordedMatchRule
 Int parseSupplyRegrow(char *args[], int num) { return parseRecordedMatchRule(args, num, SetCommandLineSupplyRegrow); }
 Int parseProRules(char *args[], int num) { return parseRecordedMatchRule(args, num, SetCommandLineProRules); }
 
-/* -gamespeed <percent>: the skirmish lobby's game speed for an -autoskirmish run, in percent of retail's
-	 pace and taken to the nearest of PLAYER_GAME_SPEED_PERCENTS (100, 125, 150, 200).  The game time
-	 each tick advances: the match still ticks LOGICFRAMES_PER_SECOND times a second, its CRC differs per
-	 speed, and the replay carries the speed (GS=).  A -netgame run plays it as its room's speed (SP=),
-	 and without it a LAN room's retail pace (LANAPI::StartAutomatedGame).  Not
-	 -turbo, which fast-forwards a drawing run as fast as it goes. */
+/* -gamespeed selects skirmish pace (50, 100, 125, 150, 200) independently
+	 of -fps. Automated network games still use the original room speeds. */
 Int parseGameSpeed(char *args[], int num)
 {
 	if (TheWritableGlobalData && num > 1)
 	{
-		TheWritableGlobalData->m_autoSkirmishGameSpeedPercent = ClampPlayerGameSpeedPercent( atoi( args[1] ) );
+		TheWritableGlobalData->m_autoSkirmishGameSpeedPercent = ClampSkirmishGameSpeedPercent( atoi( args[1] ) );
 		return 2;
 	}
 	return 1;

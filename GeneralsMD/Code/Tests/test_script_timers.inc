@@ -1,3 +1,4 @@
+#include "Common/LatchRestore.h"
 #include "Common/XferLoad.h"
 #include "Common/XferSave.h"
 #include "Common/GameState.h"
@@ -37,6 +38,7 @@ struct CountdownTestContext
 	ScriptConditionsInterface *savedConditions = TheScriptConditions;
 	GameEngine *savedEngine = TheGameEngine;
 	Int savedSpeed = GAME_SPEED_PERCENT;
+	Int savedRate = SIMULATION_TICK_RATE;
 	SidesList sides;
 	CountdownTestWorld *world;
 	CountdownTestContext()
@@ -58,7 +60,7 @@ struct CountdownTestContext
 		TheScriptActions = savedActions;
 		TheScriptConditions = savedConditions;
 		TheGameEngine = savedEngine;
-		GameSpeed_set(savedSpeed);
+		GameSpeed_set(savedSpeed, savedRate);
 	}
 };
 
@@ -213,6 +215,34 @@ TEST(turbo_cinematic_pacing_preserves_dialogue_and_restores_match_speed)
 	TheWritableGlobalData = savedData;
 }
 
+TEST(skirmish_timing_countdowns_keep_their_phase_at_every_tick_rate)
+{
+	CHECK(bootOnce());
+	CountdownTestContext context;
+	context.world->setGameMode(GAME_SKIRMISH);
+	GlobalData data;
+	LatchRestore<GlobalData *> globalBinding(TheWritableGlobalData, &data);
+	static CinematicPacingTestEngine *pacer = new CinematicPacingTestEngine;
+	TheGameEngine = pacer;
+	for (Int rate = 15; rate <= 60; ++rate)
+	for (Int speed : {50, 100, 125, 150, 200})
+	{
+		GameSpeed_set(speed, rate);
+		CountdownTestEngine script;
+		pacer->setFramesPerSecondLimit(rate);
+		CHECK_NEAR(GameEngine_missionTimeRate(), 1.0f, 0.0001f);
+		script.seed(1000);
+		// Keep the world frozen so the timer must carry its own fractional phase.
+		for (Int pass = 1; pass <= 4 * rate; ++pass)
+		{
+			script.tick();
+			const Int elapsed = (pass * 30 * speed + rate * 100 - 1) / (rate * 100);
+			CHECK_EQ(script.remaining(), 1000 - elapsed);
+		}
+	}
+	context.world->setGameMode(GAME_NONE);
+}
+
 TEST(script_countdown_timers_preserve_game_speed_and_frozen_world_phase)
 {
     CHECK(bootOnce());
@@ -287,10 +317,12 @@ TEST(script_countdown_timer_snapshot_preserves_phase_and_loads_older_saves)
 	CountdownTestContext context;
 	context.world->setFrame(0);
 	const char *path = "test_script_timer_save_tmp.bin";
-	for (Int speed : PLAYER_GAME_SPEED_PERCENTS)
+	// End at the legacy rate so the old snapshot layout checks below still use it.
+	for (Int rate : {23, 59, 60, 30})
+	for (Int speed : {50, 100, 125, 150, 200})
 	for (Int phase = 0; phase < 4; ++phase)
 	{
-		GameSpeed_set(speed);
+		GameSpeed_set(speed, rate);
 		CountdownTestEngine original;
 		original.seed(100);
 		for (Int pass = 0; pass < phase; ++pass) original.tick();

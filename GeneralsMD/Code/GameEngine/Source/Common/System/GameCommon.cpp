@@ -35,12 +35,12 @@
 static constexpr GameSpeedState NATIVE_GAME_SPEED = GameSpeed_compute( RETAIL_GAME_SPEED_PERCENT );
 GameSpeedState TheGameSpeed = NATIVE_GAME_SPEED;
 
-void GameSpeed_set( Int percent )
+void GameSpeed_set( Int percent, Int tickRate )
 {
 	DEBUG_ASSERTCRASH( GameSpeed_isAllowed( percent ), ( "GameSpeed_set: %d is not an allowed game speed", percent ) );
 	if( !GameSpeed_isAllowed( percent ) )
 		percent = RETAIL_GAME_SPEED_PERCENT;
-	TheGameSpeed = GameSpeed_compute( percent );
+	TheGameSpeed = GameSpeed_compute( percent, GameSpeed_validTickRate( tickRate ) ? tickRate : LOGICFRAMES_PER_SECOND );
 }
 
 #if defined(_DEBUG)

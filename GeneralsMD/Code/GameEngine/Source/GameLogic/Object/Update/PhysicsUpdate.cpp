@@ -980,7 +980,7 @@ UpdateSleepTime PhysicsBehavior::update()
 				(fabs(m_vel.y) <= TINY_DELTA || fabs(activeVelZ / m_vel.y) >= MIN_ANGLE_TAN))
 			{
 				// the damage factors were tuned against the speed per retail frame (of game time)
-				Real damageAmt = netSpeed * ((Real)LOGICFRAMES_PER_GAME_SECOND / (Real)RETAIL_LOGICFRAMES_PER_SECOND) * getMass() * d->m_fallHeightDamageFactor;
+				Real damageAmt = netSpeed * (LOGICFRAMES_PER_GAME_SECOND_REAL / (Real)RETAIL_LOGICFRAMES_PER_SECOND) * getMass() * d->m_fallHeightDamageFactor;
 
 				DamageInfo damageInfo;
 				damageInfo.in.m_damageType = DAMAGE_FALLING;

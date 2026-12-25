@@ -158,7 +158,7 @@ UnicodeString MatchFactsLine( void )
 		map.translate( TheGameState->getMapLeafName( TheGlobalData->m_mapName ) );
 	UnsignedInt frame = TheVictoryConditions && TheVictoryConditions->getEndFrame() ? TheVictoryConditions->getEndFrame()
 																																							 : TheGameLogic->getFrame();
-	const UnsignedInt seconds = frame / LOGICFRAMES_PER_SECOND;
+	const UnsignedInt seconds = frame / SIMULATION_TICK_RATE;
 	// the middle dot by its number: this file has no BOM, so the compiler reads it in the machine's code
 	// page and a dot typed into the literal came out as its two UTF-8 bytes ("Tournament Desert" then A
 	// tilde and the dot); LoadScreen.cpp's BOARD_DOT is the same fix
@@ -557,6 +557,7 @@ static void restartMissionMenu()
 	Int rankPointsStartedWith = TheGameLogic->getRankPointsToAddAtGameStart();// must write down before reset
 	GameDifficulty diff = TheScriptEngine->getGlobalDifficulty();
 	Int fps = TheGameEngine->getFramesPerSecondLimit();
+	const Int tickRate = SIMULATION_TICK_RATE;
 	const Int gameSpeedPercent = GAME_SPEED_PERCENT;	// the restart plays the speed this match had
 
 	TheGameLogic->clearGameData(FALSE);
@@ -576,6 +577,7 @@ static void restartMissionMenu()
 		msg->appendIntegerArgument(rankPointsStartedWith);
 		msg->appendIntegerArgument(fps);
 		msg->appendIntegerArgument(gameSpeedPercent);
+		msg->appendIntegerArgument(tickRate);
 		DEBUG_LOG(("Restarting game mode %d, Diff=%d, RankPoints=%d\n", gameMode, 
 																																		TheScriptEngine->getGlobalDifficulty(), 
 																																		rankPointsStartedWith)

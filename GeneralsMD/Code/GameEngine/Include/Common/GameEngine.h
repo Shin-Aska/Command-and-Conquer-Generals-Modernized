@@ -68,12 +68,9 @@ Int GameEngine_getMatchSimulationTickRate( void );
 void GameEngine_markFailedStart( void );
 Int GameEngine_exitStatus( void );
 
-/** MSG_NEW_GAME's last two arguments, after its mode, difficulty and rank points: the frames a second
-	(GameEngine_matchFramesPerSecond) and the game speed in percent, which GameLogicDispatch hands to
-	GameSpeed_set before the map loads.  A start that appends neither plays the native speed; a LAN or
-	custom online room passes its host's pick (RETAIL_GAME_SPEED_PERCENT and NATIVE_GAME_SPEED_PERCENT
-	unless he moved it), a Quick Match or Play vs AI match RETAIL_GAME_SPEED_PERCENT, a skirmish its
-	lobby's speed, a mission MissionGameSpeed. */
+/** After mode, difficulty and rank, pass wall pacing and game speed. A skirmish
+    may also specify the simulation tick rate used to convert game time. Older
+    messages and other game modes use the original 30 Hz time base. */
 class GameMessage;
 void GameEngine_appendNewGameRates( GameMessage *msg, Int gameSpeedPercent, Int skirmishTickRate = 0 );
 
@@ -100,7 +97,7 @@ Int GameEngine_cinematicFramesPerSecond( Int maxFps, Bool cinematic );
 Bool GameEngine_isPacingCinematic( void );
 
 /** How fast a mission's, a skirmish's or a replay's logic ticks against the native wall rate: the pacer's
-	rate over LOGICFRAMES_PER_SECOND, and 1 after a pass that ran a tick a pass (fast-forward, a seek,
+	rate over SIMULATION_TICK_RATE, and 1 after a pass that ran a tick a pass (fast-forward, a seek,
 	-turbo, -headless), which keeps the wall clock.  At game speed 150 a cinematic under held input runs 20
 	ticks (0.667), one that asked for 23 runs 15 (0.5), a replay its recorded rate times its speed keys,
 	every other match 1, at any game speed.  The game speed itself is not in it, so times GAME_SPEED_PERCENT

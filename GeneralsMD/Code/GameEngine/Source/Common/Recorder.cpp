@@ -133,10 +133,18 @@ static void replayWriteWideString(const WideChar *s)
 static const Int REPLAY_LOGIC_RATE_WITHOUT_FIELD = 60;
 static const Int REPLAY_GAME_SPEED_WITHOUT_FIELD = 0;
 
-AsciiString RecorderClass::replayLogicRateField( Int gameSpeedPercent )
+AsciiString RecorderClass::replayLogicRateField( Int gameSpeedPercent, Int tickRate )
 {
 	AsciiString field;
 	field.format("HZ=%d;GS=%d;", (Int)LOGICFRAMES_PER_SECOND, gameSpeedPercent);
+	// HZ identifies the original engine format. A legacy replay's maxFPS was
+	// only wall pacing, even when it happened to be 60.
+	if (tickRate != LOGICFRAMES_PER_SECOND)
+	{
+		AsciiString timing;
+		timing.format("TICK=%d;", tickRate);
+		field.concat(timing);
+	}
 	return field;
 }
 
@@ -164,6 +172,11 @@ static Int takeReplayHeaderField(AsciiString& options, const char *key, Int abse
 Int RecorderClass::takeReplayLogicRate(AsciiString& options)
 {
 	return takeReplayHeaderField(options, "HZ=", REPLAY_LOGIC_RATE_WITHOUT_FIELD);
+}
+
+Int RecorderClass::takeReplayTickRate(AsciiString& options)
+{
+	return takeReplayHeaderField(options, "TICK=", LOGICFRAMES_PER_SECOND);
 }
 
 Int RecorderClass::takeReplayGameSpeed(AsciiString& options)
@@ -640,7 +653,8 @@ void RecorderClass::updateRecord()
 			if (msg->getArgumentCount() >= 5 && GameSpeed_isAllowed(msg->getArgument(4)->integer))
 				gameSpeedPercent = msg->getArgument(4)->integer;
 
-			startRecording(diff, m_originalGameMode, rankPoints, maxFPS, gameSpeedPercent);
+			const Int tickRate = msg->getArgumentCount() >= 6 ? msg->getArgument(5)->integer : LOGICFRAMES_PER_SECOND;
+			startRecording(diff, m_originalGameMode, rankPoints, maxFPS, gameSpeedPercent, tickRate);
 		} else if (msg->getType() == GameMessage::MSG_CLEAR_GAME_DATA) {
 			if (m_file != NULL) {
 				lastFrame = -1;
@@ -674,7 +688,7 @@ void RecorderClass::updateRecord()
  * Start a new file for recording. This will always overwrite the "LastReplay.rep" file with the new one.
  * So don't call this unless you really mean it.
  */
-void RecorderClass::startRecording(GameDifficulty diff, Int originalGameMode, Int rankPoints, Int maxFPS, Int gameSpeedPercent) {
+void RecorderClass::startRecording(GameDifficulty diff, Int originalGameMode, Int rankPoints, Int maxFPS, Int gameSpeedPercent, Int tickRate) {
 	DEBUG_ASSERTCRASH(m_file == NULL, ("Starting to record game while game is in progress."));
 
 	reset();
@@ -803,7 +817,7 @@ void RecorderClass::startRecording(GameDifficulty diff, Int originalGameMode, In
 	// the logic rate and game speed the game is recorded at, last in the slot list; readReplayHeader
 	// refuses another rate and plays the speed back
 	m_recordedOptions = theSlotList;
-	theSlotList.concat(replayLogicRateField(gameSpeedPercent));
+	theSlotList.concat(replayLogicRateField(gameSpeedPercent, tickRate));
 	// Recording begins before GameLogic clears disallowed command-line overrides. Use the
 	// same local/rated boundary here; network recordings retain only their host's PT option.
 	Int peaceTime = TheSkirmishGameInfo ? TheSkirmishGameInfo->getPeaceTime() : m_gameInfo.getPeaceTime();
@@ -1118,10 +1132,11 @@ Bool RecorderClass::readReplayHeader(ReplayHeader& header)
 		return FALSE;
 	}
 	header.gameSpeedPercent = recordedSpeed;
-	if (recordedRate != LOGICFRAMES_PER_SECOND || !GameSpeed_isAllowed(recordedSpeed))
+	header.simulationTickRate = takeReplayTickRate(header.gameOptions);
+	if (recordedRate != LOGICFRAMES_PER_SECOND || !GameSpeed_isAllowed(recordedSpeed) || !GameSpeed_validTickRate(header.simulationTickRate))
 	{
-		DEBUG_LOG(("RecorderClass::readReplayHeader - replay was recorded at %d logic frames a second and game speed %d (0: none written), this build runs %d and plays 100, 125, 150 or 200.\n",
-			recordedRate, recordedSpeed, (Int)LOGICFRAMES_PER_SECOND));
+		DEBUG_LOG(("RecorderClass::readReplayHeader - unsupported replay format %d Hz, speed %d, tick rate %d.\n",
+			recordedRate, recordedSpeed, header.simulationTickRate));
 		fclose(m_file);
 		m_file = NULL;
 		return FALSE;
@@ -1424,7 +1439,8 @@ Bool RecorderClass::playbackFile(AsciiString filename)
 	Int rankPoints = 0;
 	Int maxFPS = 0;
 	Int gameSpeedPercent = NATIVE_GAME_SPEED_PERCENT;
-	if (!openPlayback(filename, difficulty, rankPoints, maxFPS, gameSpeedPercent))
+	Int tickRate = LOGICFRAMES_PER_SECOND;
+	if (!openPlayback(filename, difficulty, rankPoints, maxFPS, gameSpeedPercent, tickRate))
 		return FALSE;
 
 	if (replayMayLackFirstCRC( m_originalGameMode ))
@@ -1443,7 +1459,8 @@ Bool RecorderClass::playbackFile(AsciiString filename)
 		msg->appendIntegerArgument(difficulty);
 		msg->appendIntegerArgument(rankPoints);
 		msg->appendIntegerArgument(maxFPS);					// 0, none recorded, leaves the pace alone
-		msg->appendIntegerArgument(gameSpeedPercent);	// the match's own game speed
+		msg->appendIntegerArgument(gameSpeedPercent);
+		msg->appendIntegerArgument(tickRate);
 		InitRandom( m_gameInfo.getSeed() );
 	}
 
@@ -1471,11 +1488,12 @@ Bool RecorderClass::resumePlayback(AsciiString filename, const PlaybackCursor &c
 	Int rankPoints = 0;
 	Int maxFPS = 0;
 	Int gameSpeedPercent = NATIVE_GAME_SPEED_PERCENT;
-	if (!openPlayback(filename, difficulty, rankPoints, maxFPS, gameSpeedPercent))
+	Int tickRate = LOGICFRAMES_PER_SECOND;
+	if (!openPlayback(filename, difficulty, rankPoints, maxFPS, gameSpeedPercent, tickRate))
 		return FALSE;
 	// no new game message comes: the speed is set here, between matches (the checkpoint's own header
 	// sets it again as its load starts)
-	GameSpeed_set(gameSpeedPercent);
+	GameSpeed_set(gameSpeedPercent, tickRate);
 	// the checkpoint names its own map, and no new game will come along to use this one up
 	TheWritableGlobalData->m_pendingFile.clear();
 	// the load starts a game, and a replay's random sides and start positions are drawn off this
@@ -1491,7 +1509,7 @@ Bool RecorderClass::resumePlayback(AsciiString filename, const PlaybackCursor &c
  * Open a replay and read everything in front of its first command: the header, the difficulty, the
  * original game mode, the rank points and the frame rate the game was played at.
  */
-Bool RecorderClass::openPlayback(AsciiString filename, Int &difficulty, Int &rankPoints, Int &maxFPS, Int &gameSpeedPercent)
+Bool RecorderClass::openPlayback(AsciiString filename, Int &difficulty, Int &rankPoints, Int &maxFPS, Int &gameSpeedPercent, Int &tickRate)
 {
 	const RecorderModeType modeBefore = m_mode;
 	m_mode = RECORDERMODETYPE_PLAYBACK;
@@ -1510,6 +1528,7 @@ Bool RecorderClass::openPlayback(AsciiString filename, Int &difficulty, Int &ran
 	}
 	m_playbackFrameDuration = header.frameDuration;
 	gameSpeedPercent = header.gameSpeedPercent;
+	tickRate = header.simulationTickRate;
 #ifdef DEBUG_LOGGING
 	const UnsignedInt currentVersion = TheVersion->getVersionNumber();
 	const UnsignedInt currentIniCRC = TheGlobalData->m_iniCRC;
@@ -1670,7 +1689,7 @@ Bool RecorderClass::openRejoinFeed( AsciiString path, UnsignedInt &framesHeld, B
 		refusal = "another build recorded it";
 	else if (iniCRC != TheGlobalData->m_iniCRC)
 		refusal = "it was played on other data";
-	else if (rate != LOGICFRAMES_PER_SECOND || !GameSpeed_isAllowed( speed ))
+	else if (rate != LOGICFRAMES_PER_SECOND || !GameSpeed_isRoomSpeed( speed ))
 		refusal = "another logic rate or no game speed";
 	if (refusal != NULL)
 	{

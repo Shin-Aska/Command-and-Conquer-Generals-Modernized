@@ -640,7 +640,7 @@ Int GameEngine::getLogicFramesPerSecond( void )
 	if( m_measuredLogicFps.shown > 0 )
 		return m_measuredLogicFps.shown;
 	const Int fps = getEffectiveFramesPerSecondLimit();
-	return fps > 0 ? fps : LOGICFRAMES_PER_SECOND;
+	return fps > 0 ? fps : SIMULATION_TICK_RATE;
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -2006,7 +2006,7 @@ static Int scaleFramesPerSecondBySpeed( Int fps, Int percent )
 
 Int GameEngine_framesPerSecondForSpeed( Int percent )
 {
-	return scaleFramesPerSecondBySpeed( LOGICFRAMES_PER_SECOND, percent );
+	return scaleFramesPerSecondBySpeed( SIMULATION_TICK_RATE, percent );
 }
 
 // MSG_NEW_GAME accepts 1..1000. New skirmishes offer 15..60 base ticks,
@@ -2038,10 +2038,14 @@ Int GameEngine_getMatchSimulationTickRate()
 void GameEngine_appendNewGameRates( GameMessage *msg, Int gameSpeedPercent, Int skirmishTickRate )
 {
 	DEBUG_ASSERTCRASH( msg->getArgumentCount() == 3, ("MSG_NEW_GAME's rates go after its mode, difficulty and rank points") );
-	// A percentage changes game time per tick. Never apply it on top of a custom tick rate.
-	const Bool useSlider = gameSpeedPercent == RETAIL_GAME_SPEED_PERCENT && skirmishTickRate >= 15 && skirmishTickRate <= 60;
-	msg->appendIntegerArgument( GameEngine_matchFramesPerSecond( useSlider ? skirmishTickRate : 0 ) );
-	msg->appendIntegerArgument( ClampPlayerGameSpeedPercent( gameSpeedPercent ) );
+	const Bool skirmish = msg->getArgument( 0 )->integer == GAME_SKIRMISH;
+	const Int fps = GameEngine_matchFramesPerSecond( skirmish && GameSpeed_validTickRate( skirmishTickRate ) ? skirmishTickRate : 0 );
+	msg->appendIntegerArgument( fps );
+	msg->appendIntegerArgument( skirmish ? ClampSkirmishGameSpeedPercent( gameSpeedPercent ) : ClampPlayerGameSpeedPercent( gameSpeedPercent ) );
+	// Outside the slider range -fps remains a pacing override for diagnostics.
+	// A replay without this argument uses the legacy 30 Hz time base at its recorded pace.
+	if( skirmish && GameSpeed_validTickRate( fps ) )
+		msg->appendIntegerArgument( fps );
 }
 
 Int GameEngine_missionFramesPerSecond( Int askedRetailFps, Int matchFps )
@@ -2087,7 +2091,7 @@ Real GameEngine_missionTimeRate( void )
 			|| !( TheGameLogic->isInSinglePlayerGame() || TheGameLogic->isInSkirmishGame() || TheGameLogic->isInReplayGame() ))
 		return 1.0f;
 	const Int fps = TheGameEngine->getEffectiveFramesPerSecondLimit();
-	return fps > 0 ? (Real)fps / (Real)LOGICFRAMES_PER_SECOND : 1.0f;
+	return fps > 0 ? (Real)fps / (Real)SIMULATION_TICK_RATE : 1.0f;
 }
 
 Bool GameEngine_mayStartAnotherCatchupTick( Int ticksSoFar, Int maxTicks, Real elapsedMsInLoop )
@@ -2170,8 +2174,8 @@ Bool GameEngine_videoBlends( void )
 
 Int GameEngine_videoFramesPerSecond( void )
 {
-	return TheNetwork != NULL || TheGlobalData->m_headless ? LOGICFRAMES_PER_SECOND
-		: LOGICFRAMES_PER_SECOND * TheGlobalData->m_videoPictures;
+	return TheNetwork != NULL || TheGlobalData->m_headless ? SIMULATION_TICK_RATE
+		: SIMULATION_TICK_RATE * TheGlobalData->m_videoPictures;
 }
 
 Int GameEngine_videoPicture( void )
@@ -2190,7 +2194,7 @@ UnsignedInt GameEngine_pictureMilliseconds( void )
 {
 	const Int64 pictures = GameEngine_videoPictures();
 	const Int64 shown = (Int64)TheGameLogic->getFrame() * pictures - (pictures - 1 - GameEngine_videoPicture());
-	return shown <= 0 ? 0 : (UnsignedInt)(shown * 1000 / (LOGICFRAMES_PER_SECOND * pictures));
+	return shown <= 0 ? 0 : (UnsignedInt)(shown * 1000 / (SIMULATION_TICK_RATE * pictures));
 }
 
 Bool GameEngine_isShadowCaptureClock( void )

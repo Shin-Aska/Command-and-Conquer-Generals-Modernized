@@ -539,7 +539,7 @@ void PopulateReplayFileListbox(GameWindow *listbox)
 					header.needsCompatibilityWarning(TheVersion->getVersionNumber(), TheGlobalData->m_iniCRC);
 				const double seconds = difftime(header.endTime, header.startTime);
 				// Recorded frames measure match time; wall time includes pauses and recording overhead.
-				row.seconds = header.frameDuration ? (Int)(header.frameDuration / LOGICFRAMES_PER_SECOND) :
+				row.seconds = header.frameDuration ? (Int)(header.frameDuration / header.simulationTickRate) :
 					seconds > 0 && seconds <= INT_MAX ? (Int)seconds : 0;
 				row.speedPercent = header.gameSpeedPercent > 0 ? header.gameSpeedPercent : RETAIL_GAME_SPEED_PERCENT;
 				row.multiplayer = header.localPlayerIndex >= 0;

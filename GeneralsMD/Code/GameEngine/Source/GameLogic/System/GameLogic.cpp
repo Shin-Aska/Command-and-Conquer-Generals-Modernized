@@ -1783,14 +1783,15 @@ void GameLogic::startNewGame( Bool loadingSaveGame )
   // game, we save the superweapon restrictions in GameLogic::xfer()
   if ( !loadingSaveGame )
   {
+    const Int framesPerMinute = ConvertRetailFrames( 60 * RETAIL_LOGICFRAMES_PER_SECOND );
     if ( TheGameInfo )
     {
       m_superweaponRestriction = TheGameInfo->getSuperweaponRestriction();
-      m_peaceTimeEndFrame = TheGameInfo->getPeaceTime() * 60 * LOGICFRAMES_PER_GAME_SECOND;
+      m_peaceTimeEndFrame = TheGameInfo->getPeaceTime() * framesPerMinute;
       m_unitCap = TheGameInfo->getUnitLimit()
                   ? (UnsignedInt)UnitLimitPerPlayer( TheGameInfo->getNumNonObserverPlayers() ) : 0;
       m_incomeSharing = TheGameInfo->getIncomeSharing();
-      m_techRespawnDelay = TheGameInfo->getTechRespawn() * 60 * LOGICFRAMES_PER_GAME_SECOND;
+      m_techRespawnDelay = TheGameInfo->getTechRespawn() * framesPerMinute;
       m_supplyPileLimit = TheGameInfo->getSupplyPileLimit();
       /* Only the game's own options decide it: the lobby box, or a network game's and a replay's DN
          from the host's string.  -daynight reaches it as TheSkirmishGameInfo's box for an
@@ -1823,9 +1824,9 @@ void GameLogic::startNewGame( Bool loadingSaveGame )
     // this metadata keep their old behavior; network playback never exposes a local override.
     const Int replayPeaceTime = TheRecorder ? TheRecorder->getReplayPeaceTime() : -1;
     if ( replayPeaceTime >= 0 )
-      m_peaceTimeEndFrame = replayPeaceTime * 60 * LOGICFRAMES_PER_GAME_SECOND;
+      m_peaceTimeEndFrame = replayPeaceTime * framesPerMinute;
     else if ( TheGlobalData->m_peaceTime > 0 )
-      m_peaceTimeEndFrame = TheGlobalData->m_peaceTime * 60 * LOGICFRAMES_PER_GAME_SECOND;
+      m_peaceTimeEndFrame = TheGlobalData->m_peaceTime * framesPerMinute;
   }
 
 	checkForDuplicateColors( game );
@@ -5284,12 +5285,15 @@ static void peaceTimeTick( void )
 	{
 		const UnsignedInt left = endFrame - now;
 		if( now == 1 )
-			TheInGameUI->message( "GUI:PeaceTimeStarted", (Int)(endFrame / (60 * LOGICFRAMES_PER_GAME_SECOND)) );
+			TheInGameUI->message( "GUI:PeaceTimeStarted", (Int)(endFrame / ConvertRetailFrames( 60 * RETAIL_LOGICFRAMES_PER_SECOND )) );
 		else if( now == endFrame )
 			TheInGameUI->message( "GUI:PeaceTimeOver" );
-		else if( left == 60 * LOGICFRAMES_PER_GAME_SECOND || left == 30 * LOGICFRAMES_PER_GAME_SECOND
-						 || left == 10 * LOGICFRAMES_PER_GAME_SECOND )
-			TheInGameUI->message( "GUI:PeaceTimeRemaining", (Int)(left / LOGICFRAMES_PER_GAME_SECOND) );
+		else
+		{
+			for( Int seconds : { 60, 30, 10 } )
+				if( left == ConvertRetailFrames( seconds * RETAIL_LOGICFRAMES_PER_SECOND ) )
+					TheInGameUI->message( "GUI:PeaceTimeRemaining", seconds );
+		}
 	}
 
 	if( now % LOGICFRAMES_PER_GAME_SECOND != 0 )
@@ -7279,8 +7283,9 @@ void GameLogic::prepareLogicForObjectLoad( void )
 		// get next
 		next = obj->getNextObject();
 
-		// is this a bridge object?
-		if( obj->isKindOf( KINDOF_BRIDGE ) )
+		// Map loading also creates landmark bridges from IsBridge alone. Remove those
+		// temporary objects before restoring the saved bridges and their IDs.
+		if( obj->isKindOf( KINDOF_BRIDGE ) || obj->getTemplate()->isBridge() )
 		{
 			Bridge *bridge = TheTerrainLogic->findBridgeAt( obj->getPosition() );
 

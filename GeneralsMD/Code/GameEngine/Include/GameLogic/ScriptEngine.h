@@ -505,7 +505,7 @@ protected:
 	ConditionTemplate	m_conditionTemplates[Condition::NUM_ITEMS];
 	TCounter					m_counters[MAX_COUNTERS];
 	Int								m_numCounters;
-	UnsignedByte m_countdownTimerFrame;	///< game-time hundredths within a retail timer frame, independent of world time
+	UnsignedByte m_countdownTimerFrame;	///< phase within GAME_SPEED_READ.retailPeriod, independent of world time
 	TFlag							m_flags[MAX_FLAGS];
 	Int								m_numFlags;
 	// Name to slot, for the tables above.  clearTeamFlags looks up eight names for every player on

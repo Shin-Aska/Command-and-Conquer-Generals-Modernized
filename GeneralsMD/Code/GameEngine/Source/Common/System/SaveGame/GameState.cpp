@@ -103,6 +103,8 @@ static const Int MAX_SAVE_FILE_NUMBER  =  99999999;
 // shroud and a mask now 64 bits wide among them, is written at the new length.  6 writes the logic
 // rate, so a save counted at one rate is refused by a build running at another; a 5 was written at 60.
 static const XferVersion GAME_STATE_VERSION = 6;
+static const XferVersion GAME_STATE_MOD_VERSION = 7;
+static const XferVersion GAME_STATE_TIMING_VERSION = 8;
 static const Int GAME_STATE_VERSION_5_LOGIC_RATE = 60;
 
 ///////////////////////////////////////////////////////////////////////////////////////////////////
@@ -127,6 +129,8 @@ SaveGameInfo::SaveGameInfo( void )
 	framesPerSecond		= 0;
 	version						= 0;
 	logicFramesPerSecond = LOGICFRAMES_PER_GAME_SECOND;
+	simulationTickRate = LOGICFRAMES_PER_SECOND;
+	speedPercent = 0;
 
 }  // end SaveGameInfo
 
@@ -150,19 +154,23 @@ Bool SaveGameInfo::isLoadable( void ) const
 	if( version >= 2 && saveFileType == SAVE_FILE_TYPE_MISSION )
 		return TRUE;
 
-	// a newer one never gets this far: xferVersion refuses it while the header is read.  5 is the
-	// oldest block whose per-player arrays this build reads; its frame counts are in ticks per game
-	// second, which names the logic rate and the game speed together, and has to be one of ours.
+	// Version 5 is the oldest compatible player layout. Check the time base
+	// before loading any objects whose durations are stored in ticks.
 	return version >= 5 && gameSpeedPercent() != 0;
 
 }  // end isLoadable
 
 // ------------------------------------------------------------------------------------------------
-/* The game speed a save was played at, from its ticks a game second: 30, 24, 20 and 15 are 100, 125,
-	 150 and 200 at a 30 Hz logic; 0 for one no speed of ours writes (a version 5 save's 60 among them). */
-// ------------------------------------------------------------------------------------------------
+// Older skirmishes changed wall pacing only. Their saved FPS must never be
+// used to reinterpret frame counts, even if it matches a modern slider value.
 Int SaveGameInfo::gameSpeedPercent( void ) const
 {
+	if( version >= GAME_STATE_TIMING_VERSION )
+	{
+		if( !GameSpeed_validTickRate( simulationTickRate ) || !GameSpeed_isAllowed( speedPercent ) )
+			return 0;
+		return GameSpeed_compute( speedPercent, simulationTickRate ).ticksPerGameSecond == logicFramesPerSecond ? speedPercent : 0;
+	}
 	return GameState_speedForTicksPerGameSecond( logicFramesPerSecond );
 }
 
@@ -857,7 +865,7 @@ Bool GameState::loadRejoinCheckpoint( AsciiString filepath, const std::function<
 	const Bool resumed = afterReset();
 	// the checkpoint's frame counts are at its own speed, whatever the replay header said
 	if( resumed && checkpointInfo.gameSpeedPercent() != 0 )
-		GameSpeed_set( checkpointInfo.gameSpeedPercent() );
+		GameSpeed_set( checkpointInfo.gameSpeedPercent(), checkpointInfo.simulationTickRate );
 
 	// The post-process is part of the load, as it is in loadGame: a Cold Fusion plant's Control Rods
 	// put its power back there, and outside the load that browned the player out or in again and
@@ -974,7 +982,7 @@ SaveCode GameState::loadGame( AvailableGameInfo gameInfo )
 	// the speed the match was played at, before anything of it loads: every frame count in the file is
 	// in its ticks.  A mission save starts its map afresh, at the missions' speed, through MSG_NEW_GAME.
 	if( gameInfo.saveGameInfo.saveFileType != SAVE_FILE_TYPE_MISSION )
-		GameSpeed_set( gameInfo.saveGameInfo.gameSpeedPercent() );
+		GameSpeed_set( gameInfo.saveGameInfo.gameSpeedPercent(), gameInfo.saveGameInfo.simulationTickRate );
 
 	// lock creation of new ghost objects
 	TheGhostObjectManager->saveLockGhostObjects( TRUE );
@@ -1122,8 +1130,8 @@ Bool GameState::refuseUnloadableSave( const SaveGameInfo &saveGameInfo )
 		return TRUE;
 	}
 
-	DEBUG_LOG(( "GameState - refused a save with GameState version %d at %d ticks a game second, this build loads %d at a game speed's 30, 24, 20 or 15 (%d Hz)\n",
-							saveGameInfo.version, saveGameInfo.logicFramesPerSecond, GAME_STATE_VERSION, (Int)LOGICFRAMES_PER_SECOND ));
+	DEBUG_LOG(( "GameState - unsupported save version %d, logic rate %d, simulation rate %d, speed %d.\n",
+							saveGameInfo.version, saveGameInfo.logicFramesPerSecond, saveGameInfo.simulationTickRate, saveGameInfo.speedPercent ));
 
 	// A block this build reads, refused only for its ticks a game second, came from a build at the
 	// other logic rate (retail's 30 or twice it): the one some player speed turns into those ticks.
@@ -1586,7 +1594,15 @@ static Bool readSaveExtras( const AsciiString &path, SaveGameExtras &extras )
 					used += 4;
 				}
 				campaign = TRUE;
-				xferLoad.skip( blockSize - used );
+				// CampaignManager::xfer version 5 ends with the selected template
+				// after the variable-length Challenge snapshot. Older saves lack it.
+				if (version == 5 && blockSize >= used + 1 + (Int)sizeof(Int))
+				{
+					xferLoad.skip(blockSize - used - sizeof(Int));
+					xferLoad.xferInt(&extras.playerTemplate);
+				}
+				else
+					xferLoad.skip( blockSize - used );
 			}
 			else if( token.compareNoCase( "CHUNK_GameStateMap" ) == 0 )
 			{
@@ -2055,22 +2071,29 @@ void GameState::gameStatePostProcessLoad(Bool finishDiskMapLoad)
 	* 4: Nothing new in the block; see GAME_STATE_VERSION
 	* 5: Nothing new in the block either; 48 players, see GAME_STATE_VERSION
 	* 6: Added the logic rate
-	* 7: A modded session records its content digest. Vanilla still writes 6. */
+	* 7: A modded session records its content digest.
+	* 8: Explicit tick rate and speed, with an optional mod digest. */
 // ------------------------------------------------------------------------------------------------
 void GameState::xfer( Xfer *xfer )
 {
 
-	// version
-	const XferVersion modVersion = GAME_STATE_VERSION + 1;
-	XferVersion version = Mods::active() ? modVersion : GAME_STATE_VERSION;
-	xfer->xferVersion( &version, modVersion );
+	// Leave existing saves and network checkpoints byte-compatible at ordinary rates.
+	const Bool explicitTiming = SIMULATION_TICK_RATE != LOGICFRAMES_PER_SECOND || GAME_SPEED_PERCENT == SKIRMISH_HALF_SPEED_PERCENT;
+	XferVersion version = explicitTiming ? GAME_STATE_TIMING_VERSION : Mods::active() ? GAME_STATE_MOD_VERSION : GAME_STATE_VERSION;
+	xfer->xferVersion( &version, GAME_STATE_TIMING_VERSION );
 
 	// get structure for our current game info
 	SaveGameInfo *saveGameInfo = getSaveGameInfo();
 	saveGameInfo->version = version;
 	saveGameInfo->recordedMod = {};
 	const auto *loaded = Mods::active() ? &Mods::current().digest : nullptr;
-	if (version == modVersion) {
+	Bool hasMod = version == GAME_STATE_MOD_VERSION;
+	if (version >= GAME_STATE_TIMING_VERSION)
+	{
+		hasMod = Mods::active();
+		xfer->xferBool(&hasMod);
+	}
+	if (hasMod) {
 		char digest[64] = {};
 		if (xfer->getXferMode() != XFER_LOAD)
 			memcpy(digest, Mods::current().digest.data(), sizeof(digest));
@@ -2092,11 +2115,8 @@ void GameState::xfer( Xfer *xfer )
 	if( version >= 3 )
 		xfer->xferInt( &saveGameInfo->framesPerSecond );
 
-	// version 6: the logic rate the frame counts in the file are in, checked by isLoadable.  Every
-	// block before 6 that this build can read (version 5) was written at 60; older ones are refused
-	// on their version anyway, and retail ran at its own rate.  The rate written is ticks per game
-	// second (LOGICFRAMES_PER_GAME_SECOND), which names the match's game speed as well (30, 24, 20,
-	// 15 at 30 Hz for 100, 125, 150, 200); loadGame sets that speed before the rest of the file loads.
+	// Version 6 inferred the speed from whole ticks per game second at 30 Hz.
+	// A version 5 file used a different engine clock and remains incompatible.
 	if( xfer->getXferMode() != XFER_LOAD )
 		saveGameInfo->logicFramesPerSecond = LOGICFRAMES_PER_GAME_SECOND;
 	else if( version >= 4 )
@@ -2105,6 +2125,18 @@ void GameState::xfer( Xfer *xfer )
 		saveGameInfo->logicFramesPerSecond = RETAIL_LOGICFRAMES_PER_SECOND;
 	if( version >= 6 )
 		xfer->xferInt( &saveGameInfo->logicFramesPerSecond );
+
+	// 30 Hz at half speed and 60 Hz at normal speed both have 60 ticks per
+	// game second. Preserve both inputs, including rates with fractional ticks.
+	saveGameInfo->simulationTickRate = LOGICFRAMES_PER_SECOND;
+	saveGameInfo->speedPercent = 0;
+	if( version >= GAME_STATE_TIMING_VERSION )
+	{
+		saveGameInfo->simulationTickRate = SIMULATION_TICK_RATE;
+		saveGameInfo->speedPercent = GAME_SPEED_PERCENT;
+		xfer->xferInt( &saveGameInfo->simulationTickRate );
+		xfer->xferInt( &saveGameInfo->speedPercent );
+	}
 
 	// version 2
 	if( version >= 2 )
