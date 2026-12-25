@@ -65,11 +65,11 @@ constexpr char common[]=R"(
 cbuffer View : register(b0,space1) {
     float4 Eye, Right, Up, Forward;
     float4 Params;  // sun, field spread, field cutoff, field lean
-    float4 Detail;  // instance base, contact strength, atlas rows, tree flag
+    float4 Detail;  // instance base, contact strength (game: directory width), atlas rows, tree flag
     float4 Wind[11];
     float4 Marks; // world offset, reciprocal tile width, directory rows, reciprocal texture height
 #ifdef GAME_VEGETATION
-    float4 Fog, Sun;
+    float4 Fog, Sun; // Sun.w is the first exposure row, or zero for clean air.
 #endif
 };
 #ifdef GAME_VEGETATION
@@ -107,6 +107,23 @@ void press(float2 root,float height,inout float3 p,inout float3 colour) {
     press(impression(sheet(root),scar),height,p,colour);
 }
 #else
+// Fold living plants during exposure. A muted straw colour distinguishes
+// toxin damage from black ash. Gamma leaves a stronger purple-brown tint.
+float wiltPlant(float3 root,inout float3 p,inout float3 colour) {
+    if(Sun.w<=0) return 0;
+    float2 cell=clamp(sheet(root.xy).xy,.5,float2(Detail.y,Marks.z)-.5);
+    cell.y+=Sun.w;
+    float3 dose=Imprint.SampleLevel(Linear,cell*float2(1./544,Marks.w),0).rgb;
+    float load=max(max(dose.r*.68,dose.g*.8),dose.b);
+    float height=max(0.,p.z-root.z);
+    p.z-=height*load*.58;
+    p.xy+=float2(.32,-.12)*height*load;
+    float value=dot(colour,float3(.26,.6,.14));
+    float3 dry=lerp(float3(1.22,1.,.44),float3(1.01,.71,.66),dose.g);
+    dry=lerp(dry,float3(.96,.49,.76),dose.b);
+    colour=lerp(colour,dry*(.04+.83*value),load);
+    return load;
+}
 // All vertices of a burned plant collapse to its root. Only the broken
 // fringe retains short stubble, with neither sway nor moving highlights.
 void charPlant(float burn,float3 root,inout float3 p,inout float3 colour) {
@@ -250,6 +267,7 @@ ColourOut main(uint vertex:SV_VertexID,uint instance:SV_InstanceID) {
     float4 scar;
     float4 mask=impression(sheet(anchor.xy),scar);
     press(mask,p.z-anchor.z,p,col);
+    stiff=max(stiff,wiltPlant(anchor.xyz,p,col));
     charPlant(scar.b,anchor.xyz,p,col);
     if(scar.b>0) stiff=1;
 #elif defined(SURFACE_VERTEX)
@@ -280,6 +298,7 @@ UVOut main([[vk::location(0)]] uint vertex:TEXCOORD0,uint instance:SV_InstanceID
     bool snow=(a.x>>24)==0;
     if(snow) frost(h,p,c);
     press(mask,p.z-foot,p,c);
+    wiltPlant(anchor.xyz,p,c);
     charPlant(scar.b,anchor.xyz,p,c);
     UVOut o;
     o.p=project(p);
@@ -332,6 +351,7 @@ CoverOut main(Input i,uint instance:SV_InstanceID) {
     float light=i.c.a>.5?.72+.50*key+.13*abs(key):.71+.47*key;
     float3 tint=float3(a.x&255u,(a.x>>8)&255u,(a.x>>16)&255u)/255.;
     col=lerp(col,float3(.082,.063,.052),saturate(mask.z*1.25))*max(.32,light);
+    wiltPlant(root.xyz,p,col);
     charPlant(scar.b,root.xyz,p,col);
     CoverOut o;
     o.p=project(p);

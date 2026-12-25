@@ -158,6 +158,89 @@ bool FalloutPatch::append(std::vector<Emitter>& emitters,Vec p,float extent,floa
     return true;
 }
 
+// Match ground clouds to a witnessed SCUD impact. Generic toxin sprays,
+// anthrax bombs and mobile launchers do not acquire a permanent footprint.
+int Battlefield::toxinStart(Vec at,WeaponMark::Kind kind,unsigned owner,std::vector<WeaponMark>& history) const {
+    if(!owner || kind>WeaponMark::Gamma || !surface.contains(at.x,at.y)) return -1;
+    const auto range=toxins.equal_range(surface.cell(at.y)*surface.cellsX+surface.cell(at.x));
+    WeaponMark* fresh=nullptr;
+    for(auto it=range.first;it!=range.second;++it) {
+        if(it->second>=history.size()) continue;
+        auto& hit=history[it->second];
+        if(hit.kind!=kind || fabsf(hit.x-at.x)>1 || fabsf(hit.y-at.y)>1) continue;
+        if(hit.owner==owner) return hit.tick;
+        // The initial FX and its cleanup object can arrive a tick apart.
+        // Never bind a later spray or missile to an old, empty crater.
+        if(!hit.owner && tick>=hit.tick && tick-hit.tick<=4) fresh=&hit;
+    }
+    if(!fresh) return -1;
+    fresh->owner=owner;
+    return fresh->tick;
+}
+
+void Battlefield::remember(const WeaponMark& mark,size_t index) {
+    if(mark.kind<=WeaponMark::Gamma)
+        toxins.emplace(surface.cell(mark.y)*surface.cellsX+surface.cell(mark.x),index);
+    if(mark.kind==WeaponMark::Beam) {
+        if(mark.owner) beamPulses.push_back({mark.owner,{mark.x,mark.y,0}});
+        if(mark.launcher) beamTips[mark.launcher]={index,mark.tick};
+    }
+}
+
+void Battlefield::restore(const WeaponMark& mark,size_t index) {
+    if(!surface.contains(mark.x,mark.y)) return;
+    surface.imprint(mark);
+    remember(mark,index);
+}
+
+void Battlefield::impact(WeaponMark mark,unsigned source,bool visible,std::vector<WeaponMark>& history) {
+    WeaponMark prior{};
+    if(mark.kind==WeaponMark::Beam) {
+        auto last=beamTips.find(source);
+        if(last!=beamTips.end()) {
+            if(last->second.index<history.size()) {
+                auto& tip=history[last->second.index];
+                prior=tip;
+                tip.launcher=0;
+            }
+            beamTips.erase(last);
+        }
+        mark.launcher=source;
+    }
+    if(tick<0 || !visible || !surface.contains(mark.x,mark.y) || !(mark.radius>0)) return;
+    mark.tick=tick;
+    mark.radius=std::clamp(mark.radius,6.f,96.f);
+    auto stamp=[&](const WeaponMark& contact) {
+        if(history.size()>=WeaponMark::MaxMarks) return;
+        const bool changed=surface.imprint(contact);
+        // A new pulse or hazard can matter even on ground that is already black.
+        if(!changed && !contact.owner && !contact.launcher && contact.kind==WeaponMark::Beam) return;
+        remember(contact,history.size());
+        history.push_back(contact);
+    };
+    if(mark.kind==WeaponMark::Beam) {
+        // Spread samples along the path, never between different launchers
+        // or across a break in visibility, a teleport or a second firing.
+        if(prior.launcher) {
+            const auto& a=prior;
+            const float dx=mark.x-a.x,dy=mark.y-a.y,dist=sqrtf(dx*dx+dy*dy);
+            const float step=std::clamp(.35f*std::min(a.radius,mark.radius),3.f,9.f);
+            if(dist<=64.f) for(float s=step;s<dist;s+=step) {
+                const float t=s/dist;
+                stamp({a.x+t*dx,a.y+t*dy,a.radius+t*(mark.radius-a.radius),WeaponMark::Beam});
+            }
+        }
+    } else {
+        // Gamma's generic anthrax effect deliberately carries no ground blast.
+        // A demolition wave reaches farther than the ordinary detonation FX.
+        Vec at{mark.x,mark.y,0};
+        if(mark.kind==WeaponMark::Gamma) blast(at,mark.radius);
+        if(mark.kind==WeaponMark::Demolition && shocks.size()<24)
+            shocks.push_back({at,mark.radius*1.6f,tick});
+    }
+    stamp(mark);
+}
+
 void Battlefield::beginRadiation() {
     for(auto it=waitingRadiation.begin();it!=waitingRadiation.end();) {
         if(tick>=it->second) it=waitingRadiation.erase(it);
@@ -207,7 +290,7 @@ RadiationZone* Battlefield::radiation(uint32_t owner,Vec at,float radius,int bor
 Battlefield::Battlefield(int w,int h,int border,std::vector<uint8_t> wet,int viewer)
     :surface(w,h,border,std::move(wet)),observer(viewer) {}
 
-bool Battlefield::advance(int now,int viewer) {
+bool Battlefield::advance(int now,int viewer,float ticksPerGameSecond) {
     if(viewer!=observer || now<tick) {
         surface.reset();
         treads.clear();
@@ -218,11 +301,21 @@ bool Battlefield::advance(int now,int viewer) {
         wallPlumes.clear();
         radiationZones.clear();
         waitingRadiation.clear();
+        beamTips.clear();
+        beamPulses.clear();
+        toxins.clear();
         observer=viewer;
         tick=-1;
         tracks=scorches=blasts=toppled=singed=0;
     }
     if(tick==now) return false;
+    // Consecutive pulses are about 0.3 game seconds apart. At 60 Hz and
+    // half speed that is 36 ticks, while at 15 Hz and double speed it is 2-3.
+    const int maxGap=int(ceilf(.5f*ticksPerGameSecond));
+    for(auto it=beamTips.begin();it!=beamTips.end();) {
+        if(now<it->second.tick || now-it->second.tick>maxGap) it=beamTips.erase(it);
+        else ++it;
+    }
     // Expire a hidden vehicle's anchor before accepting another sample.
     // Never join a line through fog, a teleport or a gap in the replay.
     for(auto i=treads.begin();i!=treads.end();) {

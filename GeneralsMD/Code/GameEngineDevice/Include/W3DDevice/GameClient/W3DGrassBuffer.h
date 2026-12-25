@@ -40,6 +40,7 @@
 #include "W3DDevice/GameClient/GrassDetail.h"
 #if defined(ZH_RENDERER_SDL_GPU)
 #include "Vegetation/VegetationEvents.h"
+#include "Platform/WeaponMark.h"
 #include "Vegetation/VegetationDraw.h"
 #include <memory>
 #endif
@@ -88,6 +89,7 @@ public:
 	bool takingVehicles() const { return m_takeVehicles; }
 	void visibleVehicle(const Object &vehicle);
 	void blast(const Coord3D &at, Real radius);
+	void weaponGroundHit(const WeaponMark &mark, unsigned source, bool visible);
 	veg::Battlefield *interactions() const { return m_field.get(); }
 	bool snowy(float x, float y) const;
 	bool fireGround(float x,float y,float radius) const;

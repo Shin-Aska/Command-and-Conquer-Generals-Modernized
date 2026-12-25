@@ -57,6 +57,7 @@
 #include "GameLogic/Object.h"
 #include "GameLogic/TerrainLogic.h"
 #include "GameLogic/Module/LifetimeUpdate.h"
+#include "GameLogic/Module/DeletionUpdate.h"
 #include "GameLogic/PartitionManager.h"
 #include "GameClient/ObserverCamera.h"
 #include <algorithm>
@@ -2142,23 +2143,24 @@ bool drawModernCloud(const FieldKey &key, FieldState &state, float fade, float s
 #if defined(ZH_RENDERER_SDL_GPU)
 // Particle systems can outlive both cleanup and the final damage tick. Snapshot
 // the live owner and visible sites here, never from the parallel render window.
-static void updateRadiationFire(int now)
+static void updateWeaponFields(int now)
 {
 	auto *grass=TheTerrainRenderObject?TheTerrainRenderObject->grassBuffer():nullptr;
 	auto *field=grass?grass->interactions():nullptr;
 	if (field) field->beginRadiation();
+	std::vector<veg::Surface::Exposure> exposure;
 	static NameKeyType key=NAMEKEY("LifetimeUpdate");
 	for (auto &entry : s_fieldStates) {
 		auto &state=entry.second;
 		state.radiationFire=false;
 		if (!field || !TheGlobalData->m_interactiveVegetation || !ThePartitionManager ||
 			state.particleSource || state.gone>=0 || state.stealth<=0 || state.object==INVALID_ID ||
-			state.cloudReportPalette!=1 || state.radius<100.f ||
+			state.cloudReportPalette<0 || state.radius<100.f ||
 			field->observer!=TheObserverCamera.getShroudPlayerIndex()) continue;
 		auto *owner=TheGameLogic->findObjectByID(state.object);
 		if (!owner || owner->isDestroyed() || owner->isEffectivelyDead() ||
 			!owner->isKindOf(KINDOF_CLEANUP_HAZARD) ||
-			HazardCloudPolicy::paletteForOwner(owner->getTemplate()->getName().str())!=1) continue;
+			HazardCloudPolicy::paletteForOwner(owner->getTemplate()->getName().str())!=state.cloudReportPalette) continue;
 		auto *life=static_cast<LifetimeUpdate *>(owner->findUpdateModule(key));
 		if (!life || Int(life->getDieFrame())<=now) continue;
 		const auto &p=state.centre;
@@ -2167,6 +2169,20 @@ static void updateRadiationFire(int now)
 		// Restoring or revealing an established field keeps its phase.
 		// Leave the normal visibility fade on its separate clock.
 		const Int born=(std::min)(state.visualBorn,state.sourceStart);
+		if (state.cloudReportPalette!=1) {
+			const auto kind=state.cloudReportPalette==3 ? WeaponMark::Gamma :
+				state.cloudReportPalette==2 ? WeaponMark::Beta : WeaponMark::Scud;
+			if (!TheTerrainVisual) continue;
+			const int hit=field->toxinStart({p.x,p.y,z},kind,unsigned(state.object),TheTerrainVisual->weaponScars.marks);
+			if (hit>=0 && state.lifeFade>0.f) {
+				const float fps=LOGICFRAMES_PER_GAME_SECOND_REAL;
+				const float fade=veg::art::smooth((now-hit)/(1.5f*fps))*
+					veg::art::smooth((Int(life->getDieFrame())-now)/(2.5f*fps));
+				const unsigned strength=unsigned(255.f*fade+.5f);
+				if (strength) exposure.push_back({p.x,p.y,state.radius,kind,strength});
+			}
+			continue;
+		}
 		const auto previous=field->surface.ashVersion;
 		auto *zone=field->radiation(unsigned(state.object),{p.x,p.y,z},state.radius,
 			born,Int(life->getDieFrame()));
@@ -2188,6 +2204,29 @@ static void updateRadiationFire(int now)
 			site.snow=grass->snowy(root.x,root.y);
 		}
 	}
+	if (!field) return;
+	field->surface.setExposure(exposure);
+	// The beam moves away before the last pulse stops doing damage. Its
+	// real remnant owns the fire, including after a save or a graphics toggle.
+	static NameKeyType deletion=NAMEKEY("DeletionUpdate");
+	auto &pulses=field->beamPulses;
+	pulses.erase(std::remove_if(pulses.begin(),pulses.end(),[&](auto &pulse) {
+		auto *obj=TheGameLogic->findObjectByID(ObjectID(pulse.owner));
+		if (!obj || obj->isDestroyed() || obj->isEffectivelyDead() ||
+			obj->getTemplate()->getName().compareNoCase("ParticleUplinkCannonTrailRemnant")) return true;
+		auto *life=static_cast<DeletionUpdate *>(obj->findUpdateModule(deletion));
+		if (!life || Int(life->getDieFrame())<=now) return true;
+		const Coord3D &pos=*obj->getPosition();
+		if (fabsf(pos.x-pulse.at.x)>1 || fabsf(pos.y-pulse.at.y)>1) return true;
+		pulse.expires=Int(life->getDieFrame());
+		pulse.visible=ThePartitionManager && grass->fireGround(pos.x,pos.y,3.f) &&
+			ThePartitionManager->getShroudStatusForPlayer(field->observer,&pos)==CELLSHROUD_CLEAR;
+		if (pulse.visible) {
+			pulse.at.z=TheTerrainRenderObject->getDrawHeight(pos.x,pos.y);
+			pulse.snow=grass->snowy(pos.x,pos.y);
+		}
+		return false;
+	}),pulses.end());
 }
 #endif
 
@@ -2365,7 +2404,7 @@ static void updateGroundFields( const std::vector<ParticleSystem *> &systems )
 		updateCloudBodies((unsigned)now);
 	}
 #if defined(ZH_RENDERER_SDL_GPU)
-	updateRadiationFire(now);
+	updateWeaponFields(now);
 #endif
 }
 
@@ -3300,7 +3339,7 @@ void W3DParticleSystemManager::drawVegetationFire(RenderInfoClass &rinfo, const 
                                                   const W3DGrassBuffer &grass)
 {
     const auto *field = grass.interactions();
-    if (field->fires.empty() && field->radiationZones.empty()) return;
+    if (field->fires.empty() && field->radiationZones.empty() && field->beamPulses.empty()) return;
 
     const float seconds = float(field->tick) / LOGICFRAMES_PER_GAME_SECOND_REAL;
     std::unordered_map<unsigned, float> visibleWalls;
@@ -3337,6 +3376,15 @@ void W3DParticleSystemManager::drawVegetationFire(RenderInfoClass &rinfo, const 
         plume.site.append(sources, int(plume.newer * 7 + plume.index), seconds,
                           plume.gain * (std::min)(a->second, b->second), wind);
         winter |= plume.site.snow;
+    }
+    for (const auto &pulse : field->beamPulses) {
+        if (!pulse.visible || field->tick>=pulse.expires ||
+            std::fabs(bbox.Center.X-pulse.at.x)>bbox.Extent.X+24.f ||
+            std::fabs(bbox.Center.Y-pulse.at.y)>bbox.Extent.Y+24.f) continue;
+        const float fade=veg::art::smooth((pulse.expires-field->tick)/(.75f*LOGICFRAMES_PER_GAME_SECOND_REAL));
+        veg::FireSite site{pulse.at,8.f,false,false,pulse.snow};
+        site.append(sources,int(pulse.owner),seconds,.86f*fade,wind);
+        winter |= pulse.snow;
     }
     for (const auto &zone : field->radiationZones) {
         if (!zone.active || field->tick>=zone.expires) continue;

@@ -47,10 +47,20 @@ class Battlefield {
 public:
     struct Wave { Vec origin; float radius; int start; int last=0; };
     Battlefield(int width,int height,int border,std::vector<uint8_t> water,int viewer);
-    bool advance(int frame,int viewer);
+    bool advance(int frame,int viewer,float ticksPerGameSecond=30.f);
     void vehicle(uint32_t id,Vec at,float halfWidth,bool snow);
     void scorch(Vec at,float radius);
     void blast(Vec at,float radius);
+    void impact(WeaponMark mark,unsigned source,bool visible,std::vector<WeaponMark>& history);
+    void restore(const WeaponMark& mark,size_t index);
+    int toxinStart(Vec at,WeaponMark::Kind kind,unsigned owner,std::vector<WeaponMark>& history) const;
+    struct Pulse {
+        unsigned owner;
+        Vec at;
+        int expires=0;
+        bool visible=false,snow=false;
+    };
+    std::vector<Pulse> beamPulses;
     void beginRadiation();
     RadiationZone* radiation(uint32_t owner,Vec center,float radius,int born,int expires);
     std::vector<RadiationZone> radiationZones;
@@ -71,6 +81,10 @@ private:
     std::unordered_map<int,int> burnt;
     // Owners whose ground has already burned while all fire slots were busy.
     std::unordered_map<uint32_t,int> waitingRadiation;
+    struct Tip {size_t index; int tick;};
+    std::unordered_map<unsigned,Tip> beamTips;
+    std::unordered_multimap<int,size_t> toxins;
+    void remember(const WeaponMark& mark,size_t index);
     unsigned remaining=0;
 };
 

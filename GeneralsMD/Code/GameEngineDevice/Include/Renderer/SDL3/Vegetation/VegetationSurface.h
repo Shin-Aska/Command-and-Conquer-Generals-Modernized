@@ -1,5 +1,6 @@
 #pragma once
 #include "VegetationTypes.h"
+#include "Platform/WeaponMark.h"
 
 namespace veg {
 // A sparse, world-anchored attribute map. Each 4x4-cell page has a one-pixel
@@ -12,7 +13,7 @@ public:
     static constexpr float Size=Cells*CellSize, Step=Size/Interior;
     static constexpr Pixel Neutral=0x8080;
     // The low half of each directory entry addresses temporary impressions.
-    // The high half addresses a smaller, permanent fallout tile. It lives at
+    // The high half addresses a smaller, permanent ash tile. It lives at
     // the other end of the same atlas and never reserves a tread/brush slot.
     static constexpr int AshInterior=Cells*2, AshSide=AshInterior+2;
     struct AshTile {
@@ -68,7 +69,19 @@ public:
     void remove(Vec center,int now);
     void cool(Vec center,float radius,int now);
     bool fallout(Vec center,float radius);
+    bool imprint(const WeaponMark& mark);
     float burnAt(Vec p) const;
+    struct Exposure {
+        float x,y,radius;
+        WeaponMark::Kind kind;
+        unsigned strength;
+        bool operator==(const Exposure& b) const {
+            return x==b.x && y==b.y && radius==b.radius && kind==b.kind && strength==b.strength;
+        }
+    };
+    void setExposure(const std::vector<Exposure>& fields);
+    std::vector<Pixel> wilt;
+    uint64_t wiltVersion=0;
     void update(int now);
     Pixel sample(Vec p) const;
 
@@ -93,6 +106,8 @@ private:
     std::vector<unsigned> free;
     std::vector<uint8_t> visibility,water;
     std::vector<Ink> scratch;
+    std::vector<Exposure> exposure;
+    bool burn(Vec center,float radius,bool beam);
     void paint(int index,const Stamp&);
     static unsigned slot(Pixel addr) {return (addr&255)-1+Columns*(((addr>>8)&255)-1);}
     void raster(Page&,int now);

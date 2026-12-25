@@ -1096,6 +1096,14 @@ void W3DGrassBuffer::prepareCover(WorldHeightMap *map)
 	}
 }
 
+// The terrain's bounded crater ring is separate from the vegetation mask.
+// Rebuild the same decals on load, without replaying explosions or tree hits.
+static void addWeaponCrater(BaseHeightMapRenderObjClass *terrain, const WeaponMark &mark)
+{
+	if (mark.kind!=WeaponMark::Beam)
+		terrain->addCrater(Vector3(mark.x,mark.y,0),mark.kind==WeaponMark::Demolition?36.f:24.f);
+}
+
 void W3DGrassBuffer::beginInteractions()
 {
 	m_takeVehicles = false;
@@ -1106,9 +1114,15 @@ void W3DGrassBuffer::beginInteractions()
 	}
 	const Int viewer = TheObserverCamera.getShroudPlayerIndex();
 	auto &scars = TheTerrainVisual->nuclearScars;
-	if (viewer!=scars.observer || (m_field && Int(TheGameLogic->getFrame())<m_field->tick)) {
+	auto &weapons = TheTerrainVisual->weaponScars;
+	const bool rewind = m_field && Int(TheGameLogic->getFrame())<m_field->tick;
+	if (viewer!=scars.observer || rewind) {
 		scars.clear();
 		scars.observer=viewer;
+	}
+	if (viewer!=weapons.observer || rewind) {
+		weapons.clear();
+		weapons.observer=viewer;
 	}
 	if (!m_field) {
 		std::vector<uint8_t> water(size_t(m_width)*m_height);
@@ -1117,16 +1131,23 @@ void W3DGrassBuffer::beginInteractions()
 				water[y*m_width+x] = TheTerrainLogic->isUnderwater(
 					(x-m_border+.5f)*MAP_XY_FACTOR, (y-m_border+.5f)*MAP_XY_FACTOR);
 		m_field = std::make_unique<veg::Battlefield>(m_width, m_height, m_border, std::move(water), viewer);
-		// A saved field or a graphics toggle only restores cold damage.
+		// Replay only cold damage. A restored remnant still has to be
+		// validated by the particle manager before a flame can appear.
 		for (const auto &strike : scars.strikes)
 			m_field->surface.fallout({strike.x,strike.y,0},strike.radius);
+		for (size_t i=0; i<weapons.marks.size(); ++i) {
+			const auto &mark=weapons.marks[i];
+			if (!m_field->surface.contains(mark.x,mark.y)) continue;
+			m_field->restore(mark,i);
+			addWeaponCrater(m_terrain,mark);
+		}
 	}
 	const bool lush = TheGlobalData->m_graphicsQuality >= TheGraphicsQualityAnchors[STATIC_GAME_LOD_ULTRA];
 	if (m_coverCells.empty() || m_lush!=lush) {
 		m_lush=lush;
 		prepareCover(m_terrain->getMap());
 	}
-	m_takeVehicles = m_field->advance(TheGameLogic->getFrame(), viewer);
+	m_takeVehicles = m_field->advance(TheGameLogic->getFrame(), viewer, LOGICFRAMES_PER_GAME_SECOND_REAL);
 }
 
 bool W3DGrassBuffer::fireGround(float x,float y,float radius) const
@@ -1169,6 +1190,16 @@ void W3DGrassBuffer::blast(const Coord3D &at, Real radius)
 	if (m_field && TheGlobalData->m_interactiveVegetation &&
 			m_field->observer==TheObserverCamera.getShroudPlayerIndex())
 		m_field->blast({at.x,at.y,at.z}, radius);
+}
+
+void W3DGrassBuffer::weaponGroundHit(const WeaponMark &mark, unsigned source, bool visible)
+{
+	if (!m_field || !TheTerrainVisual || m_field->observer!=TheObserverCamera.getShroudPlayerIndex()) return;
+	m_field->impact(mark,source,visible,TheTerrainVisual->weaponScars.marks);
+	// Register these before the stock FX requests a normal crater. The
+	// ground-mark buffer already coalesces overlapping requests.
+	if (visible && m_field->surface.contains(mark.x,mark.y))
+		addWeaponCrater(m_terrain,mark);
 }
 #endif
 

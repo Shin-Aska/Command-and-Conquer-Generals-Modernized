@@ -93,6 +93,8 @@ public:
 		
 	virtual void addScorch(const Coord3D *pos, Real radius, Scorches type);
 	void vegetationBlast(const Coord3D *pos, Real radius) override;
+	void weaponGroundHit(const Coord3D &at, WeaponMark::Kind kind, Real radius,
+		ObjectID source, ObjectID remnant) override;
 	virtual void addGroundMark(const Coord3D *pos, Real radius, Int type);
 	virtual void addCrater(const Coord3D *pos, Real radius);
 	virtual void structureFell(const Coord3D *pos, Real radius);

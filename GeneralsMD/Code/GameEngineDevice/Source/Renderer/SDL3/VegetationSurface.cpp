@@ -70,6 +70,7 @@ void Surface::reset() {
     std::fill(directory.begin(),directory.end(),0);
     pages.clear();free.clear();cacheBytes=0;occupied=rejected=0;
     ash.clear();ashVersion=++revision;
+    exposure.clear();wilt.clear();wiltVersion=++revision;
     if(ash.capacity()>128) std::vector<AshTile>().swap(ash);
     if(pages.capacity()>64) std::vector<Page>().swap(pages);
     directoryVersion=++revision;dirty=false;next=INT_MAX;
@@ -182,11 +183,45 @@ void Surface::cool(Vec p,float r,int now) {
     }
 }
 
+// One softly filtered texel per 40 world units. Nine overlapping clouds
+// cost a single vertex sample. Repaint only when a field changes, including
+// early cleanup and the final seconds while the living plants straighten.
+void Surface::setExposure(const std::vector<Exposure>& fields) {
+    if(fields==exposure) return;
+    exposure=fields;
+    wiltVersion=++revision;
+    if(fields.empty()) {wilt.clear();return;}
+    wilt.assign(directory.size(),0);
+    for(const auto& f:fields) {
+        if(!contains(f.x,f.y) || !(f.radius>0 && f.radius<=300) || f.kind>WeaponMark::Gamma) continue;
+        const float cx=(f.x-world(0))/Size-.5f,cy=(f.y-world(0))/Size-.5f,r=f.radius/Size;
+        const int left=std::max(0,int(floorf(cx-r))),right=std::min(width-1,int(ceilf(cx+r)));
+        const int top=std::max(0,int(floorf(cy-r))),bottom=std::min(height-1,int(ceilf(cy+r)));
+        const unsigned shift=8*unsigned(f.kind);
+        for(int y=top;y<=bottom;++y) for(int x=left;x<=right;++x) {
+            const float dx=x-cx,dy=y-cy;
+            const float weight=art::smooth((1-(dx*dx+dy*dy)/(r*r))*2.8f);
+            auto& texel=wilt[y*width+x];
+            const auto value=unsigned(weight*std::min(f.strength,255u)+.5f);
+            if(value>((texel>>shift)&255)) texel=(texel&~(255u<<shift))|(value<<shift);
+        }
+    }
+}
+
+bool Surface::fallout(Vec center,float radius) {
+    return radius>=100 && radius<=300 && burn(center,radius,false);
+}
+
+bool Surface::imprint(const WeaponMark& mark) {
+    return mark.kind<=WeaponMark::Beam && mark.radius>=4 && mark.radius<=96 &&
+        burn({mark.x,mark.y,0},mark.radius,mark.kind==WeaponMark::Beam);
+}
+
 // Bake once per visible strike. RG locates the crater, B kills plants and A
 // ranks overlapping strikes by distance from their cores. The same world
 // samples are written into both gutters. No timers or per-frame repaint.
-bool Surface::fallout(Vec center,float radius) {
-    if(!contains(center.x,center.y) || !(radius>=100 && radius<=300)) return false;
+bool Surface::burn(Vec center,float radius,bool beam) {
+    if(!contains(center.x,center.y)) return false;
     constexpr float step=Size/AshInterior;
     const float span=radius+step;
     const int x0=std::max(0,cell(center.x-span)/Cells),x1=std::min(width-1,cell(center.x+span)/Cells);
@@ -206,8 +241,11 @@ bool Surface::fallout(Vec center,float radius) {
             const float r=sqrtf(dx*dx+dy*dy);
             if(r>=1) continue;
             const float edge=.12f*art::randomAt(u/3,v/3,66)+.08f*art::randomAt(u,v,97);
-            const float burn=art::smooth((1-r-edge)*5.5f);
-            const Pixel mark=colour({.5f+.5f*dx,.5f+.5f*dy,burn},unsigned(255*(1-r)+.5f));
+            const float soot=art::smooth((1-r-edge*(beam?.55f:1.f))*5.5f);
+            // No impact lip on a laser cut. Keep its center smooth when
+            // several pulses overlap along a curve.
+            const Pixel mark=colour({beam?.5f:.5f+.5f*dx,beam?.5f:.5f+.5f*dy,soot},
+                unsigned((beam?174:255)*(1-r)+.5f));
             if(!(mark&0xff0000)) continue;
             if(!tile) {
                 if(ash.size()>=0xffff) {++rejected;return ashVersion!=before;}

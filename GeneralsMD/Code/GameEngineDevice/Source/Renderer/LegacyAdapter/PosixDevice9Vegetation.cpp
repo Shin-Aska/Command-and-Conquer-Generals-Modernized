@@ -184,7 +184,9 @@ public:
         u.params={data.sunlight,data.spread,data.cutoff,data.lean};
         u.fog={data.shroud[0],data.shroud[1],data.shroud[2],data.shroud[3]};
         u.sun={data.sun[0],data.sun[1],data.sun[2],0};
-        const auto pixels=mask.prepare(f,surface,u.marks,ground);
+        u.detail.y=float(surface.width);
+        const auto pixels=mask.prepare(f,surface,u.marks,ground || !surface.wilt.empty());
+        if(mask.active && !surface.wilt.empty()) u.sun.w=float(mask.wiltRow);
         values.clear();blocks.clear();draws.clear();
         auto append=[&](SdlRecordedDraw draw) {
             values.push_back(u);
@@ -265,10 +267,11 @@ public:
         ++grassFrames;
         if(report() && (grassFrames<=3 || grassFrames%30==0))
             std::fprintf(stderr,"Vegetation: tick=%d blades=%u tufts=%u upload=%u pages=%u mask=%u draws=%zu storage=%u"
-                " tracks=%u scorches=%u blasts=%u toppled=%u singed=%u structures=%u rejected=%u shrubs=%u span=%.1f\n",
+                " tracks=%u scorches=%u blasts=%u toppled=%u singed=%u structures=%u rejected=%u shrubs=%u span=%.1f ash=%zu wilt=%d\n",
                 data.tick,stream.size()-stream.count(0)-bushes,stream.count(0),update.instanceBytes,
                 surface.occupied,pixels,draws.size(),capacity*unsigned(sizeof(Plant)),
-                data.tracks,data.scorches,data.blasts,data.toppled,data.singed,data.structures,surface.rejected,bushes,data.span);
+                data.tracks,data.scorches,data.blasts,data.toppled,data.singed,data.structures,surface.rejected,bushes,data.span,
+                surface.ash.size(),!surface.wilt.empty());
         return true;
     }
 

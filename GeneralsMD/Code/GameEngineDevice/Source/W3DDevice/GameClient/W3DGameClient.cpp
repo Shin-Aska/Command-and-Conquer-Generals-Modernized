@@ -184,6 +184,22 @@ void W3DGameClient::vegetationBlast(const Coord3D *pos, Real radius)
 }
 
 //-------------------------------------------------------------------------------------------------
+void W3DGameClient::weaponGroundHit(const Coord3D &at, WeaponMark::Kind kind, Real radius,
+	ObjectID source, ObjectID remnant)
+{
+#if defined(ZH_RENDERER_SDL_GPU)
+	LOGIC_AFTER_TICK( [=]() { weaponGroundHit(at,kind,radius,source,remnant); } );
+	if (!TheGlobalData->m_interactiveVegetation || !TheTerrainRenderObject || !ThePartitionManager ||
+		!TheTerrainLogic || !TheTerrainRenderObject->grassBuffer()) return;
+	const Bool visible = !TheTerrainLogic->isUnderwater(at.x,at.y) &&
+		at.z-TheTerrainLogic->getGroundHeight(at.x,at.y) <= 15.f &&
+		ThePartitionManager->getShroudStatusForPlayer(TheObserverCamera.getShroudPlayerIndex(), &at) == CELLSHROUD_CLEAR;
+	TheTerrainRenderObject->grassBuffer()->weaponGroundHit(
+		{at.x,at.y,radius,kind,unsigned(remnant)}, unsigned(source), visible);
+#endif
+}
+
+//-------------------------------------------------------------------------------------------------
 void W3DGameClient::addGroundMark(const Coord3D *pos, Real radius, Int type)
 {
 	const Coord3D at = *pos;
