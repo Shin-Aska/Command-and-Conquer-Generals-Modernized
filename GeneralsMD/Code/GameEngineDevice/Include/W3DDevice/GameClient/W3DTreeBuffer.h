@@ -66,6 +66,9 @@
 #include "Common/GlobalData.h"
 #include "GameLogic/ScriptEngine.h"
 #include <vector>
+#if defined(ZH_RENDERER_SDL_GPU)
+#include "Vegetation/VegetationEvents.h"
+#endif
 
 //-----------------------------------------------------------------------------
 //           Forward References
@@ -240,6 +243,9 @@ public:
 	/// Draws the trees.  Uses camera for culling.
 	void drawTrees(CameraClass * camera, RefRenderObjListIterator *pDynamicLightsIterator,
 		const CameraClass *sunCamera = NULL);
+#if defined(ZH_RENDERER_SDL_GPU)
+	void reactToVegetation(veg::Battlefield *field);
+#endif
 	void stepTrees(void);	///< the toppling and pushed trees, once a logic frame, at the render's sync point
 	Int drawModelShadowCasters(RenderInfoClass &sunInfo, const SunShadowCasterCull &cull); ///< the object trees drawn into the sun's map
 	Int getSunCasterTrees(void) const {return m_sunCasterTrees;} ///< batched trees the last sun pass drew
@@ -302,6 +308,12 @@ private:
 	Int m_sunCullTrees = 0;
 	Bool m_sunCullValid = FALSE;
 	Bool m_movedSinceCull = FALSE;	///< a tree moved since the last full cull (a sinking one's sort key moves)
+#if defined(ZH_RENDERER_SDL_GPU)
+	// Sorting moves TTree entries. Keep transient poses keyed by the real drawable.
+	std::unordered_map<uint32_t, veg::TreeReaction> m_reactions;
+	const veg::TreeReaction *reaction(const TTree &tree) const;
+	Int m_reactionFrame = -1, m_observer = -1;
+#endif
 	std::vector<Int> m_movedTrees;	///< the trees with moved set, in the order stepTrees moved them
 	IDirect3DPixelShader9 *	m_dwTreePixelShader;	///<D3D pixel shader
 	IDirect3DVertexShader9 * m_dwTreeVertexShader;	///<D3D vertex shader

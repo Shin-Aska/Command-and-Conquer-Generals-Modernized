@@ -964,7 +964,7 @@ static const FieldParse TheFXListFieldParse[] =
 };
 
 //-------------------------------------------------------------------------------------------------
-FXList::FXList() : m_markRadius(0.0f), m_splashRadius(0.0f), m_craterRadius(0.0f)
+FXList::FXList() : m_markRadius(0.0f), m_splashRadius(0.0f), m_pressesVegetation(FALSE), m_craterRadius(0.0f)
 {
 }
 
@@ -986,6 +986,7 @@ void FXList::clear()
 	m_markRadius = 0.0f;
 	m_splashRadius = 0.0f;
 	m_craterRadius = 0.0f;
+	m_pressesVegetation = FALSE;
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -1004,9 +1005,10 @@ void FXList::noteBlastByName(const char *name)
 	Bool isBlast = FALSE;
 	for (size_t i = 0; i < ARRAY_SIZE(blasts); ++i)
 		isBlast = isBlast || strstr(name, blasts[i]) != NULL;
-	Bool burns = isBlast;
+	Bool excluded = FALSE;
 	for (size_t i = 0; i < ARRAY_SIZE(notBurns); ++i)
-		burns = burns && strstr(name, notBurns[i]) == NULL;
+		excluded = excluded || strstr(name, notBurns[i]) != NULL;
+	const Bool burns = isBlast && !excluded;
 
 	Real radius = 10.0f;
 	Bool scorches = FALSE;
@@ -1024,17 +1026,26 @@ void FXList::noteBlastByName(const char *name)
 	const Real CRATER_FROM_RADIUS = 12.0f;
 	const Bool digs = burns && (scorches || radius >= CRATER_FROM_RADIUS || strstr(name, "Detonation") != NULL);
 	m_craterRadius = digs ? min(0.8f * radius, 24.0f) : 0.0f;
+	// FX_Nuke has a large authored scorch but no blast keyword. A toxin
+	// explosion can shake the view just as hard without a physical impact.
+	m_pressesVegetation = digs || (scorches && radius >= 30.0f && !excluded);
 }
 
 //-------------------------------------------------------------------------------------------------
 void FXList::leaveBlastMark(const Coord3D *at) const
 {
-	if ((m_markRadius <= 0.0f && m_craterRadius <= 0.0f) || !TheGlobalData->m_groundMarks)
+	// A blast with a crater or a large authored scorch can press vegetation
+	// independently of the Battle Marks option. Tiny hits and exhaust cannot.
+	const Bool presses = TheGlobalData->m_interactiveVegetation && m_pressesVegetation;
+	if (!presses && ((m_markRadius <= 0.0f && m_craterRadius <= 0.0f) || !TheGlobalData->m_groundMarks))
 		return;
 	// any higher is a blast in the air or on a roof, and nothing of it lands
 	const Real MAX_HEIGHT_OVER_GROUND = 15.0f;
 	if (at->z - TheTerrainLogic->getGroundHeight(at->x, at->y) > MAX_HEIGHT_OVER_GROUND)
 		return;
+	if (presses)
+		TheGameClient->vegetationBlast(at, m_splashRadius);
+	if (!TheGlobalData->m_groundMarks) return;
 	if (m_craterRadius > 0.0f)
 		TheGameClient->addCrater(at, m_craterRadius);
 	if (m_markRadius <= 0.0f)

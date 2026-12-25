@@ -38,6 +38,11 @@
 #include "GameLogic/ScriptEngine.h"
 #include "W3DDevice/GameClient/FoliagePlacement.h"
 #include "W3DDevice/GameClient/GrassDetail.h"
+#if defined(ZH_RENDERER_SDL_GPU)
+#include "Vegetation/VegetationEvents.h"
+#include "Vegetation/VegetationDraw.h"
+#include <memory>
+#endif
 #include <vector>
 
 class BaseHeightMapRenderObjClass;
@@ -47,6 +52,7 @@ class TextureClass;
 class Matrix3D;
 class Vector3;
 class AABoxClass;
+class Object;
 class W3DTreeBuffer;
 
 class W3DGrassBuffer
@@ -76,6 +82,17 @@ public:
 	void addStructureFootprint(const Coord3D &pos, Real major, Real minor, Real angle, Bool box);
 	void applyStructureFootprints(void);
 	/// The breeze and the pause, at the render's sync point (W3DTreeBuffer::stepTrees does the same).
+#if defined(ZH_RENDERER_SDL_GPU)
+	// Called with current observation and water data, before the next logic tick.
+	void beginInteractions();
+	bool takingVehicles() const { return m_takeVehicles; }
+	void visibleVehicle(const Object &vehicle);
+	void blast(const Coord3D &at, Real radius);
+	veg::Battlefield *interactions() const { return m_field.get(); }
+	bool snowy(float x, float y) const;
+	bool fireGround(float x,float y,float radius) const;
+	bool lushCover() const { return m_lush; }
+#endif
 	void takeBreezeForDraw(void);
 	/// Draw visible ground cover. contentVersion is the terrain's: a change rebakes the chunks.
 	/// world is the terrain's transform, set only when something is drawn.
@@ -96,6 +113,8 @@ private:
 		BLADE_CELLS = FoliagePlacement::BladeShade::CELLS,
 		BLADE_SLOTS = FoliagePlacement::GrassDetail::DETAIL_SLOTS,
 		FIELD_SLOTS = FoliagePlacement::GrassDetail::FIELD_SLOTS,
+		// The native path caches compact instances instead of complete clump meshes.
+		NATIVE_SLOTS = 512,
 		// Both offsets in Slot::ends are 16-bit. Leave room for buffer rounding.
 		MAX_CHUNK_VERTICES = 32768,
 		MAX_CHUNK_INDICES = 63488,
@@ -118,6 +137,10 @@ private:
 		Int groups[FoliagePlacement::PIECE_GROUPS] = {};	///< pieces in each group
 		Int drawnThin = 0;				///< upright cards the screen's last draw of it took, which the sun's map takes too
 		Int leafCount = 0, drawnLeaves = 0;  ///< shuffled leaf quads after the ordinary pieces
+#if defined(ZH_RENDERER_SDL_GPU)
+		std::vector<veg::Plant> plants;
+		uint64_t revision = 0;
+#endif
 		std::vector<UnsignedInt> ends;
 		UnsignedInt lastUsed = 0;	///< m_drawFrame it was last drawn on
 		Bool dirty = FALSE;
@@ -135,6 +158,18 @@ private:
 		UnsignedByte group;		///< FoliagePlacement::PieceGroup
 	};
 
+#if defined(ZH_RENDERER_SDL_GPU)
+	std::unique_ptr<veg::Battlefield> m_field;
+	bool m_takeVehicles = false;
+	bool m_instanced = false, m_instanceFailed = false;
+	veg::SceneGrass m_sceneGrass;
+	veg::Marks m_marks;
+	std::vector<int> m_visiblePages, m_lastPages;
+	Int m_marksTerrain = -1;
+	void resetInteractiveGrass();
+	void gatherMarks(CameraClass *camera);
+	bool drawInstances(CameraClass *camera, const Matrix3D &world, const FoliagePlacement::GrassDetail::DenseLevel &lod);
+#endif
 	BaseHeightMapRenderObjClass *m_terrain;
 	const WorldHeightMap *m_classifiedMap;	///< compared, never dereferenced
 	Bool m_anyFoliage;											///< a map with nothing to draw builds nothing
@@ -151,6 +186,31 @@ private:
 	};
 	std::vector<GrassPatch> m_bladeChunks;
 	std::vector<GrassPatch> m_fieldChunks;
+#if defined(ZH_RENDERER_SDL_GPU)
+	// Additional sites never enter the legacy patch census. A toggle can
+	// reuse the immutable terrain classification without rereading game logic.
+	struct CoverCell {
+		uint16_t crowns = 0; // one bit per neighbouring shrub, including self
+		uint8_t u = 0, v = 0, radius = 0;
+		bool extra = false;
+	};
+	// A much tighter frustum test than the tall tree and rock chunks.
+	static constexpr Int COVER_CELLS = 8;
+	struct CoverChunk {
+		GrassPatch bounds;
+		std::vector<veg::Plant> roots, visible;
+		uint64_t revision = 0;
+		bool dirty = true;
+	};
+	std::vector<UnsignedByte> m_steppeTiles;
+	std::vector<CoverCell> m_coverCells;
+	std::vector<CoverChunk> m_coverChunks;
+	std::vector<GrassPatch> m_denseCover, m_fieldCover;
+	uint64_t m_coverRevision = 0;
+	bool m_lush = false;
+	void prepareCover(WorldHeightMap *map);
+	void gatherCover(CameraClass *camera);
+#endif
 	std::vector<UnsignedByte> m_propChunks; ///< has non-tuft props, including shrubs
 	Int m_width;
 	Int m_height;
@@ -163,7 +223,7 @@ private:
 	std::vector<Int> m_visibleIndex; ///< chunk key to position in this layer's draw list
 	std::vector<Slot *> m_drawSlots;
 	std::vector<Slot> m_slots; ///< grow to the largest visible set, reuse on camera moves
-	Slot m_bladeSlots[BLADE_SLOTS];
+	std::vector<Slot> m_bladeSlots = std::vector<Slot>(BLADE_SLOTS);
 	Slot m_fieldSlots[FIELD_SLOTS];
 	Bool m_replacedTufts;
 	Bool m_bladesWithProps;

@@ -66,6 +66,7 @@
 #include "W3DDevice/GameClient/W3DStatusCircle.h"
 #include "W3DDevice/GameClient/W3DScene.h"
 #include "W3DDevice/GameClient/W3DShadow.h"
+#include "W3DDevice/GameClient/W3DGrassBuffer.h"
 #include "W3DDevice/GameClient/GroundMarks.h"
 #include "W3DDevice/GameClient/StructureCollapse.h"
 #include "W3DDevice/GameClient/Module/W3DFractureDraw.h"
@@ -169,6 +170,20 @@ void W3DGameClient::addScorch(const Coord3D *pos, Real radius, Scorches type)
 }
 
 //-------------------------------------------------------------------------------------------------
+void W3DGameClient::vegetationBlast(const Coord3D *pos, Real radius)
+{
+#if defined(ZH_RENDERER_SDL_GPU)
+	const Coord3D at = *pos;
+	LOGIC_AFTER_TICK( [=]() { vegetationBlast(&at, radius); } );
+	if (!TheTerrainRenderObject || !TheTerrainRenderObject->grassBuffer() || !TheTerrainLogic ||
+		!ThePartitionManager || TheTerrainLogic->isUnderwater(pos->x, pos->y) ||
+		ThePartitionManager->getShroudStatusForPlayer(TheObserverCamera.getShroudPlayerIndex(), pos) != CELLSHROUD_CLEAR)
+		return;
+	TheTerrainRenderObject->grassBuffer()->blast(*pos, radius);
+#endif
+}
+
+//-------------------------------------------------------------------------------------------------
 void W3DGameClient::addGroundMark(const Coord3D *pos, Real radius, Int type)
 {
 	const Coord3D at = *pos;
@@ -202,6 +217,7 @@ void W3DGameClient::structureFell(const Coord3D *pos, Real radius)
 		return;
 	if (ThePartitionManager->getShroudStatusForPlayer(TheObserverCamera.getShroudPlayerIndex(), pos) != CELLSHROUD_CLEAR)
 		return;
+	if (TheGlobalData->m_interactiveVegetation) vegetationBlast(pos, radius);
 	addGroundMark(pos, radius * 1.1f, GroundMarks::STAIN);
 	addGroundMark(pos, radius * 0.8f, GroundMarks::CRACKS);
 

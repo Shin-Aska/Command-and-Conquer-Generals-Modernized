@@ -48,6 +48,8 @@
 #include <vector>
 
 class TextureClass;
+class AABoxClass;
+class W3DGrassBuffer;
 
 namespace FireLights { struct Light; }
 /// The Firelight option's lights the last doParticles picked: none with the option off.
@@ -126,6 +128,7 @@ public:
 		UnsignedInt															pastLimit;				///< written by the job: on-screen particles past capacity
 		Bool																		glow;							///< written by the job: the fire's glow is in the normals, not the colour
 		Bool																		fire;							///< the template's FireLook: each particle's age and seed go in v2
+		Bool																		blueFire;					///< Black Napalm uses the negative sign of the same packed value
 		Bool																		hardEdge;					///< ParticleSystem::isAttachedToMine: no soft particle fade (Insert_Sorted_Billboards)
 	};
 
@@ -152,6 +155,10 @@ private:
 #endif
 	};
 
+#if defined(ZH_RENDERER_SDL_GPU)
+    void drawVegetationFire(RenderInfoClass &rinfo, const AABoxClass &bbox, const W3DGrassBuffer &grass);
+    std::vector<Real> m_fireSpriteWeights; // main-view contribution of each original particle system
+#endif
 	void refreshFrameView( void );
 	Bool frameViewCurrent( void ) const;
 	Real systemVisibility( ParticleSystem *system ) const;

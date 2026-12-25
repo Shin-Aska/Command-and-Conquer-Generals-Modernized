@@ -2680,7 +2680,15 @@ void BaseHeightMapRenderObjClass::updateStructureFootprints()
 
 	for (Drawable *draw = TheGameClient->firstDrawable(); draw; draw = draw->getNextDrawable()) {
 		const Drawable::ObjectForDraw &state = draw->getObjectForDraw();
-		if (!state.hasObject || !draw->isKindOf(KINDOF_STRUCTURE)) continue;
+		if (!state.hasObject) continue;
+#if defined(ZH_RENDERER_SDL_GPU)
+		if (grass && m_grassBuffer->takingVehicles() && draw->isKindOf(KINDOF_VEHICLE)
+			&& !draw->isDrawableEffectivelyHidden() && draw->getStealthLook()!=STEALTHLOOK_INVISIBLE
+			&& !draw->getFullyObscuredByShroud() && draw->getShroudForDraw()==OBJECTSHROUD_CLEAR) {
+			if (const Object *vehicle = draw->getObject()) m_grassBuffer->visibleVehicle(*vehicle);
+		}
+#endif
+		if (!draw->isKindOf(KINDOF_STRUCTURE)) continue;
 		const Object *obj = draw->getObject();
 		if (!obj) continue;
 		const Coord3D *pos = obj->getPosition();
@@ -2789,7 +2797,14 @@ void BaseHeightMapRenderObjClass::stepTrees(void)
 		// Read water and the viewer's structures only at render sync, after loading.
 		if (!LogicThread::isInsideWindow() && !TheGlobalData->m_loadScreenRender) {
 			m_grassBuffer->classifyIfWanted(m_map, m_treeBuffer);
+#if defined(ZH_RENDERER_SDL_GPU)
+			m_grassBuffer->beginInteractions();
+#endif
 			updateStructureFootprints();
+#if defined(ZH_RENDERER_SDL_GPU)
+			if (auto *field = m_grassBuffer->interactions()) field->finish();
+			m_treeBuffer->reactToVegetation(m_grassBuffer->interactions());
+#endif
 		}
 	}
 }

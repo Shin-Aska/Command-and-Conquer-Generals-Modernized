@@ -22,6 +22,15 @@ int main(int argc,char **argv)
         "period blends through a fade without slowing a stronger scripted breeze");
     expect(WeatherBreezeMath::step(cachedStep,150,150)==cachedStep,
         "ordinary off/dry period retains the exact legacy step bits");
+    expect(!WeatherBreezeMath::needsSwayTable(0,-1,0,0) && WeatherBreezeMath::needsSwayTable(0,0,150,0),
+        "a zero-period load sample cannot consume the real wind version");
+    expect(!WeatherBreezeMath::needsSwayTable(150,0,90,0) && WeatherBreezeMath::needsSwayTable(150,0,150,1),
+        "a rain fade retains the table and an authored breeze change refreshes it");
+    expect(WeatherBreezeMath::step(cachedStep,0,0)==0.f &&
+           WeatherBreezeMath::advanceSway(98.f,1.f,100)==0.f &&
+           WeatherBreezeMath::advanceSway(98.f,100.5f,100)==.5f &&
+           WeatherBreezeMath::advanceSway(0.f,std::numeric_limits<float>::infinity(),100)==0.f,
+        "invalid loads and short periods never interpolate beyond the sway samples");
     const float dryStep=WeatherBreezeMath::step(cachedStep,90,150);
     const float wetStep=WeatherBreezeMath::step(cachedStep,90,90);
     expect(std::fabs(wetStep/dryStep-150.0f/90.0f)<0.00001f,

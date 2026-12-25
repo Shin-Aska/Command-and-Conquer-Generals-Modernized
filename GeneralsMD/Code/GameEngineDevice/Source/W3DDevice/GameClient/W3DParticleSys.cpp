@@ -64,6 +64,9 @@
 #include "GameClient/Drawable.h"
 #include "Platform/WaterFoamParticlePolicy.h"
 #include "Platform/FireSmokePolicy.h"
+#if defined(ZH_RENDERER_SDL_GPU)
+#include "W3DDevice/GameClient/W3DGrassBuffer.h"
+#endif
 #include <map>
 #include <cstdio>
 #include <cstdlib>
@@ -1017,7 +1020,7 @@ static void fillBillboards( Int index, void *context )
 			const Real age = p->m_lifetime ? 1.0f - (Real)p->getLifetimeLeft() / (Real)p->m_lifetime : 0.0f;
 			const Real fireAgeSeed = (Real)( ( ( ( p->getPersonality() * 97u ) & 31u ) << 3 ) | flipbookLog2 ) + 0.01f + 0.98f * age;
 			for (Int k = 0; k < 4; ++k)
-				quad[ k ].v2 = fireAgeSeed;
+				quad[ k ].v2 = fill.blueFire ? -fireAgeSeed : fireAgeSeed;
 		}
 		Int pieces = 1;
 		if (fill.waterClips)
@@ -1339,7 +1342,9 @@ struct FieldState
 	UnsignedInt sourceMembers, sourceParticles, sourceCollectionPass;
 	Int born;						///< logic frame it was first seen
 	Int cloudReportFrame, cloudReportStyle;
-	Int cloudReportPalette;     ///< diagnostic-only template palette captured at the sync point; never part of FieldKey
+	Int cloudReportPalette;     ///< template palette at sync, including the flat cloud style
+	bool radiationFire;          ///< validated live nuclear owner, independent of the cloud fade
+	bool radiationScar;          ///< retain cold haze after cleanup, without restarting heat
 	Int visualBorn;             ///< formation age survives fog fade changes
 	Real cloudShown, cloudFormation, cloudGoneDensity, cloudGoneFormation, cloudRevealFrom;
 	Int cloudGoneAt, cloudRevealAt;
@@ -1850,6 +1855,7 @@ bool prepareModernCloud(const FieldKey &key, FieldState &state, int now,
 	field.release = buildup.release;
 	const float endFade = std::clamp(left / (std::max)(.1f, (std::min)(3.f, lifetime * .25f)), 0.f, 1.f);
 	field.density = buildup.density * endFade * state.stealth;
+	if (state.radiationFire) field.density *= .64f;
 	if (state.particleSource) {
 		field.height = HazardCloudPolicy::particleSourceHeight(field.radius, field.fringe);
 		const float duration = (std::max)(1.f / LOGICFRAMES_PER_SECOND,
@@ -1924,7 +1930,9 @@ void drawSharedClouds(const AABoxClass &view, const HazardCloud::Camera &camera,
 		source.terrain = onGround;
 		source.born = float(state.visualBorn) / LOGICFRAMES_PER_GAME_SECOND;
 		source.expiry = float(state.cloudDieFrame >= 0 ? state.cloudDieFrame : state.particleEnd) / LOGICFRAMES_PER_GAME_SECOND;
-		source.active = state.lifeFade * state.stealth > 0 && source.field.density > .00001f;
+		source.active = state.lifeFade * state.stealth > 0 && (source.field.density > .00001f || state.radiationFire);
+		if (state.radiationScar && TheGlobalData->m_interactiveVegetation)
+			source.groundHeat = state.radiationFire ? std::clamp((source.expiry-seconds)/3.f,0.f,1.f) : -1.f;
 		const float reach = source.field.radius + source.field.fringe + 18.f;
 		const bool visible = std::fabs(state.centre.x - view.Center.X) <= view.Extent.X + reach
 			&& std::fabs(state.centre.y - view.Center.Y) <= view.Extent.Y + reach;
@@ -2003,9 +2011,9 @@ void drawSharedClouds(const AABoxClass &view, const HazardCloud::Camera &camera,
 		if (s_sharedReportFrame < 0 || now < s_sharedReportFrame
 			|| now - s_sharedReportFrame >= (shortSources ? 6 : LOGICFRAMES_PER_SECOND)) {
 			s_sharedReportFrame = now;
-			std::fprintf(stderr, "hazard-cloud-shared: frame=%d sources=%u active=%u baked=%u pending=%u max-slices=%u cache=%llu age=%.3f\n",
+			std::fprintf(stderr, "hazard-cloud-shared: frame=%d sources=%u active=%u baked=%u pending=%u max-slices=%u cache=%llu age=%.3f heat=%u\n",
 				now, stats.sources, stats.activeSources, stats.bakedSources, stats.pendingSlices, stats.maxSlicesPerFrame,
-				static_cast<unsigned long long>(stats.volumeBytes), stats.publicationAgeSeconds);
+				static_cast<unsigned long long>(stats.volumeBytes), stats.publicationAgeSeconds, stats.heatPasses);
 		}
 		for (const auto &entry : s_sharedCloudFields) {
 			auto &state = s_fieldStates.find(entry.first)->second;
@@ -2130,6 +2138,55 @@ bool drawModernCloud(const FieldKey &key, FieldState &state, float fade, float s
 }
 } // namespace
 
+#if defined(ZH_RENDERER_SDL_GPU)
+// Particle systems can outlive both cleanup and the final damage tick. Snapshot
+// the live owner and visible sites here, never from the parallel render window.
+static void updateRadiationFire(int now)
+{
+	auto *grass=TheTerrainRenderObject?TheTerrainRenderObject->grassBuffer():nullptr;
+	auto *field=grass?grass->interactions():nullptr;
+	if (field) field->beginRadiation();
+	static NameKeyType key=NAMEKEY("LifetimeUpdate");
+	for (auto &entry : s_fieldStates) {
+		auto &state=entry.second;
+		state.radiationFire=false;
+		if (!field || !TheGlobalData->m_interactiveVegetation || !ThePartitionManager ||
+			state.particleSource || state.gone>=0 || state.stealth<=0 || state.object==INVALID_ID ||
+			state.cloudReportPalette!=1 || state.radius<100.f ||
+			field->observer!=TheObserverCamera.getShroudPlayerIndex()) continue;
+		auto *owner=TheGameLogic->findObjectByID(state.object);
+		if (!owner || owner->isDestroyed() || owner->isEffectivelyDead() ||
+			!owner->isKindOf(KINDOF_CLEANUP_HAZARD) ||
+			HazardCloudPolicy::paletteForOwner(owner->getTemplate()->getName().str())!=1) continue;
+		auto *life=static_cast<LifetimeUpdate *>(owner->findUpdateModule(key));
+		if (!life || Int(life->getDieFrame())<=now) continue;
+		const auto &p=state.centre;
+		const float z=TheTerrainRenderObject->getDrawHeight(p.x,p.y);
+		if (p.z-z>=FIELD_ON_GROUND) continue;
+		// Restoring or revealing an established field keeps its phase.
+		// Leave the normal visibility fade on its separate clock.
+		const Int born=(std::min)(state.visualBorn,state.sourceStart);
+		auto *zone=field->radiation(unsigned(state.object),{p.x,p.y,z},state.radius,
+			born,Int(life->getDieFrame()));
+		if (!zone) continue;
+		state.visualBorn=born;
+		state.radiationFire=state.radiationScar=true;
+		state.cloudDieFrame=Int(life->getDieFrame());
+		for (auto &site : zone->sites) {
+			auto &root=site.root;
+			site.visible=false;
+			if (!grass->fireGround(root.x,root.y,site.radius*.6f)) continue;
+			root.z=TheTerrainRenderObject->getDrawHeight(root.x,root.y);
+			Coord3D pos;
+			pos.set(root.x,root.y,root.z);
+			if (ThePartitionManager->getShroudStatusForPlayer(field->observer,&pos)!=CELLSHROUD_CLEAR) continue;
+			site.visible=true;
+			site.snow=grass->snowy(root.x,root.y);
+		}
+	}
+}
+#endif
+
 /** This frame's fields from their systems, and each one's fade, at the sync point before the render:
 	* finding a field's object, its life and the fog over it read the logic (LOGIC-THREAD.md phase 3).
 	* `systems` is every isGroundField system in list order, empty ones too. */
@@ -2214,6 +2271,7 @@ static void updateGroundFields( const std::vector<ParticleSystem *> &systems )
 				FieldState fresh = {};
 				fresh.born = now - (skipFadeIn ? FIELD_FADE_IN : 0);
 				fresh.visualBorn = fresh.born;
+				fresh.sourceStart = now;
 				fresh.cloudGoneAt = -1;
 				fresh.cloudRevealAt = now - FIELD_FADE_IN;
 				fresh.cloudDieFrame = -1;
@@ -2260,6 +2318,10 @@ static void updateGroundFields( const std::vector<ParticleSystem *> &systems )
 		st->second.cloudReportPalette = HazardCloudPolicy::paletteForTemplate(sys->getTemplate()->getName().str());
 		if (st->second.cloudReportPalette < 0)
 			st->second.cloudReportPalette = HazardCloudPolicy::paletteForParticleSource(sys->getTemplate()->getName().str());
+		// The emitter's saved clock starts after its initial delay. Keep
+		// the earliest pulse even when the same owner emits more systems.
+		if (sys->getStartFrame() <= unsigned(now))
+			st->second.sourceStart = (std::min)(st->second.sourceStart, Int(sys->getStartFrame()));
 		st->second.sourceSystem = sys->getSystemID();
 		st->second.stealth = sys->getStealthFade();
 	}
@@ -2298,6 +2360,9 @@ static void updateGroundFields( const std::vector<ParticleSystem *> &systems )
 		}
 		updateCloudBodies((unsigned)now);
 	}
+#if defined(ZH_RENDERER_SDL_GPU)
+	updateRadiationFire(now);
+#endif
 }
 
 /** Lays the fields updateGroundFields found on the terrain into the field buffers; drawGroundFields
@@ -2775,6 +2840,11 @@ void W3DParticleSystemManager::takeReadsForRender( void )
 			return frame < c.frame || frame - c.frame > 2 * LOGICFRAMES_PER_SECOND;
 		}), m_recentSteam.end());
 		std::vector<SteamContact> steams;
+#if defined(ZH_RENDERER_SDL_GPU)
+        W3DGrassBuffer *grass = TheTerrainRenderObject ? TheTerrainRenderObject->grassBuffer() : nullptr;
+        auto *field = grass ? grass->interactions() : nullptr;
+        if (field) field->fires.clear();
+#endif
 		if (TheTerrainLogic && !TheGlobalData->m_classicGraphics)
 			for (ParticleSystemListIt it = m_allParticleSystemList.begin(); it != m_allParticleSystemList.end(); ++it)
 			{
@@ -2811,6 +2881,34 @@ void W3DParticleSystemManager::takeReadsForRender( void )
 					}
 				}
 				if (fade <= 0.0f || sys->getStealthFade() <= 0.0f) continue;
+#if defined(ZH_RENDERER_SDL_GPU)
+                if (field && fire)
+                {
+                    auto site = veg::FireSite::identify(sys->getTemplate()->getName().str());
+                    // Detached wall systems lose their world transform. Keep just the
+                    // ID to suppress residual cards even if the origin is in fog.
+                    if (site.wall && !sys->isEmitting())
+                        field->fires.emplace(sys->getSystemID(), site);
+                    else if (site.radius > 0 && ThePartitionManager &&
+                            ThePartitionManager->getShroudStatusForPlayer(field->observer, &emitter) == CELLSHROUD_CLEAR)
+                    {
+                        site.center = {emitter.x, emitter.y, emitter.z};
+                        const bool grounded = !hasWater && std::fabs(emitter.z -
+                            TheTerrainLogic->getGroundHeight(emitter.x, emitter.y)) < 6.f;
+                        site.snow = grounded && grass->snowy(emitter.x, emitter.y);
+                        if (site.wall) {
+                            // The start timestamp is saved on the client clock. A camera change
+                            // or enabling the effect mid-sweep must not restart the ignition.
+                            const UnsignedInt now = TheGameClient->getFrame();
+                            if (now >= sys->getStartFrame())
+                                site.wallAge = (now - sys->getStartFrame()) * GAME_SECONDS_PER_LOGICFRAME_REAL;
+                        }
+                        field->fires.emplace(sys->getSystemID(), site);
+                        if (site.wall && grounded)
+                            field->scorch(site.center, site.radius);
+                    }
+                }
+#endif
 				const unsigned first = (unsigned)m_waterClipSamples.size();
 				Bool anyWater = FALSE;
 				for (Particle *particle = sys->getFirstParticle(); particle; particle = particle->m_systemNext)
@@ -3156,6 +3254,64 @@ void DoParticles( RenderInfoClass &rinfo )
 		TheParticleSystemManager->doParticles(rinfo);
 }
 
+#if defined(ZH_RENDERER_SDL_GPU)
+// Draw only live sources, once in the main view. All world, stealth, terrain
+// and water reads are from the sync point. Keep the original particle systems
+// updating for lighting, mirrors, fallback, saves and live option changes.
+void W3DParticleSystemManager::drawVegetationFire(RenderInfoClass &rinfo, const AABoxClass &bbox,
+                                                  const W3DGrassBuffer &grass)
+{
+    const auto *field = grass.interactions();
+    if (field->fires.empty() && field->radiationZones.empty()) return;
+
+    const float seconds = float(field->tick) / LOGICFRAMES_PER_GAME_SECOND;
+    const float wind = .78f;
+    std::vector<veg::Emitter> sources;
+    bool winter = false, wall = false;
+    m_fireSpriteWeights.assign(m_frameView.size(), 1.f);
+    for (size_t v = 0; v < m_frameView.size(); ++v)
+    {
+        ParticleSystem *sys = m_frameView[v].system;
+        const auto it = field->fires.find(sys->getSystemID());
+        if (it == field->fires.end()) continue;
+        const auto &site = it->second;
+        if (!sys->isEmitting())
+        {
+            // A deleted segment may leave 25 ticks of old particle cards.
+            // Ground damage stops with the segment, even if no others remain.
+            if (site.wall) m_fireSpriteWeights[v] = 0.f;
+            continue;
+        }
+        if (std::fabs(bbox.Center.X - site.center.x) > bbox.Extent.X + 55.f ||
+            std::fabs(bbox.Center.Y - site.center.y) > bbox.Extent.Y + 55.f) continue;
+        site.append(sources, sys->getSystemID(), seconds, m_frameView[v].fade, wind);
+        winter |= site.snow;
+        wall |= site.wall;
+        m_fireSpriteWeights[v] = site.spriteWeight();
+    }
+    for (const auto &zone : field->radiationZones) {
+        if (!zone.active || field->tick>=zone.expires) continue;
+        const float age=(field->tick-zone.born)/LOGICFRAMES_PER_GAME_SECOND;
+        const float fade=veg::art::smooth(.75f*(zone.expires-field->tick)/LOGICFRAMES_PER_GAME_SECOND);
+        for (const auto &site : zone.sites) {
+            if (!site.visible || std::fabs(bbox.Center.X-site.root.x)>bbox.Extent.X+55.f ||
+                    std::fabs(bbox.Center.Y-site.root.y)>bbox.Extent.Y+55.f) continue;
+            if (site.append(sources,zone.center,zone.radius,seconds,age,fade,wind,grass.lushCover()))
+                winter |= site.snow;
+        }
+    }
+    if (!sources.empty() && !veg::drawFire(DX8Wrapper::_Get_D3D_Device(), cloudCamera(rinfo.Camera),
+                                          sources, seconds, wind, winter, wall))
+    {
+        // Restore full brightness if the volume pass failed. An expired
+        // wall stays hidden even when another fire needs the fallback.
+        for (size_t v = 0; v < m_frameView.size(); ++v)
+            if (m_fireSpriteWeights[v] < 1.f && m_frameView[v].system->isEmitting())
+                m_fireSpriteWeights[v] = 1.f;
+    }
+}
+#endif
+
 void W3DParticleSystemManager::doParticles(RenderInfoClass &rinfo)
 {
 
@@ -3219,6 +3375,21 @@ void W3DParticleSystemManager::doParticles(RenderInfoClass &rinfo)
 	// alpha-tested systems stay in that loop as they were.  Both loops walk the frame view, which
 	// leaves out what neither would draw: drawable systems, empty ones and ones the player cannot see.
 	refreshFrameView();
+#if defined(ZH_RENDERER_SDL_GPU)
+    m_fireSpriteWeights.clear();
+    const auto *grass = TheTerrainRenderObject ? TheTerrainRenderObject->grassBuffer() : nullptr;
+    if (TheGlobalData->m_interactiveVegetation && grass && grass->interactions() && isCloudMainPass())
+        drawVegetationFire(rinfo, bbox, *grass);
+#endif
+	// The reservation and draw loops must see exactly the same systems.
+	// Keep this pass's blend out of the shared visibility and fire lighting.
+	const auto spriteFade = [this](size_t v) {
+		const Real fade = m_frameView[v].fade;
+#if defined(ZH_RENDERER_SDL_GPU)
+		if (!m_fireSpriteWeights.empty()) return fade * m_fireSpriteWeights[v];
+#endif
+		return fade;
+	};
 	m_billboardFills.clear();
     struct BillboardReservations {
         std::vector<BillboardFill> &fills;
@@ -3237,6 +3408,8 @@ void W3DParticleSystemManager::doParticles(RenderInfoClass &rinfo)
     // Store each reservation in its owner before the next allocation/job can fail.
 	for (size_t v = 0; v < m_frameView.size(); ++v)
 	{
+		const Real fade = spriteFade(v);
+		if (fade <= 0.0f) continue;
 		ParticleSystem *sys = m_frameView[ v ].system;
 #if ZH_MODERN_WATER
 		if (replaceLegacyVesselFoam(sys, m_frameView[ v ].owner))
@@ -3257,7 +3430,7 @@ void W3DParticleSystemManager::doParticles(RenderInfoClass &rinfo)
 			continue;
 
 		const Int particles = (Int)sys->getParticleCount();
-		fill.fade = m_frameView[ v ].fade;
+		fill.fade = fade;
 		fill.system = sys;
 		fill.capacity = (particles < (Int)MAX_POINTS_PER_GROUP) ? particles : (Int)MAX_POINTS_PER_GROUP;
 		const auto water = m_waterClipRanges.find(sys->getSystemID());
@@ -3273,6 +3446,7 @@ void W3DParticleSystemManager::doParticles(RenderInfoClass &rinfo)
 		fill.pastLimit = 0;
 		fill.glow = FALSE;
 		fill.fire = sys->getTemplate()->isFireLook();
+		fill.blueFire = fill.fire && FireSmokePolicy::blueFlame(sys->getTemplate()->getName().str());
 		fill.hardEdge = sys->isAttachedToMine();
 		fill.texture =particleTexture( sys->getParticleTypeName() );
         m_billboardFills.push_back(fill);
@@ -3383,8 +3557,9 @@ void W3DParticleSystemManager::doParticles(RenderInfoClass &rinfo)
 	size_t nextFill = 0;
 	for (size_t v = 0; v < m_frameView.size(); ++v)
 	{
+		const Real fade = spriteFade(v);
+		if (fade <= 0.0f) continue;
 		ParticleSystem *sys = m_frameView[ v ].system;
-		const Real fade = m_frameView[ v ].fade;
 
 		// first, as a reserved system is never a smudge
 		if (nextFill < m_billboardFills.size() && m_billboardFills[ nextFill ].system == sys)

@@ -235,6 +235,9 @@ public:
 	void removeModelShadow(DrawableID id);
 	void removeAllProps(void);
 
+#if defined(ZH_RENDERER_SDL_GPU)
+	W3DGrassBuffer *grassBuffer() const { return m_grassBuffer; }
+#endif
 	void unitMoved( Object *unit );
 	void notifyShroudChanged(void);
 	void removeTreesAndPropsForConstruction(

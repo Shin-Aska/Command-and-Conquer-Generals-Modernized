@@ -811,14 +811,16 @@ const unsigned NORMAL_MAPPED_LIGHTS = 4;
 	"}\n" \
 	"\n"
 
+// A negative packed value selects Black Napalm. Its magnitude is always above zero.
 // The whole number's low three bits are the flipbook's log2 frames a side (ParticleSystemTemplate's
 // FlipbookGrid, 0 for a plain card), and the bend works in the frame's own coordinates and stays
 // inside its cell, so a flipbook frame flickers like a whole card and never reaches into the next
 // frame.  The cell comes from the interpolated coordinate itself: only a pixel on a cell's very edge
 // can land in the neighbour, and every frame's edge is empty.
 #define FIRE_LOOK_BEND \
-	"    float fire_age = saturate((frac(input.TexCoord1.y) - 0.01) / 0.98);\n" \
-	"    float fire_seed = floor(input.TexCoord1.y);\n" \
+	"    float fire_stamp = abs(input.TexCoord1.y);\n" \
+	"    float fire_age = saturate((frac(fire_stamp) - 0.01) / 0.98);\n" \
+	"    float fire_seed = floor(fire_stamp);\n" \
 	"    float fire_cells = (float)(1u << ((uint)fire_seed & 7u));\n" \
 	"    float2 fire_cell = min(floor(input.TexCoord0 * fire_cells), fire_cells - 1.0);\n" \
 	"    float2 fire_local = input.TexCoord0 * fire_cells - fire_cell;\n" \
@@ -835,7 +837,14 @@ const unsigned NORMAL_MAPPED_LIGHTS = 4;
 	"    float fire_grain = fire_noise(fire_at * 2.3 + float2(fire_age * 3.0, -fire_age * 6.0));\n" \
 	"    float fire_heat = saturate((1.0 - fire_age) * 0.85 + fire_shape * 0.35 - 0.1);\n" \
 	"    float fire_level = max(current.r, max(current.g, current.b));\n" \
-	"    current.rgb = lerp(current.rgb, fire_ramp(fire_heat) * fire_level, 0.65);\n" \
+	"    float3 fire_colour = fire_ramp(fire_heat);\n" \
+	"    bool black_napalm = input.TexCoord1.y < 0.0;\n" \
+	"    if (black_napalm) {\n" \
+	"        // Keep the same cooling curve with cobalt fringes and a blue-white core.\n" \
+	"        float h2 = fire_heat * fire_heat;\n" \
+	"        fire_colour = fire_colour.r * float3(0.04 + 0.78 * h2 * h2 * fire_heat, 0.06 + 0.82 * h2, 1.0);\n" \
+	"    }\n" \
+	"    current.rgb = lerp(current.rgb, fire_colour * fire_level, black_napalm ? 0.82 : 0.65);\n" \
 	"    float fire_edge = fire_age * fire_age * 0.9 - 0.1;\n" \
 	"    float fire_keep = smoothstep(fire_edge, fire_edge + 0.2, fire_shape * (0.5 + 0.5 * fire_grain));\n"
 

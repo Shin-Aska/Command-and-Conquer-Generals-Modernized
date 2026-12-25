@@ -92,6 +92,7 @@ public:
 	virtual void reset( void );   ///< reset system
 		
 	virtual void addScorch(const Coord3D *pos, Real radius, Scorches type);
+	void vegetationBlast(const Coord3D *pos, Real radius) override;
 	virtual void addGroundMark(const Coord3D *pos, Real radius, Int type);
 	virtual void addCrater(const Coord3D *pos, Real radius);
 	virtual void structureFell(const Coord3D *pos, Real radius);

@@ -71,7 +71,7 @@ static int gpu()
     projection._34=1;projection._43=-100.0f/99;
     CHECK(device->SetTransform(D3DTS_WORLD,&identity)==D3D_OK);CHECK(device->SetTransform(D3DTS_VIEW,&identity)==D3D_OK);
     CHECK(device->SetTransform(D3DTS_PROJECTION,&projection)==D3D_OK);
-    auto draw=[&](bool soft,bool fire,float width,float age,bool classic=false,bool reflection=false,unsigned fault=0) {
+    auto draw=[&](bool soft,bool fire,float width,float age,bool classic=false,bool reflection=false,unsigned fault=0,bool napalm=false) {
         RenderPost::Settings settings;settings.Classic=classic;device->Begin_Post(settings);
         const auto scope=device->Begin_Post_View(true,1,100,reflection);
         frame->Set_Target(frame->Back_Buffer_Target());
@@ -82,7 +82,7 @@ static int gpu()
         state(D3DRS_DESTBLEND,fire?D3DBLEND_ONE:D3DBLEND_INVSRCALPHA);
         RenderParticles::SetSoftParticles(device,soft);RenderParticles::SetFireLook(device,fire);
         device->Refuse_Next_Sprite_For_Test(fault);
-        const float packed=17+0.01f+0.98f*age;
+        const float packed=(napalm?-1.f:1.f)*(17+0.01f+0.98f*age);
         Vertex vertices[]={{-2,-2,2,0,0,1,0xFFFFFFFF,0,1,width,packed},
             {6,-2,2,0,0,1,0xFFFFFFFF,2,1,width,packed},{-2,6,2,0,0,1,0xFFFFFFFF,0,-1,width,packed}};
         const auto recorded=device->Draws_Recorded(); const auto refused=device->Draw_Refusals();
@@ -103,6 +103,24 @@ static int gpu()
     for(unsigned fault:{1u,2u,4u,8u})CHECK(draw(true,false,0.5f,0.8f,false,false,fault)==hard);
     const auto fire=draw(false,true,0.5f,0.8f);CHECK(fire!=hard);CHECK(draw(false,true,0.5f,0.2f)!=fire);
     if(fire.size()==hard.size())CHECK(fire[(8*16+8)*4+2]>fire[(8*16+8)*4]);
+    // Render the original particles without a vegetation pass. The upgraded
+    // wall stays blue as it cools and the flame breaks up like the regular one.
+    const auto blue=draw(false,true,0.5f,0.8f,false,false,0,true);
+    const auto young=draw(false,true,0.5f,0.2f,false,false,0,true);
+    CHECK(blue.size()==fire.size() && young.size()==blue.size());
+    if(blue.size()==16*16*4 && fire.size()==blue.size() && young.size()==blue.size()) {
+        const size_t centre=(8*16+8)*4;
+        CHECK(blue[centre]>blue[centre+1] && blue[centre+1]>blue[centre+2]);
+        CHECK(young[centre]>young[centre+2] && young[centre+2]>blue[centre+2]);
+        for(size_t i=0;i<blue.size();i+=4) {
+            // With a white input the distance from white to the peak channel
+            // scales with the palette's blend strength. Alpha carries breakup.
+            CHECK(blue[i+3]==fire[i+3]);
+            const float coolLoss=blue[i+3]-blue[i],warmLoss=fire[i+3]-fire[i+2];
+            CHECK(std::abs(.65f*coolLoss-.82f*warmLoss)<=1.f);
+        }
+    }
+    CHECK(draw(false,true,0.5f,0.8f,true,false,0,true)==hard);
     CHECK(draw(false,true,0.5f,0.8f,true)==hard);
     CHECK(draw(false,true,0.5f,0.8f,false,true)==fire); // original fire math is allowed in mirrors
     CHECK(draw(true,true,0.5f,0.8f)!=fire);
