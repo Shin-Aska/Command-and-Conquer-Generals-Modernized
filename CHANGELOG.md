@@ -19,9 +19,10 @@ tracks which Linux features were accepted upstream.
   is unavailable until you turn off **Original Graphics**.
 
 - **Interactive Vegetation** reads mod weapons and timed hazards automatically.
-  Blast waves flatten grass and topple trees. Heavy impacts leave scars that
-  survive a reload. Poisoned plants recover when the field clears. Mod authors
-  can override individual weapons and fields in
+  Blast waves flatten grass and topple trees. Saves preserve falling trees,
+  tracks and scorch marks. Their timing follows game speed at every tick rate.
+  Heavy impacts leave permanent scars. Poisoned plants recover when the field
+  clears. Mod authors can override individual weapons and fields in
   [VegetationEffects.ini](GeneralsMD/Code/Data/INI/VegetationEffects.ini).
 
 - **Heat Haze** now includes the old Heat Effects setting. It stays on if
