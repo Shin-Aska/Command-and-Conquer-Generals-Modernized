@@ -254,7 +254,7 @@ public:
             draws[i].Blocks=&blocks[next];
             blocks[next++]={0,0,&values[i],sizeof(Uniform)};
             // Ground marks precede every plant draw. Only their fragment
-            // shader sees the small, bounded list of warm and cold scars.
+            // shader sees the small, bounded list of live heat sources.
             if(!i && scars) {
                 blocks[next++]={1,0,data.zones,sizeof(data.zones)};
                 draws[i].Count=2;

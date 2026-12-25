@@ -31,6 +31,7 @@
 #include "PreRTS.h"	// This must go first in EVERY cpp file int the GameEngine
 #include "Common/Xfer.h"
 #include "GameClient/TerrainVisual.h"
+#include <cmath>
 
 
 #ifdef _INTERNAL
@@ -76,9 +77,30 @@ void TerrainVisual::init( void )
 void TerrainVisual::reset( void )
 {
 
+	nuclearScars.clear();
 	m_filenameString.clear();
 
 }  // end reset
+
+void TerrainVisual::NuclearScars::xfer(Xfer *xfer)
+{
+	XferVersion version=1;
+	xfer->xferVersion(&version,1);
+	xfer->xferInt(&observer);
+	UnsignedInt count=UnsignedInt(strikes.size());
+	xfer->xferUnsignedInt(&count);
+	if (xfer->getXferMode()==XFER_LOAD) {
+		if (count>65535) throw XFER_INVALID_PARAMETERS;
+		strikes.resize(count);
+	}
+	for (auto &mark:strikes) {
+		xfer->xferReal(&mark.x);
+		xfer->xferReal(&mark.y);
+		xfer->xferReal(&mark.radius);
+		if (!std::isfinite(mark.x) || !std::isfinite(mark.y) || !(mark.radius>=100 && mark.radius<=300))
+			throw XFER_INVALID_PARAMETERS;
+	}
+}
 
 //-------------------------------------------------------------------------------------------------
 /** Update */

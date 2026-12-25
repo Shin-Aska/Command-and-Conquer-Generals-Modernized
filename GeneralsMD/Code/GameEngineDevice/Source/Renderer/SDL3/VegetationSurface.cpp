@@ -69,6 +69,8 @@ void Surface::setVisibility(std::vector<uint8_t> cells) {
 void Surface::reset() {
     std::fill(directory.begin(),directory.end(),0);
     pages.clear();free.clear();cacheBytes=0;occupied=rejected=0;
+    ash.clear();ashVersion=++revision;
+    if(ash.capacity()>128) std::vector<AshTile>().swap(ash);
     if(pages.capacity()>64) std::vector<Page>().swap(pages);
     directoryVersion=++revision;dirty=false;next=INT_MAX;
 }
@@ -79,7 +81,7 @@ void Surface::reset() {
 bool Surface::impact(Kind kind, Vec at, float radius, int now) {
     if((kind!=Scorch && kind!=Blast) || !contains(at.x,at.y) || !(radius>0)) return false;
     const auto address=directory[cell(at.y)/Cells*width+cell(at.x)/Cells];
-    if(address) {
+    if(address&0xffff) {
         const float reach=std::min(5.f,radius*.45f);
         for(const auto& prior:pages[slot(address)].stamps) {
             if(prior.kind!=kind || prior.radius!=radius || prior.end()<=now ||
@@ -92,7 +94,7 @@ bool Surface::impact(Kind kind, Vec at, float radius, int now) {
             const int top=std::min(height-1,cell(center.y+r)/Cells);
             for(int y=bottom;y<=top;++y) for(int x=left;x<=right;++x) {
                 const auto addr=directory[y*width+x];
-                if(!addr) continue;
+                if(!(addr&0xffff)) continue;
                 auto& page=pages[slot(addr)];
                 for(auto& stamp:page.stamps) {
                     if(stamp.kind!=kind || stamp.radius!=radius ||
@@ -122,19 +124,19 @@ bool Surface::add(const Stamp& mark) {
     unsigned need=0;
     for(int y=bottom;y<=top;++y) for(int x=left;x<=right;++x) {
         auto address=directory[y*width+x];
-        if(!address) ++need;
+        if(!(address&0xffff)) ++need;
         else if(pages[slot(address)].stamps.size()>=MaxStamps) {++rejected;return false;}
     }
     if(occupied+need>MaxPages || right<left || top<bottom) {++rejected;return false;}
     for(int y=bottom;y<=top;++y) for(int x=left;x<=right;++x) {
         const int index=y*width+x;
         auto& address=directory[index];
-        if(!address) {
+        if(!(address&0xffff)) {
             unsigned n;
             if(free.empty()) {n=unsigned(pages.size());pages.emplace_back();}
             else {n=free.back();free.pop_back();}
             pages[n].index=index;
-            address=(n%Columns+1) | ((n/Columns+1)<<8);
+            address|=(n%Columns+1) | ((n/Columns+1)<<8);
             directoryVersion=++revision;
             ++occupied;
         }
@@ -180,6 +182,59 @@ void Surface::cool(Vec p,float r,int now) {
     }
 }
 
+// Bake once per visible strike. RG locates the crater, B kills plants and A
+// ranks overlapping strikes by distance from their cores. The same world
+// samples are written into both gutters. No timers or per-frame repaint.
+bool Surface::fallout(Vec center,float radius) {
+    if(!contains(center.x,center.y) || !(radius>=100 && radius<=300)) return false;
+    constexpr float step=Size/AshInterior;
+    const float span=radius+step;
+    const int x0=std::max(0,cell(center.x-span)/Cells),x1=std::min(width-1,cell(center.x+span)/Cells);
+    const int y0=std::max(0,cell(center.y-span)/Cells),y1=std::min(height-1,cell(center.y+span)/Cells);
+    const auto before=ashVersion;
+    for(int y=y0;y<=y1;++y) for(int x=x0;x<=x1;++x) {
+        const int index=y*width+x;
+        auto& address=directory[index];
+        AshTile* tile=address>>16?&ash[(address>>16)-1]:nullptr;
+        for(int j=0;j<AshSide;++j) for(int i=0;i<AshSide;++i) {
+            const int u=x*AshInterior+i-1,v=y*AshInterior+j-1;
+            if(u<0 || v<0 || u>=2*(cellsX-1) || v>=2*(cellsY-1)) continue;
+            const int c=(v/2)*cellsX+u/2;
+            if(wet(c) || !observable(c)) continue;
+            const float dx=(world(0)+(u+.5f)*step-center.x)/radius;
+            const float dy=(world(0)+(v+.5f)*step-center.y)/radius;
+            const float r=sqrtf(dx*dx+dy*dy);
+            if(r>=1) continue;
+            const float edge=.12f*art::randomAt(u/3,v/3,66)+.08f*art::randomAt(u,v,97);
+            const float burn=art::smooth((1-r-edge)*5.5f);
+            const Pixel mark=colour({.5f+.5f*dx,.5f+.5f*dy,burn},unsigned(255*(1-r)+.5f));
+            if(!(mark&0xff0000)) continue;
+            if(!tile) {
+                if(ash.size()>=0xffff) {++rejected;return ashVersion!=before;}
+                ash.push_back({index,0,{}});
+                tile=&ash.back();
+                address|=Pixel(ash.size())<<16;
+                directoryVersion=++revision;
+            }
+            auto& pixel=tile->pixels[j*AshSide+i];
+            if((mark>>16)<=(pixel>>16)) continue;
+            pixel=mark;
+            if(tile->version<=before) tile->version=ashVersion=++revision;
+        }
+    }
+    return ashVersion!=before;
+}
+
+float Surface::burnAt(Vec p) const {
+    if(!contains(p.x,p.y)) return 0;
+    const int x=cell(p.x)/Cells,y=cell(p.y)/Cells;
+    const auto entry=directory[y*width+x]>>16;
+    if(!entry) return 0;
+    const int u=int((p.x-world(x*Cells))*(AshInterior/Size))+1;
+    const int v=int((p.y-world(y*Cells))*(AshInterior/Size))+1;
+    return ((ash[entry-1].pixels[v*AshSide+u]>>16)&255)/255.f;
+}
+
 void Surface::setSnow(bool enabled,int now) {
     if(snow==enabled) return;
     snow=enabled;
@@ -210,7 +265,7 @@ void Surface::update(int now) {
                 return true;
             }),marks.end());
             if(marks.empty()) {
-                directory[page.index]=0;page.index=-1;
+                directory[page.index]&=0xffff0000u;page.index=-1;
                 directoryVersion=++revision;
                 --occupied;
                 free.push_back(n);
@@ -391,7 +446,7 @@ Pixel Surface::sample(Vec p) const {
     if(!contains(p.x,p.y)) return Neutral;
     const int x=cell(p.x)/Cells,y=cell(p.y)/Cells;
     auto addr=directory[y*width+x];
-    if(!addr) return Neutral;
+    if(!(addr&0xffff)) return Neutral;
     const auto& page=pages[slot(addr)];
     const int u=std::clamp(int((p.x-world(x*Cells))/Step)+1,1,Interior);
     const int v=std::clamp(int((p.y-world(y*Cells))/Step)+1,1,Interior);

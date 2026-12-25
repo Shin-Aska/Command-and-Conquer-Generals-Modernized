@@ -36,6 +36,7 @@
 #include "Common/Terrain.h"
 #include "Common/Snapshot.h"
 #include "Common/MapObject.h"
+#include <vector>
 
 // FORWARD REFERENCES /////////////////////////////////////////////////////////////////////////////
 class TerrainType;
@@ -215,6 +216,18 @@ class TerrainVisual : public Snapshot,
 public:
 
 	enum {NumSkyboxTextures = 5};
+
+	// A separate visual save block lets an older build skip these marks.
+	// The atlas, fire emitters and shock waves never enter the snapshot.
+	struct NuclearScars : Snapshot {
+		struct Strike { Real x,y,radius; };
+		std::vector<Strike> strikes;
+		Int observer = -1;
+		void clear() { strikes.clear(); observer=-1; }
+		void xfer(Xfer *xfer) override;
+		void crc(Xfer *) override {}
+		void loadPostProcess() override {}
+	} nuclearScars;
 
 	TerrainVisual();
 	virtual ~TerrainVisual();

@@ -1322,7 +1322,10 @@ void W3DTreeBuffer::loadTreesInVertexAndIndexBuffers(RefRenderObjListIterator *p
 					m_trees[curTree].hasWaterForDraw, vLoc.Z, m_trees[curTree].waterHeightForDraw);
 				curVb->ny = 1.0f - m_treeTypes[type].m_data->m_darkening*m_trees[curTree].pushAside;
 #if defined(ZH_RENDERER_SDL_GPU)
-				if (pose) curVb->ny *= pose->shade;
+				if (pose) {
+					curVb->ny *= pose->shade;
+					if (pose->consumed>=0) curVb->nx=0;
+				}
 #endif
 				curVb->nz = loc.Z;
 				if (doVertexLighting) {
@@ -1478,7 +1481,10 @@ void W3DTreeBuffer::updateVertexBuffer(void)
 					vLoc.Z, tree.waterHeightForDraw);
 				curVb->ny = 1.0f - m_treeTypes[type].m_data->m_darkening*tree.pushAside;
 #if defined(ZH_RENDERER_SDL_GPU)
-				if (pose) curVb->ny *= pose->shade;
+				if (pose) {
+					curVb->ny *= pose->shade;
+					if (pose->consumed>=0) curVb->nx=0;
+				}
 #endif
 				curVb++;
 			}
@@ -1718,6 +1724,8 @@ void W3DTreeBuffer::clearAllTrees(void)
 #if defined(ZH_RENDERER_SDL_GPU)
 	m_reactions.clear();
 	m_reactionFrame = -1;
+	m_ashVersion = 0;
+	m_animatingReactions = false;
 #endif
 	Int j;
 	for (j=0; j<m_numModelShadows; j++) {
@@ -2540,6 +2548,8 @@ void W3DTreeBuffer::reactToVegetation(veg::Battlefield *field)
 		if (!m_reactions.empty()) m_anythingChanged = true;
 		m_reactions.clear();
 		m_reactionFrame = -1;
+		m_ashVersion = 0;
+		m_animatingReactions = false;
 		if (!field) return;
 		m_observer = field->observer;
 	}
@@ -2547,7 +2557,10 @@ void W3DTreeBuffer::reactToVegetation(veg::Battlefield *field)
 	if (now == m_reactionFrame) return;
 	const int previous = m_reactionFrame;
 	m_reactionFrame = now;
-	if (field->shocks.empty() && field->contacts.empty() && m_reactions.empty()) return;
+	const bool newAsh = m_ashVersion != field->surface.ashVersion;
+	if (field->shocks.empty() && field->contacts.empty() && !newAsh && !m_animatingReactions) return;
+	m_ashVersion = field->surface.ashVersion;
+	m_animatingReactions = false;
 	for (Int i=0; i<m_numTrees; ++i) {
 		TTree &tree = m_trees[i];
 		if (tree.treeType < 0 || tree.drawableID == INVALID_DRAWABLE_ID) continue;
@@ -2557,6 +2570,10 @@ void W3DTreeBuffer::reactToVegetation(veg::Battlefield *field)
 			continue;
 		}
 		const veg::Vec root{tree.location.X,tree.location.Y,tree.location.Z};
+		if (newAsh && !tree.hasWaterForDraw && field->surface.burnAt(root)>=.62f) {
+			auto &pose = m_reactions[id];
+			if (pose.consumed<0) pose.consumed = previous<0 ? now : now+180;
+		}
 		const auto visible = [&]() {
 			Coord3D pos;
 			pos.set(root.x,root.y,root.z);
@@ -2595,11 +2612,12 @@ void W3DTreeBuffer::reactToVegetation(veg::Battlefield *field)
 		auto &pose = state->second;
 		const bool settled = pose.down;
 		const bool changed = pose.step(now);
-		if (!settled && pose.down) {
+		if (!settled && pose.down && !pose.gone(now)) {
 			const float length = height*.45f;
 			field->surface.add({veg::Surface::Trunk,root+pose.direction*length,pose.direction,3,length,now});
 		}
 		if (pose.expired(now)) m_reactions.erase(state);
+		else if (!pose.gone(now)) m_animatingReactions = true;
 		if (changed) {
 			if (!tree.moved) {
 				tree.moved = true;

@@ -65,6 +65,7 @@
 #include "Platform/WaterFoamParticlePolicy.h"
 #include "Platform/FireSmokePolicy.h"
 #if defined(ZH_RENDERER_SDL_GPU)
+#include "GameClient/TerrainVisual.h"
 #include "W3DDevice/GameClient/W3DGrassBuffer.h"
 #endif
 #include <map>
@@ -2166,8 +2167,11 @@ static void updateRadiationFire(int now)
 		// Restoring or revealing an established field keeps its phase.
 		// Leave the normal visibility fade on its separate clock.
 		const Int born=(std::min)(state.visualBorn,state.sourceStart);
+		const auto previous=field->surface.ashVersion;
 		auto *zone=field->radiation(unsigned(state.object),{p.x,p.y,z},state.radius,
 			born,Int(life->getDieFrame()));
+		if (previous!=field->surface.ashVersion && TheTerrainVisual)
+			TheTerrainVisual->nuclearScars.strikes.push_back({p.x,p.y,(std::min)(state.radius,300.f)});
 		if (!zone) continue;
 		state.visualBorn=born;
 		state.radiationFire=state.radiationScar=true;

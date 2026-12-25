@@ -313,6 +313,8 @@ private:
 	std::unordered_map<uint32_t, veg::TreeReaction> m_reactions;
 	const veg::TreeReaction *reaction(const TTree &tree) const;
 	Int m_reactionFrame = -1, m_observer = -1;
+	uint64_t m_ashVersion = 0;
+	bool m_animatingReactions = false;
 #endif
 	std::vector<Int> m_movedTrees;	///< the trees with moved set, in the order stepTrees moved them
 	IDirect3DPixelShader9 *	m_dwTreePixelShader;	///<D3D pixel shader

@@ -40,11 +40,21 @@ float4 samplePage(float2 page,float2 local,float2 layout) {
 float2 pageAt(float2 origin) {
     return round(Imprint.Load(int3(origin,0)).rg*255);
 }
-float4 impression(float4 coords) {
+float4 impression(float4 coords,out float4 scar) {
+    scar=0;
 #ifdef GAME_VEGETATION
     if(coords.w<=0) return 0;
-#endif
+    float4 address=round(Imprint.Load(int3(floor(coords.xy),0))*255);
+    float2 page=address.rg;
+    uint slot=uint(address.b)+uint(address.a)*256;
+    if(slot) {
+        --slot;
+        float2 uv=float2(slot%54,-int(1+slot/54))*10+1+frac(coords.xy)*8;
+        scar=Imprint.SampleLevel(Linear,float2(0,1)+uv*float2(1./544,coords.w),0);
+    }
+#else
     float2 page=pageAt(floor(coords.xy));
+#endif
     if(page.x==0) return float4(0,0,0,0);
     float4 a=samplePage(page,frac(coords.xy),coords.zw);
     return float4((a.rg*255-128)/127,a.ba);
@@ -82,8 +92,7 @@ void frost(float height,inout float3 p,inout float3 colour) {
 #endif
 float4 sheet(float2 world) { return float4((world+Marks.x)*Marks.y,Marks.zw); }
 #ifdef SURFACE_VERTEX
-void press(float2 root,float height,inout float3 p,inout float3 colour) {
-    float4 mask=impression(sheet(root));
+void press(float4 mask,float height,inout float3 p,inout float3 colour) {
     float load=saturate(max(length(mask.xy),mask.z));
     p.xy+=mask.xy*height*.85;
     p.z-=load*height*.94+(mask.w>.86?8:0);
@@ -92,6 +101,19 @@ void press(float2 root,float height,inout float3 p,inout float3 colour) {
     float glow=mask.w*mask.w*smoothstep(.63,.93,mask.z);
     colour+=float3(.58,.144,.019)*glow;
 }
+#ifndef GAME_VEGETATION
+void press(float2 root,float height,inout float3 p,inout float3 colour) {
+    float4 scar;
+    press(impression(sheet(root),scar),height,p,colour);
+}
+#else
+// All vertices of a burned plant collapse to its root. Only the broken
+// fringe retains short stubble, with neither sway nor moving highlights.
+void charPlant(float burn,float3 root,inout float3 p,inout float3 colour) {
+    p=lerp(p,root,smoothstep(0.,.62,burn));
+    colour=lerp(colour,float3(.054,.043,.036),smoothstep(0.,.16,burn));
+}
+#endif
 #endif
 struct Input {
     [[vk::location(0)]] float3 p:POSITION;
@@ -224,7 +246,13 @@ ColourOut main(uint vertex:SV_VertexID,uint instance:SV_InstanceID) {
 #ifdef WINTER
     frost(p.z-anchor.z,p,col);
 #endif
-#ifdef SURFACE_VERTEX
+#ifdef GAME_VEGETATION
+    float4 scar;
+    float4 mask=impression(sheet(anchor.xy),scar);
+    press(mask,p.z-anchor.z,p,col);
+    charPlant(scar.b,anchor.xyz,p,col);
+    if(scar.b>0) stiff=1;
+#elif defined(SURFACE_VERTEX)
     press(anchor.xy,p.z-anchor.z,p,col);
 #endif
     return blade(p,col*shade,p.z-anchor.z,facing,tip,flags>>25,stiff);
@@ -245,11 +273,14 @@ UVOut main([[vk::location(0)]] uint vertex:TEXCOORD0,uint instance:SV_InstanceID
     float foot=anchor.z+side*asfloat(a.z);
     float2 lean=Forward.xy/max(length(Forward.xy),.01);
     float3 p=float3(anchor.xy+delta*(1+Params.y)+lean*(h>0?Params.w:0),foot+h);
-    p+=Wind[a.w>>25].xyz*h*(1-((a.w>>16)&255u)/255.);
+    float4 scar;
+    float4 mask=impression(sheet(anchor.xy),scar);
+    if(scar.b==0) p+=Wind[a.w>>25].xyz*h*(1-((a.w>>16)&255u)/255.);
     float3 c=float3(a.x&255u,(a.x>>8)&255u,(a.x>>16)&255u)*(2./255.);
     bool snow=(a.x>>24)==0;
     if(snow) frost(h,p,c);
-    press(anchor.xy,p.z-foot,p,c);
+    press(mask,p.z-foot,p,c);
+    charPlant(scar.b,anchor.xyz,p,c);
     UVOut o;
     o.p=project(p);
     o.uv=(float2((a.w>>9)&7u,(a.w>>12)&7u)+float2(vertex>=2?.94:.06,h>0?.94:.06))*.125;
@@ -276,7 +307,8 @@ CoverOut main(Input i,uint instance:SV_InstanceID) {
     uint slot=(uint(Detail.x)+instance)*2;
     float4 root=asfloat(Plants[slot]);
     uint4 a=Plants[slot+1];
-    float4 mask=impression(sheet(root.xy));
+    float4 scar;
+    float4 mask=impression(sheet(root.xy),scar);
     float load=length(mask.xy);
     float2 axis=mask.xy/max(.001,load),yaw,fall;
     sincos((a.z&255u)*.0245436926,yaw.y,yaw.x);
@@ -284,7 +316,7 @@ CoverOut main(Input i,uint instance:SV_InstanceID) {
     float3 n=orientCover(i.a,yaw,axis,fall);
     float variation=((a.z>>8)&255u)/255.;
     float3 local=i.p;
-    local.xy+=Wind[a.w>>25].xy*local.z*local.z*.133*(1-mask.z)*fall.y;
+    if(scar.b==0) local.xy+=Wind[a.w>>25].xy*local.z*local.z*.133*(1-mask.z)*fall.y;
     float scale=root.w*(1-.47*saturate(load)-.25*mask.z);
     float3 p=root.xyz+orientCover(local,yaw,axis,fall)*scale;
     float3 col=i.c.rgb*lerp(float3(.77,.86,.84),float3(1.14,1.04,.91),variation);
@@ -300,11 +332,12 @@ CoverOut main(Input i,uint instance:SV_InstanceID) {
     float light=i.c.a>.5?.72+.50*key+.13*abs(key):.71+.47*key;
     float3 tint=float3(a.x&255u,(a.x>>8)&255u,(a.x>>16)&255u)/255.;
     col=lerp(col,float3(.082,.063,.052),saturate(mask.z*1.25))*max(.32,light);
+    charPlant(scar.b,root.xyz,p,col);
     CoverOut o;
     o.p=project(p);
     o.uv=i.t;
     o.colour=col*tint*visibility(root.xy);
-    o.state=float2(mask.z,i.c.a);
+    o.state=float2(max(mask.z,scar.b*3),i.c.a);
     return o;
 }
 )";
@@ -360,26 +393,50 @@ float soilNoise(float2 p) {
 #if defined(SURFACE_PIXEL) || defined(GROUND_IMPRESSIONS)
 // Loose ash merges with exposed soil in uneven drifts. A low, oblique sun
 // catches the far lip of the shallow impact bowl.
+#ifdef GAME_VEGETATION
+float4 falloutSoil(float2 world,float4 scar,float grain,float age) {
+    // Blend the distance, not two unrelated sets of UVs. Sampling all
+    // ash in world space also avoids a repeated pattern on adjacent hits.
+    float2 p=world*.005;
+    float r=1.-scar.a,soot=scar.b;
+    float2 normal=scar.rg*2.-1.;
+#else
 float4 falloutSoil(float2 p,float grain,float soot,float age) {
+    float r=length(p);
+    float2 normal=p;
+#endif
     float wide=soilNoise(p*7.3+19.2)-.5;
     float grit=soilNoise(p*41.3)-.5;
     float fines=soilNoise(p*152.)-.5;
-    float r=length(p);
+#ifdef GAME_VEGETATION
+    float streak=soilNoise(float2(p.x*51.+p.y*28.,p.y*19.-p.x*9.)+float2(wide,grit))-.5;
+#else
     float2 ray=p/(.17+r)+float2(wide,grit)*.053;
     float streak=soilNoise(ray*40+p*11)-.5;
+#endif
     float drift=soilNoise(p*17.+float2(grit,wide)*.68)-.5;
     float surface=wide*.40+drift*.31+grit*.23+fines*.19+streak*.14;
     float d=r+.23*surface;
     float core=1-smoothstep(.11,.43,d);
     float outer=smoothstep(.37,.97,d);
     float ridge=1-smoothstep(0.,.078,abs(d-.19));
-    float sun=dot(p/max(r,.06),float2(-.83,-.56));
+    float sun=dot(normal/max(r,.06),float2(-.83,-.56));
+#ifdef GAME_VEGETATION
+    // Bare charcoal is visible all the way to the camera. Keep a narrow
+    // dust lip without turning the middle of the blast into a white disc.
+    float3 soil=lerp(float3(.094,.086,.083),float3(.205,.158,.12),outer);
+    float3 ash=float3(.112,.107,.101)+.029*sun;
+    float3 shade=lerp(soil,ash,core)+ridge*(.042-.061*sun);
+    shade=shade*(.58+.42*grain+.21*soot+surface*1.24)
+          +(.032*grit+.04*fines+.037*streak);
+#else
     float3 coal=float3(.156,.131,.119);
     float3 soil=lerp(coal,float3(.306,.236,.168),outer);
     float3 ash=float3(.268,.254,.24)+.11*sun;
     float3 shade=lerp(soil,ash,core)+ridge*(.086-.112*sun);
     shade=shade*(.52+.55*grain+.32*soot+surface*1.7)
           +(.08*grit+.069*fines+.046*streak);
+#endif
     // The front lights scattered fuel in the soil as the shock passes.
     // Age is zero for a cold scar, cleanup and the haze-only control.
     if(age>0.) {
@@ -398,7 +455,7 @@ float4 falloutSoil(float2 p,float grain,float soot,float age) {
 )";
 constexpr char markFragment[]=R"(
 cbuffer Radiation:register(b0,space3) {
-    float4 Zones[8]; // centre in sheet units, reciprocal radius, positive age only while live
+    float4 Zones[8]; // Centre in sheet units, reciprocal radius and age of live fallout only.
 };
 float grain(float2 p) {
     float3 q=frac(float3(p.xyx)*float3(.1031,.11369,.13787));
@@ -406,7 +463,8 @@ float grain(float2 p) {
     return frac((q.x+q.y)*q.z);
 }
 float4 main([[vk::location(0)]] float4 coords:TEXCOORD0,[[vk::location(1)]] float2 terrain:TEXCOORD1):SV_Target0 {
-    float4 mask=impression(coords);
+    float4 permanent;
+    float4 mask=impression(coords,permanent);
     float compact=saturate(length(mask.xy));
     float snow=terrain.x,light=terrain.y;
     float2 world=coords.xy*40;
@@ -425,11 +483,15 @@ float4 main([[vk::location(0)]] float4 coords:TEXCOORD0,[[vk::location(1)]] floa
     float3 earth=float3(.138,.106,.084)*(.84+.46*grit+.35*broken);
     float3 tint=lerp(earth*.59,lerp(powder,earth,melt),snow);
     opacity=min(.86,opacity);
-    [loop] for(int i=0;i<8 && Zones[i].z>0;i++) {
-        float2 p=(world-Zones[i].xy)*Zones[i].z;
-        if(dot(p,p)>=1 || mask.z<=0) continue;
-        float4 scar=falloutSoil(p,.5+grit,mask.z,Zones[i].w);
-        float damage=smoothstep(.015,.54,.72*mask.z+.28*compact);
+    if(permanent.b>0) {
+        float age=0;
+        [loop] for(int i=0;i<8 && Zones[i].z>0;i++) {
+            float2 offset=(world-Zones[i].xy)*Zones[i].z;
+            if(dot(offset,offset)<1) age=Zones[i].w;
+        }
+        float detail=(soilNoise(world*2.4)-.5)*(1-smoothstep(.18,.55,pixel));
+        float4 scar=falloutSoil(world,permanent,.5+detail,age);
+        float damage=smoothstep(0.,.76,permanent.b*(1+.24*grit+.16*broken));
         tint=lerp(tint,scar.rgb,damage);
         opacity=lerp(opacity,scar.a,damage);
     }

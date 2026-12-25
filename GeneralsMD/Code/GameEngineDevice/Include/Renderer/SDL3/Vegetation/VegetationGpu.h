@@ -108,7 +108,7 @@ struct SurfaceCache {
     Resource<SDL_GPUTransferBuffer> upload;
     unsigned height=0,capacity=0;
     uint64_t source=0;
-    uint64_t revision=0,directoryVersion=0;
+    uint64_t revision=0,directoryVersion=0,ashVersion=0;
     std::array<uint64_t,Surface::MaxPages> versions{};
     struct Rect {
         unsigned x,y,w,h,stride;

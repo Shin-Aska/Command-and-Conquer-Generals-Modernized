@@ -40,6 +40,7 @@
 #if defined(ZH_RENDERER_SDL_GPU)
 #include "Common/GameLOD.h"
 #include "Common/OptionsCatalog.h"
+#include "GameClient/TerrainVisual.h"
 #include "Vegetation/CoverRules.h"
 #include "Vegetation/VegetationCover.h"
 #endif
@@ -1098,11 +1099,17 @@ void W3DGrassBuffer::prepareCover(WorldHeightMap *map)
 void W3DGrassBuffer::beginInteractions()
 {
 	m_takeVehicles = false;
-	if (!interactiveGrassWanted() || !drawable() || m_cells.empty() || !TheGameLogic || !TheTerrainLogic) {
+	if (!interactiveGrassWanted() || !drawable() || m_cells.empty() ||
+		!TheGameLogic || !TheTerrainLogic || !TheTerrainVisual) {
 		if (m_field) resetInteractiveGrass();
 		return;
 	}
 	const Int viewer = TheObserverCamera.getShroudPlayerIndex();
+	auto &scars = TheTerrainVisual->nuclearScars;
+	if (viewer!=scars.observer || (m_field && Int(TheGameLogic->getFrame())<m_field->tick)) {
+		scars.clear();
+		scars.observer=viewer;
+	}
 	if (!m_field) {
 		std::vector<uint8_t> water(size_t(m_width)*m_height);
 		for (Int y=0; y<m_height; ++y)
@@ -1110,6 +1117,9 @@ void W3DGrassBuffer::beginInteractions()
 				water[y*m_width+x] = TheTerrainLogic->isUnderwater(
 					(x-m_border+.5f)*MAP_XY_FACTOR, (y-m_border+.5f)*MAP_XY_FACTOR);
 		m_field = std::make_unique<veg::Battlefield>(m_width, m_height, m_border, std::move(water), viewer);
+		// A saved field or a graphics toggle only restores cold damage.
+		for (const auto &strike : scars.strikes)
+			m_field->surface.fallout({strike.x,strike.y,0},strike.radius);
 	}
 	const bool lush = TheGlobalData->m_graphicsQuality >= TheGraphicsQualityAnchors[STATIC_GAME_LOD_ULTRA];
 	if (m_coverCells.empty() || m_lush!=lush) {
@@ -2323,14 +2333,16 @@ void W3DGrassBuffer::gatherMarks(CameraClass *camera)
 {
 	const auto &surface = m_field->surface;
 	m_visiblePages.clear();
-	for (const auto &page : surface.pages) {
-		if (page.index < 0) continue;
-		const float x = surface.world(page.index%surface.width*veg::Surface::Cells)+veg::Surface::Size*.5f;
-		const float y = surface.world(page.index/surface.width*veg::Surface::Cells)+veg::Surface::Size*.5f;
+	auto gather = [&](int index) {
+		const float x = surface.world(index%surface.width*veg::Surface::Cells)+veg::Surface::Size*.5f;
+		const float y = surface.world(index/surface.width*veg::Surface::Cells)+veg::Surface::Size*.5f;
 		// Heights range from 0..255 times MAP_HEIGHT_SCALE, even across cliffs.
 		const AABoxClass box(Vector3(x,y,128*MAP_HEIGHT_SCALE),Vector3(21,21,129*MAP_HEIGHT_SCALE));
-		if (!camera->Cull_Box(box)) m_visiblePages.push_back(page.index);
-	}
+		if (!camera->Cull_Box(box)) m_visiblePages.push_back(index);
+	};
+	for (const auto &tile : surface.ash) gather(tile.index);
+	for (const auto &page : surface.pages)
+		if (page.index>=0 && !(surface.directory[page.index]>>16)) gather(page.index);
 	if (m_marksTerrain == m_contentVersion && m_lastPages == m_visiblePages) return;
 	m_marksTerrain = m_contentVersion;
 	m_lastPages.swap(m_visiblePages);
@@ -2367,11 +2379,12 @@ bool W3DGrassBuffer::drawInstances(CameraClass *camera, const Matrix3D &world, c
 	memset(scene.zones,0,sizeof(scene.zones));
 	unsigned index=0;
 	for (const auto &zone : m_field->radiationZones) {
+		if (!zone.active || scene.tick>=zone.expires) continue;
 		auto &scar=scene.zones[index++];
 		scar[0]=zone.center.x+m_border*MAP_XY_FACTOR;
 		scar[1]=zone.center.y+m_border*MAP_XY_FACTOR;
 		scar[2]=1.f/zone.radius;
-		scar[3]=zone.active && scene.tick<zone.expires ? (scene.tick-zone.born)/LOGICFRAMES_PER_GAME_SECOND_REAL : 0.f;
+		scar[3]=(scene.tick-zone.born)/LOGICFRAMES_PER_GAME_SECOND_REAL;
 	}
 	scene.tracks = m_field->tracks;
 	scene.scorches = m_field->scorches;

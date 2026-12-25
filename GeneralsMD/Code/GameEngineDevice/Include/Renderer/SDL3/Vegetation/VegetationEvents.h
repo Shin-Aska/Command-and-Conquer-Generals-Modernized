@@ -4,7 +4,7 @@
 
 namespace veg {
 // An active visual emitter. Size zero leaves the stock particle path alone.
-// Only a live Fire Wall segment deposits local heat. Fallout uses cold blast marks.
+// Only a live Fire Wall segment deposits local heat. Fallout has its own cold mask.
 struct FireSite {
     Vec center{};
     float radius=0;
@@ -28,10 +28,9 @@ struct FalloutPatch {
                 float fade,float wind,bool full=true) const;
 };
 std::vector<FalloutPatch> falloutPatches(Vec center,float radius,int seed);
-void falloutScorch(Surface& ground,Vec center,float radius,int seed,int tick);
 
 // Only the owner can keep a field hot. Leaving sight or cleaning it up
-// immediately removes live fire. The cold scar fades with the ground mask.
+// immediately removes live fire. The surface keeps the scar independently.
 struct RadiationZone {
     uint32_t owner;
     Vec center;
@@ -70,16 +69,19 @@ private:
     struct Tread {Vec at; int last=-1;};
     std::unordered_map<uint32_t,Tread> treads;
     std::unordered_map<int,int> burnt;
+    // Owners whose ground has already burned while all fire slots were busy.
+    std::unordered_map<uint32_t,int> waitingRadiation;
     unsigned remaining=0;
 };
 
 // Separate from a map tree's saved topple transform. A genuine topple always wins.
 struct TreeReaction {
     Vec direction{};
-    int start=-1,scorched=-1;
+    int start=-1,scorched=-1,consumed=-1;
     float sine=0,cosine=1,shade=1,rest=0,growth=1;
     bool down=false;
     bool step(int now);
+    bool gone(int now) const {return consumed>=0 && now>=consumed;}
     bool expired(int now) const;
     Vec rotate(Vec local) const;
 };

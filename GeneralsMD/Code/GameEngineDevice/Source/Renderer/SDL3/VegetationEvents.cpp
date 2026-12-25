@@ -127,17 +127,6 @@ std::vector<FalloutPatch> falloutPatches(Vec center,float radius,int seed) {
     return sites;
 }
 
-void falloutScorch(Surface& ground,Vec center,float radius,int seed,int tick) {
-    ground.impact(Surface::Blast,center,radius,tick);
-    // Overlapping lobes break up the rim while keeping the ash inside the hazard.
-    for(int i=0;i<19;++i) {
-        const float r=radius*(.22f+.15f*art::randomAt(seed,i,661));
-        const float angle=art::Tau*(i+.37f*art::randomAt(seed,i,662))/19;
-        const Vec p=center+radial(angle)*(radius*(.97f+.03f*art::randomAt(seed,i,663))-r);
-        if(ground.contains(p.x,p.y)) ground.impact(Surface::Blast,p,r,tick);
-    }
-}
-
 bool FalloutPatch::append(std::vector<Emitter>& emitters,Vec p,float extent,float seconds,
                            float age,float fade,float wind,bool full) const {
     auto rand01=[](int s,int k){return art::randomAt(s,k,539);};
@@ -170,8 +159,12 @@ bool FalloutPatch::append(std::vector<Emitter>& emitters,Vec p,float extent,floa
 }
 
 void Battlefield::beginRadiation() {
+    for(auto it=waitingRadiation.begin();it!=waitingRadiation.end();) {
+        if(tick>=it->second) it=waitingRadiation.erase(it);
+        else ++it;
+    }
     radiationZones.erase(std::remove_if(radiationZones.begin(),radiationZones.end(),[&](const auto& zone) {
-        return tick-zone.lastStamp>=32*30;
+        return tick>=zone.expires;
     }),radiationZones.end());
     for(auto& zone:radiationZones) zone.active=false;
 }
@@ -180,14 +173,15 @@ RadiationZone* Battlefield::radiation(uint32_t owner,Vec at,float radius,int bor
     if(tick<0 || tick>=expires || tick<born || !surface.contains(at.x,at.y) || !(radius>=100)) return nullptr;
     radius=std::min(radius,300.f);
     auto it=std::find_if(radiationZones.begin(),radiationZones.end(),[&](const auto& z){return z.owner==owner;});
-    const int seed=surface.cell(at.y)*surface.cellsX+surface.cell(at.x);
     if(it==radiationZones.end()) {
+        // Even the ninth simultaneous strike burns the ground once. It can
+        // take a fire slot later without repainting that ground every frame.
         if(radiationZones.size()>=MaxRadiationZones) {
-            auto oldest=std::min_element(radiationZones.begin(),radiationZones.end(),
-                [](const auto& a,const auto& b){return a.lastStamp<b.lastStamp;});
-            if(oldest->active || oldest->expires>tick) return nullptr;
-            radiationZones.erase(oldest);
+            if(waitingRadiation.emplace(owner,expires).second) surface.fallout(at,radius);
+            return nullptr;
         }
+        if(!waitingRadiation.erase(owner)) surface.fallout(at,radius);
+        const int seed=surface.cell(at.y)*surface.cellsX+surface.cell(at.x);
         radiationZones.push_back({owner,at,radius,born,expires,tick-150,false,falloutPatches(at,radius,seed)});
         it=radiationZones.end()-1;
         // Only an impact may knock down trees. A delayed radiation pulse,
@@ -203,7 +197,6 @@ RadiationZone* Battlefield::radiation(uint32_t owner,Vec at,float radius,int bor
     it->born=std::min(it->born,born);
     it->expires=expires;
     if(tick-it->lastStamp>=150 || (tick+1>=expires && tick!=it->lastStamp)) {
-        falloutScorch(surface,at,radius,seed,tick);
         it->lastStamp=tick;
         if(contacts.size()<256) contacts.push_back({at,radius});
         ++scorches;
@@ -224,6 +217,7 @@ bool Battlefield::advance(int now,int viewer) {
         fires.clear();
         wallPlumes.clear();
         radiationZones.clear();
+        waitingRadiation.clear();
         observer=viewer;
         tick=-1;
         tracks=scorches=blasts=toppled=singed=0;
@@ -318,7 +312,7 @@ void Battlefield::blast(Vec at,float radius) {
 void Battlefield::finish() {surface.update(tick);}
 
 bool TreeReaction::expired(int now) const {
-    return (scorched<0 || now-scorched>=720) && (start<0 || now-start>=600);
+    return consumed<0 && (scorched<0 || now-scorched>=720) && (start<0 || now-start>=600);
 }
 bool TreeReaction::step(int now) {
     const float oldSin=sine,oldShade=shade,oldGrowth=growth;
@@ -335,6 +329,13 @@ bool TreeReaction::step(int now) {
         growth=age<510 ? 1-art::smooth((age-450)/60.f) : art::smooth((age-510)/90.f);
     }
     shade=scorched<0?1.f:.32f+.68f*art::smooth((now-scorched-480)/240.f);
+    if(consumed>=0) {
+        // Keep the initial shock wave, then consume the crown during the
+        // fire. A restored cold scar starts in the final pose.
+        growth=art::smooth((consumed-now)/90.f);
+        shade=.21f;
+        if(!growth) down=true;
+    }
     return oldSin!=sine || oldShade!=shade || oldGrowth!=growth;
 }
 Vec TreeReaction::rotate(Vec p) const {

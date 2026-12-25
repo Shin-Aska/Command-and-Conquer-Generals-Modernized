@@ -51,20 +51,25 @@ Texture Upload::texture(unsigned w,unsigned h,std::vector<Pixel> pixels,unsigned
 }
 
 unsigned SurfaceCache::prepare(SdlGpuFrame& f,const Surface& ground,Float4& marks,bool visible) {
-    if(!ground.occupied && texture) {
+    const bool marked=ground.occupied || !ground.ash.empty();
+    if(!marked && texture) {
         // No lasting marks remain. Drop the peak allocation after a
         // large fire even if the window stays open on the same map.
         texture.reset();upload.reset();capacity=height=0;
         source=0;directory.clear();
     }
-    active=ground.occupied && visible;
+    active=marked && visible;
     if(!active) return 0;
     const unsigned rows=roundUp(unsigned(ground.pages.size()),Surface::Columns)/Surface::Columns;
-    if(height<ground.height+rows*Surface::Side) {
+    constexpr unsigned side=Surface::AshSide,columns=Width/side;
+    static_assert(side==10 && columns==54);
+    const unsigned ashRows=(unsigned(ground.ash.size())+columns-1)/columns;
+    const unsigned needed=ground.height+rows*Surface::Side+ashRows*side;
+    if(height<needed) {
         // Doubling keeps normalized sample coordinates exactly equivalent
         // across resizes. An arbitrary new height rounds them differently.
         height=128;
-        while(height<ground.height+rows*Surface::Side) height*=2;
+        while(height<needed) height*=2;
         SDL_GPUTextureCreateInfo desc{};
         desc.type=SDL_GPU_TEXTURETYPE_2D;
         desc.usage=SDL_GPU_TEXTUREUSAGE_SAMPLER;
@@ -75,7 +80,7 @@ unsigned SurfaceCache::prepare(SdlGpuFrame& f,const Surface& ground,Float4& mark
     }
     marks={ground.border*CellSize,1.f/Surface::Size,float(ground.height),1.f/height};
     if(source!=ground.id) {
-        versions.fill(0);revision=directoryVersion=0;source=ground.id;
+        versions.fill(0);revision=directoryVersion=ashVersion=0;source=ground.id;
         directory.clear();
     }
     if(revision==ground.revision) return 0;
@@ -94,6 +99,17 @@ unsigned SurfaceCache::prepare(SdlGpuFrame& f,const Surface& ground,Float4& mark
         directory=ground.directory;
     }
     unsigned total=changed.empty()?0:changed.back().size();
+    // Fallout grows up from the bottom. Adding a transient page cannot move
+    // an old scar, and a track crossing it never uploads its pixels again.
+    if(ashVersion!=ground.ashVersion) {
+        for(unsigned n=0;n<ground.ash.size();++n) {
+            const auto& tile=ground.ash[n];
+            if(tile.version<=ashVersion) continue;
+            changed.push_back({n%columns*side,height-(1+n/columns)*side,side,side,side,tile.pixels.data()});
+            total+=changed.back().size();
+        }
+        ashVersion=ground.ashVersion;
+    }
     for(unsigned n=0;n<ground.pages.size();++n) {
         const auto& page=ground.pages[n];
         if(page.index<0 || versions[n]==page.version) continue;

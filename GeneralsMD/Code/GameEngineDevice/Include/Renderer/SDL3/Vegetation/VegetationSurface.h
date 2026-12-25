@@ -11,6 +11,15 @@ public:
     static constexpr unsigned MaxPages=1024, MaxStamps=384;
     static constexpr float Size=Cells*CellSize, Step=Size/Interior;
     static constexpr Pixel Neutral=0x8080;
+    // The low half of each directory entry addresses temporary impressions.
+    // The high half addresses a smaller, permanent fallout tile. It lives at
+    // the other end of the same atlas and never reserves a tread/brush slot.
+    static constexpr int AshInterior=Cells*2, AshSide=AshInterior+2;
+    struct AshTile {
+        int index;
+        uint64_t version;
+        std::array<Pixel,AshSide*AshSide> pixels;
+    };
     enum Kind { Blast, Burn, Track, Trunk, Foundation, Clearing, Scorch, Gust };
     struct Stamp {
         Kind kind;
@@ -58,6 +67,8 @@ public:
     bool impact(Kind kind, Vec at, float radius, int now);
     void remove(Vec center,int now);
     void cool(Vec center,float radius,int now);
+    bool fallout(Vec center,float radius);
+    float burnAt(Vec p) const;
     void update(int now);
     Pixel sample(Vec p) const;
 
@@ -71,6 +82,8 @@ public:
     const int width,height;
     std::vector<Pixel> directory;
     std::vector<Page> pages;
+    std::vector<AshTile> ash;
+    uint64_t ashVersion=0;
     uint64_t revision=0,directoryVersion=0;
     unsigned occupied=0,rejected=0;
     size_t cacheBytes=0;
@@ -81,7 +94,7 @@ private:
     std::vector<uint8_t> visibility,water;
     std::vector<Ink> scratch;
     void paint(int index,const Stamp&);
-    static unsigned slot(Pixel addr) {return (addr&255)-1+Columns*((addr>>8)-1);}
+    static unsigned slot(Pixel addr) {return (addr&255)-1+Columns*(((addr>>8)&255)-1);}
     void raster(Page&,int now);
 };
 } // namespace veg

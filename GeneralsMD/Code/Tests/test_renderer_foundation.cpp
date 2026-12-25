@@ -164,6 +164,13 @@ static void check_interactive_vegetation()
     CHECK(tree.rotate({0,0,20}).x>19 && tree.shade<.5f);
     CHECK(tree.step(724) && tree.expired(724) && !tree.down);
     CHECK(tree.rotate({0,0,20}).z==20 && tree.shade==1);
+    tree.consumed=183;
+    tree.step(27);
+    CHECK(tree.down && tree.growth==1 && !tree.gone(27));
+    tree.step(183);
+    CHECK(tree.gone(183) && tree.growth==0);
+    tree.step(18000);
+    CHECK(!tree.expired(18000) && tree.down && tree.growth==0 && tree.shade<.3f);
 
     // One cache slot was rebuilt in place under a new building. The count
     // stayed the same, but its new roots and topology must reach the GPU.
@@ -326,6 +333,9 @@ static void check_cover_and_radiation()
     ground.finish();
     CHECK((ground.surface.sample(center)&0xff0000)!=0);
     CHECK(ground.surface.sample({355,325,0})==Surface::Neutral); // water stays clear
+    CHECK(ground.surface.burnAt(center)==1 && ground.surface.burnAt({355,325,0})==0);
+    CHECK(ground.surface.burnAt({525,320,0})==0);
+    const auto ash=ground.surface.ashVersion;
     const auto bytes=ground.surface.cacheBytes;
     ground.advance(162,1);
     ground.beginRadiation();
@@ -336,7 +346,21 @@ static void check_cover_and_radiation()
     CHECK(!ground.surface.rejected && ground.surface.cacheBytes<=bytes);
     ground.advance(912,1);
     ground.beginRadiation();
-    CHECK(!zone->active && !ground.radiation(7,center,200,12,912));
+    CHECK(ground.radiationZones.empty() && !ground.radiation(7,center,200,12,912));
+    ground.advance(100000,1);
+    ground.finish();
+    CHECK(!ground.surface.occupied && ground.surface.sample(center)==Surface::Neutral);
+    CHECK(ground.surface.burnAt(center)==1 && ground.surface.ashVersion==ash);
+    // Temporary activity on a permanently blackened page must remain independent.
+    CHECK(ground.surface.impact(Surface::Blast,center,15,100000));
+    ground.surface.update(100000);
+    CHECK(ground.surface.sample(center)!=Surface::Neutral);
+    ground.surface.update(101000);
+    CHECK(ground.surface.sample(center)==Surface::Neutral && ground.surface.burnAt(center)==1);
+    CHECK(!ground.surface.fallout(center,200));
+    CHECK(ground.surface.ashVersion==ash);
+    ground.advance(101000,2);
+    CHECK(ground.surface.ash.empty());
     ground.advance(912,2);
     CHECK(ground.radiationZones.empty() && !ground.surface.occupied);
     // A missile can leave its radiation field well after the pressure wave.
@@ -349,6 +373,36 @@ static void check_cover_and_radiation()
     CHECK(restored && restored->born==960);
     CHECK(ground.radiation(12,center,200,990,1890)->born==960); // later pulse
     CHECK(ground.shocks.empty() && ground.scorches==1);
+    ground.advance(1,2);
+    CHECK(ground.surface.burnAt(center)==0 && ground.surface.ash.empty());
+
+    // Cold scars neither displace the eight live fires nor exhaust the brush atlas.
+    Battlefield many(360,360,4,{},0);
+    many.advance(15,0);
+    for(int i=0;i<16;++i) {
+        auto* live=many.radiation(100+i,{320.f+720*(i%4),320.f+720*(i/4),0},240,15,900);
+        CHECK(bool(live)==(i<int(MaxRadiationZones)));
+    }
+    many.finish();
+    CHECK(many.surface.ash.size()>Surface::MaxPages && many.surface.occupied==0);
+    // A field waiting on a live slot can become visible without a new impact.
+    const auto baked=many.surface.ashVersion;
+    CHECK(!many.radiation(116,{320,320,0},240,15,1200));
+    many.advance(900,0);
+    many.beginRadiation();
+    CHECK(many.radiation(116,{320,320,0},240,15,1200));
+    CHECK(many.surface.ashVersion==baked && many.shocks.empty());
+    many.advance(360000,0);
+    many.beginRadiation();
+    CHECK(many.radiationZones.empty() && !many.surface.rejected);
+    Surface rebuilt(360,360,4,{});
+    for(int i=0;i<16;++i)
+        CHECK(rebuilt.fallout({320.f+720*(i%4),320.f+720*(i/4),0},240));
+    CHECK(rebuilt.directory==many.surface.directory);
+    CHECK(rebuilt.burnAt({320,320,0})==1 && rebuilt.burnAt({2480,2480,0})==1);
+    for(size_t i=0;i<rebuilt.ash.size();++i) CHECK(rebuilt.ash[i].pixels==many.surface.ash[i].pixels);
+    rebuilt.setVisibility(std::vector<uint8_t>(360*360,0));
+    CHECK(!rebuilt.fallout({320,320,0},240) && rebuilt.ash.empty());
 }
 
 static void check_cpu()
@@ -486,6 +540,29 @@ static void check_vegetation_gpu(PosixDevice9 *device, SdlGpuFrame &frame)
     ++grass.batches.front().revision;
     CHECK(drawGrass(device,grass));
     CHECK(frame.Flush());
+
+    // The cold ash and empty center must draw with no active zones or
+    // transient brushes. Neither a new breeze nor a new tick moves them.
+    CHECK(field.surface.fallout({20,20,0},200));
+    field.advance(9000,0);
+    field.finish();
+    CHECK(!field.surface.occupied);
+    grass.zones[0][2]=grass.zones[0][3]=0;
+    auto capture=[&]() {
+        std::vector<uint8_t> pixels;
+        frame.Clear_Back_Buffer(true,true,false,0xffffffff,1,0);
+        CHECK(drawGrass(device,grass));
+        CHECK(frame.Flush());
+        CHECK(frame.Read_Back(frame.Back_Buffer(),16,8,pixels));
+        return pixels;
+    };
+    const auto cold=capture();
+    CHECK(!cold.empty() && cold[0]<125);
+    for(auto& wind:grass.wind) wind[0]=wind[1]=wind[3]=1;
+    grass.tick=18000;
+    CHECK(capture()==cold);
+    grass.batches.clear();
+    CHECK(capture()==cold);
 
     HazardCloud::Camera camera{};
     camera.view[0]=camera.view[5]=camera.view[10]=camera.view[15]=1;
