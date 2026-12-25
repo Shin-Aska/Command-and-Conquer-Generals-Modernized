@@ -33,6 +33,7 @@
 #include "Common/LocalFileSystem.h"
 #include "Common/LocalFile.h"
 #include "Common/INI.h"
+#include "Common/LatchRestore.h"
 #include "Common/ArchiveFile.h"
 #include "Common/ArchiveFileSystem.h"
 #if !defined(_WIN32)
@@ -228,6 +229,10 @@ static int GetSystemMetrics( int which )
 #include "GameLogic/Object.h"
 #define DEFINE_WEAPONBONUSCONDITION_NAMES	// TheWeaponBonusNames, for weapon_bonus_names_*
 #include "GameLogic/Weapon.h"
+#include "GameLogic/Module/MissileAIUpdate.h"
+#include "GameLogic/Module/SpawnBehavior.h"
+#include "GameLogic/TurretAI.h"
+#include "GameClient/Eva.h"
 #include "GameLogic/ObjectCreationList.h"
 #include "GameClient/CommandXlat.h"
 #include "Common/ActionManager.h"
@@ -820,6 +825,169 @@ TEST(ini_unknown_field_is_skipped_only_when_asked)
 	CHECK_EQ( WaterSettings[ TIME_OF_DAY_EVENING ].m_waterRepeatCount, 6 );
 
 	remove( TEST_INI );
+}
+
+// Exercise the actual module field tables without constructing a map or a running game.
+struct DurationIniBlock : INI
+{
+	explicit DurationIniBlock( const char *fields )
+	{
+		writeFile( TEST_INI, fields );
+		prepFile( AsciiString( TEST_INI ), INI_LOAD_OVERWRITE );
+	}
+	~DurationIniBlock()
+	{
+		unPrepFile();
+		remove( TEST_INI );
+	}
+};
+
+TEST(ini_duration_limits_keep_positive_milliseconds_out_of_the_frame_sentinels)
+{
+	CHECK_EQ( INI::scanDurationMsec( "0" ), 0 );
+	CHECK_EQ( INI::scanDurationMsec( "-1" ), -1 );
+	CHECK_EQ( INI::scanDurationMsec( "999999900" ), 999999900 );
+	CHECK_EQ( INI::scanDurationMsec( "2147483646" ), INT_MAX - 1 );
+	for( const char *text : { "2147483647", "3000000000", "4294967295", "4294967296",
+			"99999999999", "9999999999999999999", "99999999999999999999999999999999" } )
+		CHECK_EQ( INI::scanDurationMsec( text ), INT_MAX - 1 );
+
+	for( const char *text : { "bad", "-2147483649", "-999999999999999999999999" } )
+	{
+		Bool threw = FALSE;
+		try { INI::scanDurationMsec( text ); } catch( ... ) { threw = TRUE; }
+		CHECK( threw );
+	}
+	CHECK_EQ( INI::scanUnsignedInt( "4294967295" ), UINT_MAX );
+	CHECK_EQ( FrameAfterDelay( 85, 0 ), 85u );
+	CHECK_EQ( FrameAfterDelay( 85, UINT_MAX ), UINT_MAX );
+	CHECK_EQ( FrameAfterDelay( UINT_MAX - 2, 3 ), UINT_MAX );
+}
+
+TEST(ini_duration_oversized_missile_turret_and_spawn_delays_scale_at_every_match_rate)
+{
+	CHECK( bootOnce() );
+	LatchRestore<GameSpeedState> timing( TheGameSpeed, TheGameSpeed );
+	MissileAIUpdateModuleData missile;
+	SpawnBehaviorModuleData spawn;
+	TurretAIData *turret = newInstance(TurretAIData);
+	MemoryPoolObjectHolder hold( turret );
+
+	// ShockWave's Hurricane ignited at frame 85 with its fuel already expired at 84.
+	DurationIniBlock( "FuelLifetime = 99999999999\r\nEnd\r\n" )
+		.initFromINIMultiProc( &missile, MissileAIUpdateModuleData::buildFieldParse );
+	DurationIniBlock( "RecenterTime = 99999999999999999999999999999999\r\nEnd\r\n" )
+		.initFromINIMultiProc( turret, TurretAIData::buildFieldParse );
+	DurationIniBlock( "SpawnReplaceDelay = 9999999999999999999\r\nEnd\r\n" )
+		.initFromINIMultiProc( &spawn, SpawnBehaviorModuleData::buildFieldParse );
+	CHECK_EQ( missile.m_fuelLifetime.raw(), (UnsignedInt)MAX_INI_DURATION_MSEC );
+	CHECK_EQ( turret->m_recenterTime.raw(), missile.m_fuelLifetime.raw() );
+	CHECK_EQ( spawn.m_spawnReplaceDelayData.raw(), MAX_INI_DURATION_MSEC );
+	for( Int hz = SKIRMISH_MIN_TICK_RATE; hz <= SKIRMISH_MAX_TICK_RATE; ++hz )
+		for( Int speed : { 50, 100, 125, 150, 200 } )
+		{
+			GameSpeed_set( speed, hz );
+			const UnsignedInt ticks = (UnsignedInt)ceilf( ConvertDurationFromMsecsToFrames( (Real)MAX_INI_DURATION_MSEC ) );
+			CHECK( ticks > 0 && ticks < UPDATE_SLEEP_FOREVER );
+			CHECK_EQ( missile.getFuelExpirationFrame( 85 ), 85u + ticks );
+			CHECK_EQ( (UnsignedInt)turret->m_recenterTime, ticks );
+			CHECK_EQ( (Int)spawn.m_spawnReplaceDelayData, (Int)ticks );
+		}
+}
+
+TEST(ini_duration_stock_fuel_and_expiration_values_keep_their_meaning)
+{
+	CHECK( bootOnce() );
+	LatchRestore<GameSpeedState> timing( TheGameSpeed, TheGameSpeed );
+	GameSpeed_set( 100, 30 );
+	MissileAIUpdateModuleData missile;
+	const auto expires = [&missile]( const char *fields )
+	{
+		DurationIniBlock( fields ).initFromINIMultiProc( &missile, MissileAIUpdateModuleData::buildFieldParse );
+		return missile.getFuelExpirationFrame( 85 );
+	};
+	CHECK_EQ( expires( "FuelLifetime = 0\r\nEnd\r\n" ), 0x7fffffffu );
+	CHECK_EQ( expires( "FuelLifetime = 1\r\nEnd\r\n" ), 86u );
+	CHECK_EQ( expires( "FuelLifetime = 350\r\nEnd\r\n" ), 96u );
+	CHECK_EQ( expires( "FuelLifetime = 10000\r\nEnd\r\n" ), 385u );
+	CHECK_EQ( expires( "FuelLifetime = -1\r\nEnd\r\n" ), UINT_MAX );
+
+	// An old save supplies frames directly. The two stored "never" values must survive.
+	for( UnsignedInt stored : { 0x7fffffffu, UINT_MAX } )
+	{
+		missile.m_fuelLifetime.setConverted( stored );
+		CHECK_EQ( missile.m_fuelLifetime.raw(), stored );
+		CHECK_EQ( missile.m_fuelLifetime.get(), stored );
+	}
+
+	EvaCheckInfo *eva = newInstance(EvaCheckInfo);
+	MemoryPoolObjectHolder hold( eva );
+	DurationIniBlock( "ExpirationTimeMS = -1\r\nEnd\r\n" ).initFromINI( eva, eva->getFieldParse() );
+	CHECK_EQ( (UnsignedInt)eva->m_framesToExpire, UINT_MAX );
+}
+
+TEST(ini_duration_narrow_and_fractional_fields_keep_their_own_formats)
+{
+	CHECK( bootOnce() );
+	struct Fields
+	{
+		DurationFramesShort animation;
+		DurationFramesReal fractional;
+		RetailFrames frames;
+	} data;
+	static const FieldParse table[] = {
+		{ "AnimationDelay", SPEED_FIELD( Fields, animation ) },
+		{ "Fractional", SPEED_FIELD( Fields, fractional ) },
+		{ "Frames", SPEED_FIELD( Fields, frames ) },
+		{ NULL, NULL, NULL, 0 }
+	};
+	DurationIniBlock( "AnimationDelay = 65535\r\nFractional = 25.5\r\nFrames = 4294967295\r\nEnd\r\n" )
+		.initFromINI( &data, table );
+	CHECK_EQ( data.animation.raw(), USHRT_MAX );
+	CHECK_EQ( data.fractional.raw(), 25.5f );
+	CHECK_EQ( data.frames.raw(), UINT_MAX );
+
+	Bool rejected = FALSE;
+	try { DurationIniBlock( "AnimationDelay = 65536\r\nEnd\r\n" ).initFromINI( &data, table ); }
+	catch( const INIException & ) { rejected = TRUE; }
+	CHECK( rejected );
+	CHECK_EQ( data.animation.raw(), USHRT_MAX );
+}
+
+TEST(ini_duration_weapon_delays_keep_retail_rounding_before_match_scaling)
+{
+	CHECK( bootOnce() );
+	LatchRestore<GameSpeedState> timing( TheGameSpeed, TheGameSpeed );
+	WeaponStore weapons;
+	LatchRestore<WeaponStore *> binding( TheWeaponStore, &weapons );
+	writeFile( TEST_INI,
+		"Weapon LongDurationProbe\r\n"
+		"  ClipReloadTime = 999999999999\r\n"
+		"  DelayBetweenShots = Min:25 Max:9999999999\r\n"
+		"End\r\n"
+		"Weapon SingleDelayProbe\r\n"
+		"  ClipReloadTime = 25\r\n"
+		"  DelayBetweenShots = 4294967296\r\n"
+		"  PreAttackDelay = -1\r\n"
+		"End\r\n" );
+	CHECK( loadIni( TEST_INI ) );
+	remove( TEST_INI );
+	const WeaponTemplate *ranged = TheWeaponStore->findWeaponTemplate( "LongDurationProbe" );
+	const WeaponTemplate *single = TheWeaponStore->findWeaponTemplate( "SingleDelayProbe" );
+	CHECK( ranged && single );
+	if( !ranged || !single ) return;
+	WeaponBonus bonus;
+	for( Int hz : { 15, 30, 60 } )
+	{
+		GameSpeed_set( 100, hz );
+		const Int longDelay = ConvertRetailFrames( (Int)ceilf( (Real)MAX_INI_DURATION_MSEC * 0.03f ) );
+		CHECK_EQ( ranged->getClipReloadTime( bonus ), longDelay );
+		CHECK_EQ( ranged->getMinDelayBetweenShots(), ConvertRetailFrames( 1 ) );
+		CHECK_EQ( ranged->getMaxDelayBetweenShots(), longDelay );
+		CHECK_EQ( single->getDelayBetweenShots( bonus ), longDelay );
+		CHECK_EQ( single->getClipReloadTime( bonus ), ConvertRetailFrames( 1 ) );
+		CHECK_EQ( single->getPreAttackDelay( bonus ), -1 );
+	}
 }
 
 /* Data\INI\BalanceReforged.ini is loaded INI_LOAD_MULTIFILE after Weapon.ini: a Weapon block in it

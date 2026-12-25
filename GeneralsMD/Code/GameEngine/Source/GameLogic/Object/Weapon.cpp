@@ -464,7 +464,7 @@ void WeaponTemplate::reset( void )
 	if( strcasecmp(token, MIN_LABEL) == 0 )
 	{
 		// Two entry min/max
-		self->m_minDelayBetweenShots = INI::scanInt(ini->getNextToken(ini->getSepsColon()));
+		self->m_minDelayBetweenShots = INI::scanDurationMsec(ini->getNextToken(ini->getSepsColon()));
 		token = ini->getNextTokenOrNull(ini->getSepsColon());
 		if( strcasecmp(token, MAX_LABEL) != 0 )
 		{
@@ -472,12 +472,12 @@ void WeaponTemplate::reset( void )
 			self->m_maxDelayBetweenShots = self->m_minDelayBetweenShots;
 		}
 		else
-			self->m_maxDelayBetweenShots = INI::scanInt(ini->getNextToken(ini->getSepsColon()));
+			self->m_maxDelayBetweenShots = INI::scanDurationMsec(ini->getNextToken(ini->getSepsColon()));
 	}
 	else 
 	{
 		// single entry, as in no label so the first token is just a number
-		self->m_minDelayBetweenShots = INI::scanInt(token);
+		self->m_minDelayBetweenShots = INI::scanDurationMsec(token);
 		self->m_maxDelayBetweenShots = self->m_minDelayBetweenShots;
 	}
 
@@ -503,7 +503,7 @@ void WeaponTemplate::reset( void )
 //-------------------------------------------------------------------------------------------------
 /*static*/ void WeaponTemplate::parseRetailDuration( INI* ini, void * /*instance*/, void *store, const void* /*userData*/ )
 {
-	*(Int *)store = retailFramesFromMsec( INI::scanInt( ini->getNextToken() ) );
+	*(Int *)store = retailFramesFromMsec( INI::scanDurationMsec( ini->getNextToken() ) );
 }
 
 //-------------------------------------------------------------------------------------------------

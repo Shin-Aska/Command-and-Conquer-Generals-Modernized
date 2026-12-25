@@ -1573,7 +1573,7 @@ void TurretAIHoldTurretState::loadPostProcess( void )
 //----------------------------------------------------------------------------------------------------------
 StateReturnType TurretAIHoldTurretState::onEnter()
 {
-	m_timestamp = TheGameLogic->getFrame() + getTurretAI()->getRecenterTime();
+	m_timestamp = FrameAfterDelay( TheGameLogic->getFrame(), getTurretAI()->getRecenterTime() );
 
 	TurretAI* turret = getTurretAI();
 	return frameToSleepTime(turret->friend_getNextIdleMoodTargetFrame(), m_timestamp);

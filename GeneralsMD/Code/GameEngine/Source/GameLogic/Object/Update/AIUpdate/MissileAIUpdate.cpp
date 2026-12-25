@@ -590,8 +590,7 @@ void MissileAIUpdate::doIgnitionState()
 
 	// arm the missile's "warhead"
 	m_isArmed = true;
-	UnsignedInt now = TheGameLogic->getFrame();
-	m_fuelExpirationDate = d->m_fuelLifetime ? (now + d->m_fuelLifetime) : 0x7fffffff;
+	m_fuelExpirationDate = d->getFuelExpirationFrame( TheGameLogic->getFrame() );
 
 	switchToState(ATTACK_NOTURN);
 }

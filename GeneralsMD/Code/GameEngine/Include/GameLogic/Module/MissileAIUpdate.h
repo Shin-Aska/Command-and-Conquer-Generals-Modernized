@@ -68,6 +68,12 @@ public:
   DurationFramesInt             m_killSelfDelay;      ///< If I have detonated and entered the KILL-SELF state, how ling do I wait before I Kill/destroy self?
 	MissileAIUpdateModuleData();
 
+	UnsignedInt getFuelExpirationFrame( UnsignedInt ignitionFrame ) const
+	{
+		const UnsignedInt fuel = m_fuelLifetime;
+		return fuel ? FrameAfterDelay( ignitionFrame, fuel ) : DURATION_NEVER;
+	}
+
 	static void buildFieldParse(MultiIniFieldParse& p);
 
 };

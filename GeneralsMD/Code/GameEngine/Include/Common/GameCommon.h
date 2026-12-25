@@ -314,6 +314,17 @@ inline Int ClampSkirmishGameSpeedPercent( Int percent )
 	return percent == SKIRMISH_HALF_SPEED_PERCENT ? percent : ClampPlayerGameSpeedPercent( percent );
 }
 
+// Defaults and saves reserve INT_MAX and above for frame sentinels. Keep positive INI
+// durations in the range that still converts from milliseconds at the current match speed.
+constexpr UnsignedInt DURATION_NEVER = INT_MAX;
+constexpr Int MAX_INI_DURATION_MSEC = DURATION_NEVER - 1;
+
+// A long delay (including a stored UINT_MAX) must never put a deadline in the past.
+constexpr UnsignedInt FrameAfterDelay( UnsignedInt now, UnsignedInt delay )
+{
+	return delay > UINT_MAX - now ? UINT_MAX : now + delay;
+}
+
 // ----------------------------------------------------------------------------------------------
 // note that this returns a REAL value, not an int... most callers will want to
 // call ceil() on the result, so that partial frames get converted to full frames!
@@ -394,9 +405,7 @@ template <> inline Real SpeedConvertReal< SPEED_RETAIL_BURST_DELAY >( Real raw )
 // one per (kind, type) a parser ever wrote; the integer ones round as their parsers did
 template < SpeedKind K, typename T > struct SpeedConvert;
 template < SpeedKind K > struct SpeedConvert< K, Real > { static Real get( Real raw ) { return SpeedConvertReal< K >( raw ); } };
-// A default of 0x7fffffff or more is a "never" written in frames (UINT_MAX, 0x7fffffff) and stays
-// that number, as ConvertRetailFrames keeps its sentinels; no INI writes a delay of 24 days.
-template <> struct SpeedConvert< SPEED_DURATION, UnsignedInt > { static UnsignedInt get( UnsignedInt raw ) { return raw >= 0x7fffffffu ? raw : floatToUnsignedAsMsvc( ceilf( ConvertDurationFromMsecsToFrames( (Real)raw ) ) ); } };	// S8
+template <> struct SpeedConvert< SPEED_DURATION, UnsignedInt > { static UnsignedInt get( UnsignedInt raw ) { return raw >= DURATION_NEVER ? raw : floatToUnsignedAsMsvc( ceilf( ConvertDurationFromMsecsToFrames( (Real)raw ) ) ); } };	// S8
 template <> struct SpeedConvert< SPEED_DURATION, Int > { static Int get( Int raw ) { return (Int)SpeedConvert< SPEED_DURATION, UnsignedInt >::get( (UnsignedInt)raw ); } };	// an Int field the UnsignedInt parser wrote
 template <> struct SpeedConvert< SPEED_DURATION, UnsignedShort > { static UnsignedShort get( UnsignedShort raw ) { return floatToUnsignedShortAsMsvc( ceilf( ConvertDurationFromMsecsToFrames( (Real)raw ) ) ); } };	// S8
 template <> struct SpeedConvert< SPEED_RETAIL_FRAMES, UnsignedInt > { static UnsignedInt get( UnsignedInt raw ) { return ConvertRetailFrames( raw ); } };
@@ -459,7 +468,7 @@ template < SpeedKind K > struct SpeedInverse< K, Real > { static Real raw( Real 
 template <> struct SpeedInverse< SPEED_DURATION, UnsignedInt >
 {
 	// msec of game time, floored: ceil of it times the ticks a msec gives the frames back
-	static UnsignedInt raw( UnsignedInt frames ) { return frames >= 0x7fffffffu ? frames : (UnsignedInt)( (UnsignedInt64)frames * MSEC_PER_SECOND * GAME_SPEED_PERCENT / ( 100 * SIMULATION_TICK_RATE ) ); }
+	static UnsignedInt raw( UnsignedInt frames ) { return frames >= DURATION_NEVER ? frames : (UnsignedInt)( (UnsignedInt64)frames * MSEC_PER_SECOND * GAME_SPEED_PERCENT / ( 100 * SIMULATION_TICK_RATE ) ); }
 };
 template <> struct SpeedInverse< SPEED_DURATION, Int > { static Int raw( Int frames ) { return (Int)SpeedInverse< SPEED_DURATION, UnsignedInt >::raw( (UnsignedInt)frames ); } };
 template <> struct SpeedInverse< SPEED_DURATION, UnsignedShort >
@@ -502,10 +511,6 @@ public:
 private:
 	T m_raw;
 };
-
-// these two scan otherwise than their T (INI.cpp)
-template <> void SpeedScaled< SPEED_DURATION, Int >::parse( INI *ini, void *instance, void *store, const void *userData );
-template <> void SpeedScaled< SPEED_DURATION, UnsignedShort >::parse( INI *ini, void *instance, void *store, const void *userData );
 
 typedef SpeedScaled< SPEED_DURATION, UnsignedInt > DurationFrames;						///< was INI::parseDurationUnsignedInt
 typedef SpeedScaled< SPEED_DURATION, Int > DurationFramesInt;										///< was INI::parseDurationUnsignedInt into an Int
