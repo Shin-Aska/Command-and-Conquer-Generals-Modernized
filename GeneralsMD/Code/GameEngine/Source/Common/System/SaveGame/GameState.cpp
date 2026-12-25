@@ -459,8 +459,10 @@ void GameState::init( void )
 	addSnapshotBlock( "CHUNK_Partition",							ThePartitionManager,			SNAPSHOT_SAVELOAD );
 	addSnapshotBlock( "CHUNK_ParticleSystem",					TheParticleSystemManager,	SNAPSHOT_SAVELOAD );
 	addSnapshotBlock( "CHUNK_TerrainVisual",					TheTerrainVisual,					SNAPSHOT_SAVELOAD );
-	if (TheTerrainVisual)
+	if (TheTerrainVisual) {
 		addSnapshotBlock( "CHUNK_NuclearScars", &TheTerrainVisual->nuclearScars, SNAPSHOT_SAVELOAD );
+		addSnapshotBlock( "CHUNK_WeaponScars", &TheTerrainVisual->weaponScars, SNAPSHOT_SAVELOAD );
+	}
 	addSnapshotBlock( "CHUNK_GhostObject",						TheGhostObjectManager,		SNAPSHOT_SAVELOAD );
 
 	// add all the snapshot objects to our list of data blocks for deep CRCs of logic
@@ -1843,6 +1845,8 @@ void GameState::xferSaveData( Xfer *xfer, SnapshotType which )
 
 			if (TheTerrainVisual && blockInfo->snapshot==&TheTerrainVisual->nuclearScars &&
 					TheTerrainVisual->nuclearScars.strikes.empty()) continue;
+			if (TheTerrainVisual && blockInfo->snapshot==&TheTerrainVisual->weaponScars &&
+					TheTerrainVisual->weaponScars.marks.empty()) continue;
 
 			// get block name
 			blockName = blockInfo->blockName;

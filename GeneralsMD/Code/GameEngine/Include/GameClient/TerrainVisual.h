@@ -36,6 +36,7 @@
 #include "Common/Terrain.h"
 #include "Common/Snapshot.h"
 #include "Common/MapObject.h"
+#include "Platform/WeaponMark.h"
 #include <vector>
 
 // FORWARD REFERENCES /////////////////////////////////////////////////////////////////////////////
@@ -228,6 +229,16 @@ public:
 		void crc(Xfer *) override {}
 		void loadPostProcess() override {}
 	} nuclearScars;
+
+	// A separate, skippable block keeps the original nuclear save format.
+	struct WeaponScars : Snapshot {
+		std::vector<WeaponMark> marks;
+		Int observer = -1;
+		void clear() { marks.clear(); observer=-1; }
+		void xfer(Xfer *xfer) override;
+		void crc(Xfer *) override {}
+		void loadPostProcess() override {}
+	} weaponScars;
 
 	TerrainVisual();
 	virtual ~TerrainVisual();

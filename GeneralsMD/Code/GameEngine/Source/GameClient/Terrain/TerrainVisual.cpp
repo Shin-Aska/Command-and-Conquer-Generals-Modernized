@@ -78,6 +78,7 @@ void TerrainVisual::reset( void )
 {
 
 	nuclearScars.clear();
+	weaponScars.clear();
 	m_filenameString.clear();
 
 }  // end reset
@@ -99,6 +100,36 @@ void TerrainVisual::NuclearScars::xfer(Xfer *xfer)
 		xfer->xferReal(&mark.radius);
 		if (!std::isfinite(mark.x) || !std::isfinite(mark.y) || !(mark.radius>=100 && mark.radius<=300))
 			throw XFER_INVALID_PARAMETERS;
+	}
+}
+
+//-------------------------------------------------------------------------------------------------
+void TerrainVisual::WeaponScars::xfer(Xfer *xfer)
+{
+	XferVersion version = 1;
+	xfer->xferVersion(&version, 1);
+	xfer->xferInt(&observer);
+	UnsignedInt count = UnsignedInt(marks.size());
+	xfer->xferUnsignedInt(&count);
+	if (xfer->getXferMode() == XFER_LOAD) {
+		if (count > WeaponMark::MaxMarks) throw XFER_INVALID_PARAMETERS;
+		marks.resize(count);
+	}
+	for (auto &mark : marks) {
+		UnsignedByte kind = mark.kind;
+		xfer->xferUnsignedByte(&kind);
+		xfer->xferReal(&mark.x);
+		xfer->xferReal(&mark.y);
+		xfer->xferReal(&mark.radius);
+		if (kind > WeaponMark::Beam || !std::isfinite(mark.x) || !std::isfinite(mark.y) ||
+			!(mark.radius >= 4 && mark.radius <= 96)) throw XFER_INVALID_PARAMETERS;
+		mark.kind = WeaponMark::Kind(kind);
+		if (mark.kind != WeaponMark::Demolition) {
+			xfer->xferUnsignedInt(&mark.owner);
+			xfer->xferInt(&mark.tick);
+			if (mark.tick < 0) throw XFER_INVALID_PARAMETERS;
+		}
+		if (mark.kind == WeaponMark::Beam) xfer->xferUnsignedInt(&mark.launcher);
 	}
 }
 
