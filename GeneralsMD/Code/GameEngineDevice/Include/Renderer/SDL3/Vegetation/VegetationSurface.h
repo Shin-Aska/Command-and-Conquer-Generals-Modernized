@@ -71,6 +71,7 @@ public:
     bool fallout(Vec center,float radius);
     bool imprint(const WeaponMark& mark);
     float burnAt(Vec p) const;
+    bool consumesTree(Vec root) const { return burnAt(root)>=.62f; }
     struct Exposure {
         float x,y,radius;
         WeaponMark::Kind kind;

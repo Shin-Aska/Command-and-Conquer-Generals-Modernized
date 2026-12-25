@@ -2570,7 +2570,7 @@ void W3DTreeBuffer::reactToVegetation(veg::Battlefield *field)
 			continue;
 		}
 		const veg::Vec root{tree.location.X,tree.location.Y,tree.location.Z};
-		if (newAsh && !tree.hasWaterForDraw && field->surface.burnAt(root)>=.62f) {
+		if (newAsh && !tree.hasWaterForDraw && field->surface.consumesTree(root)) {
 			auto &pose = m_reactions[id];
 			if (pose.consumed<0) pose.consumed = previous<0 ? now : now+180;
 		}

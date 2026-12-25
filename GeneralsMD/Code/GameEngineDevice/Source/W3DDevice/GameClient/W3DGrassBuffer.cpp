@@ -521,6 +521,7 @@ void W3DGrassBuffer::releaseSlot(Slot &slot)
 {
 #if defined(ZH_RENDERER_SDL_GPU)
 	std::vector<veg::Plant>().swap(slot.plants);
+	std::vector<Slot::TreeSite>().swap(slot.treeSites);
 #endif
 	REF_PTR_RELEASE(slot.contact);
 	slot.contactCells = 0;
@@ -987,6 +988,7 @@ void W3DGrassBuffer::resetInteractiveGrass()
 {
 	veg::releaseScene(DX8Wrapper::_Get_D3D_Device());
 	m_field.reset();
+	m_propAshVersion = 0;
 	m_takeVehicles = m_instanced = m_instanceFailed = false;
 	m_coverCells.clear();
 	m_coverChunks.clear();
@@ -2019,6 +2021,9 @@ Bool W3DGrassBuffer::uploadContacts(Slot &slot, const BladeShade &shade)
 //-------------------------------------------------------------------------------------------------
 void W3DGrassBuffer::buildChunk(Slot &slot, Int key)
 {
+#if defined(ZH_RENDERER_SDL_GPU)
+	slot.treeSites.clear();
+#endif
 	slot.key = key;
 	slot.dirty = FALSE;
 	memset(slot.groups, 0, sizeof(slot.groups));
@@ -2087,6 +2092,15 @@ void W3DGrassBuffer::buildChunk(Slot &slot, Int key)
 		const Tuft t = placeTuft(cp.x, cp.y, piece == PIECE_TUFT ? cp.k : pieceSlot(piece));
 		const Real wx = (cp.x - m_border + t.fx) * MAP_XY_FACTOR;
 		const Real wy = (cp.y - m_border + t.fy) * MAP_XY_FACTOR;
+#if defined(ZH_RENDERER_SDL_GPU)
+		// These props are generated from the canopy at map load. They have
+		// no drawable ID and never pass through the real tree buffer.
+		if (m_instanced && (piece == PIECE_SAPLING || piece == PIECE_FIR)) {
+			const bool burned = m_field->surface.consumesTree({wx,wy,0});
+			slot.treeSites.push_back({wx,wy,burned});
+			if (burned) continue;
+		}
+#endif
 		const Int rockAtlas = rockCell((Rock)(cell[BYTE_FLAGS] & CF_ROCK_MASK));
 		const Int variant = (Int)(t.rank >> 24);
 		Bool added = FALSE;
@@ -2231,6 +2245,20 @@ void W3DGrassBuffer::drawGrass(CameraClass *camera, Int contentVersion, const Ma
 		for (Slot &slot : m_slots) slot.key=-1;
 		m_bladeSlots.resize(interactive?NATIVE_SLOTS:BLADE_SLOTS);
 		m_instanced = interactive;
+	}
+	// Check only resident roots when permanent damage changes. A new scar
+	// or observer must not leave a stale tree in the color or shadow pass.
+	if (interactive && m_propAshVersion != m_field->surface.ashVersion) {
+		m_propAshVersion = m_field->surface.ashVersion;
+		for (Slot &slot : m_slots) {
+			if (slot.key < 0) continue;
+			for (const auto &root : slot.treeSites) {
+				if (root.burned != m_field->surface.consumesTree({root.x,root.y,0})) {
+					slot.footprintChanged = TRUE;
+					break;
+				}
+			}
+		}
 	}
 	m_sceneGrass.batches.clear();
 #else

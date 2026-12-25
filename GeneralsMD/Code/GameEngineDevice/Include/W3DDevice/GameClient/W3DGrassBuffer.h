@@ -143,6 +143,8 @@ private:
 #if defined(ZH_RENDERER_SDL_GPU)
 		std::vector<veg::Plant> plants;
 		uint64_t revision = 0;
+		struct TreeSite { Real x,y; bool burned; };
+		std::vector<TreeSite> treeSites; ///< decorative saplings and firs baked into this slot
 #endif
 		std::vector<UnsignedInt> ends;
 		UnsignedInt lastUsed = 0;	///< m_drawFrame it was last drawn on
@@ -163,6 +165,7 @@ private:
 
 #if defined(ZH_RENDERER_SDL_GPU)
 	std::unique_ptr<veg::Battlefield> m_field;
+	uint64_t m_propAshVersion = 0;
 	bool m_takeVehicles = false;
 	bool m_instanced = false, m_instanceFailed = false;
 	veg::SceneGrass m_sceneGrass;
