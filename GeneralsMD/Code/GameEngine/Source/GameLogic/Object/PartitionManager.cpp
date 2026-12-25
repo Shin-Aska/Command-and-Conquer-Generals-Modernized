@@ -6482,12 +6482,12 @@ void PartitionManager::xfer( Xfer *xfer )
 
 		if(xfer->getXferMode() == XFER_LOAD)
 		{
-			// have to remove this assert, because during load there is a setTeam call for each guy on a sub-team, and that results 
-			// in a queued unlook, so we actually have stuff in here at the start.  I am fairly certain that setTeam should wait
-			// until loadPostProcess, but I ain't gonna change it now.
-//			DEBUG_ASSERTCRASH(m_pendingUndoShroudReveals.size() == 0, ("At load, we appear to not be in a reset state.") );
+			// setTeam can queue temporary unlooks while loading objects. The
+			// saved cells (v3+) already have their own matching queue. Applying
+			// both can hide a visible cell after the first update.
+			if( m_cellsFromSave )
+				resetPendingUndoShroudRevealQueue();
 
-			// I have to split this up though, since on Load I need to make new instances.
 			for( Int infoIndex = 0; infoIndex < queueSize; infoIndex++ )
 			{
 				SightingInfo *newInfo = newInstance(SightingInfo);
