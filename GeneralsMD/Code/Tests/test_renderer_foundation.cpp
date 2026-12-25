@@ -197,6 +197,142 @@ static void check_interactive_vegetation()
     CHECK(stream.matches(copy.data(),copy.size()*sizeof(Plant)));
 }
 
+static void check_vegetation_clock()
+{
+    using namespace veg;
+    // Reference dates are in thirtieths of a game second. Check against
+    // the integer speed ratio, including e.g. 37 Hz at 150% and long games.
+    for(int hz=15;hz<=60;++hz) for(int speed:{50,100,125,150,200}) {
+        const veg::Clock clock(hz*100.f/speed);
+        for(int frame:{1,3,6,9,15,24,42,90,150,180,450,510,600,720,960}) {
+            const int tick=(frame*hz*100+30*speed-1)/(30*speed);
+            CHECK(clock.ticks(frame)==tick);
+            CHECK(clock.frame(tick-1)<frame && clock.frame(tick)>=frame);
+        }
+        CHECK(clock.frame(1234567)==1234567LL*30*speed/(100*hz));
+        const Battlefield::Wave wave{{},100,37};
+        CHECK(wave.arrival(50,clock)==37+clock.ticks(8));
+        CHECK(wave.arrival(100,clock)==37+clock.ticks(15));
+        TreeReaction tree;
+        tree.start=tree.scorched=37;
+        tree.direction={1,0,0};
+        tree.rest=1.48f;
+        tree.step(37+clock.ticks(24)-1,clock);
+        CHECK(!tree.down);
+        tree.step(37+clock.ticks(24),clock);
+        CHECK(tree.down && tree.rotate({0,0,20}).x>19.f);
+        tree.step(37+clock.ticks(510),clock);
+        CHECK(!tree.down && tree.growth<.02f);
+        tree.step(37+clock.ticks(600),clock);
+        CHECK(tree.growth==1 && !tree.expired(37+clock.ticks(720)-1,clock));
+        CHECK(tree.expired(37+clock.ticks(720),clock));
+        tree.consumed=37+clock.ticks(180);
+        tree.step(tree.consumed-1,clock);
+        CHECK(tree.growth>0);
+        tree.step(tree.consumed,clock);
+        CHECK(tree.gone(tree.consumed) && tree.growth==0);
+    }
+}
+
+static void check_vegetation_motion()
+{
+    using namespace veg;
+    for(float rate:{7.5f,15.f,37.f/1.5f,30.f,45.f,60.f,120.f}) {
+        Battlefield scene(48,48,0,{},2);
+        const Vec center{160,160,0},hot{340,340,0};
+        scene.advance(0,2,rate);
+        scene.vehicle(9,{60,80,0},6,true);
+        scene.advance(1,2,rate);
+        scene.vehicle(9,{69,80,0},6,true);
+        scene.blast(center,40);
+        scene.scorch(hot,16);
+        scene.finish();
+        const auto clock=scene.clock;
+        const int save=1+clock.ticks(6);
+        scene.advance(save,2,rate);
+        scene.vehicle(9,{69,80,0},6,true);
+        scene.finish();
+        Motion state;
+        scene.capture(state);
+        CHECK(state.waves.size()==1 && state.waves.front().last==6);
+        CHECK(state.stamps.size()==6 && state.treads.size()==1 && state.scorchTimers.size()==1);
+        // The first frame drawn after a reload can land beyond the last
+        // ring. An outer tree still falls once, an inner one stays down.
+        Battlefield late(48,48,0,{},2);
+        const int at=1+clock.ticks(15)+2;
+        CHECK(late.resume(state,at,rate));
+        late.advance(at,2,rate);
+        int arrival=0;
+        Vec direction{};
+        CHECK(late.shocks.empty() && late.treeHit({214,160,3},save,arrival,direction));
+        CHECK(arrival==1+clock.ticks(15) && direction.x==1 && direction.z==0);
+        CHECK(!late.treeHit(center,save,arrival,direction));
+        late.advance(at+1,2,rate);
+        CHECK(!late.hasWaves());
+        Battlefield restored(48,48,0,{},2),other(48,48,0,{},1);
+        CHECK(!other.resume(state,save,rate) && !restored.resume(state,save-1,rate));
+        CHECK(restored.resume(state,save,rate));
+        CHECK(!restored.resume(state,save,rate) && !restored.advance(save,2,rate));
+        const auto match=[&] {
+            CHECK(scene.surface.occupied==restored.surface.occupied);
+            for(const auto& page:scene.surface.pages) if(page.index>=0) {
+                const auto& pages=restored.surface.pages;
+                auto it=std::find_if(pages.begin(),pages.end(),
+                    [&](const auto& b){return b.index==page.index;});
+                CHECK(it!=pages.end() && it->pixels==page.pixels);
+            }
+        };
+        restored.finish();
+        match();
+        for(auto* b:{&scene,&restored}) {
+            b->advance(save+1,2,rate);
+            b->vehicle(9,{79,80,0},6,true);
+            b->scorch(hot,16);
+            b->finish();
+        }
+        CHECK(restored.tracks==2 && !restored.scorches && !restored.blasts);
+        match();
+        for(int f:{15,16,60,160,305,420,540,720,960}) {
+            const int now=1+clock.ticks(f);
+            for(auto* b:{&scene,&restored}) {
+                b->advance(now,2,rate);
+                b->finish();
+            }
+            match();
+            scene.capture(state);
+            const auto count=[&](Surface::Kind kind) {
+                return std::count_if(state.stamps.begin(),state.stamps.end(),
+                    [=](const auto& mark){return mark.kind==kind;});
+            };
+            if(f==15) CHECK(count(Surface::Gust)==5);
+            if(f==305) CHECK(count(Surface::Track)==4);
+            if(f==540) CHECK(count(Surface::Track)==0);
+            CHECK(count(Surface::Scorch)==(f<720));
+            CHECK(count(Surface::Blast)==(f<960));
+        }
+        CHECK(!scene.surface.occupied && !restored.surface.occupied);
+
+        // A live field reappearing between pulses must not restart the
+        // singe timer. The source was already active at the saved frame.
+        const int born=19, reload=born+clock.ticks(215), end=born+clock.ticks(443);
+        Battlefield fallout(48,48,0,{},2);
+        fallout.advance(reload,2,rate);
+        CHECK(fallout.radiation(8,center,120,born,end));
+        CHECK(fallout.contacts.size()==1 && fallout.contacts[0].tick==born+clock.ticks(150));
+        fallout.contacts.clear();
+        fallout.advance(born+clock.ticks(300)-1,2,rate);
+        CHECK(fallout.radiation(8,center,120,born,end) && fallout.contacts.empty());
+        fallout.advance(born+clock.ticks(300)+2,2,rate);
+        CHECK(fallout.radiation(8,center,120,born,end));
+        CHECK(fallout.contacts.size()==1 && fallout.contacts[0].tick==born+clock.ticks(300));
+        fallout.advance(end-1,2,rate);
+        CHECK(fallout.radiation(8,center,120,born,end) && fallout.contacts.back().tick==end-1);
+        fallout.advance(end,2,rate);
+        fallout.beginRadiation();
+        CHECK(fallout.radiationZones.empty() && fallout.shocks.empty());
+    }
+}
+
 static void check_wall_spacing()
 {
     using namespace veg;
@@ -533,12 +669,21 @@ static void check_vegetation_effects()
     for(size_t i=0;i<saved.size();++i) restored.restore(saved[i],i);
     CHECK(restored.shocks.empty() && restored.blasts==0 && restored.radiationZones.empty());
     CHECK(restored.surface.ash.size()==field.surface.ash.size());
+    // Both baked saplings and drawable trees use the permanent burn mask.
+    // A shock alone or a temporary scorch must not remove a living root.
+    for (const auto* scene:{&field,&restored}) {
+        CHECK(scene->surface.consumesTree(center));
+        CHECK(!scene->surface.consumesTree({740,300,0}));
+        CHECK(!scene->surface.consumesTree({822,330,0}));
+    }
     // A larger later band can allocate tiles in a different order from
     // replaying its final footprint. Compare every texel by world tile.
     for(const auto& tile:restored.surface.ash) {
         const auto slot=field.surface.directory[tile.index]>>16;
         CHECK(slot && slot<=field.surface.ash.size() && tile.pixels==field.surface.ash[slot-1].pixels);
     }
+    restored.advance(2001,1);
+    CHECK(!restored.surface.consumesTree(center));
 }
 
 static void check_weapon_marks()
@@ -633,6 +778,8 @@ static void check_weapon_marks()
 static void check_cpu()
 {
     check_interactive_vegetation();
+    check_vegetation_clock();
+    check_vegetation_motion();
     check_wall_spacing();
     check_wall_growth();
     check_cover_and_radiation();
