@@ -39,6 +39,7 @@
 #include "Common/Player.h"
 #include "GameClient/Drawable.h"
 #include "GameClient/FXList.h"
+#include "GameClient/GameClient.h"
 #include "GameClient/InGameUI.h"
 #include "GameLogic/GameLogic.h"
 #include "GameLogic/Module/BodyModule.h"
@@ -113,6 +114,20 @@ void FireWeaponWhenDeadBehavior::onDie( const DamageInfo *damageInfo )
 	
 	if (d->m_deathWeapon)
 	{
+		// Use the selected death weapon, not the detonation particle. Gamma
+		// shares its FX with other toxin weapons, and a SCUD can play FX twice.
+		if (TheGameClient && obj->isKindOf(KINDOF_PROJECTILE)) {
+			const AsciiString name = d->m_deathWeapon->getName();
+			const auto hit = [&](WeaponMark::Kind kind) {
+				TheGameClient->weaponGroundHit(*obj->getPosition(), kind,
+					kind == WeaponMark::Demolition ? 67.5f : 45.f, obj->getID());
+			};
+			if (!name.compareNoCase("ScudStormDamageWeapon")) hit(WeaponMark::Scud);
+			else if (!name.compareNoCase("ScudStormDamageWeaponUpgraded")) hit(WeaponMark::Beta);
+			else if (!name.compareNoCase("Chem_ScudStormDamageWeaponGamma")) hit(WeaponMark::Gamma);
+			else if (!name.compareNoCase("Demo_ScudStormDamageWeapon")) hit(WeaponMark::Demolition);
+		}
+
 		// fire the default weapon
 	  TheWeaponStore->createAndFireTempWeapon(d->m_deathWeapon, obj, obj->getPosition());
 	}
