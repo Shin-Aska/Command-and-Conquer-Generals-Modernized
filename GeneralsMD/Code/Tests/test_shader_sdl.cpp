@@ -2876,7 +2876,7 @@ TEST(shared_cloud_programs_compile_validate_and_translate)
 		{HazardCloud::emberVertexShader(true), true},
 		{HazardCloud::emberPixelShader(true), false}
 	};
-	for (unsigned pass = 0; pass < 5; ++pass)
+	for (unsigned pass = 0; pass < unsigned(ShaderPass::Count); ++pass)
 		programs.push_back({HazardCloudShared::sharedPixelShader(static_cast<ShaderPass>(pass)), false});
 	for (const auto &program : programs) {
 		std::vector<unsigned char> spirv;

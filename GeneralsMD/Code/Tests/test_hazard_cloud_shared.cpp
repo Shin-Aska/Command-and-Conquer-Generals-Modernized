@@ -114,7 +114,7 @@ void productionSnapshotsAreTransactional()
 	CHECK(moved.valid() && moved.width > full.width);
 	CHECK(std::find(moved.indices.begin(),moved.indices.end(),0) == moved.indices.end());
 	const auto stable = model.sources();
-	for (unsigned kind = 0; kind < 12; ++kind) {
+	for (unsigned kind = 0; kind < 15; ++kind) {
 		auto bad = sources; auto badBounds = bounds;
 		switch (kind) {
 		case 0: bad[1].id = 0; break;
@@ -129,6 +129,9 @@ void productionSnapshotsAreTransactional()
 		case 9: bad[1].field.radius = -1; break;
 		case 10: bad[1].seed = (std::numeric_limits<float>::infinity)(); break;
 		case 11: bad[1].field.density = 2; break;
+		case 12: bad[1].groundHeat = (std::numeric_limits<float>::quiet_NaN)(); break;
+		case 13: bad[1].groundHeat = 1.1f; break;
+		case 14: bad[1].field.palette = 0; bad[1].groundHeat = 1.f; break;
 		}
 		CHECK(!model.setSources(bad,badBounds));
 		sameSources(stable,model.sources());

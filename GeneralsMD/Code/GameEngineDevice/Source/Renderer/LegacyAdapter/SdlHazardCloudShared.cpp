@@ -81,10 +81,12 @@ struct SdlRenderer::Impl {
     RendererConfig config;
     RendererStats statistics;
     CameraCore cameraCore;
-    SDL_GPUShader *vertex = nullptr, *pixels[5] = {};
-    SDL_GPUGraphicsPipeline *pipelines[5] = {}, *hdrPipelines[2] = {};
+    static constexpr unsigned PassCount=unsigned(ShaderPass::Count);
+    static constexpr unsigned Vectors=unsigned(ShaderPass::HeatVectors);
+    SDL_GPUShader *vertex = nullptr, *pixels[PassCount] = {};
+    SDL_GPUGraphicsPipeline *pipelines[PassCount] = {}, *hdrPipelines[2] = {};
     SDL_GPUSampler *point = nullptr, *linear = nullptr;
-    SdlTarget material = {}, low = {}, background = {};
+    SdlTarget material = {}, low = {}, background = {}, heatSources = {};
     struct Snapshot {
         SdlTarget lighting = {}, sources = {}, bins = {}, indices = {}, flow = {}, terrain = {};
         std::vector<float> terrainValues;
@@ -141,7 +143,7 @@ struct SdlRenderer::Impl {
     }
     void updateMetadataBytes()
     {
-        statistics.metadataBytes = 0;
+        statistics.metadataBytes = std::uint64_t(heatSources.Width) * heatSources.Height * 16;
         for (const auto &snapshot : snapshots) {
             statistics.metadataBytes += std::uint64_t(snapshot.terrain.Width) * snapshot.terrain.Height * 4;
             const SdlTarget *targets[] = {&snapshot.sources, &snapshot.bins, &snapshot.indices, &snapshot.flow};
@@ -192,15 +194,16 @@ struct SdlRenderer::Impl {
         std::vector<unsigned char> spirv;
         if (!SDL3_Compile_HLSL_To_SPIRV(HazardCloud::vertexShader(), true, spirv, error)
             || !(vertex = SDL3_Create_Shader(gpu, spirv, true, error))) return false;
-        for (unsigned i = 0; i < 5; ++i) {
+        for (unsigned i = 0; i < PassCount; ++i) {
             if (!SDL3_Compile_HLSL_To_SPIRV(sharedPixelShader(static_cast<ShaderPass>(i)), false, spirv, error)
                 || !(pixels[i] = SDL3_Create_Shader(gpu, spirv, false, error))) {
                 error = "shared cloud shader " + std::to_string(i) + ": " + error;
                 return false;
             }
             SDL_GPUColorTargetDescription colour = {};
-            colour.format = i < 3 ? VolumeFormat : static_cast<SDL_GPUTextureFormat>(SdlGpuFrame::Target_Format());
-            if (i >= 3) {
+            const bool scene=i>=3 && i!=Vectors;
+            colour.format = !scene ? VolumeFormat : static_cast<SDL_GPUTextureFormat>(SdlGpuFrame::Target_Format());
+            if (scene) {
                 auto &blend = colour.blend_state;
                 blend.enable_blend = true;
                 blend.src_color_blendfactor = blend.src_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ONE;
@@ -215,12 +218,12 @@ struct SdlRenderer::Impl {
             description.depth_stencil_state.compare_op = SDL_GPU_COMPAREOP_ALWAYS;
             description.target_info.color_target_descriptions = &colour;
             description.target_info.num_color_targets = 1;
-            description.target_info.has_depth_stencil_target = i >= 3;
-            description.target_info.depth_stencil_format = i >= 3
+            description.target_info.has_depth_stencil_target = scene;
+            description.target_info.depth_stencil_format = scene
                 ? static_cast<SDL_GPUTextureFormat>(frame->Depth_Format()) : SDL_GPU_TEXTUREFORMAT_INVALID;
             pipelines[i] = SDL_CreateGPUGraphicsPipeline(gpu, &description);
             if (!pipelines[i]) { error = SDL_GetError(); return false; }
-            if (i >= 3) {
+            if (scene) {
                 colour.format = VolumeFormat;
                 hdrPipelines[i-3] = SDL_CreateGPUGraphicsPipeline(gpu, &description);
                 if (!hdrPipelines[i-3]) { error = SDL_GetError(); return false; }
@@ -241,7 +244,8 @@ struct SdlRenderer::Impl {
               unsigned slice = ~0u)
     {
         SdlRecordedDraw command = {};
-        command.Pipeline = pass >= 3 && SdlGpuFrame::Target_Colour_Format(target) == VolumeFormat ? hdrPipelines[pass-3] : pipelines[pass]; command.VertexOffset = vertexOffset; command.Count = 3;
+        const bool scene=pass>=3 && pass!=Vectors;
+        command.Pipeline = scene && SdlGpuFrame::Target_Colour_Format(target) == VolumeFormat ? hdrPipelines[pass-3] : pipelines[pass]; command.VertexOffset = vertexOffset; command.Count = 3;
         command.PixelConstants = frame->Constants(1, &constants, sizeof(constants));
         command.PixelConstantsSize = sizeof(constants);
         command.SamplerCount = 10;
@@ -249,17 +253,20 @@ struct SdlRenderer::Impl {
         for (unsigned i = 0; i < 10; ++i) { command.Textures[i] = placeholder; command.Samplers[i] = point; }
         command.Textures[0] = depth;
         command.Textures[1] = snapshot.flow.Colour;
-        command.Textures[2] = pass >= 3 ? low.Colour : placeholder;
+        command.Textures[2] = scene ? low.Colour : placeholder;
         command.Textures[3] = pass >= 1 ? material.Colour : placeholder;
         command.Textures[4] = pass >= 2 ? snapshot.lighting.Colour : placeholder;
         command.Textures[5] = pass == 4 ? background.Colour : placeholder;
         command.Textures[6] = snapshot.terrainSide ? snapshot.terrain.Colour : placeholder;
-        command.Textures[7] = snapshot.sources.Colour; command.Textures[8] = snapshot.bins.Colour;
+        command.Textures[7] = pass==Vectors ? heatSources.Colour : snapshot.sources.Colour; command.Textures[8] = snapshot.bins.Colour;
         command.Textures[9] = snapshot.indices.Colour;
         if (pass >= 1) command.Samplers[3] = linear;
         if (pass >= 2) command.Samplers[4] = linear;
-        if (pass == 4) command.Samplers[5] = linear;
-        if (pass >= 3) {
+        if (pass == 4) {
+            command.Samplers[5] = linear;
+            if (constants.data[3]>0) command.Samplers[2] = linear;
+        }
+        if (scene) {
             std::copy(constants.common.Viewport, constants.common.Viewport + 4, command.Viewport);
             command.Viewport[4] = camera.minZ; command.Viewport[5] = camera.maxZ;
             command.Scissor[0] = (std::min)(camera.x,target.Width);
@@ -397,13 +404,20 @@ bool SdlRenderer::render(const HazardCloud::Camera &camera, const Model &model, 
     std::vector<float> sourceValues, binValues, indexValues;
     sourceValues.reserve(model.sources().size() * 16);
     p.statistics.sources = model.sources().size(); p.statistics.activeSources = 0; p.statistics.maximumBinSources = 0;
-    bool nuclear = false;
+    bool nuclear = false, interactive = false, warm = false;
     for (const auto &source : model.sources()) {
         const auto &field = source.field;
-        if (source.active) { ++p.statistics.activeSources; nuclear |= field.palette >= 0.5f && field.palette < 1.5f; }
+        if (source.active) {
+            ++p.statistics.activeSources;
+            if (field.palette >= 0.5f && field.palette < 1.5f) {
+                nuclear=true;
+                interactive |= source.groundHeat!=0;
+                warm |= source.groundHeat>=0;
+            }
+        }
         const float values[] = {field.ground.x,field.ground.y,field.ground.z,field.radius,
             field.height,source.active ? field.density : 0,field.palette,field.formation,
-            field.release,source.sourceTravel,source.dissipation,source.sourceAge,field.fringe,source.seed,source.terrain ? 1.0f : 0.0f,0};
+            field.release,source.sourceTravel,source.dissipation,source.sourceAge,field.fringe,source.seed,source.terrain ? 1.0f : 0.0f,source.active ? source.groundHeat : -1.f};
         sourceValues.insert(sourceValues.end(),values,values + 16);
     }
     for (std::size_t i = 0; i + 1 < grid.offsets.size(); ++i) {
@@ -495,13 +509,25 @@ bool SdlRenderer::render(const HazardCloud::Camera &camera, const Model &model, 
     }
     p.statistics.pendingSlices = p.baking ? p.progress.remaining() : 0;
     p.statistics.bakedSources = 0;
+    p.statistics.heatPasses = 0;
     p.statistics.publicationAgeSeconds = 0;
     if (p.frontValid && p.statistics.activeSources) {
         auto &snapshot = p.snapshots[p.front];
         p.constantsFor(constants,snapshot);
         p.statistics.bakedSources = snapshot.activeSources;
         p.statistics.publicationAgeSeconds = (std::max)(0.0f,seconds - snapshot.seconds);
-        if (p.config.heat && snapshot.nuclear
+        const bool heat=p.config.heat && (interactive ? warm : snapshot.nuclear && nuclear);
+        // The colour volume is baked over several frames. Its old snapshot
+        // cannot drive live fire, cleanup or the travelling pressure wave.
+        if (heat && interactive) {
+            if (p.usedBatch==p.frame->Batch() && !p.frame->Flush()) {
+                error="could not submit previous heat sources"; return false;
+            }
+            if (!p.upload(p.heatSources,sourceValues,(std::min)(DataWidth,unsigned(sourceValues.size()/4)),4,error))
+                return false;
+            p.updateMetadataBytes();
+        }
+        if (heat
             && !p.texture(p.background,target.Width,target.Height,
                 static_cast<SDL_GPUTextureFormat>(SdlGpuFrame::Target_Colour_Format(target)),true,error)) return false;
         if (p.config.embers && snapshot.nuclear) {
@@ -537,10 +563,21 @@ bool SdlRenderer::render(const HazardCloud::Camera &camera, const Model &model, 
                 }
             }
         }
-        if (p.config.heat && snapshot.nuclear) {
+        if (heat) {
+            if (interactive) {
+                // Once the cloud has been composited, reuse its half-size
+                // floating-point target for the refraction vectors.
+                constants.data[1]=float(model.sources().size());
+                constants.data[3]=1;
+                constants.common.CachePass[0]=camera.view[2]*camera.projection[11];
+                constants.common.CachePass[1]=camera.view[6]*camera.projection[11];
+                constants.common.CachePass[2]=camera.projection[5];
+                p.draw(Impl::Vectors,p.low,depth,constants,vertexOffset,camera,snapshot);
+            }
             const std::int32_t rectangle[4] = {0,0,std::int32_t(target.Width),std::int32_t(target.Height)};
             p.frame->Record_Blit(target.Colour,rectangle,p.background.Colour,rectangle,false);
             p.draw(4,target,depth,constants,vertexOffset,camera,snapshot);
+            p.statistics.heatPasses=interactive?2u:1u;
         }
     }
     p.frame->Set_Target(target); p.usedBatch = p.frame->Batch();
@@ -563,7 +600,7 @@ void SdlRenderer::shutdown()
     p.frame->Flush();
     SDL_WaitForGPUIdle(p.gpu);
     SdlHazardCloudEmbers::shutdown();
-    SdlTarget *targets[] = {&p.material,&p.low,&p.background};
+    SdlTarget *targets[] = {&p.material,&p.low,&p.background,&p.heatSources};
     for (auto *target : targets) if (target->Colour) SDL_ReleaseGPUTexture(p.gpu,target->Colour);
     for (auto &snapshot : p.snapshots) {
         SdlTarget *snapshotTargets[] = {&snapshot.lighting,&snapshot.sources,&snapshot.bins,&snapshot.indices,&snapshot.flow,&snapshot.terrain};

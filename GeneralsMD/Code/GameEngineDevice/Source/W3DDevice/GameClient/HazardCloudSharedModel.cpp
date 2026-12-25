@@ -116,14 +116,16 @@ bool Model::setSources(const std::vector<Source> &sources, const Bounds &bounds)
         const auto &source = sources[i];
         const auto &field = source.field;
         const float finite[] = {field.palette, field.release, source.sourceAge, source.sourceTravel,
-            source.dissipation, source.seed, source.born, source.expiry};
+            source.dissipation, source.seed, source.born, source.expiry, source.groundHeat};
         for (float value : finite) if (!std::isfinite(value)) return false;
         if (source.id != i || field.palette < 0 || field.palette > 3
             || field.palette != std::floor(field.palette)
             || !HazardCloudPolicy::validField(field.ground.x, field.ground.y, field.ground.z,
                 field.radius, field.height, field.density, field.formation, field.fringe, int(field.palette))
             || field.release < 0 || field.release > 1 || source.sourceAge < 0 || source.sourceTravel < 0
-            || source.dissipation < 0 || source.dissipation > 1 || source.expiry < source.born)
+            || source.dissipation < 0 || source.dissipation > 1 || source.expiry < source.born
+            || source.groundHeat < -1 || source.groundHeat > 1
+            || (source.groundHeat != 0 && field.palette != 1))
             return false;
     }
     values = sources;

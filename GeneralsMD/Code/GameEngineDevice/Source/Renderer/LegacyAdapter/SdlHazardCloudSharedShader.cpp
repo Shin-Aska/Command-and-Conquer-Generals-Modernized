@@ -225,8 +225,97 @@ float4 volumeRaymarch(float2 pixel)
     else if (pass == ShaderPass::Light) source += "return lightVolume(atlasWorld(position.xy));\n";
     else if (pass == ShaderPass::Volume) source += "return volumeRaymarch(volumeFullPixel(position.xy));\n";
     else if (pass == ShaderPass::Composite) source += body;
+    else if (pass == ShaderPass::HeatVectors) source += R"HLSL(
+    // Sample the hot air at half resolution. Position the wave on a plane
+    // through the field so a tree silhouette cannot split its phase.
+    float2 size = round(1.0 / Scene.xy);
+    float2 pixel = position.xy * (size / ceil(size * .5));
+    if (any(pixel < Viewport.xy) || any(pixel > Viewport.xy + Viewport.zw)) return 0;
+    float depth = SceneDepth.SampleLevel(DepthSampler,pixel * Scene.xy,0).r;
+    float3 eye = volumeWorldAt(pixel,0);
+    float3 world = volumeWorldAt(pixel,depth);
+    float3 ray = world - eye;
+    float limit = max(length(ray),.001);
+    float3 dir = ray / limit;
+    float2 offset = 0;
+    float nearest = 65504.;
+    [loop] for (uint id=0; id<(uint)SharedData.y; ++id) {
+        float4 packed=sourceAt(id*4+1), extra=sourceAt(id*4+3);
+        if (packed.z<.5 || packed.z>=1.5 || extra.w<0) continue;
+        float4 field=sourceAt(id*4), history=sourceAt(id*4+2);
+        float4 shape=float4(packed.x*.5,packed.yzw);
+        field.z+=shape.x;
+        float3 waveDir=dir, waveEye=eye;
+        float gain=10.*clamp(Viewport.w/800.,.65,1.5);
+        if (extra.w>0) {
+            float distanceToPlane=(field.z-eye.z)/min(dir.z,-.04);
+            // The shared smoke volume spans all terrain extrema in the
+            // domain. Its midpoint can be above the entire hot layer here.
+            // Anchor this ray to its own ground before intersecting the
+            // thinner heat slab, just as in the single-field preview.
+            float2 floorXY=eye.xy+dir.xy*distanceToPlane;
+            field.z=volumeGround(floorXY,field,shape,extra.x,extra.z)+shape.x;
+            extra.z=0;
+            distanceToPlane=(field.z-eye.z)/min(dir.z,-.04);
+            float2 local=eye.xy+dir.xy*distanceToPlane-field.xy;
+            float t=history.w;
+            float behind=field.w*1.82*t-length(local);
+            if (behind<=-15 || length(local)>field.w+extra.x+shape.x*5.2) continue;
+            shape.y=extra.w;
+            history.x=saturate(1.-t/6.);
+            float eddy=volumeNoise(float3(local*.043,t*.68))-.5;
+            history.w=t*1.28+eddy*.91+.12*sin(dot(local,float2(.12,-.084))+t*1.9);
+            // Transition smoothly to parallel waves under a near-vertical
+            // camera. A perfectly vertical view has no horizontal heading.
+            float2 heading=CachePass.xy;
+            float2 lateral=length(heading)>.001 ? normalize(heading) : float2(0,1);
+            float3 axis=normalize(float3(lateral,-.85));
+            float steep=smoothstep(.65,.91,sqrt(saturate(1.-dot(heading,heading))));
+            waveDir=normalize(lerp(dir,axis,steep));
+            float anchor=max(0.,(field.z+shape.x*1.6-eye.z)/min(-.04,dir.z));
+            waveEye=eye+(dir-waveDir)*anchor;
+            float front=smoothstep(-15.,13.,behind)*(1.+.4*exp2(-.0019*behind*behind));
+            float span=2.*distanceToPlane*dot(dir,normalize(float3(heading,-sqrt(saturate(1.-dot(heading,heading))))));
+            gain=8.4*clamp(Viewport.w/810.,.5,1.6)*front*min(1.,380.*CachePass.z/max(span,.01));
+        }
+        bool immersed=volumeHeatContains(world,field,shape,extra.x,extra.z);
+        float2 bend=volumeHeatOffset(waveEye,waveDir,limit,immersed,field,shape,history,extra.x,extra.z);
+        if (dot(bend,bend)<.000001) continue;
+        // Track the entry point along the real view ray. Foreground
+        // structures stay sharp, while immersed units bend with the ground.
+        float4 hotShape=shape,hotField=field;
+        hotShape.x*=2.6;
+        hotField.z+=hotShape.x-shape.x;
+        float first,last;
+        if (!volumeInterval(eye,dir,hotField,hotShape,extra.x,extra.z,limit,first,last)) continue;
+        nearest=min(nearest,max(0.,first));
+        offset+=gain*bend;
+    }
+    if (dot(offset,offset)<.0001) return 0;
+    offset*=rsqrt(1.+dot(offset,offset)/64.);
+    return float4(offset,nearest,1);
+)HLSL";
     else source += R"HLSL(
     float depth = SceneDepth.SampleLevel(DepthSampler,position.xy * Scene.xy,0).r;
+    if (SharedData.w>0) {
+        float4 motion=CloudImage.SampleLevel(CloudSampler,position.xy*Scene.xy,0);
+        if (dot(motion.xy,motion.xy)<.0001) return 0;
+        float nearest=motion.z/max(.001,motion.w);
+        if (length(volumeWorldAt(position.xy,depth)-volumeWorldAt(position.xy,0))<nearest) return 0;
+        [loop] for (int attempt=0;attempt<3;++attempt) {
+            float2 pixel=clamp(position.xy+motion.xy,Viewport.xy+.5,Viewport.xy+Viewport.zw-.5);
+            float2 lower=floor(pixel-.5)+.5;
+            bool safe=true;
+            [unroll] for(int y=0;y<2;++y) [unroll] for(int x=0;x<2;++x) {
+                float2 tap=clamp(lower+float2(x,y),Viewport.xy+.5,Viewport.xy+Viewport.zw-.5);
+                float z=SceneDepth.SampleLevel(DepthSampler,tap*Scene.xy,0).r;
+                safe=safe && length(volumeWorldAt(tap,z)-volumeWorldAt(tap,0))>=nearest;
+            }
+            if (safe) return float4(SharedBackground.SampleLevel(SharedBackgroundSampler,pixel*Scene.xy,0).rgb,1);
+            motion.xy*=.5;
+        }
+        return 0;
+    }
     float3 world = volumeWorldAt(position.xy,depth);
     float3 origin = volumeWorldAt(position.xy,0);
     float3 direction = normalize(volumeWorldAt(position.xy,1) - origin);

@@ -27,6 +27,9 @@ struct Source {
     float born = 0, expiry = 0; // Absolute preview seconds for inspection/replay.
     bool active = false;
     bool terrain = true; // Sample the shared ground grid; false keeps this source on its plane.
+    // Zero follows the ordinary cloud. Positive values are a live ground
+    // fire's heat envelope. Negative suppresses heat in its residual haze.
+    float groundHeat = 0;
 };
 
 struct Bounds {
