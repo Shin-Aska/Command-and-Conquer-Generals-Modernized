@@ -78,10 +78,10 @@ tracks which Linux features were accepted upstream.
   folders. Apply the beta to a copy of the base profile. Map previews now
   accept paths with either slash direction.
 
-- Advanced Options lets you choose 15 to 60 simulation ticks per second in
-  skirmish. The default is 30. Mods can no longer change the pace through
-  FramesPerSecondLimit. Moving the slider sets Game Speed to 100%. Choosing
-  a percentage resets the slider to 30. The rendering frame cap is separate.
+- In Skirmish, **Advanced → Match rules** lets you choose 0.5× to 2.0× game speed and
+  15 to 60 simulation ticks per second independently. At 1.0×, both 30 and
+  60 ticks per second play at normal speed. Mods can no longer change the
+  pace through FramesPerSecondLimit. The rendering frame cap is separate.
 
 - Enable Auto-building in Advanced Options to have idle workers and dozers
   pick up nearby unfinished buildings. Busy builders finish their current
@@ -101,6 +101,14 @@ tracks which Linux features were accepted upstream.
 - Split (Unified) gives supported factions a common steel frame with Player,
   Faction or Neutral accents. The original Split layout keeps Russia's cables
   and ECA's stars clear of the command buttons.
+
+- In Split (Unified), construction progress, drop timers and beacon controls
+  replace the command grid while selected. Small panels show the countdown
+  even when the full label would not fit.
+
+- Click a beacon's smoke to select it, even with a unit selected. Selling a
+  USA Supply Drop Zone refunds half its cost. Timed construction in Tiberian
+  Dawn Redux and Red Alert Redux uses the mod's Cancel command.
 
 - In the unmodded game, Centered and Split use USA, China and GLA command
   bars redrawn at four times the original resolution in each dimension.
