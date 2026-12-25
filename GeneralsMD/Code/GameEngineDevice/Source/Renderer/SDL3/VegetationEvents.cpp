@@ -187,10 +187,24 @@ void Battlefield::remember(const WeaponMark& mark,size_t index) {
     }
 }
 
-void Battlefield::restore(const WeaponMark& mark,size_t index) {
+static int mergeWindow(float ticksPerGameSecond) {
+    return int(ceilf(.30f*ticksPerGameSecond));
+}
+
+void Battlefield::restore(const WeaponMark& mark,size_t index,int now,float ticksPerGameSecond) {
     if(!surface.contains(mark.x,mark.y)) return;
     surface.imprint(mark);
     remember(mark,index);
+    // Later stages are often a fraction of a unit away from the initial
+    // centre. Resume the merge window without replaying pressure or fire.
+    if(mark.kind==WeaponMark::Heavy && mark.tick>0 && now>=mark.tick &&
+       now-mark.tick<=mergeWindow(ticksPerGameSecond) && recent.size()<256) {
+        Detonation d{{mark.x,mark.y,0},mark.tick};
+        d.scar=mark.radius;
+        d.mark=index;
+        d.painted=d.resolved=true;
+        recent.push_back(d);
+    }
 }
 
 void Battlefield::impact(WeaponMark mark,unsigned source,bool visible,std::vector<WeaponMark>& history) {
@@ -214,7 +228,7 @@ void Battlefield::impact(WeaponMark mark,unsigned source,bool visible,std::vecto
         if(history.size()>=WeaponMark::MaxMarks) return;
         const bool changed=surface.imprint(contact);
         // A new pulse or hazard can matter even on ground that is already black.
-        if(!changed && !contact.owner && !contact.launcher && contact.kind==WeaponMark::Beam) return;
+        if(!changed && !contact.owner && !contact.launcher && contact.kind>=WeaponMark::Beam) return;
         remember(contact,history.size());
         history.push_back(contact);
     };
@@ -230,13 +244,6 @@ void Battlefield::impact(WeaponMark mark,unsigned source,bool visible,std::vecto
                 stamp({a.x+t*dx,a.y+t*dy,a.radius+t*(mark.radius-a.radius),WeaponMark::Beam});
             }
         }
-    } else {
-        // Gamma's generic anthrax effect deliberately carries no ground blast.
-        // A demolition wave reaches farther than the ordinary detonation FX.
-        Vec at{mark.x,mark.y,0};
-        if(mark.kind==WeaponMark::Gamma) blast(at,mark.radius);
-        if(mark.kind==WeaponMark::Demolition && shocks.size()<24)
-            shocks.push_back({at,mark.radius*1.6f,tick});
     }
     stamp(mark);
 }
@@ -250,6 +257,18 @@ void Battlefield::beginRadiation() {
         return tick>=zone.expires;
     }),radiationZones.end());
     for(auto& zone:radiationZones) zone.active=false;
+}
+
+// A tactical radiation pocket should never start a full nuclear firestorm.
+// Small contamination fades, larger pockets kill the vegetation at the core.
+void Battlefield::radiationContact(unsigned owner,Vec at,float radius,int expires,std::vector<WeaponMark>& history) {
+    if(tick<0 || tick>=expires || !(radius>=4 && radius<100) || !surface.contains(at.x,at.y)) return;
+    if(radius<30) {
+        scorch(at,radius);
+        return;
+    }
+    if(waitingRadiation.emplace(owner,expires).second)
+        impact({at.x,at.y,radius*.72f,WeaponMark::Heat},0,true,history);
 }
 
 RadiationZone* Battlefield::radiation(uint32_t owner,Vec at,float radius,int born,int expires) {
@@ -296,8 +315,10 @@ bool Battlefield::advance(int now,int viewer,float ticksPerGameSecond) {
         treads.clear();
         burnt.clear();
         shocks.clear();
+        recent.clear();
         contacts.clear();
         fires.clear();
+        fieldFires.clear();
         wallPlumes.clear();
         radiationZones.clear();
         waitingRadiation.clear();
@@ -326,6 +347,10 @@ bool Battlefield::advance(int now,int viewer,float ticksPerGameSecond) {
         if(now>=i->second) i=burnt.erase(i);
         else ++i;
     }
+    const int mergeTicks=mergeWindow(ticksPerGameSecond);
+    recent.erase(std::remove_if(recent.begin(),recent.end(),[&](const Detonation& d) {
+        return now-d.start>mergeTicks;
+    }),recent.end());
     tick=now;
     remaining=128;
     for(auto& wave:shocks) {
@@ -383,26 +408,87 @@ void Battlefield::scorch(Vec at,float radius) {
     const int key=y*surface.cellsX*2+x;
     if(burnt.count(key) || burnt.size()>=4096) return;
     burnt[key]=tick+90;
-    radius=std::min(radius,26.f);
+    radius=std::min(radius,55.f);
     if(surface.impact(Surface::Scorch,at,radius,tick)) {
         ++scorches;
         if(contacts.size()<256) contacts.push_back({at,radius});
     }
 }
 
-void Battlefield::blast(Vec at,float radius) {
+void Battlefield::pressure(Vec at,float radius,float wave) {
     if(!surface.contains(at.x,at.y) || !(radius>=4) || tick<0) return;
-    const float core=std::min(55.f,radius);
-    if(surface.impact(Surface::Blast,at,core,tick)) ++blasts;
-    if(radius<18 || shocks.size()>=24) return;
-    for(const auto& wave:shocks) {
-        Vec d=at-wave.origin;
-        if(tick-wave.start<4 && dot(d,d)<16 && radius<=wave.radius) return;
+    if(surface.impact(Surface::Blast,at,std::min(55.f,radius),tick)) ++blasts;
+    if(wave<=0 || shocks.size()>=24) return;
+    for(auto& active:shocks) {
+        if(tick-active.start<4 && distance2(at,active.origin)<16) {
+            active.radius=std::max(wave,active.radius);
+            return;
+        }
     }
-    shocks.push_back({at,std::min(150.f,radius*1.35f),tick});
+    shocks.push_back({at,wave,tick});
 }
 
-void Battlefield::finish() {surface.update(tick);}
+void Battlefield::blast(Vec at,float radius) {
+    pressure(at,radius,radius<18 ? 0.f : std::min(150.f,radius*1.35f));
+}
+
+Battlefield::Detonation* Battlefield::findStrike(Vec at) {
+    if(tick<0 || !surface.contains(at.x,at.y)) return nullptr;
+    for(auto& d:recent) if(distance2(at,d.at)<16.f) return &d;
+    if(recent.size()>=256) return nullptr;
+    recent.push_back({at,tick});
+    return &recent.back();
+}
+
+void Battlefield::fallbackBlast(Vec at,float radius) {
+    if(auto* d=findStrike(at)) d->fallback=std::max(d->fallback,radius);
+}
+
+bool Battlefield::strike(Vec at,VegetationEffects::Hit hit,std::vector<WeaponMark>& history) {
+    using VegetationEffects::Effect;
+    auto* d=findStrike(at);
+    if(!d) return false;
+    if(!d->resolved) d->at=at;
+    d->resolved=true;
+    if(hit.effect==Effect::Off) return false;
+    if(VegetationEffects::flame(hit.effect)) {
+        scorch(at,hit.radius);
+    } else {
+        d->radius=std::max(d->radius,hit.radius);
+        if(hit.wave>d->wave && d->painted) {
+            for(auto& wave:shocks) if(distance2(d->at,wave.origin)<16.f && wave.start>=d->start)
+                wave.radius=std::max(wave.radius,hit.wave);
+        }
+        d->wave=std::max(d->wave,hit.wave);
+    }
+    // Commit the cold footprint immediately so even a save made on the
+    // impact tick includes it. A later, weaker stage has nothing to add.
+    if(hit.scar<=d->scar) return false;
+    d->scar=hit.scar;
+    // An expanding warhead may deliver its strongest band last. Enlarge
+    // that one saved mark in place, keeping a stable centre and index.
+    if(d->mark<history.size() && hit.kind==WeaponMark::Heavy && history[d->mark].kind==hit.kind) {
+        auto& mark=history[d->mark];
+        mark.radius=hit.scar;
+        return surface.imprint(mark);
+    }
+    const size_t before=history.size();
+    impact({at.x,at.y,hit.scar,hit.kind},0,true,history);
+    if(history.size()==before) return false;
+    if(hit.kind==WeaponMark::Heavy) d->mark=before;
+    return true;
+}
+
+void Battlefield::finish() {
+    for(auto& d:recent) {
+        if(d.painted) continue;
+        if(d.radius>0) pressure(d.at,d.radius,d.wave);
+        else if(!d.resolved && d.fallback>0) blast(d.at,d.fallback);
+        else continue;
+        d.painted=true;
+    }
+    surface.update(tick);
+}
 
 bool TreeReaction::expired(int now) const {
     return consumed<0 && (scorched<0 || now-scorched>=720) && (start<0 || now-start>=600);

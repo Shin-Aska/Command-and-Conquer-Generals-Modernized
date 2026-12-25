@@ -47,6 +47,7 @@
 #include "Common/GameLOD.h"
 #include "GameClient/Drawable.h"
 #include "GameClient/GameClient.h"
+#include "GameClient/VegetationEffects.h"
 #include "GameClient/ObserverCamera.h"
 #include "GameClient/ParticleSys.h"
 #include "GameLogic/PartitionManager.h"
@@ -102,6 +103,9 @@ void W3DGameClient::init( void )
 
 	// extending initialization routine
 	GameClient::init();
+#if defined(ZH_RENDERER_SDL_GPU)
+	VegetationEffects::load();
+#endif
 
 }  // end init
 
@@ -167,6 +171,22 @@ void W3DGameClient::addScorch(const Coord3D *pos, Real radius, Scorches type)
 		Vector3 loc(pos->x, pos->y, pos->z);
 		TheTerrainRenderObject->addScorch(loc, radius, type);
 	}
+}
+
+//-------------------------------------------------------------------------------------------------
+void W3DGameClient::vegetationHit(const Coord3D &at, const VegetationEffects::Hit &hit)
+{
+#if defined(ZH_RENDERER_SDL_GPU)
+	LOGIC_AFTER_TICK( [=]() { vegetationHit(at,hit); } );
+	if (!TheTerrainRenderObject || !TheTerrainRenderObject->grassBuffer() || !TheTerrainLogic ||
+		!ThePartitionManager || !TheGlobalData->m_interactiveVegetation || TheGlobalData->m_classicGraphics ||
+		TheTerrainLogic->isUnderwater(at.x,at.y) ||
+		ThePartitionManager->getShroudStatusForPlayer(TheObserverCamera.getShroudPlayerIndex(),&at)!=CELLSHROUD_CLEAR)
+		return;
+	auto ground=hit;
+	if (ground.project(at.z-TheTerrainLogic->getGroundHeight(at.x,at.y)))
+		TheTerrainRenderObject->grassBuffer()->vegetationHit(at,ground);
+#endif
 }
 
 //-------------------------------------------------------------------------------------------------

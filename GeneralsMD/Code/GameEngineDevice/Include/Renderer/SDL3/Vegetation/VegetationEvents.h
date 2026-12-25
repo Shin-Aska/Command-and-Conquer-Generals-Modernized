@@ -1,5 +1,6 @@
 #pragma once
 #include "VegetationSurface.h"
+#include "Platform/VegetationEffects.h"
 #include <unordered_map>
 
 namespace veg {
@@ -51,8 +52,10 @@ public:
     void vehicle(uint32_t id,Vec at,float halfWidth,bool snow);
     void scorch(Vec at,float radius);
     void blast(Vec at,float radius);
+    void fallbackBlast(Vec at,float radius);
+    bool strike(Vec at,VegetationEffects::Hit hit,std::vector<WeaponMark>& history);
     void impact(WeaponMark mark,unsigned source,bool visible,std::vector<WeaponMark>& history);
-    void restore(const WeaponMark& mark,size_t index);
+    void restore(const WeaponMark& mark,size_t index,int now=-1,float ticksPerGameSecond=30.f);
     int toxinStart(Vec at,WeaponMark::Kind kind,unsigned owner,std::vector<WeaponMark>& history) const;
     struct Pulse {
         unsigned owner;
@@ -61,7 +64,9 @@ public:
         bool visible=false,snow=false;
     };
     std::vector<Pulse> beamPulses;
+    std::vector<FireSite> fieldFires;
     void beginRadiation();
+    void radiationContact(unsigned owner,Vec at,float radius,int expires,std::vector<WeaponMark>& history);
     RadiationZone* radiation(uint32_t owner,Vec center,float radius,int born,int expires);
     std::vector<RadiationZone> radiationZones;
     void finish();
@@ -76,6 +81,18 @@ public:
     struct WallPlume { unsigned newer,older,index; float gain; FireSite site; };
     std::vector<WallPlume> wallPlumes;
 private:
+    // FX and damage can arrive in either order. Keep only a short, bounded
+    // history of the centres, never a pointer into a map or a save.
+    struct Detonation {
+        Vec at;
+        int start;
+        float fallback=0,radius=0,wave=0,scar=0;
+        bool resolved=false,painted=false;
+        size_t mark=WeaponMark::MaxMarks;
+    };
+    Detonation* findStrike(Vec at);
+    std::vector<Detonation> recent;
+    void pressure(Vec at,float radius,float wave);
     struct Tread {Vec at; int last=-1;};
     std::unordered_map<uint32_t,Tread> treads;
     std::unordered_map<int,int> burnt;

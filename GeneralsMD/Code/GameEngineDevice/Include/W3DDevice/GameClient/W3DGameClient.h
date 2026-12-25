@@ -92,6 +92,7 @@ public:
 	virtual void reset( void );   ///< reset system
 		
 	virtual void addScorch(const Coord3D *pos, Real radius, Scorches type);
+	void vegetationHit(const Coord3D &at, const VegetationEffects::Hit &hit) override;
 	void vegetationBlast(const Coord3D *pos, Real radius) override;
 	void weaponGroundHit(const Coord3D &at, WeaponMark::Kind kind, Real radius,
 		ObjectID source, ObjectID remnant) override;

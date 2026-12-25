@@ -7,6 +7,8 @@
 #include "Vegetation/VegetationCover.h"
 #include "Vegetation/CoverRules.h"
 #include "Vegetation/VegetationEvents.h"
+#include "Vegetation/VegetationGpu.h"
+#include "Platform/VegetationEffectsConfig.h"
 #include "Vegetation/InstanceStream.h"
 #include "SdlSceneCapture.h"
 #include "SdlRenderMatrix.h"
@@ -405,6 +407,140 @@ static void check_cover_and_radiation()
     CHECK(!rebuilt.fallout({320,320,0},240) && rebuilt.ash.empty());
 }
 
+static void check_vegetation_effects()
+{
+    using namespace VegetationEffects;
+    Rules rules;
+    std::string error;
+    CHECK(parse("\xef\xbb\xbf; optional\r\nWeapon My_Charge\r\n Effect=Heavy ; comment\r\n"
+        " Radius = 80\n ScarRadius=29.5\n ShockwaveRadius=0\n End\n"
+        "Field PersistentGas\n Effect = Gamma\n Radius=155\nEnd\n"
+        "Weapon Helper\n Effect = None\nEnd\n",rules,error));
+    CHECK(rules.weapons.size()==2 && rules.fields.size()==1);
+    CHECK(rules.lookup("MY_charge").effect==Effect::Heavy);
+    CHECK(rules.lookup("my_charge","persistentGAS").effect==Effect::Gamma);
+    CHECK(rules.lookup("different").effect==Effect::Auto);
+    CHECK(rules.lookup("helper").effect==Effect::Off);
+    const Area shell{Effect::Blast,100,24};
+    const auto custom=resolve(shell,"My_Charge",rules.lookup("MY_charge"));
+    CHECK(custom.effect==Effect::Heavy && custom.radius==80 && custom.scar==29.5f && custom.wave==0);
+    for(const char* bad:{"Unknown name\nEnd", "Weapon foo\nRadius=301\nEnd",
+            "Weapon foo\nScarRadius=-1\nEnd", "Weapon foo\nShockwaveRadius=inf\nEnd",
+            "Weapon foo\nRadius=NaN\nEnd", "Weapon foo\nRadius=8px\nEnd",
+            "Field gas\nEffect=Blast\nEnd", "Field gas\nEffect=Fake\nEnd",
+            "Weapon foo\nEffect=Auto\nEffect=Heavy\nEnd", "Weapon foo\nEnd",
+            "Weapon foo\nEffect=Blast\nEnd\nWeapon FOO\nEffect=Heavy\nEnd",
+            "Weapon foo\n=Radius 9\nEnd", "Field foo\nEffect==Poison\nEnd",
+            "Weapon foo\nEffect=Flame"}) {
+        CHECK(!parse(bad,rules,error) && !error.empty());
+        CHECK(rules.weapons.size()==2 && rules.lookup("helper").effect==Effect::Off);
+    }
+    CHECK(!parse(std::string(1025,';'),rules,error));
+    CHECK(parse("Field CustomFire\nEffect = BlueFlame\nEnd",rules,error));
+    auto bluePatch=resolve(shell,"custom",rules.lookup("custom","CustomFire"));
+    CHECK(bluePatch.effect==Effect::BlueFlame && bluePatch.kind==WeaponMark::Heat &&
+          bluePatch.wave==0 && bluePatch.scar==0 && !bluePatch.project(25));
+    CHECK(parse("; no overrides\n",rules,error) && rules.weapons.empty() && rules.fields.empty());
+    CHECK(resolve({Effect::Blast,0,300},"helper").radius==0);
+    CHECK(resolve({Effect::Blast,100,0,40,26},"secondary").radius==26);
+    CHECK(resolve({Effect::Blast,2000,3,5,250},"wide").scar==0);
+    CHECK(resolve({Effect::Blast,100,22,0,275},"zero").radius==22);
+    const auto compact=resolve({Effect::Blast,275,20,125,100},"compact");
+    CHECK(compact.scar>0 && compact.scar<20 && compact.wave>20);
+    CHECK(resolve({Effect::Blast,1000,20,5,100},"splash").scar==0);
+    CHECK(resolve({Effect::Blast,200,100},"AnthraxGammaBombWeapon").effect==Effect::Off);
+    CHECK(resolve({Effect::Blast,900,100},"renamed").scar>0);
+    CHECK(resolve({Effect::Blast,300,50},"unrelated").scar>0);
+    CHECK(resolve({Effect::Blast,600,50,150,100,80,90},"changed").wave>60);
+    CHECK(resolve({Effect::Blast,600,50,150,100,80,90},"changed").wave<
+          resolve({Effect::Blast,600,50,150,100,160,90},"changed").wave);
+    CHECK(resolve({Effect::Blast,10000,10000,0,0,500,10000},"giant").wave==220);
+    CHECK(resolve({Effect::Blast,10000,10000},"giant").scar==96);
+    CHECK(resolve(shell,"ordinary").scar==0);
+    auto air=resolve({Effect::Blast,2000,100},"air");
+    CHECK(!air.project(150) && air.project(60) && std::fabs(air.radius-80)<.001f);
+    CHECK(air.scar<80 && air.scar>60 && air.wave>air.radius);
+    auto flame=resolve({Effect::Flame,10,15},"flame");
+    CHECK(!flame.project(30) && flame.project(4) && flame.wave==0);
+
+    using namespace veg;
+    Battlefield field(160,160,0,{},0);
+    const Vec center{320,320,0};
+    std::vector<WeaponMark> saved;
+    field.advance(8,0);
+    // One impact can present FX both before and after the weapon, then
+    // another damage stage. Nearby carpet bombs still deserve distinct cuts.
+    field.fallbackBlast(center,40);
+    CHECK(field.strike(center,air,saved));
+    CHECK(saved.size()==1 && saved.front().kind==WeaponMark::Heavy);
+    // A save taken partway through a multi-stage charge. The later stage
+    // drifts slightly. Its pressure must not replay or duplicate a scar.
+    for (int rate : {15,30,45,60}) {
+        Battlefield mid(160,160,0,{},0);
+        auto data=saved;
+        const int start=data.front().tick;
+        mid.restore(data.front(),0,start+1,float(rate));
+        mid.advance(start+2,0,float(rate));
+        const Vec shifted{center.x+.002f,center.y-.001f,0};
+        mid.fallbackBlast(shifted,125);
+        CHECK(!mid.strike(shifted,air,data));
+        mid.finish();
+        CHECK(data.size()==1 && mid.shocks.empty() && mid.blasts==0);
+        CHECK(mid.strike(shifted,resolve({Effect::Blast,2000,120},"next"),data));
+        CHECK(data.size()==1 && data.front().radius==96 && data.front().x==center.x);
+        mid.advance(start+rate,0,float(rate));
+        mid.strike(shifted,air,data);
+        mid.finish();
+        CHECK(mid.blasts==1 && mid.shocks.size()==1);
+    }
+    field.fallbackBlast(center,60);
+    field.finish();
+    CHECK(field.blasts==1 && field.shocks.size()==1);
+    field.advance(11,0);
+    field.strike(center,resolve(shell,"extra"),saved);
+    field.fallbackBlast(center,77);
+    field.finish();
+    CHECK(field.blasts==1 && field.shocks.size()==1 && saved.size()==1);
+    CHECK(field.strike({373,320,0},air,saved));
+    field.finish();
+    CHECK(saved.size()==2 && field.blasts==2);
+    CHECK(field.strike(center,resolve({Effect::Blast,2000,120},"larger"),saved));
+    CHECK(saved.size()==2 && saved.front().radius==96 && saved.back().radius==air.scar);
+    field.fallbackBlast({640,300,0},30);
+    field.strike({640,300,0},{Effect::Off,40},saved);
+    field.finish();
+    CHECK(field.blasts==2);
+    field.fallbackBlast({740,300,0},30);
+    field.finish();
+    CHECK(field.blasts==3);
+    field.strike({822,330,0},flame,saved);
+    CHECK(field.scorches==1 && saved.size()==2);
+    field.radiationContact(55,{500,520,0},15,267,saved);
+    CHECK(field.scorches==2 && saved.size()==2 && field.radiationZones.empty());
+    field.surface.setExposure({{320,320,12,WeaponMark::Scud,255}});
+    const auto dose=*std::max_element(field.surface.wilt.begin(),field.surface.wilt.end());
+    CHECK(dose>0 && dose<100);
+    field.surface.setExposure({});
+    field.radiationContact(56,{820,520,0},60,267,saved);
+    field.radiationContact(56,{820,520,0},60,267,saved);
+    CHECK(saved.size()==3 && saved.back().kind==WeaponMark::Heat && field.radiationZones.empty());
+    field.advance(2000,0);
+    field.beginRadiation();
+    field.finish();
+    CHECK(field.surface.burnAt(center)==1 && field.surface.burnAt({820,520,0})==1);
+    CHECK(field.surface.burnAt({740,300,0})==0 && field.shocks.empty());
+    Battlefield restored(160,160,0,{},0);
+    for(size_t i=0;i<saved.size();++i) restored.restore(saved[i],i);
+    CHECK(restored.shocks.empty() && restored.blasts==0 && restored.radiationZones.empty());
+    CHECK(restored.surface.ash.size()==field.surface.ash.size());
+    // A larger later band can allocate tiles in a different order from
+    // replaying its final footprint. Compare every texel by world tile.
+    for(const auto& tile:restored.surface.ash) {
+        const auto slot=field.surface.directory[tile.index]>>16;
+        CHECK(slot && slot<=field.surface.ash.size() && tile.pixels==field.surface.ash[slot-1].pixels);
+    }
+}
+
 static void check_weapon_marks()
 {
     using namespace veg;
@@ -416,7 +552,12 @@ static void check_weapon_marks()
     for (int k=0;k<4;++k) {
         const auto kind=WeaponMark::Kind(k);
         const float x=100+200*k;
-        field.impact({x,100,kind==WeaponMark::Demolition?67.5f:45.f,kind},k,true,history);
+        const char* names[]={"ScudStormDamageWeapon","ScudStormDamageWeaponUpgraded",
+            "Chem_ScudStormDamageWeaponGamma","Demo_ScudStormDamageWeapon"};
+        const auto hit=VegetationEffects::resolve({VegetationEffects::Effect::Blast,500,
+            kind==WeaponMark::Demolition?75.f:50.f,150,200},names[k]);
+        CHECK(hit.kind==kind && hit.scar==(kind==WeaponMark::Demolition?67.5f:45.f));
+        CHECK(field.strike({x,100,0},hit,history));
         CHECK(field.surface.burnAt({x,100,0})==1);
         CHECK(field.toxinStart({x,100,0},kind,k+1,history)==(kind==WeaponMark::Demolition?-1:17));
         CHECK(field.toxinStart({x,120,0},kind,k+1,history)<0);
@@ -424,7 +565,8 @@ static void check_weapon_marks()
     CHECK(field.toxinStart({100,100,0},WeaponMark::Gamma,1,history)<0);
     CHECK(field.toxinStart({100,100,0},WeaponMark::Scud,7,history)<0);
     CHECK(field.surface.burnAt({147,100,0})==0 && field.surface.burnAt({747,100,0})>.5f);
-    CHECK(field.shocks.size()==2 && field.shocks[0].radius<field.shocks[1].radius);
+    field.finish();
+    CHECK(field.shocks.size()==4 && field.shocks[2].radius<field.shocks[3].radius);
 
     const Surface::Exposure base{100,100,140,WeaponMark::Scud,255};
     const Surface::Exposure gamma{100,100,140,WeaponMark::Gamma,183};
@@ -494,6 +636,7 @@ static void check_cpu()
     check_wall_spacing();
     check_wall_growth();
     check_cover_and_radiation();
+    check_vegetation_effects();
     check_weapon_marks();
     float identity[16] = {}, worldFromTexture[16], projectionScale[2];
     for (unsigned i = 0; i < 4; ++i) identity[i*5] = 1;
@@ -651,6 +794,16 @@ static void check_vegetation_gpu(PosixDevice9 *device, SdlGpuFrame &frame)
     grass.surface=&garden.surface;
     const auto green=capture();
     garden.surface.setExposure({{20,20,140,WeaponMark::Scud,255}});
+    // A save can open on a live poison field before any terrain stamps.
+    // Both regions need data even though the directory revision is zero.
+    {
+        gpu::SurfaceCache mask;
+        gpu::Float4 layout{};
+        const auto bytes=mask.prepare(frame,garden.surface,layout,true);
+        CHECK(bytes==2*garden.surface.directory.size()*sizeof(Pixel));
+        CHECK(mask.directory==garden.surface.directory);
+        CHECK(mask.prepare(frame,garden.surface,layout,true)==0);
+    }
     const auto dry=capture();
     CHECK(dry!=green);
     garden.surface.setExposure({{20,20,140,WeaponMark::Gamma,255}});

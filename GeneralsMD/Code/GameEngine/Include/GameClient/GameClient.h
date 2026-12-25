@@ -58,6 +58,7 @@ class TerrainVisual;
 class ThingTemplate;
 class VideoPlayerInterface;
 struct RayEffectData;
+namespace VegetationEffects { struct Hit; }
 class ChallengeGenerals;
 class SnowManager;
 
@@ -145,6 +146,7 @@ public:
 	virtual void addScorch(const Coord3D *pos, Real radius, Scorches type) = 0;
 	virtual void weaponGroundHit(const Coord3D &at, WeaponMark::Kind kind, Real radius,
 		ObjectID source, ObjectID remnant = INVALID_ID) {}
+	virtual void vegetationHit(const Coord3D &at, const VegetationEffects::Hit &hit) {}
 	virtual void vegetationBlast(const Coord3D *pos, Real radius) {}				///< Visible impact, client scenery only
 	virtual void addGroundMark(const Coord3D *pos, Real radius, Int type) {}	///< the Battle Marks option: a burn that fades, nothing logic reads
 	virtual void addCrater(const Coord3D *pos, Real radius) {}	///< the same option's dent under a big blast, one a spot

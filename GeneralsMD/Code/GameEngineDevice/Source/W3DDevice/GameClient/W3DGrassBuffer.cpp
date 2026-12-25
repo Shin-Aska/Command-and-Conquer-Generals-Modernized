@@ -1100,8 +1100,10 @@ void W3DGrassBuffer::prepareCover(WorldHeightMap *map)
 // Rebuild the same decals on load, without replaying explosions or tree hits.
 static void addWeaponCrater(BaseHeightMapRenderObjClass *terrain, const WeaponMark &mark)
 {
-	if (mark.kind!=WeaponMark::Beam)
-		terrain->addCrater(Vector3(mark.x,mark.y,0),mark.kind==WeaponMark::Demolition?36.f:24.f);
+	if (mark.kind==WeaponMark::Beam || mark.kind==WeaponMark::Heat) return;
+	const float radius=mark.kind==WeaponMark::Heavy ? std::clamp(mark.radius*.55f,6.f,42.f)
+		: mark.kind==WeaponMark::Demolition ? 36.f : 24.f;
+	terrain->addCrater(Vector3(mark.x,mark.y,0),radius);
 }
 
 void W3DGrassBuffer::beginInteractions()
@@ -1115,14 +1117,17 @@ void W3DGrassBuffer::beginInteractions()
 	const Int viewer = TheObserverCamera.getShroudPlayerIndex();
 	auto &scars = TheTerrainVisual->nuclearScars;
 	auto &weapons = TheTerrainVisual->weaponScars;
+	auto &areas = TheTerrainVisual->areaScars;
 	const bool rewind = m_field && Int(TheGameLogic->getFrame())<m_field->tick;
 	if (viewer!=scars.observer || rewind) {
 		scars.clear();
 		scars.observer=viewer;
 	}
-	if (viewer!=weapons.observer || rewind) {
-		weapons.clear();
-		weapons.observer=viewer;
+	for (auto *block : {&weapons, &areas}) {
+		if (viewer!=block->observer || rewind) {
+			block->clear();
+			block->observer=viewer;
+		}
 	}
 	if (!m_field) {
 		std::vector<uint8_t> water(size_t(m_width)*m_height);
@@ -1135,11 +1140,13 @@ void W3DGrassBuffer::beginInteractions()
 		// validated by the particle manager before a flame can appear.
 		for (const auto &strike : scars.strikes)
 			m_field->surface.fallout({strike.x,strike.y,0},strike.radius);
-		for (size_t i=0; i<weapons.marks.size(); ++i) {
-			const auto &mark=weapons.marks[i];
-			if (!m_field->surface.contains(mark.x,mark.y)) continue;
-			m_field->restore(mark,i);
-			addWeaponCrater(m_terrain,mark);
+		for (const auto *block : {&weapons, &areas}) {
+			for (size_t i=0; i<block->marks.size(); ++i) {
+				const auto &mark=block->marks[i];
+				if (!m_field->surface.contains(mark.x,mark.y)) continue;
+				m_field->restore(mark,i,TheGameLogic->getFrame(),LOGICFRAMES_PER_GAME_SECOND_REAL);
+				addWeaponCrater(m_terrain,mark);
+			}
 		}
 	}
 	const bool lush = TheGlobalData->m_graphicsQuality >= TheGraphicsQualityAnchors[STATIC_GAME_LOD_ULTRA];
@@ -1189,7 +1196,19 @@ void W3DGrassBuffer::blast(const Coord3D &at, Real radius)
 {
 	if (m_field && TheGlobalData->m_interactiveVegetation &&
 			m_field->observer==TheObserverCamera.getShroudPlayerIndex())
-		m_field->blast({at.x,at.y,at.z}, radius);
+		m_field->fallbackBlast({at.x,at.y,at.z}, radius);
+}
+
+void W3DGrassBuffer::vegetationHit(const Coord3D &at, const VegetationEffects::Hit &hit)
+{
+	if (!m_field || !TheTerrainVisual || m_field->observer!=TheObserverCamera.getShroudPlayerIndex()) return;
+	auto &marks=hit.kind>=WeaponMark::Heavy ? TheTerrainVisual->areaScars.marks : TheTerrainVisual->weaponScars.marks;
+	const bool added=m_field->strike({at.x,at.y,at.z},hit,marks);
+	if (added) addWeaponCrater(m_terrain,{at.x,at.y,hit.scar,hit.kind});
+	static const bool report = std::getenv("ZH_VEGETATION_REPORT")!=nullptr;
+	if (report)
+		std::fprintf(stderr,"Vegetation hit: tick=%d x=%.1f y=%.1f type=%d radius=%.1f wave=%.1f scar=%.1f stored=%d\n",
+			m_field->tick,at.x,at.y,int(hit.effect),hit.radius,hit.wave,hit.scar,int(added));
 }
 
 void W3DGrassBuffer::weaponGroundHit(const WeaponMark &mark, unsigned source, bool visible)

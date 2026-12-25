@@ -58,6 +58,8 @@
 #include "GameClient/Drawable.h"
 #include "GameClient/Eva.h"
 #include "GameClient/FXList.h"
+#include "GameClient/GameClient.h"
+#include "GameClient/VegetationEffects.h"
 #include "GameClient/InGameUI.h"
 #include "GameClient/ParticleSys.h"
 
@@ -1570,6 +1572,17 @@ void WeaponTemplate::dealDamageInternal(ObjectID sourceID, ObjectID victimID, co
 
 		Real primaryRadiusSqr = sqr(primaryRadius);
 		Real radius = max(primaryRadius, secondaryRadius);
+#if defined(ZH_RENDERER_SDL_GPU)
+		// Resolve once per detonation, including empty ground and delayed impacts.
+		// Victim count, particle names and the render rate cannot multiply a hit.
+		if (pos && radius > 0 && TheGameClient && TheGlobalData->m_interactiveVegetation &&
+			!TheGlobalData->m_classicGraphics && (primaryDamage > 0 || secondaryDamage > 0)) {
+			const auto hit = VegetationEffects::detonation(*this, {VegetationEffects::Effect::Auto,
+				primaryDamage,primaryRadius,secondaryDamage,secondaryRadius,m_shockWaveAmount.raw(),getShockWaveRadius()},source);
+			if (hit.radius>0 && !VegetationEffects::toxin(hit.effect) && hit.effect!=VegetationEffects::Effect::Radiation)
+				TheGameClient->vegetationHit(*pos, hit);
+		}
+#endif
 		if (radius > 0.0f)
 		{
 			iter = ThePartitionManager->iterateObjectsInRange(pos, radius, DAMAGE_RANGE_CALC_TYPE);

@@ -195,12 +195,15 @@ void Surface::setExposure(const std::vector<Exposure>& fields) {
     for(const auto& f:fields) {
         if(!contains(f.x,f.y) || !(f.radius>0 && f.radius<=300) || f.kind>WeaponMark::Gamma) continue;
         const float cx=(f.x-world(0))/Size-.5f,cy=(f.y-world(0))/Size-.5f,r=f.radius/Size;
-        const int left=std::max(0,int(floorf(cx-r))),right=std::min(width-1,int(ceilf(cx+r)));
-        const int top=std::max(0,int(floorf(cy-r))),bottom=std::min(height-1,int(ceilf(cy+r)));
+        // A puff smaller than a texel can land between all four samples.
+        // Filter a minimum footprint and attenuate by its actual reach.
+        const float support=std::max(r,1.f);
+        const int left=std::max(0,int(floorf(cx-support))),right=std::min(width-1,int(ceilf(cx+support)));
+        const int top=std::max(0,int(floorf(cy-support))),bottom=std::min(height-1,int(ceilf(cy+support)));
         const unsigned shift=8*unsigned(f.kind);
         for(int y=top;y<=bottom;++y) for(int x=left;x<=right;++x) {
             const float dx=x-cx,dy=y-cy;
-            const float weight=art::smooth((1-(dx*dx+dy*dy)/(r*r))*2.8f);
+            const float weight=art::smooth((1-(dx*dx+dy*dy)/(support*support))*2.8f)*(r/support);
             auto& texel=wilt[y*width+x];
             const auto value=unsigned(weight*std::min(f.strength,255u)+.5f);
             if(value>((texel>>shift)&255)) texel=(texel&~(255u<<shift))|(value<<shift);
@@ -213,8 +216,8 @@ bool Surface::fallout(Vec center,float radius) {
 }
 
 bool Surface::imprint(const WeaponMark& mark) {
-    return mark.kind<=WeaponMark::Beam && mark.radius>=4 && mark.radius<=96 &&
-        burn({mark.x,mark.y,0},mark.radius,mark.kind==WeaponMark::Beam);
+    return mark.kind<=WeaponMark::Heat && mark.radius>=4 && mark.radius<=96 &&
+        burn({mark.x,mark.y,0},mark.radius,mark.kind==WeaponMark::Beam || mark.kind==WeaponMark::Heat);
 }
 
 // Bake once per visible strike. RG locates the crater, B kills plants and A
@@ -255,7 +258,9 @@ bool Surface::burn(Vec center,float radius,bool beam) {
                 directoryVersion=++revision;
             }
             auto& pixel=tile->pixels[j*AshSide+i];
-            if((mark>>16)<=(pixel>>16)) continue;
+            // A/B rank the burn. Break equal ranks consistently with R/G
+            // so overlapped strikes replay identically in any save order.
+            if(mark<=pixel) continue;
             pixel=mark;
             if(tile->version<=before) tile->version=ashVersion=++revision;
         }

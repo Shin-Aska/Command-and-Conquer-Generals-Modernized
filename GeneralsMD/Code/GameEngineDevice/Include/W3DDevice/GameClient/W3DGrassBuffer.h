@@ -89,6 +89,7 @@ public:
 	bool takingVehicles() const { return m_takeVehicles; }
 	void visibleVehicle(const Object &vehicle);
 	void blast(const Coord3D &at, Real radius);
+	void vegetationHit(const Coord3D &at, const VegetationEffects::Hit &hit);
 	void weaponGroundHit(const WeaponMark &mark, unsigned source, bool visible);
 	veg::Battlefield *interactions() const { return m_field.get(); }
 	bool snowy(float x, float y) const;
