@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "GameClient/UnifiedCommandLayout.h"
 #include "GameClient/UnifiedPromotions.h"
 
 TEST(classic_hud_scale_round_trips_auto_and_percentages_and_reads_legacy_steps)
@@ -155,6 +156,49 @@ TEST(unified_hud_clears_the_shortcut_frame_without_clipping_the_first_icon)
 		CHECK_EQ( hud.unifiedTrayLift( top - lift, bottom - lift ), 0 );
 		CHECK_EQ( hud.unifiedTrayLift( 4, bottom ), 4 );
 		CHECK_EQ( hud.unifiedTrayLift( top, edge - 12 ), 0 );
+	}
+}
+
+TEST(unified_context_panels_cover_the_command_slots_and_leave_the_tools_clear)
+{
+	for( ICoord2D size : { ICoord2D{800,600}, ICoord2D{1280,720}, ICoord2D{1366,768},
+		ICoord2D{1920,1080}, ICoord2D{3440,1440}, ICoord2D{3840,2160}, ICoord2D{5120,1440} } )
+	for( Int width : { HUD_WIDTH_FULL, HUD_WIDTH_16_9, HUD_WIDTH_21_9 } )
+	for( Int step = 0; step < HUD_SCALE_COUNT; ++step )
+	{
+		const ClassicHudLayout hud( size.x, size.y, HUD_PLACEMENT_UNIFIED, width, {800,600}, step );
+		if( !hud.isUnified() )
+			continue;
+		const UnifiedCommandLayout pane( hud );
+		const auto &r = pane.bounds;
+		const auto origin = hud.frameAtRest( ClassicHudLayout::COMMANDS ).lo;
+		// The seven-column painting and the nine-column overlay have these same edges.
+		CHECK_EQ( r.lo.x, origin.x + hud.scaleX( 45 ) );
+		CHECK_EQ( r.hi.x, origin.x + hud.scaleX( 431 ) );
+		CHECK_EQ( r.lo.y, origin.y + hud.scaleY( 491 ) );
+		CHECK_EQ( r.hi.y, origin.y + hud.scaleY( 593 ) );
+		CHECK( r.lo.x >= origin.x + hud.scaleX( 10 ) + hud.scaleX( 32 ) );
+		CHECK( r.lo.y > origin.y + hud.scaleY( 476 ) );
+
+		for( const auto &box : { pane.cancel(), pane.building(), pane.remaining(), pane.progress(),
+				pane.timer(), pane.timerProgress(), pane.sell(), pane.beaconDelete(), pane.beaconLabel(),
+				pane.beaconEdit(), pane.beaconClear() } )
+		{
+			CHECK( box.width() > 0 && box.height() > 0 );
+			CHECK( r.lo.x < box.lo.x && box.hi.x < r.hi.x && r.lo.y < box.lo.y && box.hi.y < r.hi.y );
+		}
+		CHECK( pane.cancel().hi.x < pane.building().lo.x );
+		CHECK( pane.building().hi.x <= pane.remaining().lo.x );
+		CHECK( pane.remaining().hi.y < pane.progress().lo.y );
+		CHECK_EQ( pane.building().lo.x, pane.progress().lo.x );
+		CHECK_EQ( pane.remaining().hi.x, pane.progress().hi.x );
+		CHECK( pane.timer().hi.y < pane.timerProgress().lo.y );
+		CHECK( pane.timerProgress().hi.x < pane.sell().lo.x );
+		CHECK( pane.beaconDelete().hi.x < pane.beaconEdit().lo.x );
+		CHECK( pane.beaconDelete().width() >= 20 && pane.beaconDelete().height() >= 14 );
+		CHECK( pane.beaconClear().width() >= 18 && pane.beaconClear().height() >= 8 );
+		CHECK( pane.beaconLabel().hi.y <= pane.beaconEdit().lo.y );
+		CHECK( pane.beaconEdit().hi.x <= pane.beaconClear().lo.x );
 	}
 }
 

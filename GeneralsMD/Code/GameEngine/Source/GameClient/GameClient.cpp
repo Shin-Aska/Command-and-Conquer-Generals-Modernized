@@ -551,8 +551,7 @@ void GameClient::reset( void )
 	m_drawableVector.clear();
 	m_drawableVector.resize(DRAWABLE_HASH_SIZE, NULL);
 
-	// last frame's health bars belong to the map we are leaving
-	m_healthBarPickList.clear();
+	clearScreenPickRegions();
 
 	// and so do the aircraft effects' drawable and particle system ids
 	AircraftEffects_reset();
@@ -1590,66 +1589,73 @@ Int GameClient_healthBarPickScore( const IRegion2D& region, const ICoord2D& scre
 // ------------------------------------------------------------------------------------------------
 void GameClient::addHealthBarPickRegion( Drawable *draw, const IRegion2D& region )
 {
-	HealthBarPickEntry entry;
-
-	entry.region = region;
-	entry.id = draw->getID();
-
-	m_healthBarPickList.push_back( entry );
+	m_healthBarPickList.push_back( { region, draw->getID() } );
 }
 
 // ------------------------------------------------------------------------------------------------
-void GameClient::clearHealthBarPickRegions( void )
+void GameClient::addBeaconPickRegion( Drawable *draw )
+{
+	Coord3D tip = *draw->getPosition();
+	tip.z += draw->getDrawableGeometryInfo().getMaxHeightAbovePosition();
+	ICoord2D base, top;
+	if( !TheTacticalView->worldToScreen( draw->getPosition(), &base ) || !TheTacticalView->worldToScreen( &tip, &top ) )
+		return;
+
+	const Int half = REAL_TO_INT_CEIL( 4.0f * TheUIScale() );
+	const IRegion2D stem = { { MIN( base.x, top.x ) - half, MIN( base.y, top.y ) },
+		{ MAX( base.x, top.x ) + half, MAX( base.y, top.y ) } };
+	m_beaconPickList.push_back( { stem, draw->getID() } );
+}
+
+// ------------------------------------------------------------------------------------------------
+void GameClient::clearScreenPickRegions()
 {
 	m_healthBarPickList.clear();
+	m_beaconPickList.clear();
 }
 
 // ------------------------------------------------------------------------------------------------
-/** Pick by health bar.  This is a *fallback*: the callers reach it only when the pick ray found
-	* nothing at all, so it can never take a click away from the unit whose model was actually under
-	* the cursor - a bar floats above its own unit and so sits over whatever is standing behind it,
-	* and "I clicked the tank at the back and got the one in front" would be worse than the miss it
-	* is fixing.  It is also selection-only: the command translators keep the ray, or right-clicking
-	* bare ground under a bar would order an attack instead of a move.
-	*
-	* And it is off entirely while the player already holds a selection.  With a selection in hand
-	* the next click is aimed at the world, not shopping for a unit, and every bar on screen is then
-	* a trap: a click on bare ground that happens to fall under someone's bar throws the selection
-	* away and hands back the unit standing behind it. */
-// ------------------------------------------------------------------------------------------------
-Drawable *GameClient::pickDrawableByHealthBar( const ICoord2D *screen )
+Drawable *GameClient::nearestScreenPick( const ScreenPickList &list, const ICoord2D &screen, Int pad )
 {
-	if( TheInGameUI->getSelectCount() > 0 )
-		return NULL;
-
-	// the bar is three pixels of art; the click target is the bar plus a finger's width of slack
-	const Int pad = REAL_TO_INT_CEIL( 3.0f * TheUIScale() );
-
 	Drawable *best = NULL;
 	Int bestScore = 0;
-
-	for( HealthBarPickListIterator it = m_healthBarPickList.begin(); it != m_healthBarPickList.end(); ++it )
+	for( const ScreenPickEntry &entry : list )
 	{
-		if( !GameClient_healthBarPickHit( it->region, *screen, pad ) )
+		if( !GameClient_healthBarPickHit( entry.region, screen, pad ) )
+			continue;
+		const Int score = GameClient_healthBarPickScore( entry.region, screen );
+		if( best && score >= bestScore )
 			continue;
 
-		const Int score = GameClient_healthBarPickScore( it->region, *screen );
-		if( best != NULL && score >= bestScore )
+		// A drawable may have disappeared since the last rendered frame.
+		Drawable *draw = findDrawableByID( entry.id );
+		if( !draw || draw->isDrawableEffectivelyHidden() )
 			continue;
-
-		//
-		// the list is last frame's drawing and this is this frame's click, so a drawable that died in
-		// between is genuinely gone
-		//
-		Drawable *draw = findDrawableByID( it->id );
-		if( draw == NULL )
-			continue;
-
 		best = draw;
 		bestScore = score;
 	}
-
 	return best;
+}
+
+// ------------------------------------------------------------------------------------------------
+// Only hover and point selection use this fallback after the scene ray misses.
+// Orders keep the ray, so a right click under a bar still goes to the ground.
+Drawable *GameClient::pickDrawableByScreenRegion( const ICoord2D *screen )
+{
+	// Placing a beacon leaves the previous unit selected. The stem itself
+	// must still open the editor, without taking a forced order.
+	if( !m_beaconPickList.empty() && !TheInGameUI->isForceFireOn() && !TheInGameUI->isInForceMoveToMode()
+			&& !TheInGameUI->isOrderKeyArmed() && !TheInGameUI->getGUICommand() )
+	{
+		if( Drawable *beacon = nearestScreenPick( m_beaconPickList, *screen, 0 ) )
+			return beacon;
+	}
+
+	// Floating bars are much wider than their models. With a unit selected,
+	// a click on the ground under one must never replace the selection.
+	if( TheInGameUI->getSelectCount() > 0 )
+		return NULL;
+	return nearestScreenPick( m_healthBarPickList, *screen, REAL_TO_INT_CEIL( 3.0f * TheUIScale() ) );
 }
 
 // ------------------------------------------------------------------------------------------------

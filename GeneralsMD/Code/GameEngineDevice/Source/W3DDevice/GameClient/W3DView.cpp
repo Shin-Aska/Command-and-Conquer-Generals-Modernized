@@ -2244,8 +2244,8 @@ void W3DView::update(void)
 	// paces itself to ~30fps already; gating on top of that ran the pan at half speed.
 	if (isTimeFrozen() && !isCameraMovementFinished())
 		stepTime = TRUE;
-	static Int pictureStepHundredths = 0;
-	Int pictureScriptedSteps = 0;	// scripted steps this picture owes: a retail frame is GAME_SPEED_PERCENT / 100 of them
+	static Int pictureStepPhase = 0;
+	Int pictureScriptedSteps = 0;
 	if (pictureClock)
 	{
 		// a recorded logic frame steps once, on its last picture: not on a -recordfps picture before it,
@@ -2258,10 +2258,10 @@ void W3DView::update(void)
 		if (stepTime)
 		{
 			steppedFrame = retailFrame;
-			pictureStepHundredths += GAME_SPEED_PERCENT;
-			while (pictureStepHundredths >= 100)
+			pictureStepPhase += GAME_SPEED_READ.retailStep;
+			while (pictureStepPhase >= GAME_SPEED_READ.retailPeriod)
 			{
-				pictureStepHundredths -= 100;
+				pictureStepPhase -= GAME_SPEED_READ.retailPeriod;
 				++pictureScriptedSteps;
 			}
 		}
@@ -2314,8 +2314,8 @@ void W3DView::update(void)
 		// The existing gate steps on a retail frame's last picture. Picture time reaches that
 		// same boundary there, then supplies its fractional remainder on the pictures between.
 		scriptedCameraPhase = CinematicCameraProgress::picturePhase(GameEngine_pictureFrame(),
-			cameraSteppedRetailFrame, LOGICFRAMES_PER_RETAIL_FRAME) * gameSpeedRate
-			+ (Real)pictureStepHundredths / 100.0f;
+			cameraSteppedRetailFrame, LOGICFRAMES_PER_RETAIL_FRAME) * GAME_SPEED_READ.perFrameRate
+			+ (Real)pictureStepPhase / GAME_SPEED_READ.retailPeriod;
 	}
 	Real scriptedCameraStepMS = (Real)CAMERA_STEP_MSEC;
 	// a recorded picture steps on its logic frame's last picture (above), so its steps are counted there
@@ -2981,8 +2981,8 @@ void W3DView::recordPostDraw( void )
 	getAxisAlignedViewRegion(axisAlignedRegion);
 
 	TheGameClient->resetRenderedObjectCount();
-	// the post draw is where health bars are drawn, and each one records where it landed
-	TheGameClient->clearHealthBarPickRegions();
+	// Post-draw records this frame's visible health bars and beacon stems.
+	TheGameClient->clearScreenPickRegions();
 #ifdef DEBUG_LOGGING
 	Int64 tIconStart = Clock_Ticks();
 #endif
@@ -3750,7 +3750,7 @@ Int W3DView::iterateDrawablesInRegion( IRegion2D *screenRegion,
 		onlyDrawableToTest = pickDrawable(&screenRegion->lo, TRUE, (PickType) getPickTypesForContext(TheInGameUI->isForceFireOn()));
 
 		//
-		// Nothing under the cursor in the scene, so a health bar is allowed to answer for its owner.
+		// A beacon stem or health bar may answer only if the scene pick missed.
 		// Every bar is on in this fork, which makes a unit's bar the one part of it that is never
 		// hidden behind a building or lost in a crowd - and infantry at full zoom out is a handful of
 		// pixels of model under a bar that is easier to hit than the man.  Fallback order matters: a
@@ -3758,7 +3758,7 @@ Int W3DView::iterateDrawablesInRegion( IRegion2D *screenRegion,
 		// only answer a click that would otherwise have missed everything.
 		//
 		if (onlyDrawableToTest == NULL)
-			onlyDrawableToTest = TheGameClient->pickDrawableByHealthBar(&screenRegion->lo);
+			onlyDrawableToTest = TheGameClient->pickDrawableByScreenRegion(&screenRegion->lo);
 
 		if (onlyDrawableToTest == NULL) {
 			return 0;

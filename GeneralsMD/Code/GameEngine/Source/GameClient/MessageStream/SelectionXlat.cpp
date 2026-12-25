@@ -523,12 +523,12 @@ GameMessageDisposition SelectionTranslator::translateGameMessage(const GameMessa
 				Drawable *underCursor = TheTacticalView->pickDrawable( &pixel, TheInGameUI->isForceFireOn(), (PickType) pickType );
 
 				//
-				// a click on a health bar selects its owner, so the cursor has to say so before the
+				// A click on a health bar or beacon selects its owner, so the cursor has to say so before the
 				// click - the same fallback, in the same order, as the point pick in
 				// W3DView::iterateDrawablesInRegion
 				//
 				if( underCursor == NULL )
-					underCursor = TheGameClient->pickDrawableByHealthBar( &pixel );
+					underCursor = TheGameClient->pickDrawableByScreenRegion( &pixel );
 
 				Object *objUnderCursor = underCursor ? underCursor->getObject() : NULL;
 

@@ -41,6 +41,7 @@
 #include "GameClient/Drawable.h"
 #include "GameClient/GameText.h"
 #include "GameClient/ControlBar.h"
+#include "GameClient/UnifiedCommandLayout.h"
 #include "GameClient/GameWindow.h"
 #include "GameClient/GameWindowManager.h"
 #include "GameClient/GadgetStaticText.h"
@@ -77,6 +78,7 @@ void ControlBar::populateUnderConstruction( Object *objectUnderConstruction )
 
 	// get our parent window
 	GameWindow *parent = m_contextParent[ CP_UNDER_CONSTRUCTION ];
+	UnifiedCommands::updateConstruction( parent, objectUnderConstruction, TRUE );
 
 	// set the cancel construction button
 /// @todo srj -- remove hard-coding here, please
@@ -116,6 +118,8 @@ void ControlBar::updateContextUnderConstruction( void )
 		return;
 
 	}  // end if
+
+	UnifiedCommands::updateConstruction( m_contextParent[ CP_UNDER_CONSTRUCTION ], obj, FALSE );
 
 	// if the construction percent has changed since what was last shown to the user update the text
 	if( m_displayedConstructPercent != INT_TO_REAL( obj->getConstructionSecondsRemaining() ) )

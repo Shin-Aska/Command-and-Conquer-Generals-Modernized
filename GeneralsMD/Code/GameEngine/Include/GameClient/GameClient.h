@@ -130,9 +130,10 @@ public:
 	void addTextBearingDrawable( Drawable *tbd );
 	void flushTextBearingDrawables( void);
 
-	void addHealthBarPickRegion( Drawable *draw, const IRegion2D& region );	///< a drawable that just drew a health bar, and where
-	void clearHealthBarPickRegions( void );																	///< start a fresh frame's worth
-	Drawable *pickDrawableByHealthBar( const ICoord2D *screen );						///< the drawable whose health bar is under this pixel, if any
+	void addHealthBarPickRegion( Drawable *draw, const IRegion2D& region );
+	void addBeaconPickRegion( Drawable *draw );
+	void clearScreenPickRegions();
+	Drawable *pickDrawableByScreenRegion( const ICoord2D *screen );
 
 	void updateFakeDrawables(void);
 	
@@ -141,6 +142,7 @@ public:
 	virtual void createRayEffectByTemplate( const Coord3D *start, const Coord3D *end, const ThingTemplate* tmpl ) = 0;  ///< create effect needing start and end location
 
 	virtual void addScorch(const Coord3D *pos, Real radius, Scorches type) = 0;
+	virtual void vegetationBlast(const Coord3D *pos, Real radius) {}				///< Visible impact, client scenery only
 	virtual void addGroundMark(const Coord3D *pos, Real radius, Int type) {}	///< the Battle Marks option: a burn that fades, nothing logic reads
 	virtual void addCrater(const Coord3D *pos, Real radius) {}	///< the same option's dent under a big blast, one a spot
 	virtual void structureFell(const Coord3D *pos, Real radius) {}							///< a building is down: what the client alone does about it
@@ -252,21 +254,16 @@ private:
 	typedef TextBearingDrawableList::iterator TextBearingDrawableListIterator;
 	TextBearingDrawableList m_textBearingDrawableList;	///< the drawables that have registered here during drawablepostdraw
 
-	//
-	// Where each health bar was drawn this frame.  The bars are a 2D overlay - they are not in the
-	// scene the pick ray is cast against - so a click that lands on one hits nothing.  Recording the
-	// rectangles as they are drawn costs nothing (they are already computed) and inherits every rule
-	// the drawing has: shrouded, hidden and scenery objects never register, so they can never be
-	// picked this way.
-	//
-	struct HealthBarPickEntry
+	// Only visible drawables register screen targets during post-draw.
+	// Separate lists let a held selection skip every floating health bar.
+	struct ScreenPickEntry
 	{
 		IRegion2D region;
 		DrawableID id;
 	};
-	typedef std::vector< HealthBarPickEntry > HealthBarPickList;
-	typedef HealthBarPickList::iterator HealthBarPickListIterator;
-	HealthBarPickList m_healthBarPickList;
+	typedef std::vector< ScreenPickEntry > ScreenPickList;
+	ScreenPickList m_healthBarPickList, m_beaconPickList;
+	Drawable *nearestScreenPick( const ScreenPickList &list, const ICoord2D &screen, Int pad );
 };
 
 //Kris: Try not to use this if possible. In every case I found in the code base, the status was always Drawable::SELECTED.

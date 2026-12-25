@@ -64,18 +64,23 @@
 #include "Common/PlayerList.h"
 #include "Common/PlayerTemplate.h"
 #include "Common/Recorder.h"
+#include "Common/ThingTemplate.h"
+#include "GameLogic/Object.h"
 #include "GameClient/ControlBarScheme.h"
+#include "GameClient/Drawable.h"
 #include "GameClient/PlayerColorScheme.h"
 #include "GameClient/Display.h"
 #include "GameClient/Gadget.h"
 #include "GameClient/GameFont.h"
 #include "GameClient/GlobalLanguage.h"
 #include "GameClient/ClassicHudLayout.h"
+#include "GameClient/UnifiedCommandLayout.h"
 #include "GameClient/UnifiedPromotions.h"
 #include "GameClient/ControlBar.h"
 #include "GameClient/Image.h"
 #include "GameClient/GameWindowManager.h"
 #include "GameClient/GadgetPushButton.h"
+#include "GameClient/GadgetStaticText.h"
 #include "GameClient/GUICallbacks.h"
 #include "GameClient/UiAnimClock.h"
 #include <climits>
@@ -738,7 +743,7 @@ struct UnifiedHudWindows
 	static constexpr Int commands = ClassicHudLayout::COMMANDS;
 	static constexpr Int selection = ClassicHudLayout::SELECTION;
 
-	GameWindow *place( const char *name, Int panel, Real x, Int y, Int w, Int h ) const
+	GameWindow *place( const char *name, const IRegion2D &r ) const
 	{
 		GameWindow *win = TheWindowManager->winGetWindowFromId( NULL, TheNameKeyGenerator->nameToKey( name ) );
 		if( win )
@@ -746,14 +751,21 @@ struct UnifiedHudWindows
 			ICoord2D parent = {};
 			if( win->winGetParent() )
 				win->winGetParent()->winGetScreenPosition( &parent.x, &parent.y );
-			const IRegion2D frame = hud.frameAtRest( panel );
-			win->winSetPosition( frame.lo.x + hud.scaleX( x ) - parent.x, frame.lo.y + hud.scaleY( y ) - parent.y );
-			win->winSetSize( hud.scaleX( w ), hud.scaleY( h ) );
+			win->winSetPosition( r.lo.x - parent.x, r.lo.y - parent.y );
+			win->winSetSize( r.width(), r.height() );
 		}
 		return win;
 	}
 
+	GameWindow *place( const char *name, Int panel, Real x, Int y, Int w, Int h ) const
+	{
+		const auto origin = hud.frameAtRest( panel ).lo;
+		const Int left = origin.x + hud.scaleX( x ), top = origin.y + hud.scaleY( y );
+		return place( name, { { left, top }, { left + hud.scaleX( w ), top + hud.scaleY( h ) } } );
+	}
+
 	void fitWideWindows() const;
+	void fitContextWindows() const;
 	void apply( Bool grid18, Bool wide ) const;
 };
 
@@ -769,23 +781,7 @@ void UnifiedHudWindows::fitWideWindows() const
 	root->winSetSize( hud.area.width(), hud.viewport.y + hud.viewport.h - top );
 	place( "ControlBar.wnd:CenterBackground", commands, 7, 479, 432, 121 );
 
-	// The command pane is also used for construction, beacons and timed
-	// production. Keep the tools to its left accessible in every context.
-	for( const char *name : {
-		"ControlBar.wnd:CommandWindow", "ControlBar.wnd:UnderConstructionWindow",
-		"ControlBar.wnd:BeaconWindow", "ControlBar.wnd:OCLTimerWindow",
-		"ControlBar.wnd:ControlBarProOverlayConstruction", "ControlBar.wnd:ControlBarProOverlayBeacon",
-		"ControlBar.wnd:ControlBarProOverlayOCLTimer", "ControlBar.wnd:ControlBarProBlockInputBeacon" } )
-		place( name, commands, 45, 491, 386, 102 );
-	place( "ControlBar.wnd:ButtonCancelConstruction", commands, 74, 519, 56, 48 );
-	place( "ControlBar.wnd:UnderConstructionDesc", commands, 138, 519, 276, 48 );
-	place( "ControlBar.wnd:ButtonDeleteBeacon", commands, 76, 519, 56, 48 );
-	place( "ControlBar.wnd:StaticTextBeaconLabel", commands, 138, 519, 220, 24 );
-	place( "ControlBar.wnd:EditBeaconText", commands, 138, 544, 220, 25 );
-	place( "ControlBar.wnd:ButtonClearBeaconText", commands, 359, 544, 65, 25 );
-	place( "ControlBar.wnd:OCLTimerStaticText", commands, 65, 516, 276, 36 );
-	place( "ControlBar.wnd:OCLTimerProgressBar", commands, 65, 555, 276, 12 );
-	place( "ControlBar.wnd:OCLTimerSellButton", commands, 355, 519, 56, 48 );
+	place( "ControlBar.wnd:CommandWindow", UnifiedCommandLayout( hud ).bounds );
 
 	// The portrait covers four of the nine queue sockets. Upgrades run
 	// clockwise down the right edge and back along the bottom.
@@ -817,10 +813,226 @@ void UnifiedHudWindows::fitWideWindows() const
 	place( "ControlBar.wnd:ControlBarProBlockInputGenPowerButton", selection, 43, 430, 143, 40 );
 }
 
+// The regular seven-column sockets are part of the command plate itself.
+// Paint one opaque inset over them only while a replacement window is shown.
+// Using the window's screen rect also follows the bar's slide and collapse.
+static IRegion2D unifiedWindowRect( GameWindow *window )
+{
+	ICoord2D origin, size;
+	window->winGetScreenPosition( &origin.x, &origin.y );
+	window->winGetSize( &size.x, &size.y );
+	return { origin, { origin.x + size.x, origin.y + size.y } };
+}
+
+static void drawUnifiedProgress( const IRegion2D &track, Int percent )
+{
+	const Int w = track.width(), h = track.height();
+	if( w < 1 || h < 1 )
+		return;
+	const Int x = track.lo.x, y = track.lo.y;
+	const Int rim = MIN( (h - 1) / 2, MAX( 1, h / 7 ) );
+	const Int filled = ((w - 2 * rim) * MIN( 100, MAX( 0, percent ) ) + 50) / 100;
+	TheDisplay->beginBatch2D();
+	TheDisplay->drawFillRect( x, y, w, h, GameMakeColor( 4, 9, 14, 255 ) );
+	TheDisplay->drawFillRect( x + rim, y + rim, w - 2 * rim, h - 2 * rim, GameMakeColor( 47, 64, 76, 255 ) );
+	if( filled > 0 )
+	{
+		TheDisplay->drawFillRect( x + rim, y + rim, filled, h - 2 * rim, GameMakeColor( 232, 164, 60, 255 ) );
+		TheDisplay->drawFillRect( x + rim, y + rim, filled, MAX( 1, (h - 2 * rim) / 3 ), GameMakeColor( 255, 220, 135, 255 ) );
+	}
+	if( h >= 7 )
+		for( Int i = 1; i < 20; ++i )
+			TheDisplay->drawFillRect( x + w * i / 20, y + rim, MAX( 1, rim / 2 ), h - 2 * rim, GameMakeColor( 6, 12, 18, 170 ) );
+	TheDisplay->endBatch2D();
+}
+
+static void drawUnifiedTimerProgress( GameWindow *window, WinInstanceData * )
+{
+	// The progress gadget stores its current percentage in the user data.
+	drawUnifiedProgress( unifiedWindowRect( window ), (Int)(intptr_t)window->winGetUserData() );
+}
+
+static void drawUnifiedPane( GameWindow *window, WinInstanceData * )
+{
+	const IRegion2D r = unifiedWindowRect( window );
+	const Int x = r.lo.x, y = r.lo.y, w = r.width(), h = r.height();
+	const Int edge = MAX( 1, h / UnifiedCommandLayout::HEIGHT );
+	// Keep the bevel sharp at any HUD scale without stretching a small button socket.
+	TheDisplay->beginBatch2D();
+	TheDisplay->drawFillRect( x, y, w, h, GameMakeColor( 6, 11, 16, 255 ) );
+	TheDisplay->drawFillRect( x + edge, y + edge, w - 2 * edge, h - 2 * edge, GameMakeColor( 50, 66, 78, 255 ) );
+	TheDisplay->drawLine( x + w / 2, y + 2 * edge, x + w / 2, y + h - 2 * edge, w - 4 * edge,
+		GameMakeColor( 13, 22, 30, 255 ), GameMakeColor( 30, 43, 55, 255 ) );
+	TheDisplay->endBatch2D();
+
+	// Frame only the action the panel offers, using the same socket as
+	// the production queue. Some timed buildings have no action.
+	if( const Image *socket = window->winGetEnabledImage( 0 ) )
+		for( GameWindow *button = window->winGetChild(); button; button = button->winGetNext() )
+			if( !button->winIsHidden() && BitTest( button->winGetStyle(), GWS_PUSH_BUTTON ) )
+			{
+				const IRegion2D b = unifiedWindowRect( button );
+				const Int pad = MAX( 1, h / 21 );
+				TheDisplay->drawImage( socket, b.lo.x - pad, b.lo.y - pad, b.hi.x + pad, b.hi.y + pad );
+			}
+}
+
+static void drawUnifiedConstruction( GameWindow *window, WinInstanceData *data )
+{
+	drawUnifiedPane( window, data );
+	const UnifiedCommandLayout layout( unifiedWindowRect( window ) );
+	drawUnifiedProgress( layout.progress(), (Int)(intptr_t)window->winGetUserData() );
+	const IRegion2D title = layout.building();
+	DisplayString *label = data->getTextDisplayString();
+	if( !label )
+		return;
+	Int w, h;
+	label->getSize( &w, &h );
+	if( w <= title.width() && h <= title.height() )
+		label->draw( title.lo.x, title.lo.y + (title.height() - h) / 2,
+			GameMakeColor( 226, 236, 244, 255 ), GameMakeColor( 0, 0, 0, 255 ) );
+}
+
+// Both the title and countdown use the same height. Preserve the number
+// even when a translation cannot fit at the smallest readable font size.
+static void fitUnifiedCaption( DisplayString *label, const IRegion2D &space, const UnicodeString &compact )
+{
+	label->setWordWrap( 0 );
+	for( Int pt = MAX( 6, (space.height() * 13 + 21) / 42 ); pt >= 6; --pt )
+	{
+		label->setFont( TheFontLibrary->getFont( "Arial", pt, TRUE ) );
+		Int w, h;
+		label->getSize( &w, &h );
+		if( w > 0 && w <= space.width() && h <= space.height() )
+			return;
+	}
+	label->setText( compact );
+}
+
+void UnifiedCommands::fitTimer( GameWindow *caption, Int minutes, Int seconds )
+{
+	GameWindow *pane = caption ? caption->winGetParent() : NULL;
+	if( !pane || pane->winGetDrawFunc() != drawUnifiedPane || !BitTest( caption->winGetStyle(), GWS_STATIC_TEXT ) )
+		return;
+	TextData *td = static_cast<TextData *>( caption->winGetUserData() );
+	if( td && td->text )
+	{
+		UnicodeString clock;
+		clock.format( u"%d:%02d", minutes, seconds );
+		fitUnifiedCaption( td->text, unifiedWindowRect( caption ), clock );
+	}
+}
+
+void UnifiedCommands::updateConstruction( GameWindow *pane, const Object *site, Bool newSelection )
+{
+	if( !pane || pane->winGetDrawFunc() != drawUnifiedConstruction )
+		return;
+	// Snapshot the percentage like the OCL gadget. A stalled builder can
+	// change the time estimate without making any progress on the structure.
+	const Int percent = MIN( 100, MAX( 0, REAL_TO_INT( site->getConstructionPercent() + 0.5f ) ) );
+	if( !newSelection && (Int)(intptr_t)pane->winGetUserData() == percent )
+		return;
+	pane->winSetUserData( (void *)(intptr_t)percent );
+	const Drawable *draw = site->getDrawable();
+	const UnicodeString &name = (draw ? draw->getTemplate() : site->getTemplate())->getDisplayName();
+	if( !newSelection && pane->winGetText().compare( name ) == 0 )
+		return;
+
+	// The window owns the title, independently of the countdown.
+	UnicodeString progress;
+	progress.format( u"%d%%", percent );
+	pane->winSetText( name );
+	const UnifiedCommandLayout layout( unifiedWindowRect( pane ) );
+	fitUnifiedCaption( pane->winGetInstanceData()->getTextDisplayString(), layout.building(), progress );
+}
+
+void UnifiedHudWindows::fitContextWindows() const
+{
+	const UnifiedCommandLayout layout( hud );
+	const Image *socket = TheMappedImageCollection->findImageByName( "UnifiedQueue" );
+	auto panel = [&]( const char *name, GameWinDrawFunc draw, const Image *well )
+	{
+		if( GameWindow *pane = place( name, layout.bounds ) )
+		{
+			// Stock parent windows suppress their own draw callback.
+			pane->winClearStatus( WIN_STATUS_SEE_THRU );
+			pane->winSetEnabledImage( 0, well );
+			pane->winSetDrawFunc( draw );
+		}
+	};
+	panel( "ControlBar.wnd:UnderConstructionWindow", drawUnifiedConstruction, socket );
+	panel( "ControlBar.wnd:OCLTimerWindow", drawUnifiedPane, socket );
+	panel( "ControlBar.wnd:BeaconWindow", drawUnifiedPane, NULL );
+
+	// Pro layouts have their own painted backplates. Retain the input
+	// blocker and the native controls, including their callbacks and keys.
+	place( "ControlBar.wnd:ControlBarProBlockInputBeacon", layout.bounds );
+	for( const char *name : { "ControlBar.wnd:ControlBarProOverlayConstruction",
+			"ControlBar.wnd:ControlBarProOverlayOCLTimer", "ControlBar.wnd:ControlBarProOverlayBeacon" } )
+		if( GameWindow *overlay = TheWindowManager->winGetWindowFromId( NULL, TheNameKeyGenerator->nameToKey( name ) ) )
+			overlay->winHide( TRUE );
+
+	auto caption = [&]( const char *name, const IRegion2D &area, Bool center )
+	{
+		GameWindow *text = place( name, area );
+		if( !text || !BitTest( text->winGetStyle(), GWS_STATIC_TEXT ) )
+			return;
+		GadgetStaticTextSetEnabledColor( text, WIN_COLOR_UNDEFINED );
+		GadgetStaticTextSetEnabledBorderColor( text, WIN_COLOR_UNDEFINED );
+		text->winSetEnabledTextColors( GameMakeColor( 255, 221, 145, 255 ), GameMakeColor( 0, 0, 0, 255 ) );
+		text->winSetStatus( WIN_STATUS_ONE_LINE );
+		GadgetStaticTextSetFont( text, TheFontLibrary->getFont( "Arial", MAX( 6, hud.scaleY( 13 ) ), TRUE ) );
+		if( TextData *td = static_cast<TextData *>( text->winGetUserData() ) )
+		{
+			td->centered = center;
+			td->centeredVertically = TRUE;
+			td->leftMargin = 0;
+		}
+	};
+	place( "ControlBar.wnd:ButtonCancelConstruction", layout.cancel() );
+	caption( "ControlBar.wnd:UnderConstructionDesc", layout.remaining(), TRUE );
+	// The original three-part button images have fixed end caps. At small
+	// sizes they overlap the neighbouring controls. Keep the native text
+	// and input handling, using the gadgets' scalable solid borders instead.
+	auto beaconControl = [&]( const char *name, const IRegion2D &area )
+	{
+		GameWindow *win = place( name, area );
+		if( !win )
+			return;
+		const Bool entry = BitTest( win->winGetStyle(), GWS_ENTRY_FIELD ) != 0;
+		if( !entry && !BitTest( win->winGetStyle(), GWS_PUSH_BUTTON ) )
+			return;
+		const Color ink = GameMakeColor( 6, 12, 18, 255 );
+		const Color text = GameMakeColor( 226, 236, 244, 255 );
+		const Color gold = GameMakeColor( 255, 221, 145, 255 );
+		win->winSetDrawFunc( entry ? TheWindowManager->getTextEntryDrawFunc() : TheWindowManager->getPushButtonDrawFunc() );
+		win->winSetEnabledColor( 0, entry ? ink : GameMakeColor( 39, 56, 69, 255 ) );
+		win->winSetEnabledBorderColor( 0, GameMakeColor( 101, 126, 143, 255 ) );
+		win->winSetEnabledTextColors( text, ink );
+		win->winSetHiliteColor( 0, entry ? ink : GameMakeColor( 64, 76, 80, 255 ) );
+		win->winSetHiliteBorderColor( 0, gold );
+		win->winSetHiliteTextColors( entry ? text : gold, ink );
+		if( !entry )
+		{
+			win->winSetHiliteColor( 1, ink );
+			win->winSetHiliteBorderColor( 1, gold );
+		}
+	};
+	beaconControl( "ControlBar.wnd:ButtonDeleteBeacon", layout.beaconDelete() );
+	caption( "ControlBar.wnd:StaticTextBeaconLabel", layout.beaconLabel(), FALSE );
+	beaconControl( "ControlBar.wnd:EditBeaconText", layout.beaconEdit() );
+	beaconControl( "ControlBar.wnd:ButtonClearBeaconText", layout.beaconClear() );
+	caption( "ControlBar.wnd:OCLTimerStaticText", layout.timer(), FALSE );
+	if( GameWindow *bar = place( "ControlBar.wnd:OCLTimerProgressBar", layout.timerProgress() ) )
+		bar->winSetDrawFunc( drawUnifiedTimerProgress );
+	place( "ControlBar.wnd:OCLTimerSellButton", layout.sell() );
+}
+
 void UnifiedHudWindows::apply( Bool grid18, Bool wide ) const
 {
 	if( wide )
 		fitWideWindows();
+	fitContextWindows();
 	static const char *const states[] = { "", "H", "P", "D" };
 	const auto key = [&]( const char *name, const char *art, Int x, Int y, Int w, Int h, Int panel,
 			const Image **images )
@@ -1536,8 +1748,11 @@ static void drawUnifiedHud( const ControlBarScheme &scheme, const ClassicHudLayo
 		const auto &art = scheme.m_unifiedPanels[panel];
 		TheDisplay->drawImage( art.frame, left, y, right, bottom );
 		if( panel == ClassicHudLayout::COMMANDS && scheme.m_unifiedGrid18 )
-			TheDisplay->drawImage( scheme.m_unifiedGrid18, left + hud.scaleX( 45 ), frame.lo.y + shift + hud.scaleY( 491 ),
-				left + hud.scaleX( 431 ), frame.lo.y + shift + hud.scaleY( 593 ) );
+		{
+			const IRegion2D grid = UnifiedCommandLayout( hud ).bounds;
+			TheDisplay->drawImage( scheme.m_unifiedGrid18, grid.lo.x + offset.x, grid.lo.y + shift,
+				grid.hi.x + offset.x, grid.hi.y + shift );
+		}
 		TheDisplay->drawImage( art.accent, left, y, right, bottom, accent );
 	}
 }

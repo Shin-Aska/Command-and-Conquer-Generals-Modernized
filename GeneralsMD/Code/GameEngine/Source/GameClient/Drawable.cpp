@@ -4630,6 +4630,13 @@ void Drawable::drawIconUI( void )
 			return;
 		drawEmoticon( healthBarRegion );                                       
 
+		// Beacon smoke can be visible without a pickable mesh.
+		if( obj->isKindOf( KINDOF_ALWAYS_SELECTABLE ) )
+		{
+			static const NameKeyType beacon = NAMEKEY( "BeaconClientUpdate" );
+			if( findClientUpdateModule( beacon ) )
+				TheGameClient->addBeaconPickRegion( this );
+		}
 		drawCaption( healthBarRegion );
 		drawConstructPercent( healthBarRegion );
 		drawSupplyCash( healthBarRegion );
