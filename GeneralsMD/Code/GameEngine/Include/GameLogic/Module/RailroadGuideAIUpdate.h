@@ -234,7 +234,7 @@ public:
 	void hitchNewCarriagebyTemplate( ObjectID parentID, const TemplateNameVector& list, TemplateNameIterator& iter, TrainTrack *trackPointList );
 	void hitchNewCarriagebyProximity( ObjectID parentID, TrainTrack *trackPointList );
 	void disembark( void );
-	Bool hasEverBeenHitched( void ) { return m_hasEverBeenHitched; };
+	Bool canBeHitched() const { return !m_isLocomotive && !m_hasEverBeenHitched; }
 
   void setHeld( Bool held ) {m_held = held;};
 
