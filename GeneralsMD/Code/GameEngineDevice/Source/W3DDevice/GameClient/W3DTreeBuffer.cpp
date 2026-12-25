@@ -2540,11 +2540,22 @@ const veg::TreeReaction *W3DTreeBuffer::reaction(const TTree &tree) const
 	return found == m_reactions.end() ? nullptr : &found->second;
 }
 
+void W3DTreeBuffer::captureReactions(veg::Motion &motion) const
+{
+	if (motion.observer!=m_observer) return;
+	for (const auto &entry:m_reactions) {
+		// Permanent ash restores fully consumed trees, even in older saves.
+		if (!entry.second.gone(motion.tick)) motion.trees.push_back(entry);
+	}
+	std::sort(motion.trees.begin(),motion.trees.end(),
+		[](const auto &a,const auto &b) { return a.first<b.first; });
+}
+
 // Effects that have already passed the viewer's shroud check. A real fallen
 // tree, its sink timing, sound, particles and snapshot are always left alone.
-void W3DTreeBuffer::reactToVegetation(veg::Battlefield *field)
+void W3DTreeBuffer::reactToVegetation(veg::Battlefield *field,const veg::Motion *resume)
 {
-	if (!field || field->observer != m_observer || field->tick < m_reactionFrame) {
+	if (!field || resume || field->observer != m_observer || field->tick < m_reactionFrame) {
 		if (!m_reactions.empty()) m_anythingChanged = true;
 		m_reactions.clear();
 		m_reactionFrame = -1;
@@ -2556,10 +2567,10 @@ void W3DTreeBuffer::reactToVegetation(veg::Battlefield *field)
 	const int now = field->tick;
 	const auto clock = field->clock;
 	if (now == m_reactionFrame) return;
-	const int previous = m_reactionFrame;
+	const int previous = resume ? resume->tick : m_reactionFrame;
 	m_reactionFrame = now;
 	const bool newAsh = m_ashVersion != field->surface.ashVersion;
-	if (!field->hasWaves() && field->contacts.empty() && !newAsh && !m_animatingReactions) return;
+	if (!resume && !field->hasWaves() && field->contacts.empty() && !newAsh && !m_animatingReactions) return;
 	m_ashVersion = field->surface.ashVersion;
 	m_animatingReactions = false;
 	for (Int i=0; i<m_numTrees; ++i) {
@@ -2570,10 +2581,22 @@ void W3DTreeBuffer::reactToVegetation(veg::Battlefield *field)
 			m_reactions.erase(id);
 			continue;
 		}
+		if (resume) {
+			// Buffer slots change when trees are sorted or recreated on load.
+			// Rebuild the pose only on the surviving, upright drawable.
+			const auto it = std::lower_bound(resume->trees.begin(),resume->trees.end(),id,
+				[](const auto &entry,unsigned key) { return entry.first<key; });
+			if (it!=resume->trees.end() && it->first==id) {
+				auto &pose=m_reactions[id];
+				pose=it->second;
+				pose.step(previous,clock);
+				m_anythingChanged=true;
+			}
+		}
 		const veg::Vec root{tree.location.X,tree.location.Y,tree.location.Z};
 		if (newAsh && !tree.hasWaterForDraw && field->surface.consumesTree(root)) {
 			auto &pose = m_reactions[id];
-			if (pose.consumed<0) pose.consumed = previous<0 ? now : now+clock.ticks(180);
+			if (pose.consumed<0) pose.consumed = previous<0 || resume ? now : now+clock.ticks(180);
 		}
 		const auto visible = [&]() {
 			Coord3D pos;
@@ -3338,12 +3361,17 @@ void W3DTreeBuffer::xfer( Xfer *xfer )
 		if (xfer->getXferMode() == XFER_LOAD && treeType != DELETED_TREE_TYPE && treeType < m_numTreeTypes) {
 			Coord3D pos;
 			pos.set(tree.location.X, tree.location.Y, tree.location.Z);
-			Real angle = 0;
-			addTree(tree.drawableID, pos, tree.scale, angle, 0, m_treeTypes[treeType].m_data);
-			if (m_numTrees) {
-				TTree *curTree = &m_trees[m_numTrees-1];
+			const Int index = m_numTrees;
+			addTree(tree.drawableID, pos, tree.scale, 0, 0, m_treeTypes[treeType].m_data);
+			if (m_numTrees > index) {
+				TTree *curTree = &m_trees[index];
+				// A saved fall is relative to the tree's original orientation.
+				// Preserve the exact basis, including on repeated reloads.
+				curTree->sin = tree.sin;
+				curTree->cos = tree.cos;
 				curTree->m_angularAcceleration = tree.m_angularAcceleration;
 				curTree->m_angularVelocity = tree.m_angularVelocity;
+				curTree->m_angularAccumulation = tree.m_angularAccumulation;
 				curTree->m_toppleDirection = tree.m_toppleDirection;
 				curTree->m_toppleState = tree.m_toppleState;
 				curTree->m_options = tree.m_options;

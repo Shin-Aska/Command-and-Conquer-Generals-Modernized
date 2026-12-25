@@ -63,6 +63,7 @@
 #include "d3dx9runtime.h"
 #include "Common/GlobalData.h"
 #include "Common/PerfTimer.h"
+#include <climits>
 
 #include "GameClient/TerrainVisual.h"
 #include "GameClient/View.h"
@@ -869,6 +870,9 @@ void BaseHeightMapRenderObjClass::updateMacroTexture(AsciiString textureName)
 //=============================================================================
 void BaseHeightMapRenderObjClass::reset(void)
 {
+#if defined(ZH_RENDERER_SDL_GPU)
+	m_pendingMotion.reset();
+#endif
 	m_unseenConstruction.clear();
 	if (m_treeBuffer) {
 		m_treeBuffer->clearAllTrees();
@@ -2798,16 +2802,107 @@ void BaseHeightMapRenderObjClass::stepTrees(void)
 		if (!LogicThread::isInsideWindow() && !TheGlobalData->m_loadScreenRender) {
 			m_grassBuffer->classifyIfWanted(m_map, m_treeBuffer);
 #if defined(ZH_RENDERER_SDL_GPU)
-			m_grassBuffer->beginInteractions();
+			m_grassBuffer->beginInteractions(m_pendingMotion);
 #endif
 			updateStructureFootprints();
 #if defined(ZH_RENDERER_SDL_GPU)
 			if (auto *field = m_grassBuffer->interactions()) field->finish();
-			m_treeBuffer->reactToVegetation(m_grassBuffer->interactions());
+			m_treeBuffer->reactToVegetation(m_grassBuffer->interactions(),m_pendingMotion.get());
+			m_pendingMotion.reset();
 #endif
 		}
 	}
 }
+
+#if defined(ZH_RENDERER_SDL_GPU)
+bool BaseHeightMapRenderObjClass::hasVegetationMotion() const
+{
+	const auto *field=m_grassBuffer ? m_grassBuffer->interactions() : nullptr;
+	return field && m_treeBuffer && field->tick>=0 && TheGlobalData->m_interactiveVegetation && !TheGlobalData->m_classicGraphics &&
+		(field->surface.occupied || !field->shocks.empty() || m_treeBuffer->hasReactions());
+}
+
+// A skippable visual block. Save only the parameters of live effects.
+// The first regular render sync restores them after water and trees exist.
+void BaseHeightMapRenderObjClass::xferVegetationMotion(Xfer *xfer)
+{
+	const bool load=xfer->getXferMode()==XFER_LOAD;
+	auto saved=std::make_unique<veg::Motion>();
+	if (!load) {
+		m_grassBuffer->interactions()->capture(*saved);
+		m_treeBuffer->captureReactions(*saved);
+	}
+	XferVersion version=1;
+	xfer->xferVersion(&version,1);
+	xfer->xferInt(&saved->observer);
+	xfer->xferInt(&saved->tick);
+	if (saved->tick<0) throw XFER_INVALID_PARAMETERS;
+	auto count=[&](auto &items,unsigned limit) {
+		UnsignedInt n=UnsignedInt(items.size());
+		xfer->xferUnsignedInt(&n);
+		if (n>limit) throw XFER_INVALID_PARAMETERS;
+		if (load) items.resize(n);
+	};
+	auto real=[&](float &value,float limit) {
+		xfer->xferReal(&value);
+		if (!(std::abs(value)<=limit)) throw XFER_INVALID_PARAMETERS;
+	};
+	auto position=[&](veg::Vec &p) {
+		real(p.x,1000000.f); real(p.y,1000000.f); real(p.z,1000000.f);
+	};
+	count(saved->trees,4000);
+	unsigned lastId=0;
+	for (auto &[id,pose]:saved->trees) {
+		xfer->xferUnsignedInt(&id);
+		xfer->xferInt(&pose.start);
+		xfer->xferInt(&pose.scorched);
+		xfer->xferInt(&pose.consumed);
+		real(pose.direction.x,1.001f);
+		real(pose.direction.y,1.001f);
+		real(pose.rest,2.f);
+		if (id<=lastId || pose.start< -1 || pose.start>saved->tick ||
+			pose.scorched< -1 || pose.scorched>saved->tick || pose.consumed< -1)
+			throw XFER_INVALID_PARAMETERS;
+		lastId=id;
+	}
+	count(saved->waves,24);
+	for (auto &wave:saved->waves) {
+		position(wave.origin);
+		real(wave.radius,300.f);
+		xfer->xferInt(&wave.start);
+		xfer->xferInt(&wave.last);
+		if (wave.radius<=0 || wave.start<0 || wave.start>saved->tick ||
+			wave.last<0 || wave.last>15 || wave.last%3) throw XFER_INVALID_PARAMETERS;
+	}
+	count(saved->stamps,veg::Surface::MaxPages*veg::Surface::MaxStamps);
+	for (auto &m:saved->stamps) {
+		UnsignedByte kind=m.kind, snow=m.onSnow;
+		xfer->xferUnsignedByte(&kind);
+		xfer->xferUnsignedByte(&snow);
+		real(m.p.x,1000000.f); real(m.p.y,1000000.f);
+		real(m.dir.x,1.001f); real(m.dir.y,1.001f);
+		real(m.radius,300.f); real(m.length,100.f);
+		xfer->xferInt(&m.birth);
+		if (kind>veg::Surface::Gust || kind==veg::Surface::Foundation || snow>1 ||
+			m.radius<=0 || m.length<0 || m.birth<0 || m.birth>INT_MAX-1080)
+			throw XFER_INVALID_PARAMETERS;
+		m.kind=veg::Surface::Kind(kind);
+		m.onSnow=snow!=0;
+	}
+	count(saved->treads,65536);
+	for (auto &[id,at]:saved->treads) {
+		xfer->xferUnsignedInt(&id);
+		position(at);
+	}
+	count(saved->scorchTimers,4096);
+	for (auto &[key,until]:saved->scorchTimers) {
+		xfer->xferInt(&key);
+		xfer->xferInt(&until);
+		if (key<0 || until<saved->tick) throw XFER_INVALID_PARAMETERS;
+	}
+	if (load) m_pendingMotion=std::move(saved);
+}
+#endif
 
 void BaseHeightMapRenderObjClass::takeWaypointsForRender(void)
 {

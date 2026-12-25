@@ -47,6 +47,10 @@
 #include "WorldHeightMap.h"
 #include "W3DDevice/GameClient/GroundMarks.h"
 #include "W3DDevice/GameClient/TerrainSkirt.h"
+#if defined(ZH_RENDERER_SDL_GPU)
+#include <memory>
+namespace veg { struct Motion; }
+#endif
 
 // The lights one terrain relight takes in, the rest dropped.  Only the vertex path reads it: the
 // Direct3D 11 frame lights the ground per pixel and takes BLAST_LIGHT_SLOTS (32) instead.  Was 20.
@@ -237,6 +241,8 @@ public:
 
 #if defined(ZH_RENDERER_SDL_GPU)
 	W3DGrassBuffer *grassBuffer() const { return m_grassBuffer; }
+	bool hasVegetationMotion() const;
+	void xferVegetationMotion(Xfer *xfer);
 #endif
 	void unitMoved( Object *unit );
 	void notifyShroudChanged(void);
@@ -527,6 +533,9 @@ protected:
 	TextureClass *m_destAlphaTexture;	///< Texture holding destination alpha LUT for water depth.
 
 	W3DTreeBuffer *m_treeBuffer; ///< Class for drawing trees and other alpha objects.
+#if defined(ZH_RENDERER_SDL_GPU)
+	std::unique_ptr<veg::Motion> m_pendingMotion;
+#endif
 	void updateStructureFootprints();
 	// Placement precedes creation of the structure. Its ground coordinates survive terrain flattening.
 	std::map<std::pair<Real, Real>, ObjectID> m_unseenConstruction;

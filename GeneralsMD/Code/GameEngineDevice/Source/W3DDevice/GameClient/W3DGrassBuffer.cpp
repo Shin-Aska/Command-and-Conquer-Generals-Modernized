@@ -1108,7 +1108,7 @@ static void addWeaponCrater(BaseHeightMapRenderObjClass *terrain, const WeaponMa
 	terrain->addCrater(Vector3(mark.x,mark.y,0),radius);
 }
 
-void W3DGrassBuffer::beginInteractions()
+void W3DGrassBuffer::beginInteractions(std::unique_ptr<veg::Motion> &resume)
 {
 	m_takeVehicles = false;
 	if (!interactiveGrassWanted() || !drawable() || m_cells.empty() ||
@@ -1120,6 +1120,7 @@ void W3DGrassBuffer::beginInteractions()
 	auto &scars = TheTerrainVisual->nuclearScars;
 	auto &weapons = TheTerrainVisual->weaponScars;
 	auto &areas = TheTerrainVisual->areaScars;
+	if (resume && m_field) resetInteractiveGrass();
 	const bool rewind = m_field && Int(TheGameLogic->getFrame())<m_field->tick;
 	if (viewer!=scars.observer || rewind) {
 		scars.clear();
@@ -1151,6 +1152,8 @@ void W3DGrassBuffer::beginInteractions()
 			}
 		}
 	}
+	if (resume && !m_field->resume(*resume,TheGameLogic->getFrame(),LOGICFRAMES_PER_GAME_SECOND_REAL))
+		resume.reset();
 	const bool lush = TheGlobalData->m_graphicsQuality >= TheGraphicsQualityAnchors[STATIC_GAME_LOD_ULTRA];
 	if (m_coverCells.empty() || m_lush!=lush) {
 		m_lush=lush;

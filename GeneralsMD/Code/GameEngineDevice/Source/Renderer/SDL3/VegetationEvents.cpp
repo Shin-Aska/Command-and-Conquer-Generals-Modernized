@@ -312,6 +312,37 @@ RadiationZone* Battlefield::radiation(uint32_t owner,Vec at,float radius,int bor
 Battlefield::Battlefield(int w,int h,int border,std::vector<uint8_t> wet,int viewer)
     :surface(w,h,border,std::move(wet)),observer(viewer) {}
 
+void Battlefield::capture(Motion& out) const {
+    out.observer=observer;
+    out.tick=tick;
+    out.waves=shocks;
+    surface.collectStamps(out.stamps);
+    out.treads.clear();
+    for(const auto& [id,tread]:treads)
+        if(tread.last==tick) out.treads.emplace_back(id,tread.at);
+    out.scorchTimers.assign(burnt.begin(),burnt.end());
+    const auto byId=[](const auto& a,const auto& b) {return a.first<b.first;};
+    std::sort(out.treads.begin(),out.treads.end(),byId);
+    std::sort(out.scorchTimers.begin(),out.scorchTimers.end(),byId);
+}
+
+bool Battlefield::resume(const Motion& in,int now,float ticksPerGameSecond) {
+    if(in.observer!=observer || in.tick<0 || in.tick>now || tick>=0) return false;
+    clock=Clock(ticksPerGameSecond);
+    const auto frame=clock.frame(now);
+    for(const auto& s:in.stamps) if(s.end()>frame) surface.add(s);
+    for(const auto& w:in.waves)
+        if(surface.contains(w.origin.x,w.origin.y)) shocks.push_back(w);
+    for(const auto& [id,at]:in.treads)
+        if(surface.contains(at.x,at.y)) treads[id]={at,in.tick};
+    for(const auto& [key,until]:in.scorchTimers)
+        if(until>now) burnt.emplace(key,until);
+    // Leave the first advance to the renderer. Do not fire the weapon
+    // again, call pressure(), or age the saved wave twice.
+    tick=in.tick;
+    return true;
+}
+
 bool Battlefield::advance(int now,int viewer,float ticksPerGameSecond) {
     clock=Clock(ticksPerGameSecond);
     if(viewer!=observer || now<tick) {

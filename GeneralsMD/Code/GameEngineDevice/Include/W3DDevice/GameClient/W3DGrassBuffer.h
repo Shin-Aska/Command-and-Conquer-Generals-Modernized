@@ -85,7 +85,7 @@ public:
 	/// The breeze and the pause, at the render's sync point (W3DTreeBuffer::stepTrees does the same).
 #if defined(ZH_RENDERER_SDL_GPU)
 	// Called with current observation and water data, before the next logic tick.
-	void beginInteractions();
+	void beginInteractions(std::unique_ptr<veg::Motion> &resume);
 	bool takingVehicles() const { return m_takeVehicles; }
 	void visibleVehicle(const Object &vehicle);
 	void blast(const Coord3D &at, Real radius);

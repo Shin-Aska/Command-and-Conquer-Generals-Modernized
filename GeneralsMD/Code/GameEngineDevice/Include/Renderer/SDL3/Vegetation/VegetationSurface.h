@@ -38,6 +38,7 @@ public:
     static_assert(sizeof(Ink)==8);
     struct Brush : Stamp {
         std::vector<Ink> ink;
+        unsigned sequence=0; // Only the first page owns the saved copy.
         bool cached=false;
     };
     struct Page {
@@ -65,6 +66,7 @@ public:
     bool wet(int cell) const {return !water.empty() && water[cell];}
     bool observable(int cell) const {return visibility.empty() || visibility[cell];}
     bool add(const Stamp&);
+    void collectStamps(std::vector<Stamp>& out) const;
     bool impact(Kind kind, Vec at, float radius, int now);
     void remove(Vec center,int now);
     void cool(Vec center,float radius,int now);
@@ -104,6 +106,7 @@ public:
 private:
     bool dirty=false,snow=false;
     int next=0;
+    unsigned sequence=0;
     std::vector<unsigned> free;
     std::vector<uint8_t> visibility,water;
     std::vector<Ink> scratch;

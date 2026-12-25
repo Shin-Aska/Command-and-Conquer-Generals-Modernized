@@ -65,6 +65,13 @@ public:
 	
 	virtual Bool load( AsciiString filename );
 	virtual void prewarmMapRenderData( void );
+#if defined(ZH_RENDERER_SDL_GPU)
+	struct MotionSnapshot : VegetationSnapshot {
+		bool empty() const override;
+		void xfer(Xfer *xfer) override;
+	} m_motion;
+	VegetationSnapshot *vegetationSnapshot() override { return &m_motion; }
+#endif
 
 	void getTerrainColorAt( Real x, Real y, RGBColor *pColor );
 

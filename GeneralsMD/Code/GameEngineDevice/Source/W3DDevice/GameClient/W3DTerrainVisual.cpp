@@ -1225,3 +1225,16 @@ void W3DTerrainVisual::loadPostProcess( void )
 
 }  // end loadPostProcess
 
+#if defined(ZH_RENDERER_SDL_GPU)
+bool W3DTerrainVisual::MotionSnapshot::empty() const
+{
+	return !TheTerrainRenderObject || !TheTerrainRenderObject->hasVegetationMotion();
+}
+
+void W3DTerrainVisual::MotionSnapshot::xfer(Xfer *xfer)
+{
+	if (!TheTerrainRenderObject) throw XFER_INVALID_PARAMETERS;
+	TheTerrainRenderObject->xferVegetationMotion(xfer);
+}
+#endif
+

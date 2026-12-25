@@ -68,7 +68,7 @@ void Surface::setVisibility(std::vector<uint8_t> cells) {
 
 void Surface::reset() {
     std::fill(directory.begin(),directory.end(),0);
-    pages.clear();free.clear();cacheBytes=0;occupied=rejected=0;
+    pages.clear();free.clear();cacheBytes=0;occupied=rejected=sequence=0;
     ash.clear();ashVersion=++revision;
     exposure.clear();wilt.clear();wiltVersion=++revision;
     if(ash.capacity()>128) std::vector<AshTile>().swap(ash);
@@ -151,6 +151,7 @@ bool Surface::add(const Stamp& mark) {
         paint(index,mark);
         auto& brush=page.stamps.emplace_back();
         static_cast<Stamp&>(brush)=mark;
+        if(x==left && y==bottom) brush.sequence=++sequence;
         if(cacheBytes+scratch.size()*sizeof(Ink)<=4*1024*1024) {
             brush.ink=scratch;
             brush.cached=true;
@@ -159,6 +160,20 @@ bool Surface::add(const Stamp& mark) {
     }
     dirty=true;
     return true;
+}
+
+// A stamp can touch many atlas pages. Rebuild it from one set of brush
+// parameters, in the original paint order, without saving any pixels.
+void Surface::collectStamps(std::vector<Stamp>& out) const {
+    std::vector<const Brush*> order;
+    for(const auto& page:pages) for(const auto& m:page.stamps)
+        if(m.sequence && m.kind!=Foundation) order.push_back(&m);
+    std::sort(order.begin(),order.end(),[](const Brush* a,const Brush* b) {
+        return a->sequence<b->sequence;
+    });
+    out.clear();
+    out.reserve(order.size());
+    for(const auto* m:order) out.push_back(*m);
 }
 
 void Surface::remove(Vec p,int now) {

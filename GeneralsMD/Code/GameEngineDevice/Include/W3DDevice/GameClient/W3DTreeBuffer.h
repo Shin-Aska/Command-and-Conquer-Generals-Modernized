@@ -244,7 +244,9 @@ public:
 	void drawTrees(CameraClass * camera, RefRenderObjListIterator *pDynamicLightsIterator,
 		const CameraClass *sunCamera = NULL);
 #if defined(ZH_RENDERER_SDL_GPU)
-	void reactToVegetation(veg::Battlefield *field);
+	void captureReactions(veg::Motion &motion) const;
+	bool hasReactions() const { return m_animatingReactions; }
+	void reactToVegetation(veg::Battlefield *field, const veg::Motion *resume);
 #endif
 	void stepTrees(void);	///< the toppling and pushed trees, once a logic frame, at the render's sync point
 	Int drawModelShadowCasters(RenderInfoClass &sunInfo, const SunShadowCasterCull &cull); ///< the object trees drawn into the sun's map

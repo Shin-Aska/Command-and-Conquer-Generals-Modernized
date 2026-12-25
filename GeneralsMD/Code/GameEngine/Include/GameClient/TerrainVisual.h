@@ -219,7 +219,7 @@ public:
 	enum {NumSkyboxTextures = 5};
 
 	// A separate visual save block lets an older build skip these marks.
-	// The atlas, fire emitters and shock waves never enter the snapshot.
+	// The atlas and fire emitters never enter the snapshot.
 	struct NuclearScars : Snapshot {
 		struct Strike { Real x,y,radius; };
 		std::vector<Strike> strikes;
@@ -242,6 +242,15 @@ public:
 		void crc(Xfer *) override {}
 		void loadPostProcess() override {}
 	} weaponScars, areaScars{true};
+
+	// The renderer owns the short-lived impressions and tree poses. Keep
+	// them separate from both the simulation and the original tree format.
+	struct VegetationSnapshot : Snapshot {
+		virtual bool empty() const = 0;
+		void crc(Xfer *) override {}
+		void loadPostProcess() override {}
+	};
+	virtual VegetationSnapshot *vegetationSnapshot() { return nullptr; }
 
 	TerrainVisual();
 	virtual ~TerrainVisual();

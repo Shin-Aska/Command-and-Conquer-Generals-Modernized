@@ -463,6 +463,8 @@ void GameState::init( void )
 		addSnapshotBlock( "CHUNK_NuclearScars", &TheTerrainVisual->nuclearScars, SNAPSHOT_SAVELOAD );
 		addSnapshotBlock( "CHUNK_WeaponScars", &TheTerrainVisual->weaponScars, SNAPSHOT_SAVELOAD );
 		addSnapshotBlock( "CHUNK_VegetationScars", &TheTerrainVisual->areaScars, SNAPSHOT_SAVELOAD );
+		if (auto *motion = TheTerrainVisual->vegetationSnapshot())
+			addSnapshotBlock( "CHUNK_VegetationMotion", motion, SNAPSHOT_SAVELOAD );
 	}
 	addSnapshotBlock( "CHUNK_GhostObject",						TheGhostObjectManager,		SNAPSHOT_SAVELOAD );
 
@@ -1850,6 +1852,8 @@ void GameState::xferSaveData( Xfer *xfer, SnapshotType which )
 					TheTerrainVisual->weaponScars.marks.empty()) continue;
 			if (TheTerrainVisual && blockInfo->snapshot==&TheTerrainVisual->areaScars &&
 					TheTerrainVisual->areaScars.marks.empty()) continue;
+			if (auto *motion = TheTerrainVisual ? TheTerrainVisual->vegetationSnapshot() : nullptr;
+					motion && blockInfo->snapshot==motion && motion->empty()) continue;
 
 			// get block name
 			blockName = blockInfo->blockName;

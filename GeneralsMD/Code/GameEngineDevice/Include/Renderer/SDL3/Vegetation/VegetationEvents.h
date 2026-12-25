@@ -2,6 +2,7 @@
 #include "VegetationSurface.h"
 #include "Platform/VegetationEffects.h"
 #include <unordered_map>
+#include <utility>
 
 namespace veg {
 // The logic clock includes both the selected tick rate and game speed.
@@ -56,6 +57,7 @@ struct RadiationZone {
     std::vector<FalloutPatch> sites;
 };
 constexpr unsigned MaxRadiationZones=8;
+struct Motion;
 
 // Disposable view state for one map and one observer. Only visible, dry ground
 // contacts enter here. There is no unit ownership, damage or ignition timer.
@@ -81,6 +83,8 @@ public:
     bool strike(Vec at,VegetationEffects::Hit hit,std::vector<WeaponMark>& history);
     void impact(WeaponMark mark,unsigned source,bool visible,std::vector<WeaponMark>& history);
     void restore(const WeaponMark& mark,size_t index,int now=-1,float ticksPerGameSecond=30.f);
+    void capture(Motion& out) const;
+    bool resume(const Motion& in,int now,float ticksPerGameSecond);
     int toxinStart(Vec at,WeaponMark::Kind kind,unsigned owner,std::vector<WeaponMark>& history) const;
     struct Pulse {
         unsigned owner;
@@ -142,5 +146,16 @@ struct TreeReaction {
     bool gone(int now) const {return consumed>=0 && now>=consumed;}
     bool expired(int now,Clock clock={}) const;
     Vec rotate(Vec local) const;
+};
+
+// Only transferable visual state. The original game still saves the
+// actual trees, vehicles and active damage sources.
+struct Motion {
+    int observer=-1,tick=-1;
+    std::vector<Surface::Stamp> stamps;
+    std::vector<Battlefield::Wave> waves;
+    std::vector<std::pair<unsigned,TreeReaction>> trees;
+    std::vector<std::pair<unsigned,Vec>> treads;
+    std::vector<std::pair<int,int>> scorchTimers;
 };
 } // namespace veg
