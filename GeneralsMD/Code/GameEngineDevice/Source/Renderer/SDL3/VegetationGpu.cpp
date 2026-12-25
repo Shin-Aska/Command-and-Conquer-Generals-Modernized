@@ -86,7 +86,9 @@ unsigned SurfaceCache::prepare(SdlGpuFrame& f,const Surface& ground,Float4& mark
     }
     if(revision==ground.revision) return 0;
     changed.clear();
-    if(directoryVersion!=ground.directoryVersion) {
+    // An active toxin field can allocate this texture before the first
+    // terrain stamp. Upload the empty directory too, even at revision 0.
+    if(directory.empty() || directoryVersion!=ground.directoryVersion) {
         const unsigned w=ground.width,h=ground.height;
         unsigned top=0,end=h;
         if(!directory.empty()) {
