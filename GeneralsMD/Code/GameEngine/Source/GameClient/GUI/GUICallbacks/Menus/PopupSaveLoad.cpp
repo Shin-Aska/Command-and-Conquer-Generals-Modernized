@@ -53,6 +53,7 @@
 
 #include "Common/GameEngine.h"
 #include "Common/GameState.h"
+#include "Common/PlayerTemplate.h"
 #include "Common/MessageStream.h"
 #include "GameClient/CampaignManager.h"
 #include "GameClient/GadgetListBox.h"
@@ -161,17 +162,24 @@ static Campaign *saveCampaign( const SaveGameInfo &save )
 }
 
 /// the campaign a save is in: Zero Hour USA, Generals China, Challenge: Air Force, Skirmish
-static UnicodeString campaignWords( const SaveGameInfo &save )
+static UnicodeString campaignWords( const AvailableGameInfo &info )
 {
-	Campaign *campaign = saveCampaign( save );
+	Campaign *campaign = saveCampaign( info.saveGameInfo );
 	if( campaign == NULL )
 		return TheGameText->fetch( "GUI:SPSkirmish" );
 	UnicodeString text;
 	if( campaign->isChallengeCampaign() )
 	{
-		const GeneralPersona *general = TheChallengeGenerals ? TheChallengeGenerals->getPlayerGeneralByCampaignName( campaign->m_name ) : NULL;
-		const Int index = general ? (Int)( general - TheChallengeGenerals->getChallengeGenerals() ) : -1;
-		text.format( TheGameText->fetch( "GUI:SPCampaignChallenge" ), TheGameText->fetch( SPL::armyKey( index ) ).str() );
+		SaveGameExtras extras;
+		const PlayerTemplate *player = ThePlayerTemplateStore && GameState_saveExtras(info.filename, extras) ?
+			ThePlayerTemplateStore->getNthPlayerTemplate(extras.playerTemplate) : NULL;
+		const GeneralPersona *general = TheChallengeGenerals ? TheChallengeGenerals->getPlayerGeneralByCampaignName(
+			campaign->m_name, player ? player->getName() : AsciiString::TheEmptyString) : NULL;
+		if (!general) return TheGameText->fetch(campaign->m_campaignNameLabel);
+		const Int index = (Int)(general - TheChallengeGenerals->getChallengeGenerals());
+		UnicodeString army = index < SPL::CHALLENGE_PERSONAS ? TheGameText->fetch(SPL::armyKey(index)) :
+			TheGameText->fetch(general->getBioName());
+		text.format(TheGameText->fetch("GUI:SPCampaignChallenge"), army.str());
 		return text;
 	}
 	const AsciiString side = campaign->getSide();
@@ -179,7 +187,9 @@ static UnicodeString campaignWords( const SaveGameInfo &save )
 		: side.compareNoCase( "gla" ) == 0 ? "GUI:SPSideGLA" : NULL;
 	if( sideKey == NULL )
 		return TheGameText->fetch( campaign->m_campaignNameLabel );
-	text.format( TheGameText->fetch( campaign->m_name.startsWithNoCase( "gen_" ) ? "GUI:SPCampaignGenerals" : "GUI:SPCampaignZH" ),
+	if( campaign->getCustomTitle( text ) )
+		return text;
+	text.format( TheGameText->fetch( campaign->isGeneralsCampaign() ? "GUI:SPCampaignGenerals" : "GUI:SPCampaignZH" ),
 		TheGameText->fetch( sideKey ).str() );
 	return text;
 }
@@ -241,7 +251,7 @@ static void saveListDraw( GameWindow *list, WinInstanceData * )
 					SPP::words( saveText, saveName( save ), MENU_TEXT_BODY, FALSE, x, middle, ink, w, align, TRUE );
 					break;
 				case SPL::SAVE_CAMPAIGN:
-					SPP::words( saveText, campaignWords( save ), MENU_TEXT_BODY, FALSE, x, middle, ink, w, align, TRUE );
+					SPP::words( saveText, campaignWords( *info ), MENU_TEXT_BODY, FALSE, x, middle, ink, w, align, TRUE );
 					break;
 				case SPL::SAVE_MISSION:
 					if( campaign )
@@ -296,7 +306,7 @@ static void drawSaveDetails( const AvailableGameInfo *info )
 	SPP::words( saveText, saveName( save ), MENU_TEXT_ROW_FIGURE, FALSE, name.lo.x, ( name.lo.y + name.hi.y ) / 2, INK,
 		name.hi.x - name.lo.x, MenuBox::LEFT, TRUE );
 	const IRegion2D line = SPP::on( SPL::SAVE_DETAILS_CAMPAIGN );
-	SPP::words( saveText, campaignWords( save ), MENU_TEXT_BODY, FALSE, line.lo.x, ( line.lo.y + line.hi.y ) / 2, MUTED,
+	SPP::words( saveText, campaignWords( *info ), MENU_TEXT_BODY, FALSE, line.lo.x, ( line.lo.y + line.hi.y ) / 2, MUTED,
 		line.hi.x - line.lo.x, MenuBox::LEFT, TRUE );
 
 	Campaign *campaign = saveCampaign( save );

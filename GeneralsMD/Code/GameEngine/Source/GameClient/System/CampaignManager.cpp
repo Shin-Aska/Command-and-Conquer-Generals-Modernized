@@ -53,11 +53,14 @@
 #include "PreRTS.h"	// This must go first in EVERY cpp file int the GameEngine
 
 #include "GameClient/CampaignManager.h"
+#include <algorithm>
 
 #include "Common/INI.h"
+#include "Common/ModManager.h"
 #include "Common/Xfer.h"
 #include "GameClient/ChallengeGenerals.h"//For TheChallengeGenerals, so I can save it too.
 #include "GameClient/GameClient.h"
+#include "GameClient/GameText.h"
 #include "GameNetwork/GameInfo.h" //For Challenge Info.  It and Skirmish info are in the wrong place it seems.
 
 //-----------------------------------------------------------------------------
@@ -81,6 +84,8 @@ const FieldParse CampaignManager::m_campaignFieldParseTable[] =
 	{ "CampaignNameLabel",	INI::parseAsciiString,							NULL, offsetof( Campaign, m_campaignNameLabel ) },
 	{ "FinalVictoryMovie",	INI::parseAsciiString,							NULL, offsetof( Campaign, m_finalMovieName ) },
 	{ "IsChallengeCampaign",			INI::parseBool,				NULL, offsetof( Campaign, m_isChallengeCampaign ) },
+	{ "MenuSlot",			INI::parseAsciiString,					NULL, offsetof( Campaign, m_menuSlot ) },
+	{ "ChapterButton",		INI::parseAsciiString,					NULL, offsetof( Campaign, m_chapterButton ) },
 	{ "PlayerFaction",		INI::parseAsciiString,					NULL, offsetof( Campaign, m_playerFactionName ) },
 
 	{ NULL,										NULL,													NULL, 0 }  // keep this last
@@ -113,13 +118,15 @@ void INI::parseCampaignDefinition( INI *ini )
 	DEBUG_ASSERTCRASH( campaign, ("parseCampaignDefinition: Unable to allocate campaign '%s'\n", name.str()) );
 
 	// parse the ini definition
+	campaign->m_fromMod = Mods::current().contains(ini->getFilename().str());
 	ini->initFromINI( campaign, TheCampaignManager->getFieldParse() );
 
 }  // end parseCampaignDefinition
 
 //-----------------------------------------------------------------------------
 Campaign::Campaign( void ):
-	m_isChallengeCampaign(FALSE)
+	m_isChallengeCampaign(FALSE),
+	m_fromMod(FALSE)
 {
 	m_missions.clear();
 	m_firstMission.clear();
@@ -250,18 +257,50 @@ CampaignManager::~CampaignManager( void )
 void CampaignManager::init( void )
 {
 	INI ini;
-	// Read from INI all the CampaignManager
-	ini.load( AsciiString( "Data\\INI\\Campaign.ini" ), INI_LOAD_OVERWRITE, NULL );
-	// the original Generals campaigns as GEN_USA, GEN_GLA and GEN_CHINA: under their own names
-	// newCampaign would let them replace Zero Hour's
-	ini.load( AsciiString( "Data\\INI\\CampaignReforged.ini" ), INI_LOAD_OVERWRITE, NULL );
+	const AsciiString primary("Data\\INI\\Campaign.ini");
+	const AsciiString originals("Data\\INI\\CampaignReforged.ini");
+	// newCampaign replaces entries with the same ID. Load the built-in GEN_*
+	// definitions first when a mod supplies its own campaigns in a single file.
+	const auto &mod = Mods::current();
+	const Bool originalsFirst = mod.contains(primary.str()) && !mod.contains(originals.str());
+	ini.load(originalsFirst ? originals : primary, INI_LOAD_OVERWRITE, NULL);
+	ini.load(originalsFirst ? primary : originals, INI_LOAD_OVERWRITE, NULL);
 }
 
 //-----------------------------------------------------------------------------
 AsciiString Campaign::getSide( void ) const
 {
-	// m_name is lower case (newCampaign)
-	return m_name.startsWith( "gen_" ) ? AsciiString( m_name.str() + 4 ) : m_name;
+	AsciiString side = isGeneralsCampaign() ? AsciiString(menuSlot().str() + 4) : menuSlot();
+	side.toLower();
+	return side;
+}
+
+// Follow the same links as victory progression. Do not expose orphaned missions
+// or loop forever on a campaign whose final mission points back to its opener.
+std::vector<Mission *> Campaign::chapters()
+{
+	std::vector<Mission *> result;
+	for (Mission *mission = getNextMission(NULL); mission; mission = getNextMission(mission))
+	{
+		if (std::find(result.begin(), result.end(), mission) != result.end()) break;
+		result.push_back(mission);
+	}
+	return result;
+}
+
+// Both retail games name each campaign after its side. Mods can reuse that
+// side's button for an entirely different story, even one spanning several sides.
+Bool Campaign::hasCustomName() const
+{
+	AsciiString sideLabel("CAMPAIGN:");
+	sideLabel.concat(getSide());
+	return !m_campaignNameLabel.isEmpty() && m_campaignNameLabel.compareNoCase(sideLabel.str()) != 0;
+}
+
+Bool Campaign::getCustomTitle(UnicodeString &title) const
+{
+	return m_fromMod && hasCustomName() && TheGameText &&
+		TheGameText->tryFetch(m_campaignNameLabel.str(), title) && !title.isEmpty();
 }
 
 //-----------------------------------------------------------------------------
@@ -312,6 +351,27 @@ Campaign *CampaignManager::findCampaign( AsciiString campaign )
 }
 
 //-----------------------------------------------------------------------------
+Campaign *CampaignManager::findMenuCampaign( AsciiString campaign )
+{
+	Campaign *entry = findCampaign(campaign);
+	if (entry && entry->m_fromMod) return entry;
+	for (Campaign *other : m_campaignList)
+		if (other->m_fromMod && !other->isChallengeCampaign() && other->m_menuSlot.isNotEmpty() &&
+			other->m_menuSlot.compareNoCase(campaign.str()) == 0)
+			return other;
+	return entry;
+}
+
+std::vector<Campaign *> CampaignManager::chapterCampaigns() const
+{
+	std::vector<Campaign *> result;
+	for (Campaign *campaign : m_campaignList)
+		if (campaign->m_chapterButton.isNotEmpty() && !campaign->isChallengeCampaign() && campaign->getNextMission(NULL))
+			result.push_back(campaign);
+	return result;
+}
+
+//-----------------------------------------------------------------------------
 void CampaignManager::setCampaign( AsciiString campaign )
 {
 	CampaignListIt it;
@@ -349,26 +409,22 @@ AsciiString CampaignManager::getCurrentMap( void )
 // ------------------------------------------------------------------------------------------------
 Int CampaignManager::getCurrentMissionNumber( void )
 {
-	Int number = INVALID_MISSION_NUMBER;
-
-	if( m_currentCampaign )
+	if (!m_currentCampaign || !m_currentMission) return INVALID_MISSION_NUMBER;
+	// A browser can start midway through an authored chain whose declarations
+	// are out of order. Keep the number on the load screen and save consistent.
+	if (m_currentCampaign->m_chapterButton.isNotEmpty())
 	{
-		Campaign::MissionListIt it;
-
-		for( it = m_currentCampaign->m_missions.begin(); 
-				 it != m_currentCampaign->m_missions.end(); 
-				 ++it )
-		{
-
-			number++;
-			if( *it == m_currentMission )
-				return number;
-		}
-		
+		const auto chapters = m_currentCampaign->chapters();
+		const auto it = std::find(chapters.begin(), chapters.end(), m_currentMission);
+		if (it != chapters.end()) return (Int)(it - chapters.begin());
 	}
-	
-	return number;
-
+	Int number = 0;
+	for (Mission *mission : m_currentCampaign->m_missions)
+	{
+		if (mission == m_currentMission) return number;
+		++number;
+	}
+	return INVALID_MISSION_NUMBER;
 }
 
 //-----------------------------------------------------------------------------
@@ -389,6 +445,14 @@ void CampaignManager::parseMissionPart( INI* ini, void *instance, void *store, c
 			{ "UnitNames1",				INI::parseAsciiString,				NULL, offsetof( Mission, m_unitNames[1] ) },
 			{ "UnitNames2",				INI::parseAsciiString,				NULL, offsetof( Mission, m_unitNames[2] ) },
 			{ "GeneralName",			INI::parseAsciiString,			NULL, offsetof( Mission, m_generalName)	},
+			{ "ChapterName",	INI::parseAsciiString, NULL, offsetof( Mission, m_chapterName ) },
+			{ "ChapterLocation",	INI::parseAsciiString, NULL, offsetof( Mission, m_chapterLocation ) },
+			{ "ChapterPlayer",	INI::parseAsciiString, NULL, offsetof( Mission, m_chapterPlayer ) },
+			{ "ChapterAlly",	INI::parseAsciiString, NULL, offsetof( Mission, m_chapterAlly ) },
+			{ "ChapterEnemy",	INI::parseAsciiString, NULL, offsetof( Mission, m_chapterEnemy ) },
+			{ "ChapterEnemy2",	INI::parseAsciiString, NULL, offsetof( Mission, m_chapterEnemy2 ) },
+			{ "ChapterMarkerX",	INI::parsePercentToReal, NULL, offsetof( Mission, m_chapterMarkerX ) },
+			{ "ChapterMarkerY",	INI::parsePercentToReal, NULL, offsetof( Mission, m_chapterMarkerY ) },
 			{ "LocationNameLabel",INI::parseAsciiString,				NULL, offsetof( Mission, m_locationNameLabel ) },
 			{ "VoiceLength",			INI::parseInt ,								NULL, offsetof( Mission, m_voiceLength ) },
 

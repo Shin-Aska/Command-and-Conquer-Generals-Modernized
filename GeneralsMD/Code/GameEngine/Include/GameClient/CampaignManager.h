@@ -55,12 +55,14 @@
 //-----------------------------------------------------------------------------
 // USER INCLUDES //////////////////////////////////////////////////////////////
 //-----------------------------------------------------------------------------
+#include <vector>
 #include "Common/Snapshot.h"
 #include "Common/AudioEventRTS.h"
 //-----------------------------------------------------------------------------
 // FORWARD REFERENCES /////////////////////////////////////////////////////////
 //-----------------------------------------------------------------------------
 class AsciiString;
+class UnicodeString;
 class Image;
 
 enum{ MAX_OBJECTIVE_LINES = 5	};
@@ -86,6 +88,11 @@ public:
 	AsciiString m_unitNames[MAX_DISPLAYED_UNITS];
 	Int m_voiceLength;
 	AsciiString m_generalName;
+
+	// Optional mission browser details. These never change the in-game player or briefing.
+	AsciiString m_chapterName, m_chapterLocation;
+	AsciiString m_chapterPlayer, m_chapterAlly, m_chapterEnemy, m_chapterEnemy2;
+	Real m_chapterMarkerX = -1, m_chapterMarkerY = -1;
 };
 
 class Campaign : public MemoryPoolObject
@@ -100,7 +107,12 @@ public:
 	Mission *getMission( AsciiString missionName);
 	AsciiString getFinalVictoryMovie( void );
 	Bool isChallengeCampaign( void ) { return m_isChallengeCampaign; }
-	AsciiString getSide( void ) const;		///< the name with the original Generals campaigns' GEN_ taken off: GEN_USA plays as usa
+	const AsciiString &menuSlot() const { return m_menuSlot.isEmpty() ? m_name : m_menuSlot; }
+	Bool isGeneralsCampaign() const { return menuSlot().startsWithNoCase("gen_"); }
+	AsciiString getSide( void ) const;
+	std::vector<Mission *> chapters();
+	Bool hasCustomName() const;
+	Bool getCustomTitle(UnicodeString &title) const;
 
 public:
 	typedef std::list< Mission* > MissionList;			///< list of Shell Menu schemes
@@ -112,7 +124,10 @@ public:
 	MissionList m_missions;
 	AsciiString m_finalMovieName;
 	Bool m_isChallengeCampaign;
+	Bool m_fromMod;
 	AsciiString m_playerFactionName;
+	AsciiString m_menuSlot;      ///< optional menu alias, never serialized in place of m_name
+	AsciiString m_chapterButton; ///< optional button in ChaptersMenu.wnd
 };
 
 class CampaignManager : public Snapshot
@@ -132,6 +147,8 @@ public:
 	Mission *gotoNextMission( void );				///< Set the next mission as the current Mission, and returns a point to it
 	void setCampaignAndMission( AsciiString campaign, AsciiString mission );		///< Sets the campaing and Mission we're on
 	Campaign *findCampaign( AsciiString campaign );		///< the campaign of that name, NULL when the data has none; changes nothing
+	std::vector<Campaign *> chapterCampaigns() const;
+	Campaign *findMenuCampaign( AsciiString campaign );	///< resolve a menu slot without aliasing save or script IDs
 	void setCampaign( AsciiString campaign );																		///< sets the campaign and set's it's first mission
 	AsciiString getCurrentMap( void );			///< Get the map located in m_currentMission;
 	enum { INVALID_MISSION_NUMBER = -1 };

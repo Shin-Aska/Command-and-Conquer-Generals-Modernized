@@ -1161,8 +1161,9 @@ static Mount inspectFiles(const fs::path &root, Progress *progress, bool forLaun
         }
     }
     const bool reborn = forLaunch && result.family == ModFamily::Reborn;
-    result.reduxArt = result.family == ModFamily::RedAlertRedux || result.family == ModFamily::TiberianDawnRedux;
-    ArtScan art{preview,forLaunch && result.reduxArt};
+    const bool redux = result.family == ModFamily::RedAlertRedux || result.family == ModFamily::TiberianDawnRedux;
+    result.reduxArt = redux;
+    ArtScan art{preview,forLaunch && redux};
     uint64_t iniBytes = 0, total = 0;
     for (const auto &item : files) {
         std::string name = key(item.name);
@@ -1223,6 +1224,8 @@ static Mount inspectFiles(const fs::path &root, Progress *progress, bool forLaun
         result.members.erase("window/menus/skirmishgameoptionsmenu.wnd");
         adaptReborn(result.adapted);
     }
+    if (forLaunch && redux && result.contains("data/ini/campaign.ini"))
+        result.campaignMenu = &reduxCampaignMenu;
     if (art.redux) {
         // A supplied model with the shorter name always wins.
         for (auto it = result.adapted.begin(); it != result.adapted.end();) {

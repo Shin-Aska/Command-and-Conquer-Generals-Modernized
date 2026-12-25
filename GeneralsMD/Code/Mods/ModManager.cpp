@@ -898,6 +898,10 @@ PackagePreview Manager::resolve(const Mod &mod, const fs::path &rootPath, const 
         }
         if (result.mount.family == ModFamily::Other && layer.family != ModFamily::Other) result.mount.family = layer.family;
         result.mount.reduxArt = result.mount.reduxArt || layer.reduxArt;
+        // An add-on may inherit the artwork but supply its own campaigns.
+        const auto campaigns = result.mount.sources.find("data/ini/campaign.ini");
+        if (campaigns != result.mount.sources.end() && campaigns->second == it->digest)
+            result.mount.campaignMenu = layer.campaignMenu;
         if (result.mount.title.empty()) result.mount.title = layer.title;
         const auto commandSet=result.mount.sources.find("data/ini/commandset.ini");
         if (!layer.blocker.empty() && commandSet!=result.mount.sources.end() && commandSet->second==it->digest)
@@ -1531,6 +1535,7 @@ void resolveFilePriority(const std::function<bool(const char *)> &gameHasFile)
     };
     filter(mount.members);
     filter(mount.loose);
+    if (!mount.contains("data/ini/campaign.ini")) mount.campaignMenu = nullptr;
     for (auto it = mount.waterModels.begin(); it != mount.waterModels.end();) {
         if (!mount.contains("art/w3d/"+it->first+".w3d")) it = mount.waterModels.erase(it);
         else ++it;

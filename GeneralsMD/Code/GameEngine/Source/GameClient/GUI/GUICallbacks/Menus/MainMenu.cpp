@@ -34,6 +34,8 @@
 #include "Common/ModManager.h"
 #include "Common/ModProfile.h"	// This must go first in EVERY cpp file int the GameEngine
 #include <algorithm>
+#include <utility>
+#include <vector>
 
 #include "gamespy/ghttp/ghttp.h"
 
@@ -137,6 +139,7 @@ static NameKeyType motdID = NAMEKEY_INVALID;
 static NameKeyType worldBuilderID = NAMEKEY_INVALID;
 static NameKeyType getUpdateID = NAMEKEY_INVALID;
 static NameKeyType buttonTRAININGID = NAMEKEY_INVALID;
+static NameKeyType buttonChaptersID = NAMEKEY_INVALID;
 static NameKeyType buttonChallengeID = NAMEKEY_INVALID;
 static NameKeyType buttonUSAID = NAMEKEY_INVALID;
 static NameKeyType buttonGLAID = NAMEKEY_INVALID;
@@ -176,6 +179,7 @@ static GameWindow *buttonWorldBuilder = NULL;
 static GameWindow *mainMenuMovie = NULL;
 static GameWindow *getUpdate = NULL;
 static GameWindow *buttonTRAINING = NULL;
+static GameWindow *buttonChapters = NULL;
 static GameWindow *buttonChallenge = NULL;
 static GameWindow *buttonUSA = NULL;
 static GameWindow *buttonGLA = NULL;
@@ -213,7 +217,6 @@ static NameKeyType buttonCampaignZHID = NAMEKEY_INVALID;
 static NameKeyType buttonCampaignGeneralsID = NAMEKEY_INVALID;
 static NameKeyType buttonCampaignBackID = NAMEKEY_INVALID;
 static Bool campaignPickShown = FALSE;
-static Bool modReplacesChallenge = FALSE;
 
 static Bool buttonPushed = FALSE;
 static Bool isShuttingDown = FALSE;
@@ -343,19 +346,40 @@ Bool MainMenuCampaignInstalled( Campaign *campaign )
 	return TRUE;
 }
 
-static Bool generalsCampaignInstalled( const char *campaign )
+static Mission *storyOpener(Campaign *campaign)
 {
-	// The stock campaigns do not use a conversion's factions or mission scripts.
-	if (modReplacesChallenge && !Mods::current().contains("data/ini/campaignreforged.ini")) return FALSE;
-	return TheCampaignManager && MainMenuCampaignInstalled(TheCampaignManager->findCampaign(campaign));
+	if (!campaign || campaign->isChallengeCampaign() || !TheFileSystem) return NULL;
+	Mission *first = campaign->getNextMission(NULL);
+	return first && !first->m_mapName.isEmpty() && TheFileSystem->doesFileExist(first->m_mapName.str())
+		? first : NULL;
+}
+
+static Campaign *sideCampaign(Int side, Bool original)
+{
+	const char *name = RetailCampaignChoice::campaignName(side, original);
+	if (!name || !TheCampaignManager) return NULL;
+	Campaign *campaign = TheCampaignManager->findMenuCampaign(name);
+	if (!campaign || campaign->isChallengeCampaign()) return NULL;
+	if (!original) return storyOpener(campaign) ? campaign : NULL;
+
+	// A mod can repurpose just one side, even with the stock caption. Don't
+	// put an unrelated retail choice in front of its story or mini-game.
+	const auto &mod = Mods::current();
+	if (!campaign->m_fromMod && mod.contains("data/ini/campaign.ini"))
+	{
+		if (mod.campaignMenu && mod.campaignMenu->hideRetailCampaigns) return NULL;
+		Campaign *primary = TheCampaignManager->findCampaign(campaign->getSide());
+		Mission *first = storyOpener(primary);
+		if (!first || primary->hasCustomName() || mod.contains(first->m_mapName.str()))
+			return NULL;
+	}
+	return MainMenuCampaignInstalled(campaign) ? campaign : NULL;
 }
 
 static Bool currentOriginalCampaignUnavailable()
 {
 	Campaign *campaign = TheCampaignManager ? TheCampaignManager->getCurrentCampaign() : NULL;
-	return campaign && (strcasecmp(campaign->m_name.str(), "GEN_USA") == 0 ||
-		strcasecmp(campaign->m_name.str(), "GEN_GLA") == 0 ||
-		strcasecmp(campaign->m_name.str(), "GEN_CHINA") == 0) && !MainMenuCampaignInstalled(campaign);
+	return campaign && campaign->isGeneralsCampaign() && !MainMenuCampaignInstalled(campaign);
 }
 
 // A mod's own MainMenu.wnd is retail's layout: no mission panel, no pick panel.
@@ -386,11 +410,10 @@ static Int retailCampaignSideIndex(Int control)
 
 static void chooseRetailCampaign(Bool original)
 {
-	const char *campaign = RetailCampaignChoice::campaignName(retailCampaignChoice.pendingSide(), true);
-	if (!retailCampaignChooser || !campaign || (original && !generalsCampaignInstalled(campaign))) return;
+	if (!retailCampaignChooser) return;
 	GameWindow *side = TheWindowManager->winGetWindowFromId(parentMainMenu, retailCampaignSideControl);
 	if (!side) return;
-	if (!retailCampaignChoice.select(original, generalsCampaignInstalled(campaign))) return;
+	if (!retailCampaignChoice.select(original, sideCampaign(retailCampaignChoice.pendingSide(), TRUE) != NULL)) return;
 	TheWindowManager->winSendSystemMsg(parentMainMenu, GBM_SELECTED, (WindowMsgData)side, retailCampaignSideControl);
 	retailCampaignChoice.cancel();
 }
@@ -514,25 +537,33 @@ static void showRetailCampaignChooser(NameKeyType control)
 		GameWindow *button = TheWindowManager->winGetWindowFromId(parent, TheNameKeyGenerator->nameToKey(names[i]));
 		button->winSetPosition(2 * gap, top + i * (buttonHeight + gap));
 		button->winSetSize(width - 4 * gap, buttonHeight);
-		GadgetButtonSetText(button, UIStyle::capitals(TheGameText->fetch(labels[i])));
+		UnicodeString label;
+		Campaign *campaign = i < 2 ? sideCampaign(retailCampaignChoice.pendingSide(), i == 0) : NULL;
+		if (!campaign || !campaign->getCustomTitle(label))
+			label = TheGameText->fetch(labels[i]);
+		GadgetButtonSetText(button, UIStyle::capitals(label));
 		button->winSetInputFunc(retailCampaignButtonInput);
 	}
 	TheWindowManager->winSetFocus(TheWindowManager->winGetWindowFromId(parent,
 		TheNameKeyGenerator->nameToKey(names[1])));
 }
 
-// NULL means the modal owns the pending choice; no side/difficulty transition has begun yet.
-static const char *campaignForSideControl(NameKeyType control)
+// No transition starts until a playable campaign is selected.
+static Campaign *campaignForSideControl(NameKeyType control)
 {
 	const Int side = retailCampaignSideIndex(control);
-	if (const char *chosen = retailCampaignChoice.consume(side)) return chosen;
-	const char *original = RetailCampaignChoice::campaignName(side, true);
-	if (!missionPanelPresent() && original && retailCampaignChoice.begin(side, generalsCampaignInstalled(original)))
+	Campaign *primary = sideCampaign(side, FALSE);
+	Campaign *original = sideCampaign(side, TRUE);
+	campaignPickShown = primary && original;
+	if (const char *chosen = retailCampaignChoice.consume(side))
+		return strcasecmp(chosen, RetailCampaignChoice::campaignName(side, TRUE)) == 0 ? original : primary;
+	if (!primary) return original;
+	if (!missionPanelPresent() && retailCampaignChoice.begin(side, campaignPickShown))
 	{
 		showRetailCampaignChooser(control);
 		return NULL;
 	}
-	return RetailCampaignChoice::campaignName(side, false);
+	return primary;
 }
 
 // A side button's next panel: the pick panel when the side has both campaigns, else the mission
@@ -622,6 +653,13 @@ static void quitCallback( void )
 }
 
 
+void OpenChallengeMenu()
+{
+	if (TheChallengeGenerals)
+		TheChallengeGenerals->setCurrentDifficulty(TheCampaignManager->getGameDifficulty());
+	TheShell->push("Menus/ChallengeMenu.wnd");
+}
+
 void setupGameStart(AsciiString mapName, GameDifficulty diff)
 {
 	if (!launchChallengeMenu && currentOriginalCampaignUnavailable()) return;
@@ -629,11 +667,8 @@ void setupGameStart(AsciiString mapName, GameDifficulty diff)
 
 	if (launchChallengeMenu)
 	{
-		if (TheChallengeGenerals)
-			TheChallengeGenerals->setCurrentDifficulty(diff);
-
 		campaignSelected = TRUE;
-		TheShell->push( AsciiString("Menus/ChallengeMenu.wnd") );
+		OpenChallengeMenu();
 		TheTransitionHandler->reverse("MainMenuDifficultyMenuTraining");
 	}
 	else
@@ -645,14 +680,19 @@ void setupGameStart(AsciiString mapName, GameDifficulty diff)
 	}
 }
 
-void prepareCampaignGame(GameDifficulty diff)
+void SetCampaignMenuDifficulty(GameDifficulty diff)
 {
-	if (!launchChallengeMenu && currentOriginalCampaignUnavailable()) return;
-	dontAllowTransitions = TRUE;
 	OptionPreferences pref;
 	pref.setCampaignDifficulty(diff);
 	pref.write();
 	TheScriptEngine->setGlobalDifficulty(diff);
+}
+
+void prepareCampaignGame(GameDifficulty diff)
+{
+	if (!launchChallengeMenu && currentOriginalCampaignUnavailable()) return;
+	dontAllowTransitions = TRUE;
+	SetCampaignMenuDifficulty(diff);
 
 	buttonPushed = FALSE;
 	TheTransitionHandler->reverse("MainMenuDifficultyMenuBack");
@@ -677,6 +717,17 @@ static MessageBoxReturnType checkCDCallback( void *userData )
 	}
 }
 
+void SendCampaignGameStart()
+{
+	// send a message to the logic for a new game
+	GameMessage *msg = TheMessageStream->appendMessage( GameMessage::MSG_NEW_GAME );
+	msg->appendIntegerArgument(GAME_SINGLE_PLAYER);
+	msg->appendIntegerArgument(TheCampaignManager->getGameDifficulty());
+	msg->appendIntegerArgument(TheCampaignManager->getRankPoints());
+	GameEngine_appendNewGameRates( msg, TheGlobalData->m_missionGameSpeedPercent );
+	InitRandom(0);
+}
+
 static void doGameStart( void )
 {
 	startGame = FALSE;
@@ -685,14 +736,7 @@ static void doGameStart( void )
 	if (TheGameLogic->isInGame())
 		TheGameLogic->clearGameData();
 
-	// send a message to the logic for a new game
-	GameMessage *msg = TheMessageStream->appendMessage( GameMessage::MSG_NEW_GAME );
-	msg->appendIntegerArgument(GAME_SINGLE_PLAYER);
-	msg->appendIntegerArgument(TheCampaignManager->getGameDifficulty());
-	msg->appendIntegerArgument(TheCampaignManager->getRankPoints());
-	GameEngine_appendNewGameRates( msg, TheGlobalData->m_missionGameSpeedPercent );
-	InitRandom(0);
-
+	SendCampaignGameStart();
 	isShuttingDown = TRUE;
 }
 
@@ -811,27 +855,26 @@ static void revealMainMenu( void )
 	TheMouse->setVisibility(TRUE);
 	notShown = FALSE;
 }
-// Steam's Zero Hour menu has the button already. The original Generals skin and
-// older layouts end with Skirmish and Back. Add a row only once per layout,
-// keeping the installed menu's art and any extra rows a mod put before Back.
-static void ensureCustomMissionButton()
+// Insert optional actions just before Back. MainMenuInit also runs on return
+// from a child screen, so reuse the button and its row on subsequent visits.
+static GameWindow *ensureSoloButton(const char *name, const char *label, Bool growPanel)
 {
-	GameWindow *button = TheWindowManager->winGetWindowFromId(parentMainMenu, customMissionID);
+	GameWindow *button = TheWindowManager->winGetWindowFromId(parentMainMenu, TheNameKeyGenerator->nameToKey(name));
 	if (!button && buttonSkirmish)
 	{
 		GameWindow *back = TheWindowManager->winGetWindowFromId(parentMainMenu, buttonSingleBackID);
 		GameWindow *panel = buttonSkirmish->winGetParent();
-		if (!back || !panel || back->winGetParent() != panel) return;
+		if (!back || !panel || back->winGetParent() != panel) return NULL;
 		Int x, y, w, h, backX, backY;
 		buttonSkirmish->winGetPosition(&x, &y);
 		buttonSkirmish->winGetSize(&w, &h);
 		back->winGetPosition(&backX, &backY);
-		if (backY <= y || w <= 0 || h <= 0) return;
+		if (backY <= y || w <= 0 || h <= 0) return NULL;
 		const Int step = min(backY - y, h + max(1, h / 9));
-		button = UIStyle::makeButton(panel, buttonSkirmish, x, backY, w, h,
-			"GUI:CustomMission", "MainMenu.wnd:ButtonCustomMission");
-		if (!button) return;
+		button = UIStyle::makeButton(panel, buttonSkirmish, x, backY, w, h, label, name);
+		if (!button) return NULL;
 		back->winSetPosition(backX, backY + step);
+		if (!growPanel) return button;
 		for (GameWindow *frame : {panel, dropDownWindows[DROPDOWN_SINGLE]})
 		{
 			if (!frame) continue;
@@ -840,55 +883,147 @@ static void ensureCustomMissionButton()
 			if (frame == dropDownWindows[DROPDOWN_SINGLE]) break;
 		}
 	}
-	if (button)
-		button->winSetTooltip(TheGameText->fetch("TOOLTIP:CustomMission"));
+	return button;
 }
 
-// Both Redux conversions use the GLA campaign for Special Operations and give
-// it the Challenge label. Keep the native menu and its callbacks, but put the
-// label on the campaign that actually contains the missions.
-static Bool setupModCampaignMenu()
+static Campaign *trainingCampaign()
 {
-	if (!Mods::current().contains("data/ini/campaign.ini") || !TheCampaignManager ||
-		TheCampaignManager->findCampaign("CHALLENGE_0")) return FALSE;
-	Campaign *third = TheCampaignManager->findCampaign("GLA");
-	if (!third || !third->getNextMission(NULL) || third->m_campaignNameLabel.isEmpty()) return FALSE;
-	Bool found = FALSE;
-	const UnicodeString label = TheGameText->fetch(third->m_campaignNameLabel, &found);
-	if (!found || label.isEmpty() || label.compareNoCase(TheGameText->fetch("GUI:Generals_Challenge")) != 0)
-		return FALSE;
+	Campaign *campaign = TheCampaignManager ? TheCampaignManager->findMenuCampaign("TRAINING") : NULL;
+	// Stock data can contain a dormant tutorial. Require explicit menu opt-in.
+	return campaign && campaign->m_menuSlot.compareNoCase("TRAINING") == 0 && storyOpener(campaign) ? campaign : NULL;
+}
 
-	GameWindow *rows[] = {buttonUSA, buttonChina, buttonGLA, buttonSkirmish,
-		TheWindowManager->winGetWindowFromId(parentMainMenu, customMissionID),
-		TheWindowManager->winGetWindowFromId(parentMainMenu, buttonSingleBackID), buttonChallenge};
-	GameWindow *panel = buttonSkirmish ? buttonSkirmish->winGetParent() : NULL;
-	if (!panel) return FALSE;
-	Int x[7], y[7];
-	for (Int i = 0; i < 7; ++i)
+static void setupSoloButtons()
+{
+	GameWindow *custom = ensureSoloButton("MainMenu.wnd:ButtonCustomMission", "GUI:CustomMission", TRUE);
+	if (custom) custom->winSetTooltip(TheGameText->fetch("TOOLTIP:CustomMission"));
+
+	buttonTRAINING = trainingCampaign() ? ensureSoloButton("MainMenu.wnd:ButtonTRAINING", "GUI:TRAINING", FALSE) : NULL;
+	UnicodeString tip;
+	if (buttonTRAINING && TheGameText->tryFetch("TOOLTIP:TrainingButton", tip))
+		buttonTRAINING->winSetTooltip(tip);
+	buttonChapters = NULL;
+	if (TheCampaignManager && TheFileSystem && TheFileSystem->doesFileExist("Window\\Menus\\ChaptersMenu.wnd") &&
+		!TheCampaignManager->chapterCampaigns().empty())
 	{
-		if (!rows[i] || rows[i]->winGetParent() != panel) return FALSE;
+		UnicodeString title;
+		const char *label = TheGameText->tryFetch("GUI:Chapters", title) && !title.isEmpty() ?
+			"GUI:Chapters" : "GUI:CampaignChooserTitle";
+		buttonChapters = ensureSoloButton("MainMenu.wnd:ButtonChapters", label, FALSE);
+	}
+
+	// Keep extra campaign actions above the faction emblems. Fit the installed
+	// button order into the original panel, only when Back would overflow it.
+	if (!buttonTRAINING && !buttonChapters) return;
+	GameWindow *back = TheWindowManager->winGetWindowFromId(parentMainMenu, buttonSingleBackID);
+	GameWindow *panel = back ? back->winGetParent() : NULL;
+	if (!panel) return;
+	Int x, y, w, h, width, height;
+	back->winGetPosition(&x, &y);
+	back->winGetSize(&w, &h);
+	panel->winGetSize(&width, &height);
+	if (y + h <= height) return;
+	const Int fullHeight = y + h + max(1, h / 5);
+	for (GameWindow *row = panel->winGetChild(); row; row = row->winGetNext())
+	{
+		if (!(row->winGetStyle() & GWS_PUSH_BUTTON)) continue;
+		row->winGetPosition(&x, &y);
+		row->winGetSize(&w, &h);
+		row->winSetPosition(x, y * height / fullHeight);
+		row->winSetSize(w, h * height / fullHeight);
+	}
+}
+
+// Keep native widgets and transitions. Use the installed layout's row positions,
+// including any optional actions added before Back by setupSoloButtons.
+static void arrangeCampaignRows(std::vector<GameWindow *> rows, Bool hideChallenge)
+{
+	GameWindow *panel = buttonSkirmish ? buttonSkirmish->winGetParent() : NULL;
+	if (!panel) return;
+	if (hideChallenge)
+	{
+		rows.push_back(buttonSkirmish);
+		GameWindow *custom = TheWindowManager->winGetWindowFromId(parentMainMenu, customMissionID);
+		if (custom) rows.push_back(custom);
+		if (buttonTRAINING) rows.push_back(buttonTRAINING);
+		if (buttonChapters) rows.push_back(buttonChapters);
+		rows.push_back(TheWindowManager->winGetWindowFromId(parentMainMenu, buttonSingleBackID));
+		rows.push_back(buttonChallenge);
+	}
+
+	std::vector<Int> x(rows.size()), y(rows.size());
+	for (size_t i = 0; i < rows.size(); ++i)
+	{
+		if (!rows[i] || rows[i]->winGetParent() != panel) return;
 		rows[i]->winGetPosition(&x[i], &y[i]);
 	}
-	// The two native layouts put Challenge in different rows. Reuse their
-	// actual spacing, including after returning from another menu on this layout.
-	std::sort(y, y + 7);
-	for (Int i = 0; i < 6; ++i) rows[i]->winSetPosition(x[i], y[i]);
-	GadgetButtonSetText(buttonGLA, label);
-	buttonUSA->winSetTooltip(TheGameText->fetch("TOOLTIP:Campaign1"));
-	buttonChina->winSetTooltip(TheGameText->fetch("TOOLTIP:Campaign2"));
-	buttonGLA->winSetTooltip(TheGameText->fetch("TOOLTIP:Campaign3"));
-	// As with unused mission buttons, transitions can show a hidden button.
+	std::sort(y.begin(), y.end());
+	if (hideChallenge) rows.pop_back();
+	for (size_t i = 0; i < rows.size(); ++i)
+		rows[i]->winSetPosition(x[i], y[i]);
+	if (!hideChallenge) return;
+
+	// Transitions can show a hidden window. Park it beside Back so a second
+	// initialization on the same layout measures zero height to remove.
+	const Int backY = y[rows.size() - 1];
 	buttonChallenge->winEnable(FALSE);
-	buttonChallenge->winSetPosition(TheDisplay->getWidth() * 2, y[5]);
+	buttonChallenge->winSetPosition(TheDisplay->getWidth() * 2, backY);
 	for (GameWindow *frame : {panel, dropDownWindows[DROPDOWN_SINGLE]})
 	{
 		if (!frame) continue;
 		Int w, h;
 		frame->winGetSize(&w, &h);
-		frame->winSetSize(w, h - (y[6] - y[5]));
+		frame->winSetSize(w, h - (y.back() - backY));
 		if (frame == dropDownWindows[DROPDOWN_SINGLE]) break;
 	}
-	return TRUE;
+}
+
+static void setupModCampaignMenu()
+{
+	const auto &mod = Mods::current();
+	if (!mod.contains("data/ini/campaign.ini") || !TheCampaignManager) return;
+
+	GameWindow *sides[] = {buttonUSA, buttonGLA, buttonChina};
+	const auto *menu = mod.campaignMenu;
+	std::vector<GameWindow *> ordered(menu ? ARRAY_SIZE(menu->rows) : 0);
+	for (Int side = 0; side < ARRAY_SIZE(sides); ++side)
+	{
+		GameWindow *button = sides[side];
+		if (!button) continue;
+		const Mods::CampaignMenu::Row *row = NULL;
+		if (menu)
+		{
+			for (Int i = 0; i < ARRAY_SIZE(menu->rows); ++i)
+			{
+				if (strcasecmp(menu->rows[i].slot, RetailCampaignChoice::campaignName(side, FALSE)) != 0) continue;
+				row = &menu->rows[i];
+				ordered[i] = button;
+				break;
+			}
+		}
+
+		Campaign *campaign = sideCampaign(side, FALSE);
+		if (!campaign) campaign = sideCampaign(side, TRUE);
+		if (!campaign)
+		{
+			button->winEnable(FALSE);
+			continue;
+		}
+		UnicodeString title, tooltip;
+		if (campaign->getCustomTitle(title) ||
+			(row && row->label && TheGameText->tryFetch(row->label, title) && !title.isEmpty()))
+		{
+			GadgetButtonSetText(button, title);
+			button->winSetTooltip(UnicodeString::TheEmptyString);
+		}
+		if (row && row->tooltip && TheGameText->tryFetch(row->tooltip, tooltip))
+			button->winSetTooltip(tooltip);
+	}
+	if (menu)
+	{
+		const Bool hideChallenge = menu->hideUnusedChallenge && buttonChallenge && !ChallengeMenuHasPlayableGeneral();
+		arrangeCampaignRows(std::move(ordered), hideChallenge);
+	}
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -923,7 +1058,8 @@ void MainMenuInit( WindowLayout *layout, void *userData )
 	worldBuilderID = TheNameKeyGenerator->nameToKey( AsciiString("MainMenu.wnd:ButtonWorldBuilder") );
 //	NameKeyType versionID = TheNameKeyGenerator->nameToKey( AsciiString("MainMenu.wnd:LabelVersion") );
 	getUpdateID = TheNameKeyGenerator->nameToKey( AsciiString("MainMenu.wnd:ButtonGetUpdate") );
-//	buttonTRAININGID = TheNameKeyGenerator->nameToKey( AsciiString("MainMenu.wnd:ButtonTRAINING") );
+	buttonTRAININGID = NAMEKEY("MainMenu.wnd:ButtonTRAINING");
+	buttonChaptersID = NAMEKEY("MainMenu.wnd:ButtonChapters");
 	buttonChallengeID = TheNameKeyGenerator->nameToKey( AsciiString("MainMenu.wnd:ButtonChallenge") );
 	buttonUSAID = TheNameKeyGenerator->nameToKey( AsciiString("MainMenu.wnd:ButtonUSA") );
 	buttonGLAID = TheNameKeyGenerator->nameToKey( AsciiString("MainMenu.wnd:ButtonGLA") );
@@ -999,7 +1135,6 @@ void MainMenuInit( WindowLayout *layout, void *userData )
 //	GameWindow *labelVersion = TheWindowManager->winGetWindowFromId( parentMainMenu, versionID );
 
 	getUpdate = TheWindowManager->winGetWindowFromId( parentMainMenu, getUpdateID );
-//	buttonTRAINING = TheWindowManager->winGetWindowFromId( parentMainMenu, buttonTRAININGID );
 	buttonChallenge = TheWindowManager->winGetWindowFromId( parentMainMenu, buttonChallengeID );
 	buttonUSA = TheWindowManager->winGetWindowFromId( parentMainMenu, buttonUSAID );
 	buttonGLA = TheWindowManager->winGetWindowFromId( parentMainMenu, buttonGLAID );
@@ -1018,8 +1153,8 @@ void MainMenuInit( WindowLayout *layout, void *userData )
 	dropDownWindows[DROPDOWN_DIFFICULTY] = TheWindowManager->winGetWindowFromId( parentMainMenu, TheNameKeyGenerator->nameToKey( AsciiString("MainMenu.wnd:MapBorder4") ) );
 	dropDownWindows[DROPDOWN_MISSION] = missionFrame[0];
 	dropDownWindows[DROPDOWN_CAMPAIGN] = TheWindowManager->winGetWindowFromId( parentMainMenu, TheNameKeyGenerator->nameToKey( AsciiString("MainMenu.wnd:MapBorder6") ) );
-	ensureCustomMissionButton();
-	modReplacesChallenge = setupModCampaignMenu();
+	setupSoloButtons();
+	setupModCampaignMenu();
 	// i is used after the loop; VC6 for-scope let it escape.
 	Int i;
 	// a mod's MainMenu.wnd has retail's MapBorder..MapBorder4 and none of ours
@@ -1569,7 +1704,7 @@ WindowMsgHandledType MainMenuSystem( GameWindow *window, UnsignedInt msg,
 			{
 				TheScriptEngine->signalUIInteract(TheShellHookNames[SHELL_SCRIPT_HOOK_MAIN_MENU_EXIT_HIGHLIGHTED]);
 			}
-			else if(controlID == buttonChallengeID)
+			else if(controlID == buttonChallengeID || controlID == buttonTRAININGID)
 			{
 				if(dontAllowTransitions && !campaignSelected)
 				{
@@ -1582,23 +1717,7 @@ WindowMsgHandledType MainMenuSystem( GameWindow *window, UnsignedInt msg,
 
 				TheTransitionHandler->setGroup("MainMenuFactionTraining");
 			}
-/*			else if(controlID == buttonTRAININGID)
-			{
-				if(dontAllowTransitions && !campaignSelected)
-				{
-					showLogo = TRUE;
-					showSide = SHOW_TRAINING;
-				}
-
-				if(campaignSelected || dontAllowTransitions)
-					break;
-				//TheTransitionHandler->remove("MainMenuSinglePlayerMenu");
-
-				TheTransitionHandler->setGroup("MainMenuFactionTraining");
-
-				//showSelectiveButtons(SHOW_NONE);
-			}
-*/			else if(controlID == skirmishID || controlID == customMissionID)
+			else if(controlID == skirmishID || controlID == customMissionID || controlID == buttonChaptersID)
 			{
 				if(dontAllowTransitions && !campaignSelected)
 				{
@@ -1688,7 +1807,7 @@ WindowMsgHandledType MainMenuSystem( GameWindow *window, UnsignedInt msg,
 			{
 				TheScriptEngine->signalUIInteract(TheShellHookNames[SHELL_SCRIPT_HOOK_MAIN_MENU_EXIT_UNHIGHLIGHTED]);
 			}
-			else if(controlID == buttonChallengeID)
+			else if(controlID == buttonChallengeID || controlID == buttonTRAININGID)
 			{
 				if(dontAllowTransitions && !campaignSelected && showLogo)
 				{
@@ -1702,21 +1821,7 @@ WindowMsgHandledType MainMenuSystem( GameWindow *window, UnsignedInt msg,
 				// we'll just use the training logo anim for now
 				TheTransitionHandler->reverse("MainMenuFactionTraining");
 			}
-/*			else if(controlID == buttonTRAININGID)
-			{
-				if(dontAllowTransitions && !campaignSelected && showLogo)
-				{
-					showLogo = FALSE;
-					showSide = SHOW_NONE;
-				}
-
-				if(campaignSelected || dontAllowTransitions)
-					break;
-				TheTransitionHandler->reverse("MainMenuFactionTraining");
-
-				//showSelectiveButtons(SHOW_NONE);
-			}
-*/			else if(controlID == skirmishID || controlID == customMissionID)
+			else if(controlID == skirmishID || controlID == customMissionID || controlID == buttonChaptersID)
 			{
 				if(dontAllowTransitions && !campaignSelected && showLogo)
 				{
@@ -1916,7 +2021,7 @@ WindowMsgHandledType MainMenuSystem( GameWindow *window, UnsignedInt msg,
 				TheTransitionHandler->reverse("MainMenuLoadReplayMenuBackTransition");
 				TheShell->push(AsciiString("Menus/ReplayMenu.wnd"));
 			}
-			else if( controlID == skirmishID || controlID == customMissionID )
+			else if( controlID == skirmishID || controlID == customMissionID || (controlID == buttonChaptersID && buttonChapters) )
 			{
 				if(campaignSelected || dontAllowTransitions)
 					break;
@@ -1926,6 +2031,11 @@ WindowMsgHandledType MainMenuSystem( GameWindow *window, UnsignedInt msg,
 				TheTransitionHandler->remove("MainMenuFactionSkirmish");
 
 				TheTransitionHandler->reverse("MainMenuSinglePlayerMenuBackSkirmish");
+				if (controlID == buttonChaptersID)
+				{
+					TheShell->push("Menus/ChaptersMenu.wnd");
+					break;
+				}
 				if (controlID == customMissionID)
 				{
 					OpenMapSelectMenu(TRUE);
@@ -2023,12 +2133,20 @@ WindowMsgHandledType MainMenuSystem( GameWindow *window, UnsignedInt msg,
 //#endif
 
 			}  // end else if
-			else if(controlID == buttonChallengeID)
+			else if(controlID == buttonChallengeID || controlID == buttonTRAININGID)
 			{
-				if(modReplacesChallenge || campaignSelected || dontAllowTransitions)
+				if(campaignSelected || dontAllowTransitions)
 					break;
+				if (controlID == buttonChallengeID && (!buttonChallenge || !buttonChallenge->winGetEnabled())) break;
+				launchChallengeMenu = controlID == buttonChallengeID;
+				if (!launchChallengeMenu)
+				{
+					Campaign *training = trainingCampaign();
+					if (!training || !buttonTRAINING) break;
+					TheCampaignManager->setCampaign(training->m_name);
+				}
 
-				// set up for the difficulty select into challenge menu
+				// Both actions go through the native difficulty selection.
 				TheTransitionHandler->setGroup("MainMenuFactionTraining");
 				GameWindow *win = TheWindowManager->winGetWindowFromId(parentMainMenu, TheNameKeyGenerator->nameToKey("MainMenu.wnd:WinFactionTraining"));
 				if(win)
@@ -2038,37 +2156,14 @@ WindowMsgHandledType MainMenuSystem( GameWindow *window, UnsignedInt msg,
 				campaignSelected = TRUE;
 				showLogo = FALSE;
 				showSide = SHOW_TRAINING;
-				launchChallengeMenu = TRUE;
 			}
-
-
-// This button has been removed for the mission disk -June 2003
-/*			else if(controlID == buttonTRAININGID)
+			else if(controlID == buttonUSAID)
 			{
 				if(campaignSelected || dontAllowTransitions)
 					break;
-				TheCampaignManager->setCampaign( "TRAINING" );
-				TheTransitionHandler->setGroup("MainMenuFactionTraining");
-				TheTransitionHandler->remove("MainMenuFactionTraining", TRUE);
-				GameWindow *win = TheWindowManager->winGetWindowFromId(parentMainMenu, TheNameKeyGenerator->nameToKey("MainMenu.wnd:WinFactionTraining"));
-				if(win)
-					win->winHide(TRUE);
-				TheTransitionHandler->reverse("MainMenuSinglePlayerMenuBackTraining");
-				TheTransitionHandler->setGroup("MainMenuDifficultyMenuTraining");
-				campaignSelected = TRUE;
-				showLogo = FALSE;
-				showSide = SHOW_TRAINING;
-
-//				setupGameStart(TheCampaignManager->getCurrentMap());
-			}
-*/			else if(controlID == buttonUSAID)
-			{
-				if(campaignSelected || dontAllowTransitions)
-					break;
-				const char *campaign = campaignForSideControl(buttonUSAID);
+				Campaign *campaign = campaignForSideControl(buttonUSAID);
 				if (!campaign) break;
-				campaignPickShown = generalsCampaignInstalled( "GEN_USA" );
-				TheCampaignManager->setCampaign( campaign );
+				TheCampaignManager->setCampaign( campaign->m_name );
 #ifdef _CAMPEA_DEMO
 				TheCampaignManager->setCampaign( "MD_USA_1_DEMO" );
 #endif
@@ -2096,10 +2191,9 @@ WindowMsgHandledType MainMenuSystem( GameWindow *window, UnsignedInt msg,
 			{
 				if(campaignSelected || dontAllowTransitions)
 					break;
-				const char *campaign = campaignForSideControl(buttonGLAID);
+				Campaign *campaign = campaignForSideControl(buttonGLAID);
 				if (!campaign) break;
-				campaignPickShown = generalsCampaignInstalled( "GEN_GLA" );
-				TheCampaignManager->setCampaign( campaign );
+				TheCampaignManager->setCampaign( campaign->m_name );
 #ifdef _CAMPEA_DEMO
 				TheCampaignManager->setCampaign( "MD_USA_2_DEMO" );
 #endif
@@ -2127,10 +2221,9 @@ WindowMsgHandledType MainMenuSystem( GameWindow *window, UnsignedInt msg,
 			{
 				if(campaignSelected || dontAllowTransitions)
 					break;
-				const char *campaign = campaignForSideControl(buttonChinaID);
+				Campaign *campaign = campaignForSideControl(buttonChinaID);
 				if (!campaign) break;
-				campaignPickShown = generalsCampaignInstalled( "GEN_CHINA" );
-				TheCampaignManager->setCampaign( campaign );
+				TheCampaignManager->setCampaign( campaign->m_name );
 #ifdef _CAMPEA_DEMO
 				TheCampaignManager->setCampaign( "MD_GLA_3_DEMO" );
 #endif
@@ -2218,13 +2311,12 @@ WindowMsgHandledType MainMenuSystem( GameWindow *window, UnsignedInt msg,
 			{
 				if(dontAllowTransitions)
 					break;
-				static const char *const zeroHour[] = { "USA", "GLA", "China" };
-				static const char *const generals[] = { "GEN_USA", "GEN_GLA", "GEN_CHINA" };
 				const Int side = showSide - SHOW_USA;
 				if (!campaignSelected || side < 0 || side >= 3) break;
-				if (controlID == buttonCampaignGeneralsID &&
-					(!campaignPickShown || !generalsCampaignInstalled(generals[side]))) break;
-				TheCampaignManager->setCampaign( controlID == buttonCampaignZHID ? zeroHour[side] : generals[side] );
+				if (!campaignPickShown) break;
+				Campaign *campaign = sideCampaign(side, controlID == buttonCampaignGeneralsID);
+				if (!campaign) break;
+				TheCampaignManager->setCampaign( campaign->m_name );
 				dontAllowTransitions = TRUE;
 				TheTransitionHandler->reverse("MainMenuCampaignPanelOut");
 				showMissionMenu("MainMenuMissionPanel");

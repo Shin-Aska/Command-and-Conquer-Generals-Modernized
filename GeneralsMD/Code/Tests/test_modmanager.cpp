@@ -1402,6 +1402,53 @@ void reflectionEffects(const fs::path &root)
     }
 }
 
+void reduxCampaigns(const fs::path &root)
+{
+    const std::string ini = "Campaign GLA\n CampaignNameLabel = CAMPAIGN:GLA\nEnd\n";
+    const auto redAlert = root/"Allied", dawn = root/"GDI", other = root/"OtherStories";
+    put(redAlert/"00_CCRARDXART.gib",big("Data/INI/Campaign.ini",ini));
+    put(dawn/"00_CCTDRDXART.tdr",big("Data/INI/Other.ini","; art package"));
+    expect(!inspect(dawn,nullptr,true).campaignMenu,"Artwork alone changed the campaign menu.");
+    put(dawn/"Data/INI/Campaign.ini",ini);
+    put(other/"Data/INI/Campaign.ini",ini);
+    const auto ra = inspect(redAlert,nullptr,true), td = inspect(dawn,nullptr,true);
+    const auto *menu = ra.campaignMenu;
+    expect(menu && menu == td.campaignMenu && menu->hideUnusedChallenge && menu->hideRetailCampaigns,
+           "The Redux conversions did not share their campaign layout.");
+    expect(std::string(menu->rows[0].slot) == "USA" && std::string(menu->rows[1].slot) == "China" &&
+           std::string(menu->rows[2].slot) == "GLA" && std::string(menu->rows[2].label) == "GUI:Generals_Challenge" &&
+           std::string(menu->rows[2].tooltip) == "TOOLTIP:Campaign3","Incorrect Special Operations route.");
+    expect(!inspect(other,nullptr,true).campaignMenu && !inspect(redAlert).campaignMenu &&
+           ra.adapted.empty() && td.adapted.empty() && ra.digest == inspect(redAlert).digest,
+           "Campaign layout leaked into other mods or modified the imported data.");
+
+    const auto user = root/"story-user";
+    Manager library(user/"generals-modernized",user);
+    Progress progress;
+    const auto base = library.importMod(redAlert,progress);
+    const auto parent = library.pin(base.id);
+    put(root/"Addon/Data/INI/Other.ini","; inherit campaigns");
+    for (const auto &source : {root/"Addon",other}) {
+        const auto addon = library.importMod(source,progress);
+        auto rules = library.profileRules(addon.id);
+        rules.requirements = {parent};
+        const auto layered = library.preview(addon.id,rules,true).mount;
+        expect(layered.reduxArt && layered.campaignMenu == (source == other ? nullptr : menu),
+               "The campaign menu did not follow the winning Campaign.ini.");
+    }
+    library.select(base.id,FilePriority::Game);
+#ifdef _WIN32
+    _putenv_s("ZH_USER_DATA_DIR",user.string().c_str());
+#else
+    setenv("ZH_USER_DATA_DIR",user.c_str(),1);
+#endif
+    startup(user.string(),false);
+    menuReady();
+    expect(current().campaignMenu == menu,"The launch lost the campaign layout.");
+    resolveFilePriority([](const char *name) { return std::string(name) == "data/ini/campaign.ini"; });
+    expect(!current().campaignMenu,"The game won Campaign.ini but kept the mod's menu.");
+}
+
 void reduxEffects(const fs::path &root)
 {
     for (const std::string base : {"OCNWATRREF","waterreflect"})
@@ -1623,7 +1670,23 @@ void extendedCommands(const fs::path &root)
     std::map<std::string,std::string> files{
         {child,"ObjectInherit Child Parent\n OverrideModule Health\n MaxHealth = 150\n End\nEnd\n"},
         {parent,"Object Parent\n Body = ActiveBody Health\n MaxHealth = 100\n InitialHealth = 90\n End\nEnd\n"}};
+    auto &story = files["data/ini/campaign.ini"];
+    story = "Campaign GLA_Gen\n PlayerFaction = CampaignSide\n Mission First\n"
+            " DisplayName GUI:Opening\n PlayerFaction FactionGLA\n EnemyFaction1 FactionChina\n"
+            " AllyFaction1 Ally\n EnemyFaction2 Second\n LocationNameLabelCM LOCATION:City\n"
+            " WorldMapMarkerX 200\n WorldMapMarkerY 64\n End\nEnd\n"
+            "Campaign TRAINING\nEnd\nCampaign CHALLENGE_1\nEnd\n";
+    auto &challenge = files["data/ini/challengemode.ini"];
+    challenge = "ChallengeGenerals\n GeneralPersona12\n PlayerTemplate = FactionGLA\n End\nEnd\n";
     adaptReborn(files);
+    for (auto field : {"Campaign GLA_Gen", "ChapterButton = ButtonGLAGen", "MenuSlot = GEN_GLA",
+                       "PlayerFaction = CampaignSide", "ChapterName = GUI:Opening", "ChapterPlayer = FactionGLA",
+                       "ChapterLocation = LOCATION:City", "ChapterEnemy = FactionChina", "ChapterAlly = Ally",
+                       "ChapterEnemy2 = Second", "ChapterMarkerX = 50%", "ChapterMarkerY = 25%",
+                       "ChapterButton = ButtonTRAINING", "MenuSlot = TRAINING", "Campaign CHALLENGE_1\nEnd"})
+        expect(story.find(field) != std::string::npos, "Missing Reborn campaign translation.");
+    expect(challenge.find("GeneralPersona12") != std::string::npos &&
+           challenge.find("PlayerTemplate = FactionGLA") != std::string::npos, "Lost the extra general.");
     expect(files[child].find("MaxHealth = 150") != std::string::npos &&
            files[child].find("InitialHealth = 90") != std::string::npos &&
            files[child].find("MaxHealth = 100") == std::string::npos &&
@@ -1929,6 +1992,7 @@ int main(int argc, char **argv)
             modelCompatibility(temp.path);
             extendedCommands(temp.path);
             reflectionEffects(temp.path);
+            reduxCampaigns(temp.path);
             reduxEffects(temp.path);
             filePriority(temp.path);
         }

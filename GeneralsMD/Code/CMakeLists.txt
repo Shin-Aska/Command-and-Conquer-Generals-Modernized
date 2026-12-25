@@ -1051,9 +1051,8 @@ endif()
 
 set(GE ${CMAKE_CURRENT_SOURCE_DIR}/GameEngine)
 
-# The source tree is a frozen 2003 snapshot, so a glob cannot go stale the way
-# it would in a live project - and 580 explicit paths would drown this file.
-file(GLOB_RECURSE GAMEENGINE_SOURCES ${GE}/Source/*.cpp)
+# Pick up new engine sources in existing build directories too.
+file(GLOB_RECURSE GAMEENGINE_SOURCES CONFIGURE_DEPENDS ${GE}/Source/*.cpp)
 
 # On disk but absent from GameEngine.dsp, i.e. never in the shipping build:
 # dead experiments (SimplePlayer, urlLaunch, VideoStream), an older copy of
@@ -1139,7 +1138,7 @@ file(GLOB_RECURSE ZH_ONLINE_SOURCES ${GE}/Source/GameNetwork/GeneralsOnline/*.cp
 list(REMOVE_ITEM GAMEENGINE_SOURCES ${ZH_ONLINE_SOURCES})
 
 # Data-only mod support is shared by both native launchers and the fixture tests.
-add_library(zhmods STATIC Mods/ModManager.cpp Mods/Import.cpp Mods/Water.cpp Mods/Reborn.cpp
+add_library(zhmods STATIC Mods/ModManager.cpp Mods/Import.cpp Mods/Water.cpp Mods/Reborn.cpp Mods/Redux.cpp
             Mods/Bzip.cpp Mods/Lzma.cpp Mods/Rar.cpp Mods/SmartInstall.cpp)
 set_target_properties(zhmods PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
 target_compile_definitions(zhmods PRIVATE Z_PREFIX)
@@ -3621,6 +3620,12 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME test_mod_game COMMAND "${Python3_EXECUTABLE}" -B
       "${TESTS}/run_mod_check.py" "${_mod_test_game}" $<TARGET_FILE:test_modmanager> "${CMAKE_BINARY_DIR}/overlay")
     set_tests_properties(test_mod_game PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 1800 RUN_SERIAL TRUE)
+    add_test(NAME test_mod_bridge_save COMMAND "${Python3_EXECUTABLE}" -B
+      "${TESTS}/run_mod_check.py" "${_mod_test_game}" $<TARGET_FILE:test_modmanager> "${CMAKE_BINARY_DIR}/overlay" --bridge-save)
+    set_tests_properties(test_mod_bridge_save PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 600 RUN_SERIAL TRUE)
+    if(ZH_GAME_DATA)
+      set_tests_properties(test_mod_bridge_save PROPERTIES ENVIRONMENT "ZH_DATA_DIR=${ZH_GAME_DATA}")
+    endif()
     if(ZH_PLATFORM_LINUX)
       add_test(NAME test_mod_enospc COMMAND "${Python3_EXECUTABLE}" -B
         "${TESTS}/run_mod_enospc_check.py" $<TARGET_FILE:test_modmanager> "${CMAKE_C_COMPILER}")
@@ -3632,13 +3637,21 @@ if(Python3_Interpreter_FOUND)
       set_tests_properties(test_auto_building PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 1200 RUN_SERIAL TRUE)
       add_test(NAME test_mod_profile_ui COMMAND "${Python3_EXECUTABLE}" -B
         "${TESTS}/run_mod_check.py" "${_mod_test_game}" $<TARGET_FILE:test_modmanager> "${CMAKE_BINARY_DIR}/overlay" --profiles)
-      set_tests_properties(test_mod_profile_ui PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 360 RUN_SERIAL TRUE)
+      add_test(NAME test_mod_campaign_ui COMMAND "${Python3_EXECUTABLE}" -B
+        "${TESTS}/run_mod_check.py" "${_mod_test_game}" $<TARGET_FILE:test_modmanager> "${CMAKE_BINARY_DIR}/overlay" --campaigns)
+      set_tests_properties(test_mod_profile_ui test_mod_campaign_ui PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 360 RUN_SERIAL TRUE)
       if(ZH_GAME_DATA)
-        set_tests_properties(test_mod_profile_ui test_auto_building PROPERTIES ENVIRONMENT "ZH_DATA_DIR=${ZH_GAME_DATA}")
+        set_tests_properties(test_mod_profile_ui test_mod_campaign_ui test_auto_building PROPERTIES ENVIRONMENT "ZH_DATA_DIR=${ZH_GAME_DATA}")
       endif()
       add_test(NAME test_tdr_deployment COMMAND "${Python3_EXECUTABLE}" -B
         "${TESTS}/run_tdr_deployment_check.py" "${_mod_test_game}" $<TARGET_FILE:test_modmanager> "${CMAKE_BINARY_DIR}/overlay")
       set_tests_properties(test_tdr_deployment PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 1200 RUN_SERIAL TRUE)
+      add_test(NAME test_unified_commands COMMAND "${Python3_EXECUTABLE}" -B
+        "${TESTS}/run_unified_commands_check.py" "${_mod_test_game}" "${CMAKE_BINARY_DIR}/overlay")
+      set_tests_properties(test_unified_commands PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 360 RUN_SERIAL TRUE)
+      if(ZH_GAME_DATA)
+        set_tests_properties(test_unified_commands PROPERTIES ENVIRONMENT "ZH_DATA_DIR=${ZH_GAME_DATA}")
+      endif()
     endif()
   endif()
   if(CMAKE_SYSTEM_NAME STREQUAL "Linux")

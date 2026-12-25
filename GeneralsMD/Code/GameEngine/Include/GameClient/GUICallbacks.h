@@ -129,7 +129,18 @@ extern void SkirmishMapSelectMenuShutdown( WindowLayout *layout, void *userData 
 extern WindowMsgHandledType SkirmishMapSelectMenuSystem( GameWindow *window, UnsignedInt msg, WindowMsgData mData1, WindowMsgData mData2 );
 extern WindowMsgHandledType SkirmishMapSelectMenuInput( GameWindow *window, UnsignedInt msg, WindowMsgData mData1, WindowMsgData mData2 );
 
+// Campaign menus
+extern void SetCampaignMenuDifficulty(GameDifficulty difficulty);
+extern void SendCampaignGameStart();
+extern void OpenChallengeMenu();
+extern void ChaptersMenuInit( WindowLayout *layout, void *userData );
+extern void ChaptersMenuUpdate( WindowLayout *layout, void *userData );
+extern void ChaptersMenuShutdown( WindowLayout *layout, void *userData );
+extern WindowMsgHandledType ChaptersMenuSystem( GameWindow *window, UnsignedInt msg, WindowMsgData mData1, WindowMsgData mData2 );
+extern WindowMsgHandledType ChaptersMenuInput( GameWindow *window, UnsignedInt msg, WindowMsgData mData1, WindowMsgData mData2 );
+
 // Generals' Challenge Mode Menu
+extern Bool ChallengeMenuHasPlayableGeneral();
 extern void ChallengeMenuInit( WindowLayout *layout, void *userData );
 extern void ChallengeMenuUpdate( WindowLayout *layout, void *userData );
 extern void ChallengeMenuShutdown( WindowLayout *layout, void *userData );

@@ -67,6 +67,16 @@ struct PackageRules {
 std::string serializeRules(const PackageRules &rules);
 PackageRules parseRules(const std::string &text);
 std::vector<PackageRules> parseRuleBundle(const std::string &text);
+
+// Presentation of the three native story slots, in display order. Labels
+// and tooltips are string keys. Campaign IDs and mission links stay intact.
+struct CampaignMenu {
+    struct Row { const char *slot, *label, *tooltip; };
+    Row rows[3];
+    bool hideUnusedChallenge;
+    bool hideRetailCampaigns;
+};
+
 struct Mount {
     std::vector<std::string> archives;
     std::map<std::string, size_t> members; // game path -> first archive index
@@ -84,6 +94,7 @@ struct Mount {
     CloudRendering clouds = CloudRendering::Automatic;
     bool reduxArt = false;
     ModFamily family = ModFamily::Other;
+    const CampaignMenu *campaignMenu = nullptr; // static adapter of the winning Campaign.ini
     std::map<std::string, WaterOverlay, std::less<>> waterModels;
 
     bool contains(const std::string &path) const;

@@ -57,4 +57,5 @@ Mount fingerprint(const fs::path &root, Progress *progress = nullptr);
 void retainBaseFiles(const fs::path &base, const fs::path &staging, Progress &progress,
                      const std::set<std::string> &omitted = {});
 bool renameReduxWheel(std::string &data, const std::string &original, const std::string &replacement);
+extern const CampaignMenu reduxCampaignMenu;
 } // namespace Mods::Package

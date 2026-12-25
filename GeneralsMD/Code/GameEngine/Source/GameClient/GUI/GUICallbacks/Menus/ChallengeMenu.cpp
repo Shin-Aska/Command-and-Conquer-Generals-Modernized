@@ -44,6 +44,7 @@
 #include "GameClient/CampaignManager.h"
 #include "GameClient/ChallengeGenerals.h"
 #include "GameClient/Gadget.h"
+#include "GameClient/GUICallbacks.h"
 #include "GameClient/GadgetCheckBox.h"
 #include "GameClient/GadgetListBox.h"
 #include "GameClient/GadgetStaticText.h"
@@ -81,7 +82,7 @@ static NameKeyType bioNameEntryID = NAMEKEY_INVALID;
 static NameKeyType bioDOBEntryID = NAMEKEY_INVALID;
 static NameKeyType bioBirthplaceEntryID = NAMEKEY_INVALID;
 static NameKeyType bioStrategyEntryID = NAMEKEY_INVALID;
-static NameKeyType buttonGeneralPositionID[NUM_GENERALS] = {NAMEKEY_INVALID};
+static NameKeyType buttonGeneralPositionID[MAX_CHALLENGE_PERSONAS] = {NAMEKEY_INVALID};
 static NameKeyType backdropID = NAMEKEY_INVALID;
 static NameKeyType bioParentID = NAMEKEY_INVALID;
 
@@ -94,7 +95,7 @@ static GameWindow *bioLine1Entry = NULL;
 static GameWindow *bioLine2Entry = NULL;
 static GameWindow *bioLine3Entry = NULL;
 static GameWindow *bioLine4Entry = NULL;
-static GameWindow *buttonGeneralPosition[NUM_GENERALS] = {NULL};
+static GameWindow *buttonGeneralPosition[MAX_CHALLENGE_PERSONAS] = {NULL};
 static GameWindow *backdrop = NULL;
 static GameWindow *bioParent = NULL;
 
@@ -126,9 +127,9 @@ static Bool hasPlayedIntroAudio = FALSE;
 //-------------------------------------------------------------------------------------------------
 Int findPositionButton( Int controlID )
 {
-	for (Int i = 0; i < NUM_GENERALS; i++)
+	for (Int i = 0; i < MAX_CHALLENGE_PERSONAS; i++)
 	{
-		if (controlID == buttonGeneralPositionID[i]) 
+		if (buttonGeneralPosition[i] && controlID == buttonGeneralPositionID[i])
 			return i;
 	}
 	return -1;
@@ -142,17 +143,23 @@ Int findPositionButton( Int controlID )
 //-------------------------------------------------------------------------------------------------
 static Bool canPlayGeneral( Int index )
 {
-	static Bool s_checked[NUM_GENERALS];
-	static Bool s_playable[NUM_GENERALS];
+	if (!TheChallengeGenerals || !TheCampaignManager || !ThePlayerTemplateStore || !TheFileSystem) return FALSE;
+	const GeneralPersona &general = TheChallengeGenerals->getChallengeGenerals()[index];
+	if (!general.isStartingEnabled()) return FALSE;
+
+	static Bool s_checked[MAX_CHALLENGE_PERSONAS];
+	static Bool s_playable[MAX_CHALLENGE_PERSONAS];
 	if (s_checked[index])
 		return s_playable[index];
 	s_checked[index] = TRUE;
 
-	const GeneralPersona &general = TheChallengeGenerals->getChallengeGenerals()[index];
 	const PlayerTemplate *playerTemplate = ThePlayerTemplateStore->getNthPlayerTemplate(ThePlayerTemplateStore->getTemplateNumByName(general.getPlayerTemplateName()));
 	Campaign *campaign = TheCampaignManager->findCampaign(general.getCampaign());
+	// Some mods use these positions to select ordinary campaign missions.
+	// Their maps supply the starting forces and enemies, including tutorials.
+	const Bool challenge = campaign && campaign->isChallengeCampaign();
 	AsciiString missing;
-	if (playerTemplate == NULL || playerTemplate->getStartingBuilding().isEmpty())
+	if (playerTemplate == NULL || (challenge && playerTemplate->getStartingBuilding().isEmpty()))
 		missing.format("player template %s", general.getPlayerTemplateName().str());
 	else if (campaign == NULL || campaign->getNextMission(NULL) == NULL)
 		missing.format("campaign %s", general.getCampaign().str());
@@ -160,9 +167,10 @@ static Bool canPlayGeneral( Int index )
 	{
 		for (Campaign::MissionListIt it = campaign->m_missions.begin(); missing.isEmpty() && it != campaign->m_missions.end(); ++it)
 		{
-			if (!TheFileSystem->doesFileExist((*it)->m_mapName.str()))
+			if ((*it)->m_mapName.isEmpty() || !TheFileSystem->doesFileExist((*it)->m_mapName.str()))
 				missing.format("map %s", (*it)->m_mapName.str());
-			else if (TheChallengeGenerals->getGeneralByGeneralName((*it)->m_generalName) == NULL)
+			else if (challenge && ((*it)->m_generalName.isEmpty() ||
+				TheChallengeGenerals->getGeneralByGeneralName((*it)->m_generalName) == NULL))
 				missing.format("opponent %s", (*it)->m_generalName.str());
 		}
 	}
@@ -173,17 +181,23 @@ static Bool canPlayGeneral( Int index )
 	return s_playable[index];
 }
 
+Bool ChallengeMenuHasPlayableGeneral()
+{
+	for (Int i = 0; i < MAX_CHALLENGE_PERSONAS; ++i)
+		if (canPlayGeneral(i)) return TRUE;
+	return FALSE;
+}
+
 // A mod may leave every general unavailable. Never use the unselected index as an array
 // subscript, including when a queued button or keyboard event arrives after the choice changed.
 static GameWindow *availableGeneralButton( Int index )
 {
-	if (index < 0 || index >= NUM_GENERALS || TheChallengeGenerals == NULL)
+	if (index < 0 || index >= MAX_CHALLENGE_PERSONAS || TheChallengeGenerals == NULL)
 		return NULL;
 	GameWindow *button = buttonGeneralPosition[index];
 	if (button == NULL || !button->winGetEnabled() || button->winIsHidden())
 		return NULL;
-	const GeneralPersona &general = TheChallengeGenerals->getChallengeGenerals()[index];
-	return general.isStartingEnabled() && canPlayGeneral(index) ? button : NULL;
+	return canPlayGeneral(index) ? button : NULL;
 }
 
 static void syncPlayButton()
@@ -197,14 +211,15 @@ static void syncPlayButton()
 //-------------------------------------------------------------------------------------------------
 void setEnabledButtons()
 {
-	for (Int i = 0; i < NUM_GENERALS; i++)
+	for (Int i = 0; i < MAX_CHALLENGE_PERSONAS; i++)
 	{
-		const GeneralPersona* generals = TheChallengeGenerals->getChallengeGenerals();
-		const Bool playable = generals[i].isStartingEnabled() && canPlayGeneral(i);
+		if (!buttonGeneralPosition[i]) continue;
+		const Bool playable = canPlayGeneral(i);
 		buttonGeneralPosition[i]->winEnable(playable);
 		buttonGeneralPosition[i]->winHide(!playable);
-		if( TheGlobalData->m_hudLayout == HUD_LAYOUT_RETAIL )
+		if( playable && TheGlobalData->m_hudLayout == HUD_LAYOUT_RETAIL )
 		{
+			const GeneralPersona* generals = TheChallengeGenerals->getChallengeGenerals();
 			const Int templateNum = ThePlayerTemplateStore->getTemplateNumByName( generals[i].getPlayerTemplateName() );
 			const PlayerTemplate *player = ThePlayerTemplateStore->getNthPlayerTemplate( templateNum );
 			if( player )
@@ -226,7 +241,7 @@ void setEnabledButtons()
 //-------------------------------------------------------------------------------------------------
 void setGeneralCampaign( Int buttonIndex )
 {
-	if (buttonIndex < 0 || buttonIndex >= NUM_GENERALS)
+	if (buttonIndex < 0 || buttonIndex >= MAX_CHALLENGE_PERSONAS)
 		return;
 
 	// determine which general and player template is selected and store it
@@ -536,7 +551,7 @@ static void challengeNothingDraw( GameWindow *, WinInstanceData * )
 /// the general the lower half previews while nobody is picked
 void setGeneralBio( Int buttonIndex )
 {
-	if (buttonIndex < 0 || buttonIndex >= NUM_GENERALS)
+	if (buttonIndex < 0 || buttonIndex >= MAX_CHALLENGE_PERSONAS)
 		return;
 	previewIndex = buttonIndex;
 	if( TheGlobalData->m_hudLayout == HUD_LAYOUT_RETAIL )
@@ -593,12 +608,12 @@ void ChallengeMenuInit( WindowLayout *layout, void *userData )
 	bioParent = TheWindowManager->winGetWindowFromId( parentMenu, bioParentID);
 
 	AsciiString strButtonName;
-	for (Int i = 0; i < NUM_GENERALS; i++)
+	for (Int i = 0; i < MAX_CHALLENGE_PERSONAS; i++)
 	{
 		strButtonName.format("ChallengeMenu.wnd:GeneralPosition%d", i);
 		buttonGeneralPositionID[i] = TheNameKeyGenerator->nameToKey( strButtonName );
 		buttonGeneralPosition[i] = TheWindowManager->winGetWindowFromId( parentMenu, buttonGeneralPositionID[i] );
-		DEBUG_ASSERTCRASH(buttonGeneralPosition[i], ("Could not find the ButtonGeneralPosition[%d]",i ));
+		if (!buttonGeneralPosition[i]) continue;
 
 		// start all buttons hidden, then expose them later if there is a general for this spot
 		buttonGeneralPosition[i]->winHide( TRUE );
@@ -624,6 +639,7 @@ void ChallengeMenuInit( WindowLayout *layout, void *userData )
 		for( Int slot = 0; slot < SinglePlayerLayout::CARDS_PER_SIDE; slot++ )
 		{
 			const Int index = SinglePlayerLayout::sidePersona( side, slot );
+			if (!buttonGeneralPosition[index]) continue;
 			buttonGeneralPosition[index]->winSetDrawFunc( challengeCardDraw );
 			buttonGeneralPosition[index]->winSetTooltip( UnicodeString::TheEmptyString );
 			if( previewIndex < 0 && !buttonGeneralPosition[index]->winIsHidden() )
@@ -819,7 +835,7 @@ WindowMsgHandledType ChallengeMenuSystem( GameWindow *window, UnsignedInt msg, W
 			GameWindow *control = (GameWindow *)mData1;
 			Int controlID = control->winGetWindowId();
 			Int buttonIndex = findPositionButton(controlID);
-			if( buttonIndex != -1 )
+			if( availableGeneralButton(buttonIndex) )
 			{
 				// the card lifts; with nobody picked the lower half previews him
 				lastHilitedIndex = buttonIndex;
@@ -935,18 +951,7 @@ WindowMsgHandledType ChallengeMenuSystem( GameWindow *window, UnsignedInt msg, W
 					TheScriptEngine->setGlobalDifficulty(TheChallengeGenerals->getCurrentDifficulty());
 				}
 
-				// put a request in the message stream for a new game
-				GameMessage *msg = TheMessageStream->appendMessage( GameMessage::MSG_NEW_GAME );
-				msg->appendIntegerArgument(GAME_SINGLE_PLAYER);
-				msg->appendIntegerArgument(TheCampaignManager->getGameDifficulty());
-				msg->appendIntegerArgument(TheCampaignManager->getRankPoints());
-	
-        
-        // Added so that, even though a ChallengeGame is really a SkirmishGame in SinglePlayerGame's clothing,
-        // GameEngine will still apply the default "FRAME CAP" as it does during "Solo Missions."
-        GameEngine_appendNewGameRates( msg, TheGlobalData->m_missionGameSpeedPercent );	// FPS limit and the missions' game speed
-				
-				InitRandom(0);
+				SendCampaignGameStart();
 			}
 			else if( controlID == buttonBackID )
 			{
