@@ -18,6 +18,12 @@ tracks which Linux features were accepted upstream.
 - Switching to Classic graphics preserves your Modern settings. Ultra
   is unavailable until you turn off **Original Graphics**.
 
+- **Interactive Vegetation** reads mod weapons and timed hazards automatically.
+  Blast waves flatten grass and topple trees. Heavy impacts leave scars that
+  survive a reload. Poisoned plants recover when the field clears. Mod authors
+  can override individual weapons and fields in
+  [VegetationEffects.ini](GeneralsMD/Code/Data/INI/VegetationEffects.ini).
+
 - **Heat Haze** now includes the old Heat Effects setting. It stays on if
   either setting was enabled. Both graphics modes show microwave distortion.
   Fires, lasers and missile exhaust also shimmer in Modern graphics.
