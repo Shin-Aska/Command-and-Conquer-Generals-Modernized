@@ -6363,11 +6363,9 @@ void Drawable::drawHealthBar(const IRegion2D* healthBarRegion)
 		TheDisplay->drawOpenRect( healthBarRegion->lo.x, healthBarRegion->lo.y, healthBoxWidth, healthBoxHeight,
 															healthBoxOutlineSize, outlineColor );
 
-		// a selected drawable wears a white frame one pixel outside its bar, so a selection still
-		// reads in a crowd where every unit carries a bar, without reserving a row above the bar for
-		// a marker. It sits outside rather than replacing the outline, so the bar keeps its owner
-		// colour all the way round.
-		if( isSelected() )
+		// Classic shows the original unframed bar in Selection Only. Keep the white frame
+		// in Smart and Always so selected units stand out among other visible bars.
+		if( isSelected() && ( TheGlobalData->m_selectionOutlines || TheGlobalData->m_healthBarMode != HEALTH_BAR_SELECTION ) )
 			TheDisplay->drawOpenRect( healthBarRegion->lo.x - 1, healthBarRegion->lo.y - 1,
 																healthBoxWidth + 2, healthBoxHeight + 2,
 																healthBoxOutlineSize, GameMakeColor( 255, 255, 255, 255 ) );
