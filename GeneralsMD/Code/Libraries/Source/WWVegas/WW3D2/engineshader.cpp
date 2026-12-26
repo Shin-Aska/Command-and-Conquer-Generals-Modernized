@@ -24,6 +24,7 @@
 #include "sdl3target.h"
 #include "Platform/WaterSurfaceModel.h"
 #include "Platform/WaterAircraftRippleShader.h"
+#include "Platform/WaterInteractionShader.h"
 #include "Platform/WaterCoastalPresentation.h"
 #include "Platform/WaterOpticalModel.h"
 #include "Platform/ModernWaterMaterial.h"
@@ -1314,6 +1315,7 @@ float4 oceanMeshHullDiagnostic(float3 world,float level,float time,float offshor
 		? "static const bool shoreFoamEnabled=true;\n" : "static const bool shoreFoamEnabled=false;\n";
     if(physicalRotor) hlsl+=WaterAircraftRipple::PhysicalSource();
     if(aircraftRipples) hlsl+=WaterAircraftRipple::ShadingSource();
+    if(aircraftRipples) hlsl+=WaterInteractions::ShadingSource();
 	hlsl += R"HLSL(
 float4 main(Input input) : SV_Target
 {
@@ -1480,6 +1482,7 @@ float4 main(Input input) : SV_Target
         hlsl+=R"HLSL(
     // Reject the common empty packet and pixels outside its union before visiting events.
     float2 aircraftSlope=0;
+    SurfaceReaction reaction=(SurfaceReaction)0;
     float2 reflectedRotorSlope=0;
     AircraftCrests hoverCrests=(AircraftCrests)0;
     float hoverFftActivity=0.0;
@@ -1506,6 +1509,11 @@ float4 main(Input input) : SV_Target
             float2 delta=world.xy-a.xy;
             float radius=max(a.w,0.01);
             if(abs(delta.x)>radius || abs(delta.y)>radius || abs(baseLevel-a.z)>2.0) continue;
+            if(c.x>2.5) {
+                float wet=smoothstep(0.04,0.95,min(depth,rotorBedDepth));
+                waterReaction(reaction,world.xy,delta,radius,b.xy,b.w,c.y,b.z,c.x,wet,footprint);
+                continue;
+            }
             float3 travelling;
             float2 travelHeading=b.xy;
             float waveNumber;
@@ -1605,6 +1613,7 @@ float4 main(Input input) : SV_Target
         }
     }
     aircraftSlope+=reflectedRotorSlope;
+    aircraftSlope+=clamp(reaction.slope,-0.75,0.75);
     float hoverCrest=rotorCrestCoverage(hoverCrests.height,hoverCrests.envelope);
 )HLSL";
     }
@@ -1840,10 +1849,21 @@ float4 main(Input input) : SV_Target
     hlsl+=R"HLSL(    if(any(shoreRipple!=0.0))
         resolvedNormal = normalize(resolvedNormal + float3(-shoreRipple*resolvedNormal.z,0.0));
     float materialBubbleWeight=modernWaterBubbleWeight(MaterialParameters.y,MaterialParameters.z,depth);
-    ModernWaterBubbles materialBubbles=(ModernWaterBubbles)0;
+)HLSL";
+    if(aircraftRipples) hlsl+=R"HLSL(    float bubbleTime=time;
+
+    if(reaction.boil>materialBubbleWeight) {
+        materialBubbleWeight=saturate(reaction.boil);
+        bubbleTime=2.7*reaction.clock;
+    }
+
+)HLSL";
+    hlsl+=R"HLSL(    ModernWaterBubbles materialBubbles=(ModernWaterBubbles)0;
     if(materialBubbleWeight>0.0) {
-        materialBubbles=modernWaterBubbles(wavePosition,time,footprint);
-        float3 capNormal=float3(-materialBubbles.slope*materialBubbleWeight,0);
+)HLSL";
+    hlsl+=aircraftRipples ? "        materialBubbles=modernWaterBubbles(wavePosition,bubbleTime,footprint);\n"
+                          : "        materialBubbles=modernWaterBubbles(wavePosition,time,footprint);\n";
+    hlsl+=R"HLSL(        float3 capNormal=float3(-materialBubbles.slope*materialBubbleWeight,0);
         normal=normalize(normal+capNormal);
         resolvedNormal=normalize(resolvedNormal+capNormal);
         waveLightingNormal=normalize(waveLightingNormal+capNormal);
@@ -2280,6 +2300,11 @@ float4 main(Input input) : SV_Target
     hlsl+=R"HLSL(
     foam=max(foam,vesselFoam);
     foamWithoutShore=max(foamWithoutShore,vesselFoam);
+)HLSL";
+    if(aircraftRipples) hlsl+=R"HLSL(
+    foam=max(foam,reaction.foam);
+    foamWithoutShore=max(foamWithoutShore,reaction.foam);
+    body=lerp(body,reaction.stain.rgb*(0.17+0.83*daylight*sunVisible),reaction.stain.a);
 )HLSL";
 	if(coastalSurf) hlsl+="    float gpuCoastPrevious=foam;\n    foam=max(foam,gpuCoastFoam);\n";
 	hlsl+=R"HLSL(

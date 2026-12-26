@@ -8,6 +8,17 @@
 #include "Platform/WaterHullVisual.h"
 #include <cstdio>
 
+TEST(water_without_an_event_packet_keeps_the_ambient_clock) {
+    for (auto program:{ENGINE_SHADER_WATER_TRAPEZOID,ENGINE_SHADER_WATER_RIVER}) {
+        PixelPipelineDescription pipeline={};
+        std::string pixel;
+        CHECK(EngineShader_Pixel_Program(program,pipeline,pixel,COMBINER_SHADER_TARGET_SDL3_GPU));
+        CHECK(pixel.find("modernWaterBubbles(wavePosition,time,footprint)")!=std::string::npos);
+        CHECK(pixel.find("bubbleTime")==std::string::npos);
+        CHECK(pixel.find("waterReaction(")==std::string::npos);
+    }
+}
+
 // Linux uses separate depth/rotation textures, with texture-array and clean-main
 // variants. Exercise the same API arguments that the production program cache uses.
 TEST(clean_shader_stages_compile_with_split_cache_bindings) {
@@ -32,6 +43,10 @@ TEST(clean_shader_stages_compile_with_split_cache_bindings) {
         // Aircraft disturbances must affect both optical and environment normals and retain
         // their empty-packet and spatial fast paths in every generated ocean variant.
         CHECK(pixel.find("AircraftRippleHeader[0].x>0.0")!=std::string::npos);
+        CHECK(pixel.find("waterReaction(reaction,world.xy,delta,radius,b.xy")!=std::string::npos);
+        CHECK(pixel.find("foam=max(foam,reaction.foam)")!=std::string::npos);
+        CHECK(pixel.find("body=lerp(body,reaction.stain.rgb")!=std::string::npos);
+        CHECK(pixel.find("bubbleTime=2.7*reaction.clock")!=std::string::npos);
         CHECK(pixel.find("all(world.xy>=AircraftRippleHeader[1].xy)")!=std::string::npos);
         CHECK(pixel.find("rotorShoreDistance=OpticalParameters.z>0.5 ? opticalContext.g")!=std::string::npos);
         CHECK(pixel.find("wet*=rotorWaterPath(world.xy,a.xy")!=std::string::npos);
@@ -76,6 +91,10 @@ TEST(aircraft_ripples_compile_in_river_shader) {
     std::vector<unsigned char> spirv;
     CHECK(EngineShader_Pixel_Program(ENGINE_SHADER_WATER_RIVER,pipeline,pixel,COMBINER_SHADER_TARGET_SDL3_GPU,false,false,false,true));
     CHECK(pixel.find("AircraftRippleHeader[0].x>0.0")!=std::string::npos);
+    CHECK(pixel.find("waterReaction(reaction,world.xy,delta,radius,b.xy")!=std::string::npos);
+    CHECK(pixel.find("foam=max(foam,reaction.foam)")!=std::string::npos);
+    CHECK(pixel.find("body=lerp(body,reaction.stain.rgb")!=std::string::npos);
+    CHECK(pixel.find("bubbleTime=2.7*reaction.clock")!=std::string::npos);
     CHECK(pixel.find("rotorShoreDistance=min(riverU,1.0-riverU)")!=std::string::npos);
     CHECK(pixel.find("wet*=rotorWaterPath(world.xy,a.xy")!=std::string::npos);
     CHECK(pixel.find("rotorBankDistance=min(rotorShoreDistance,rotorBedDistance)")!=std::string::npos);

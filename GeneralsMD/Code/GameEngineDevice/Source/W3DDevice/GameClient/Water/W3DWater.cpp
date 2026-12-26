@@ -42,6 +42,7 @@
 #include "Platform/RenderWaterFoam.h"
 #include "Platform/ModernWaterBuild.h"
 #include "GameClient/AircraftEffects.h"
+#include "GameClient/WaterInteractions.h"
 #include "GameClient/AircraftWaterSurface.h"
 #if ZH_VULKAN_WATER
 #include "Platform/RenderTiming.h"
@@ -196,6 +197,19 @@ typedef VertexFormatXYZDUV2 MaterMeshVertexFormat;
 
 #if ZH_MODERN_WATER
 #if ZH_VULKAN_WATER
+static bool impactTouchesQuad(const Vector3 points[4])
+{
+	const auto &frame=WaterInteractions::published();
+	if (!frame.crestCount) return false;
+	Real x0=points[0].X,x1=x0,y0=points[0].Y,y1=y0;
+	for (int i=1;i<4;++i) {
+		if (points[i].Z!=points[0].Z) return false;
+		x0=min(x0,points[i].X); x1=max(x1,points[i].X);
+		y0=min(y0,points[i].Y); y1=max(y1,points[i].Y);
+	}
+	return frame.intersects(points[0].Z,x0,y0,x1,y1);
+}
+
 // Projected patches are convex, including the repeated corner of an authored triangle.
 // Test actual sparse bilinear tile support, so distant tile islands cannot opt an
 // unrelated polygon into the physical payload or spend its refinement budget.
@@ -2671,9 +2685,8 @@ void WaterRenderObjClass::setupModernWaterShader(Bool river, Bool heightCorrecti
 		"aircraft producer and shader packet capacities must agree");
 	float ripplePacket[WaterAircraftRipple::Registers][4] = {};
 	AircraftWaterRipple ripples[WaterAircraftRipple::MaxEvents];
-	const unsigned rippleCount = AircraftEffects_copyWaterRipples(ripples, WaterAircraftRipple::MaxEvents);
-	ripplePacket[0][0] = float(rippleCount);
-	for (unsigned i=0; i<rippleCount; ++i) {
+	const unsigned aircraftCount = AircraftEffects_copyWaterRipples(ripples, WaterAircraftRipple::MaxEvents);
+	for (unsigned i=0; i<aircraftCount; ++i) {
 		const AircraftWaterRipple &r=ripples[i];
 		const unsigned first=WaterAircraftRipple::HeaderRegisters+i*WaterAircraftRipple::EventRegisters;
 		float *a=ripplePacket[first], *b=ripplePacket[first+1], *c=ripplePacket[first+2];
@@ -2690,6 +2703,7 @@ void WaterRenderObjClass::setupModernWaterShader(Bool river, Bool heightCorrecti
 			bounds[2]=max(bounds[2],r.x+reach); bounds[3]=max(bounds[3],r.y+reach);
 		}
 	}
+	const unsigned rippleCount=WaterInteractions::published().append(ripplePacket,aircraftCount);
 	setModernWaterConstants(WaterAircraftRipple::Register, &ripplePacket[0][0],
 		rippleCount ? WaterAircraftRipple::HeaderRegisters+rippleCount*WaterAircraftRipple::EventRegisters : 1);
 #endif
@@ -5212,13 +5226,13 @@ void WaterRenderObjClass::updateRenderTargetTextures(CameraClass *cam)
 #if ZH_VULKAN_WATER
 		if (!pTrig->isRiver()) {
 			const auto &surface=AircraftEffects_waterSurface();
-			if (surface.count) for (Int k=1;k<pTrig->getNumPoints()-1;k+=2) {
+			if (surface.count || WaterInteractions::published().crestCount) for (Int k=1;k<pTrig->getNumPoints()-1;k+=2) {
 				const Int corner[4]={k+2<pTrig->getNumPoints()?k+2:k+1,k+1,k,0};
 				Vector3 patch[4];
 				for (Int n=0;n<4;++n) {
 					const ICoord3D &p=*pTrig->getPoint(corner[n]);patch[n]=Vector3(float(p.x),float(p.y),float(p.z));
 				}
-				if (modernWaterRotorTouchesQuad(surface,patch)) {
+				if (modernWaterRotorTouchesQuad(surface,patch) || impactTouchesQuad(patch)) {
 					rotorVertical=WaterSurfaceModel::MaxDisplacement+AircraftWaterSurface::MaxDisplacement;break;
 				}
 			}
@@ -5363,7 +5377,8 @@ Bool WaterRenderObjClass::admitWaterPathCapture(CameraClass *cam, uint64_t nowMs
 			}
 			if (!flat) { reason = Result::UnknownSurface; break; }
 			const auto &rotorSurface=AircraftEffects_waterSurface();
-			const Bool rotorBounds=rotorSurface.Intersects(Real(level),Real(bounds.minX),Real(bounds.minY),Real(bounds.maxX),Real(bounds.maxY));
+			const Bool rotorBounds=rotorSurface.Intersects(Real(level),Real(bounds.minX),Real(bounds.minY),Real(bounds.maxX),Real(bounds.maxY)) ||
+				WaterInteractions::published().intersects(Real(level),Real(bounds.minX),Real(bounds.minY),Real(bounds.maxX),Real(bounds.maxY));
 			const double patchVertical=vertical+(rotorBounds?AircraftWaterSurface::MaxDisplacement:0.0f);
 			const Result area = Classify(bounds,level,planes,sameTerrain ? m_modernHeights.data() : heights,
 				width,height,border,MAP_XY_FACTOR,MAP_HEIGHT_SCALE,patchVertical,horizontal,cache,
@@ -5721,7 +5736,7 @@ void WaterRenderObjClass::Render(RenderInfoClass & rinfo)
 					Real patchDisplacement=WaterSurfaceModel::MaxDisplacement;
 #if ZH_VULKAN_WATER
 					const auto &rotorSurface=AircraftEffects_waterSurface();
-					if (modernWaterRotorTouchesQuad(rotorSurface,patchPoints))
+					if (modernWaterRotorTouchesQuad(rotorSurface,patchPoints) || impactTouchesQuad(patchPoints))
 						patchDisplacement+=AircraftWaterSurface::MaxDisplacement;
 #endif
 					minimum.Z-=patchDisplacement;maximum.Z+=patchDisplacement;
@@ -7276,6 +7291,8 @@ void WaterRenderObjClass::drawModernWaterPatch(const Vector3 points[4], Bool riv
 	uint64_t rotorTileMask=0;
 	if (rotorSurface.count)
 		surfacePatch=modernWaterRotorTouchesQuad(rotorSurface,points,&rotorTileMask,river);
+	const bool impactPatch=!m_modernHeights.empty() && m_modernHeightWidth>1 && m_modernHeightHeight>1 && impactTouchesQuad(points);
+	surfacePatch=surfacePatch || impactPatch;
 	const uint64_t turnTileMask=river ? 0 : rotorTileMask&rotorSurface.turnTileMask;
 	const Real rotorBound = surfacePatch ? AircraftWaterSurface::MaxDisplacement : 0.0f;
 #else
@@ -7930,7 +7947,7 @@ void WaterRenderObjClass::drawModernWaterPatch(const Vector3 points[4], Bool riv
 			if (!projected) m_modernRetainedVertices += vertexCount;
 #if ZH_VULKAN_WATER
 	if (!projected && !river && surfacePatch)
-		surfacePatch=turnTileMask || modernWaterRotorTouchesQuad(rotorSurface,points,NULL,true);
+		surfacePatch=impactPatch || turnTileMask || modernWaterRotorTouchesQuad(rotorSurface,points,NULL,true);
 #endif
 	const Bool waveCage = projected && waveCageAvailable;
 	DynamicVBAccessClass vertices(BUFFER_TYPE_DYNAMIC_DX8, dynamic_fvf_type, vertexCount);
@@ -7989,6 +8006,17 @@ void WaterRenderObjClass::drawModernWaterPatch(const Vector3 points[4], Bool riv
 			const int rotorLevel=rotorTileMask ? rotorSurface.Level(points[0].Z) : -1;
 			auto surfaceAt=[&](float x,float y) {
 				auto sample=rotorSurface.SampleSurfaceAtLevel(x,y,rotorLevel);
+				if (impactPatch) {
+					// Share the aircraft payload and its floor and culling bounds.
+					// No extra mesh or simulation-side water grid is needed.
+					const float height=WaterInteractions::published().height(x,y,points[0].Z);
+					if (height!=0) {
+						const float depth=WaterStaticSampleCache::TerrainDepth(m_modernHeights.data(),m_modernHeightWidth,
+							m_modernHeightHeight,m_modernHeightBorder,MAP_XY_FACTOR,MAP_HEIGHT_SCALE,x,y,points[0].Z);
+						sample.height=std::clamp(sample.height+height*std::clamp(depth*.5f,0.f,1.f),
+							-AircraftWaterSurface::MaxDisplacement,AircraftWaterSurface::MaxDisplacement);
+					}
+				}
 				if(turnTileMask && sample.height!=0) sample.height*=modernHullDamping(x,y,points[0].Z);
 				return sample;
 			};
