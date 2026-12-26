@@ -280,7 +280,94 @@ TEST(seabed_uses_the_impact_tick_between_draws) {
     }
 }
 
-TEST(seabed_ignores_hidden_deep_and_transient_contacts) {
+TEST(temporary_blast_marks_cross_the_bank_and_fade_after_reload) {
+    using veg::Surface;
+    using VegetationEffects::Effect;
+    auto cells=coast();
+    for(auto &c:cells) if(c) c=Surface::seabed(4);
+    // The Hurricane scatters small charges on both sides of the beach.
+    const auto charge=VegetationEffects::resolve({Effect::Blast,15,20},"ClusterCharge");
+    const veg::Vec sand{325,335,0}, submerged{265,335,0};
+    for(float fps:rates) {
+        veg::Battlefield live(64,64,0,cells,1), restored(64,64,0,cells,1);
+        std::vector<WeaponMark> permanent;
+        live.advance(100,1,fps);
+        CHECK(!live.strike(sand,charge,permanent));
+        CHECK(!live.strike(submerged,charge,permanent));
+        live.finish();
+        CHECK(live.shocks.size()==1 && live.blasts==2);
+        CHECK(permanent.empty() && live.surface.ash.empty() && live.contacts.empty());
+        CHECK(live.surface.sample(sand)!=Surface::Neutral);
+        const int quiet=100+live.clock.ticks(120);
+        live.advance(quiet,1,fps);
+        live.finish();
+        veg::Motion saved;
+        live.capture(saved);
+        CHECK(saved.stamps.size()==2 && saved.waves.empty());
+        CHECK(restored.resume(saved,quiet,fps));
+        restored.advance(quiet,1,fps);
+        restored.finish();
+        for(auto p:{offshore,submerged}) {
+            const auto ink=live.surface.sample(p);
+            CHECK(((ink>>16)&255)>0);
+            CHECK((ink&0xff00ffffu)==Surface::Neutral); // No heat or flattened plants.
+            CHECK(live.surface.burnAt(p)==0 && !live.surface.consumesTree(p));
+            CHECK(restored.surface.sample(p)==ink);
+        }
+        CHECK(restored.surface.sample({295,335,0})==Surface::Neutral);
+        CHECK(restored.shocks.empty() && restored.contacts.empty());
+        restored.advance(100+live.clock.ticks(30*22),1,fps);
+        restored.finish();
+        const auto faded=restored.surface.sample(submerged);
+        CHECK(faded>Surface::Neutral && faded<live.surface.sample(submerged));
+        restored.advance(100+live.clock.ticks(30*33),1,fps);
+        restored.finish();
+        CHECK(restored.surface.occupied==0 && restored.surface.cacheBytes==0);
+    }
+}
+
+TEST(only_blast_pigment_reaches_visible_shallows) {
+    using veg::Surface;
+    const veg::Vec center{265,335,0};
+    auto pigment=[&](uint8_t depth) {
+        Surface bed(64,64,0,std::vector<uint8_t>(64*64,depth));
+        CHECK(!bed.impact(Surface::Scorch,center,20,1));
+        bed.impact(Surface::Blast,center,20,1);
+        bed.update(1);
+        if(depth==1) CHECK(bed.occupied==0);
+        return (bed.sample(center)>>16)&255;
+    };
+    const auto shallow=pigment(Surface::seabed(3)), deeper=pigment(Surface::seabed(22));
+    CHECK(shallow>deeper && deeper>0);
+    CHECK(pigment(Surface::seabed(45))==0);
+    CHECK(pigment(1)==0); // Water without Modern bed marks.
+}
+
+TEST(recoverable_heavy_blast_respects_the_brush_limit_and_water_setting) {
+    using veg::Surface;
+    using VegetationEffects::Effect;
+    std::vector<uint8_t> cells(64*64,Surface::seabed(6));
+    veg::Battlefield live(64,64,0,cells,1);
+    std::vector<WeaponMark> permanent;
+    // A mod can opt a large warhead out of permanent damage.
+    const auto hit=VegetationEffects::resolve({Effect::Blast,500,110},"Bomb",{Effect::Heavy,0,0});
+    live.advance(100,1);
+    CHECK(!live.strike(offshore,hit,permanent));
+    live.finish();
+    CHECK(live.surface.sample(offshore)!=Surface::Neutral && permanent.empty());
+    CHECK(live.surface.sample({380,335,0})==Surface::Neutral);
+    CHECK(live.shocks.empty() && live.surface.ash.empty());
+    veg::Motion saved;
+    live.capture(saved);
+    CHECK(saved.stamps.size()==1);
+    veg::Battlefield disabled(64,64,0,std::vector<uint8_t>(64*64,1),1);
+    CHECK(disabled.resume(saved,101,30));
+    disabled.advance(101,1);
+    disabled.finish();
+    CHECK(disabled.surface.occupied==0 && disabled.surface.cacheBytes==0);
+}
+
+TEST(seabed_ignores_hidden_deep_and_heat_only_contacts) {
     using veg::Surface;
     using VegetationEffects::Effect;
     const VegetationEffects::Hit heavy{Effect::Heavy,90,24,150};
@@ -293,9 +380,11 @@ TEST(seabed_ignores_hidden_deep_and_transient_contacts) {
     CHECK(!field.strike(offshore,heavy,marks));
     field.impact({315,335,18,WeaponMark::Beam,21},77,true,marks);
     const veg::Vec shelf{435,335,0};
-    CHECK(!field.strike(shelf,{Effect::Blast,50,0,52.5f},marks));
     CHECK(!field.strike(shelf,{Effect::Flame,30},marks));
+    field.finish();
+    CHECK(marks.empty() && field.surface.ash.empty() && field.surface.occupied==0);
     field.surface.setVisibility(std::vector<uint8_t>(64*64,0));
+    CHECK(!field.strike(shelf,{Effect::Blast,50,0,52.5f},marks));
     CHECK(!field.strike(shelf,heavy,marks));
     field.impact({435,335,18,WeaponMark::Beam,21},77,true,marks);
     field.finish();

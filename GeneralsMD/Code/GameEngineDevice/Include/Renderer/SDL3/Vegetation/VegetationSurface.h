@@ -64,8 +64,8 @@ public:
     // sandbox. A camera leaving a cell is never a visibility change.
     void setVisibility(std::vector<uint8_t> cells);
     // Keep the original dry (0) and water-only (1) mask values. In Modern
-    // water the remaining range describes how much of a permanent scar can
-    // be seen on the submerged terrain. No second map-sized texture.
+    // water the remaining range describes how much of a blast mark or
+    // permanent scar is visible on the submerged terrain.
     static uint8_t seabed(float depth);
     bool wet(int cell) const {return !water.empty() && water[cell];}
     bool observable(int cell) const {return visibility.empty() || visibility[cell];}
@@ -118,7 +118,9 @@ private:
     std::vector<Ink> scratch;
     std::vector<Exposure> exposure;
     bool touches(Vec center,float radius,bool includeBed) const;
-    bool markable(int cell) const {return observable(cell) && (water.empty() || water[cell]!=1);}
+    bool markable(int cell,bool includeBed) const {
+        return observable(cell) && (!wet(cell) || (includeBed && water[cell]>1));
+    }
     float shoreWeight(int index,float x,float y,bool includeBed=false) const;
     enum class BurnShape { Crater, Beam, Fallout };
     bool burn(Vec center,float radius,BurnShape shape);

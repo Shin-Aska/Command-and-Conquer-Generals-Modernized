@@ -80,14 +80,13 @@ void Surface::reset() {
 // offshore. A wave can reach trees farther away than the actual burn.
 bool Surface::touches(Vec p,float r,bool includeBed) const {
     if(!contains(p.x,p.y) || !(r>0) || !std::isfinite(r)) return false;
-    auto accepts=[&](int c) { return includeBed ? markable(c) : !wet(c) && observable(c); };
     const int origin=cell(p.y)*cellsX+cell(p.x);
-    if(accepts(origin)) return true;
+    if(markable(origin,includeBed)) return true;
     const int x0=cell(std::max(world(0),p.x-r)),x1=cell(std::min(world(cellsX-2),p.x+r));
     const int y0=cell(std::max(world(0),p.y-r)),y1=cell(std::min(world(cellsY-2),p.y+r));
     for(int y=y0;y<=y1;++y) for(int x=x0;x<=x1;++x) {
         const int c=y*cellsX+x;
-        if(!accepts(c)) continue;
+        if(!markable(c,includeBed)) continue;
         const float dx=std::max(0.f,fabsf(world(x)+.5f*CellSize-p.x)-.5f*CellSize);
         const float dy=std::max(0.f,fabsf(world(y)+.5f*CellSize-p.y)-.5f*CellSize);
         if(dx*dx+dy*dy<r*r) return true;
@@ -104,8 +103,8 @@ uint8_t Surface::seabed(float depth) {
 // for the gutters too, so neighboring atlas pages meet at the same value.
 float Surface::shoreWeight(int index,float x,float y,bool includeBed) const {
     if(water.empty()) return 1.f;
-    // Cold scars continue through the waterline. Heat, tracks and other
-    // temporary vegetation brushes still fade out on the dry side.
+    // Cold pigment continues through the waterline. Heat and tracks
+    // still fade out on the dry side.
     if(includeBed && wet(index)) return (water[index]-1)*(1.f/254.f);
     auto edge=[&](int c) { return includeBed ? water[c]==1 : wet(c); };
     const int i=index%cellsX,j=index/cellsX;
@@ -122,7 +121,7 @@ float Surface::shoreWeight(int index,float x,float y,bool includeBed) const {
 // Reuse its brush (including the gutter copies) rather than growing the stack
 // until it crowds out crossing tracks. Leave the original ink fixed in space.
 bool Surface::impact(Kind kind, Vec at, float radius, int now) {
-    if((kind!=Scorch && kind!=Blast) || !touchesLand(at,radius)) return false;
+    if((kind!=Scorch && kind!=Blast) || !touches(at,radius,kind==Blast)) return false;
     const auto address=directory[cell(at.y)/Cells*width+cell(at.x)/Cells];
     if(address&0xffff) {
         const float reach=std::min(5.f,radius*.45f);
@@ -297,7 +296,7 @@ bool Surface::burn(Vec center,float radius,BurnShape shape) {
             const int u=x*AshInterior+i-1,v=y*AshInterior+j-1;
             if(u<0 || v<0 || u>=2*(cellsX-1) || v>=2*(cellsY-1)) continue;
             const int c=(v/2)*cellsX+u/2;
-            if(!markable(c)) continue;
+            if(!markable(c,true)) continue;
             const float wx=world(0)+(u+.5f)*step,wy=world(0)+(v+.5f)*step;
             const float dx=(wx-center.x)/radius;
             const float dy=(wy-center.y)/radius;
@@ -414,7 +413,7 @@ void Surface::paint(int index,const Stamp& m) {
     for(int j=y0;j<=y1;++j) for(int i=x0;i<=x1;++i) {
         const float x=ox+Step*i,y=oy+Step*j;
         const int cell=((ty+j)/scale)*cellsX+(tx+i)/scale;
-        if(!observable(cell) || (!water.empty() && water[cell])) continue;
+        if(!markable(cell,m.kind==Blast)) continue;
         float ax=x-m.p.x,ay=y-m.p.y;
         Vec dir=m.dir;
         float bend,soot;
@@ -445,7 +444,10 @@ void Surface::paint(int index,const Stamp& m) {
             float d=r/m.radius+.18f*irregular+.18f*(ash-.5f);
             bend=art::smooth((1.035f-d)*3.7f);
             soot=(.52f+.24f*irregular+.24f*ash)*art::smooth((.99f-d)*2.8f);
-            soot*=shoreWeight(cell,x,y);
+            // A blast leaves disturbed sediment on the bed for the same
+            // lifetime as the adjoining sand. Only dry ground bends.
+            soot*=shoreWeight(cell,x,y,m.kind==Blast);
+            if(wet(cell)) bend=0;
             if(m.kind==Scorch) {
                 // Preserve unburned blades and soil variation between passes.
                 float fuel=.26f+.65f*ash+.09f*irregular;

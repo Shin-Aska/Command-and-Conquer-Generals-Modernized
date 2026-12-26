@@ -23,9 +23,10 @@ tracks which Linux features were accepted upstream.
   just offshore can topple trees and scorch the bank. Individual waves
   remain visible during artillery barrages. Impacts stir sediment in the
   shallows, and active hazards tint the seabed. With Interactive Vegetation
-  on, heavy bombs, SCUD Storms, nuclear strikes and the Particle Cannon
-  leave permanent marks on the shallow bottom. Saves keep waves in motion
-  and restore the map's shoreline surf.
+  on, temporary blast marks extend across the waterline and fade with the
+  marks on land. Heavy bombs, SCUD Storms, nuclear strikes and the Particle
+  Cannon leave permanent marks on the shallow bottom. Saves keep waves in
+  motion and restore the map's shoreline surf.
 
 - **Interactive Vegetation** reads mod weapons and timed hazards automatically.
   Blast waves flatten grass and topple trees. Saves preserve falling trees,

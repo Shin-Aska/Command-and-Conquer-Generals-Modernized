@@ -344,7 +344,12 @@ bool Battlefield::resume(const Motion& in,int now,float ticksPerGameSecond) {
     if(in.observer!=observer || in.tick<0 || in.tick>now || tick>=0) return false;
     clock=Clock(ticksPerGameSecond);
     const auto frame=clock.frame(now);
-    for(const auto& s:in.stamps) if(s.end()>frame) surface.add(s);
+    for(const auto& s:in.stamps) {
+        if(s.end()<=frame) continue;
+        // A save with Modern water can be loaded with bed marks disabled.
+        if(s.kind==Surface::Blast && !surface.canImprint(s.p,s.radius)) continue;
+        surface.add(s);
+    }
     for(const auto& w:in.waves)
         if(surface.contains(w.origin.x,w.origin.y)) shocks.push_back(w);
     for(const auto& [id,at]:in.treads)
@@ -483,9 +488,11 @@ void Battlefield::scorch(Vec at,float radius) {
     }
 }
 
+constexpr float MaxBlastRadius=55.f;
+
 void Battlefield::pressure(Vec at,float radius,float wave) {
     if(!surface.contains(at.x,at.y) || !(radius>=4) || tick<0) return;
-    if(surface.impact(Surface::Blast,at,std::min(55.f,radius),clock.frame(tick))) ++blasts;
+    if(surface.impact(Surface::Blast,at,std::min(MaxBlastRadius,radius),clock.frame(tick))) ++blasts;
     if(shocks.size()>=24 || !surface.touchesLand(at,wave)) return;
     for(auto& active:shocks) {
         if(tick-active.start<clock.ticks(4) && distance2(at,active.origin)<16) {
@@ -515,10 +522,12 @@ void Battlefield::fallbackBlast(Vec at,float radius) {
 
 bool Battlefield::strike(Vec at,VegetationEffects::Hit hit,std::vector<WeaponMark>& history,int hitFrame) {
     using VegetationEffects::Effect;
-    // A cold footprint can reach the bed without any land receiving a
-    // shock or heat. Only test the scar's own radius against the shallows.
+    // A charge can land entirely in the shallows. Test the pigment's own
+    // footprint there. Only land can receive a pressure wave or heat.
     const bool land=surface.touchesLand(at,std::max({hit.radius,hit.wave,hit.scar}));
-    if(hit.effect!=Effect::Off && !land && !surface.canImprint(at,hit.scar)) return false;
+    const bool temporaryBlast=hit.scar==0 && (hit.effect==Effect::Blast || hit.effect==Effect::Heavy);
+    const float bedRadius=temporaryBlast ? std::min(MaxBlastRadius,hit.radius) : hit.scar;
+    if(hit.effect!=Effect::Off && !land && !surface.canImprint(at,bedRadius)) return false;
     auto* d=findStrike(at);
     if(!d) return false;
     if(!d->resolved) {
@@ -530,7 +539,7 @@ bool Battlefield::strike(Vec at,VegetationEffects::Hit hit,std::vector<WeaponMar
     if(hit.effect==Effect::Off) return false;
     if(VegetationEffects::flame(hit.effect)) {
         if(land) scorch(at,hit.radius);
-    } else if(land) {
+    } else if(land || temporaryBlast) {
         d->radius=std::max(d->radius,hit.radius);
         if(hit.wave>d->wave && d->painted) {
             for(auto& wave:shocks) if(distance2(d->at,wave.origin)<16.f && wave.start>=d->start)
