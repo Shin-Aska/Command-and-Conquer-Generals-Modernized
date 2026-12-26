@@ -15898,19 +15898,19 @@ GUI:UltraRequiresModern
 END
 
 GUI:DetailNote0
-"Échelle 3D à 100 %, reflets hybrides et traçage matériel si disponible."
+"Échelle 3D à 100 pour cent, reflets hybrides et traçage matériel si disponible."
 END
 
 GUI:DetailNote1
-"Échelle 3D à 100 %, ombres portées et textures en taille réelle. Reflets hybrides sur l’eau moderne."
+"Échelle 3D à 100 pour cent, ombres portées et textures en taille réelle. Reflets hybrides sur l’eau moderne."
 END
 
 GUI:DetailNote2
-"Échelle 3D à 75 % et ombres plates. Eau moderne au quart de la résolution, sans reflets."
+"Échelle 3D à 75 pour cent et ombres plates. Eau moderne au quart de la résolution, sans reflets."
 END
 
 GUI:DetailNote3
-"Échelle 3D à 65 %, textures réduites de moitié, sans ombres. Eau moderne au quart de la résolution, sans reflets."
+"Échelle 3D à 65 pour cent, textures réduites de moitié, sans ombres. Eau moderne au quart de la résolution, sans reflets."
 END
 
 GUI:DetailNote4

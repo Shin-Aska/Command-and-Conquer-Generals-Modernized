@@ -14330,19 +14330,19 @@ GUI:UltraRequiresModern
 END
 
 GUI:DetailNote0
-"100 % 3D-Skalierung, hybride Reflexionen und HW-Raytracing, falls verfügbar."
+"100 Prozent 3D-Skalierung, hybride Reflexionen und HW-Raytracing, falls verfügbar."
 END
 
 GUI:DetailNote1
-"100 % 3D-Skalierung, Schlagschatten und volle Texturgröße. Modernes Wasser mit hybriden Reflexionen."
+"100 Prozent 3D-Skalierung, Schlagschatten und volle Texturgröße. Modernes Wasser mit hybriden Reflexionen."
 END
 
 GUI:DetailNote2
-"75 % 3D-Skalierung und flache Schatten. Modernes Wasser mit Viertelauflösung ohne Reflexionen."
+"75 Prozent 3D-Skalierung und flache Schatten. Modernes Wasser mit Viertelauflösung ohne Reflexionen."
 END
 
 GUI:DetailNote3
-"65 % 3D-Skalierung, halbe Texturgröße und keine Schatten. Modernes Wasser mit Viertelauflösung ohne Reflexionen."
+"65 Prozent 3D-Skalierung, halbe Texturgröße und keine Schatten. Modernes Wasser mit Viertelauflösung ohne Reflexionen."
 END
 
 GUI:DetailNote4

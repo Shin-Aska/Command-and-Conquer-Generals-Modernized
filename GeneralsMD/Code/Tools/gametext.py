@@ -32,16 +32,16 @@ argument, and Turkish writes a percentage as "%10", which is a directive.
 
 measures every label, a string drawn on a control that does not grow (layout buttons, check boxes,
 radio buttons, combo boxes and one-line statics, the options catalog's rows and entries, the keys
-code hands to such a control, LABEL_TABLES), against LABEL_LIMIT characters in each language the
-fork ships, English included, and fails on any over it.  A mode name with its version tag is a
+code hands to such a control, LABEL_TABLES), against its control's limit in each language the
+fork ships, English included. Narrow controls keep LABEL_LIMIT. A mode name with its version tag is a
 name, never cut, so it is not measured.  --inventory writes, per language, the labels over the limit and every fork string
 the language still shows in English, settings first, with the ones kept English on purpose marked.
 
     python gametext.py selfcheck
 
 round-trips synthetic strings through the writer and the parser, proves check catches a changed
-directive, and checks the tracked Turkish, German, Ukrainian, Russian and French masters: on their
-own always, and against the English when Run/EnglishZH.big is there.  Run by CTest as gametext_selfcheck.
+directive, and checks the tracked Turkish, German, Ukrainian, Russian and French masters against
+Patch.str and, when available, Run/EnglishZH.big. Run by CTest as gametext_selfcheck.
 """
 
 import argparse
@@ -249,7 +249,7 @@ def english_entries(english_path, extra_paths):
     return [tuple(entry) for entry in merged.values()]
 
 
-def check_translation(translated, english):
+def check_translation(translated, english, *, partial_reference=False):
     """Problems with a translation, as sentences.  english is None to check the file on its own."""
     problems = []
     seen = set()
@@ -265,7 +265,8 @@ def check_translation(translated, english):
     for label, text in translated:
         original = source.get(label.lower())
         if original is None:
-            problems.append("%s is not a label the game has" % label)
+            if not partial_reference:
+                problems.append("%s is not a label the game has" % label)
             continue
         # a "%%" reads no argument, so it may stand anywhere ("Yükleniyor %%%d" for "Loading %d%%");
         # every other directive keeps the English order
@@ -277,7 +278,7 @@ def check_translation(translated, english):
         # because "%50" in front of a letter is a directive the English does not have
         bare = DIRECTIVE.sub("", text).count("%")
         if bare:
-            problems.append("%s: %d %% sign(s) outside a directive; write 'yüzde' instead" % (label, bare))
+            problems.append("%s: %d %% sign(s) outside a directive. Spell out the percentage." % (label, bare))
     return problems
 
 
@@ -298,14 +299,16 @@ WIDE_MATCH_RULE_LABELS = {"GUI:NormalizedTunnelHealing", "GUI:EnhancedProjectile
 WIDE_MATCH_RULE_LIMIT = 46
 
 # Only the matching 224px Options column, font and catalog entry get these limits.
-# Battlefield uses 22px rows. The longest vegetation caption measures 162px in Arial 14.
+# The 20px Battlefield rows leave 204px for the caption after the checkbox.
 BATTLEFIELD_LABELS = {
     "GUI:EnhancedGrass": ("CheckEnhancedGrass", "CHECKBOX", 14, 19),
+    "GUI:InteractiveVegetation": ("CheckInteractiveVegetation", "CHECKBOX", 14, 24),
     "GUI:EnhancedTrees": ("CheckEnhancedTrees", "CHECKBOX", 14, 24),
     "GUI:LeafLightingMotion": ("CheckLeafLightingMotion", "CHECKBOX", 14, 24),
 }
 NATIVE_OPTIONS_LABELS = {
     **BATTLEFIELD_LABELS,
+    "GUI:RallyPointStyle": ("LabelRallyPointStyle", "STATICTEXT", 14, 20),
     "GUI:NeverLowerDetail": ("CheckNoDynamicLOD", "CHECKBOX", 14, 19),
     "GUI:ClassicGraphics": ("CheckClassicGraphics", "CHECKBOX", 14, 19),
     "GUI:UseOriginalMainMenu": ("CheckUseOriginalMainMenu", "CHECKBOX", 14, 19),
@@ -318,6 +321,7 @@ NATIVE_OPTIONS_LABELS = {
 }
 NATIVE_OPTIONS_LABEL_LIMIT = 19
 NATIVE_OPTIONS_SITE = "menus/optionsmenuclassic.wnd %s 224px@800x600 %s"
+RALLY_COMBO_SITE = "menus/optionsmenuclassic.wnd ComboBoxRallyPointStyle 224px@800x600 entries"
 
 # OptionsMenuMods.cpp populates these entries at runtime. The shared entry
 # must fit both controls in the loop over water and clouds.
@@ -360,36 +364,46 @@ def native_options_site(key, path, window):
     name = (window.name or "").split(":")[-1]
     kind = (_statement(window, "WINDOWTYPE") or "").upper()
     font = _statement(window, "FONT") or ""
-    if key in BATTLEFIELD_LABELS and font != 'NAME: "Arial", SIZE: 14, BOLD: 0':
+    if (key in BATTLEFIELD_LABELS or key == "GUI:RallyPointStyle") and font != 'NAME: "Arial", SIZE: 14, BOLD: 0':
         return None
     size = re.search(r"SIZE:\s*(\d+)", font)
     left, top, right, bottom, cw, ch = window.rect
-    height = 22 if key in BATTLEFIELD_LABELS else 24
+    height = 20 if key in BATTLEFIELD_LABELS else 24
     if (size and (name, kind, int(size.group(1))) == expected[:3]
             and (right - left, bottom - top, cw, ch) == (224, height, 800, 600)):
         return NATIVE_OPTIONS_SITE % (name, kind.lower())
     return None
 
 
+def options_combo_matches(layouts, name, width):
+    options = layouts.get("menus/optionsmenuclassic.wnd")
+    window = options[1].find(name) if options else None
+    if (not window or _statement(window, "WINDOWTYPE") != "COMBOBOX"
+            or _statement(window, "FONT") != 'NAME: "Arial", SIZE: 10, BOLD: 0'):
+        return False
+    left, top, right, bottom, cw, ch = window.rect
+    return (right - left, bottom - top, cw, ch) == (width, 24, 800, 600)
+
+
+def catalog_entry_site(key, control, layouts):
+    if (key == "GUI:RallyPointStyle" and control == "ComboBoxRallyPointStyle"
+            and options_combo_matches(layouts, control, 224)):
+        return RALLY_COMBO_SITE
+    return "OptionsCatalog %s entries" % control
+
+
 def mod_combo_site(key, path, setter, layouts):
     if key not in MOD_COMBO_LABELS or path != "GameClient/GUI/GUICallbacks/Menus/OptionsMenuMods.cpp":
         return None
     target, names = MOD_COMBO_LABELS[key]
-    options = layouts.get("menus/optionsmenuclassic.wnd")
-    if not options or not re.match(r"GadgetComboBoxAddEntry\(\s*%s\s*," % target, setter):
+    if not re.match(r"GadgetComboBoxAddEntry\(\s*%s\s*," % target, setter):
         return None
-    for name in names:
-        window = options[1].find(name)
-        if (not window or _statement(window, "WINDOWTYPE") != "COMBOBOX"
-                or _statement(window, "FONT") != 'NAME: "Arial", SIZE: 10, BOLD: 0'):
-            return None
-        left, top, right, bottom, cw, ch = window.rect
-        if (right - left, bottom - top, cw, ch) != (334, 24, 800, 600):
-            return None
-    return MOD_COMBO_SITE
+    return MOD_COMBO_SITE if all(options_combo_matches(layouts, name, 334) for name in names) else None
 
 
 def label_limit(key, sites):
+    if sites == [RALLY_COMBO_SITE] and re.fullmatch(r"GUI:RallyPointStyle\d+", key):
+        return 19
     if key in MOD_COMBO_LABELS and sites == [MOD_COMBO_SITE]:
         return 28
     if key in NATIVE_ASSET_LABELS and sites:
@@ -400,7 +414,8 @@ def label_limit(key, sites):
     if key in NATIVE_OPTIONS_LABELS and sites:
         name, kind, _font_size, limit = NATIVE_OPTIONS_LABELS[key]
         expected = NATIVE_OPTIONS_SITE % (name, kind.lower())
-        catalog_site = "OptionsCatalog " + name
+        # A drop-down's caption and its catalog control have different names.
+        catalog_site = "OptionsCatalog " + ("ComboBoxRallyPointStyle" if key == "GUI:RallyPointStyle" else name)
         if expected in sites and all(site in (expected, catalog_site) for site in sites):
             return limit
     if key in WIDE_MATCH_RULE_LABELS and sites and all(
@@ -574,7 +589,7 @@ def label_class(layouts):
     with open(CATALOG, "rb") as source:
         for control, key in CATALOG_ROW.findall(decode(source.read())):
             add(key, "OptionsCatalog %s" % control)
-            add(key + "#", "OptionsCatalog %s entries" % control)
+            add(key + "#", catalog_entry_site(key, control, layouts))
     for where, keys in LABEL_TABLES:
         for key in keys:
             add(key, where)
@@ -872,16 +887,25 @@ def selfcheck(_arguments):
     if not check_translation([("GUI:Load", "Yükleniyor %d")], percent):
         problems.append("check let a percent sign go missing")
 
-    reference = None
-    if os.path.exists(ENGLISH_ARCHIVE):
+    if check_translation([("GUI:RetailOnly", "EA")], english, partial_reference=True):
+        problems.append("a partial English reference rejected a retail-only key")
+    if not check_translation([("GUI:Cost", "Bedel: %s")], english, partial_reference=True):
+        problems.append("a partial English reference missed a changed directive")
+
+    retail = os.path.exists(ENGLISH_ARCHIVE)
+    if retail:
         reference = english_entries(ENGLISH_ARCHIVE, [PATCH_STRINGS])
     else:
-        print("gametext: no %s, so the masters are checked on their own" % ENGLISH_ARCHIVE)
+        reference = parse_str(PATCH_STRINGS)
+        print("gametext: no %s, checking translations against Patch.str" % ENGLISH_ARCHIVE)
     for language, master in MASTERS:
         if not os.path.exists(master):
             problems.append("there is no %s" % master)
-        else:
+        elif retail:
             problems.extend(report(language, parse_str(master), reference))
+        else:
+            issues = check_translation(parse_str(master), reference, partial_reference=True)
+            problems.extend("%s: %s" % (language, issue) for issue in issues)
 
     wide_site = ["menus/skirmishgameoptionsmenu.wnd CheckBoxEnhancedProjectileFlight checkbox"]
     if label_limit("GUI:EnhancedProjectileFlight", wide_site) != WIDE_MATCH_RULE_LIMIT:
@@ -949,14 +973,31 @@ def selfcheck(_arguments):
     texts = TextSet()
     if "GUI:Accept" not in texts.labels and texts.layouts:
         problems.append("the label class lost the buttons of the layouts")
-    for key in (*BATTLEFIELD_LABELS, *MOD_COMBO_LABELS):
+    for key in (*BATTLEFIELD_LABELS, *MOD_COMBO_LABELS, "GUI:RallyPointStyle", "GUI:RallyPointStyle1"):
         sites = texts.labels.get(key, [])
         if label_limit(key, sites) == LABEL_LIMIT:
             problems.append("%s lost its full-width Options control" % key)
         if label_limit(key, sites + ["another narrow control"]) != LABEL_LIMIT:
             problems.append("%s allowance leaked to another control" % key)
-    # Both drop-downs use the same entry. A narrower one must disqualify it.
     options = texts.layouts.get("menus/optionsmenuclassic.wnd")
+    if options:
+        for key in (*BATTLEFIELD_LABELS, "GUI:RallyPointStyle"):
+            window = options[1].find(NATIVE_OPTIONS_LABELS[key][0])
+            if window:
+                rect = window.rect
+                window.place(0, 0, 120, rect[3] - rect[1])
+                if native_options_site(key, "menus/optionsmenuclassic.wnd", window):
+                    problems.append("%s allowance accepted a narrow caption" % key)
+                window.rect = rect
+        combo = options[1].find("ComboBoxRallyPointStyle")
+        if combo:
+            rect = combo.rect
+            combo.place(0, 0, 120, 24)
+            site = catalog_entry_site("GUI:RallyPointStyle", "ComboBoxRallyPointStyle", texts.layouts)
+            if label_limit("GUI:RallyPointStyle1", [site]) != LABEL_LIMIT:
+                problems.append("rally entry allowance accepted a narrow drop-down")
+            combo.rect = rect
+    # Both drop-downs use the same entry. A narrower one must disqualify it.
     clouds = options[1].find("ComboBoxModClouds") if options else None
     if clouds:
         rect = clouds.rect
@@ -966,7 +1007,7 @@ def selfcheck(_arguments):
             problems.append("the shared mod label passed with a narrow cloud drop-down")
         clouds.rect = rect
     over = label_problems(texts)
-    print("gametext: %d labels over %d characters across English and the translations%s"
+    print("gametext: %d labels exceed their control limits (default %d characters) across English and the translations%s"
           % (len(over), LABEL_LIMIT, "" if LABEL_FAILS else " (reported; LABEL_FAILS makes them fail)"))
     if LABEL_FAILS:
         problems.extend(over)
