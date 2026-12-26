@@ -223,7 +223,8 @@ void Battlefield::impact(WeaponMark mark,unsigned source,bool visible,std::vecto
     mark.tick=tick;
     mark.radius=std::clamp(mark.radius,6.f,96.f);
     auto stamp=[&](const WeaponMark& contact) {
-        if(history.size()>=WeaponMark::MaxMarks) return;
+        if(history.size()>=WeaponMark::MaxMarks ||
+           !surface.touchesLand({contact.x,contact.y,0},contact.radius)) return;
         const bool changed=surface.imprint(contact);
         // A new pulse or hazard can matter even on ground that is already black.
         if(!changed && !contact.owner && !contact.launcher && contact.kind>=WeaponMark::Beam) return;
@@ -280,10 +281,11 @@ RadiationZone* Battlefield::radiation(uint32_t owner,Vec at,float radius,int bor
             if(waitingRadiation.emplace(owner,expires).second) surface.fallout(at,radius);
             return nullptr;
         }
-        if(!waitingRadiation.erase(owner)) surface.fallout(at,radius);
+        const bool painted=!waitingRadiation.erase(owner) && surface.fallout(at,radius);
         const int seed=surface.cell(at.y)*surface.cellsX+surface.cell(at.x);
         radiationZones.push_back({owner,at,radius,born,expires,-1,false,falloutPatches(at,radius,seed)});
         it=radiationZones.end()-1;
+        if(painted) it->ashVersion=surface.ashVersion;
         // Only an impact may knock down trees. A delayed radiation pulse,
         // a revealed field or a loaded save must never create another wave.
         if(tick-born<=clock.ticks(2)) {
@@ -307,6 +309,18 @@ RadiationZone* Battlefield::radiation(uint32_t owner,Vec at,float radius,int bor
         ++scorches;
     }
     return &*it;
+}
+
+// Fallout is sampled at render sync. On a slow draw the first tree pass
+// can be several ticks later than the field that burned the bank. Use the
+// owner's saved birth tick only for newly painted fallout under this tree.
+int Battlefield::treeConsumptionTick(Vec root,uint64_t previousAsh) const {
+    int start=tick;
+    for(const auto& zone:radiationZones) {
+        if(zone.ashVersion>previousAsh && distance2(root,zone.center)<=zone.radius*zone.radius)
+            start=std::min(start,zone.born);
+    }
+    return start+clock.ticks(180);
 }
 
 Battlefield::Battlefield(int w,int h,int border,std::vector<uint8_t> wet,int viewer)
@@ -472,7 +486,7 @@ void Battlefield::scorch(Vec at,float radius) {
 void Battlefield::pressure(Vec at,float radius,float wave) {
     if(!surface.contains(at.x,at.y) || !(radius>=4) || tick<0) return;
     if(surface.impact(Surface::Blast,at,std::min(55.f,radius),clock.frame(tick))) ++blasts;
-    if(wave<=0 || shocks.size()>=24) return;
+    if(shocks.size()>=24 || !surface.touchesLand(at,wave)) return;
     for(auto& active:shocks) {
         if(tick-active.start<clock.ticks(4) && distance2(at,active.origin)<16) {
             active.radius=std::max(wave,active.radius);
@@ -495,11 +509,15 @@ Battlefield::Detonation* Battlefield::findStrike(Vec at) {
 }
 
 void Battlefield::fallbackBlast(Vec at,float radius) {
+    if(!surface.touchesLand(at,std::max(radius,std::min(150.f,1.35f*radius)))) return;
     if(auto* d=findStrike(at)) d->fallback=std::max(d->fallback,radius);
 }
 
 bool Battlefield::strike(Vec at,VegetationEffects::Hit hit,std::vector<WeaponMark>& history) {
     using VegetationEffects::Effect;
+    // Do not fill the strike and scorch caches with open-water hits. An
+    // explicit opt-out can still cancel a larger FX fallback at this point.
+    if(hit.effect!=Effect::Off && !surface.touchesLand(at,std::max({hit.radius,hit.wave,hit.scar}))) return false;
     auto* d=findStrike(at);
     if(!d) return false;
     if(!d->resolved) d->at=at;

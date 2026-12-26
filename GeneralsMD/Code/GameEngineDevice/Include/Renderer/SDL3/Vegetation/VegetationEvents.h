@@ -55,6 +55,7 @@ struct RadiationZone {
     int born,expires,lastStamp;
     bool active=false;
     std::vector<FalloutPatch> sites;
+    uint64_t ashVersion=0;
 };
 constexpr unsigned MaxRadiationZones=8;
 struct Motion;
@@ -76,6 +77,7 @@ public:
     bool advance(int frame,int viewer,float ticksPerGameSecond=30.f);
     bool hasWaves() const { return !shocks.empty() || !crossed.empty(); }
     bool treeHit(Vec root,int previous,int& arrival,Vec& direction) const;
+    int treeConsumptionTick(Vec root,uint64_t previousAsh) const;
     void vehicle(uint32_t id,Vec at,float halfWidth,bool snow);
     void scorch(Vec at,float radius);
     void blast(Vec at,float radius);

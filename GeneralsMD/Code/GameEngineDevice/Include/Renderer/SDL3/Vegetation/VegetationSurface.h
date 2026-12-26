@@ -65,6 +65,7 @@ public:
     void setVisibility(std::vector<uint8_t> cells);
     bool wet(int cell) const {return !water.empty() && water[cell];}
     bool observable(int cell) const {return visibility.empty() || visibility[cell];}
+    bool touchesLand(Vec center,float radius) const;
     bool add(const Stamp&);
     void collectStamps(std::vector<Stamp>& out) const;
     bool impact(Kind kind, Vec at, float radius, int now);
@@ -111,6 +112,7 @@ private:
     std::vector<uint8_t> visibility,water;
     std::vector<Ink> scratch;
     std::vector<Exposure> exposure;
+    float shoreWeight(int index,float x,float y) const;
     bool burn(Vec center,float radius,bool beam);
     void paint(int index,const Stamp&);
     static unsigned slot(Pixel addr) {return (addr&255)-1+Columns*(((addr>>8)&255)-1);}

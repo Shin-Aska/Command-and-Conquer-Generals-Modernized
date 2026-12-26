@@ -69,6 +69,8 @@ enum
 #include <texture.h>
 #include "Common/MapReaderWriterInfo.h"
 #include "Common/TerrainTypes.h"
+#include "Common/ThingFactory.h"
+#include "Common/ThingTemplate.h"
 #include "W3DDevice/GameClient/BaseHeightMap.h"
 #include "Common/FileSystem.h" 
 #include "Common/file.h"
@@ -2569,7 +2571,8 @@ void W3DTreeBuffer::reactToVegetation(veg::Battlefield *field,const veg::Motion 
 	if (now == m_reactionFrame) return;
 	const int previous = resume ? resume->tick : m_reactionFrame;
 	m_reactionFrame = now;
-	const bool newAsh = m_ashVersion != field->surface.ashVersion;
+	const auto previousAsh = m_ashVersion;
+	const bool newAsh = previousAsh != field->surface.ashVersion;
 	if (!resume && !field->hasWaves() && field->contacts.empty() && !newAsh && !m_animatingReactions) return;
 	m_ashVersion = field->surface.ashVersion;
 	m_animatingReactions = false;
@@ -2596,7 +2599,8 @@ void W3DTreeBuffer::reactToVegetation(veg::Battlefield *field,const veg::Motion 
 		const veg::Vec root{tree.location.X,tree.location.Y,tree.location.Z};
 		if (newAsh && !tree.hasWaterForDraw && field->surface.consumesTree(root)) {
 			auto &pose = m_reactions[id];
-			if (pose.consumed<0) pose.consumed = previous<0 || resume ? now : now+clock.ticks(180);
+			if (pose.consumed<0)
+				pose.consumed = previous<0 || resume ? now : field->treeConsumptionTick(root,previousAsh);
 		}
 		const auto visible = [&]() {
 			Coord3D pos;
@@ -3287,6 +3291,26 @@ void W3DTreeBuffer::crc( Xfer *xfer )
 	// empty. jba [8/11/2003]	
 }  // end CRC
 
+// A fallen tree may have spawned a stump that the pristine map never drew.
+// Resolve such models from the current mod's draw modules. addTree will cache
+// the type for the remaining instances without creating a gameplay object.
+static const W3DTreeDrawModuleData *savedTreeModule(const AsciiString &model, const AsciiString &texture)
+{
+	if (!TheThingFactory || model.isEmpty())
+		return NULL;
+	for (const ThingTemplate *t = TheThingFactory->firstTemplate(); t; t = t->friend_getNextTemplate()) {
+		const ModuleInfo &draw = finalOverrideOf(t)->getDrawModuleInfo();
+		for (Int i = 0; i < draw.getCount(); ++i) {
+			const ModuleData *module = draw.getNthData(i);
+			const W3DTreeDrawModuleData *tree = module ? module->getAsW3DTreeDrawModuleData() : NULL;
+			if (tree && tree->m_modelName.compareNoCase(model) == 0 &&
+				tree->m_textureName.compareNoCase(texture) == 0)
+				return tree;
+		}
+	}
+	return NULL;
+}
+
 // ------------------------------------------------------------------------------------------------
 /** Xfer
 	* Version Info:
@@ -3358,11 +3382,15 @@ void W3DTreeBuffer::xfer( Xfer *xfer )
 		xfer->xferMatrix3D(&tree.m_mtx);
 		xfer->xferUnsignedInt(&tree.m_sinkFramesLeft);	///< Toppled trees sink into the terrain & disappear, how many frames left.
 
-		if (xfer->getXferMode() == XFER_LOAD && treeType != DELETED_TREE_TYPE && treeType < m_numTreeTypes) {
+		if (xfer->getXferMode() == XFER_LOAD) {
+			const W3DTreeDrawModuleData *data = treeType >= 0 && treeType < m_numTreeTypes
+				? m_treeTypes[treeType].m_data : savedTreeModule(modelName, modelTexture);
+			if (!data)
+				continue;
 			Coord3D pos;
 			pos.set(tree.location.X, tree.location.Y, tree.location.Z);
 			const Int index = m_numTrees;
-			addTree(tree.drawableID, pos, tree.scale, 0, 0, m_treeTypes[treeType].m_data);
+			addTree(tree.drawableID, pos, tree.scale, 0, 0, data);
 			if (m_numTrees > index) {
 				TTree *curTree = &m_trees[index];
 				// A saved fall is relative to the tree's original orientation.

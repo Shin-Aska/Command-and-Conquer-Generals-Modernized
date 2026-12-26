@@ -76,11 +76,43 @@ void Surface::reset() {
     directoryVersion=++revision;dirty=false;next=INT_MAX;
 }
 
+// Test the footprint before reserving pages, including when a blast starts
+// offshore. A wave can reach trees farther away than the actual burn.
+bool Surface::touchesLand(Vec p,float r) const {
+    if(!contains(p.x,p.y) || !(r>0) || !std::isfinite(r)) return false;
+    const int origin=cell(p.y)*cellsX+cell(p.x);
+    if(!wet(origin) && observable(origin)) return true;
+    const int x0=cell(std::max(world(0),p.x-r)),x1=cell(std::min(world(cellsX-2),p.x+r));
+    const int y0=cell(std::max(world(0),p.y-r)),y1=cell(std::min(world(cellsY-2),p.y+r));
+    for(int y=y0;y<=y1;++y) for(int x=x0;x<=x1;++x) {
+        const int c=y*cellsX+x;
+        if(wet(c) || !observable(c)) continue;
+        const float dx=std::max(0.f,fabsf(world(x)+.5f*CellSize-p.x)-.5f*CellSize);
+        const float dy=std::max(0.f,fabsf(world(y)+.5f*CellSize-p.y)-.5f*CellSize);
+        if(dx*dx+dy*dy<r*r) return true;
+    }
+    return false;
+}
+
+// Soften the last dry texels next to the water mask. Use world coordinates
+// for the gutters too, so neighboring atlas pages meet at the same value.
+float Surface::shoreWeight(int index,float x,float y) const {
+    if(water.empty()) return 1.f;
+    const int i=index%cellsX,j=index/cellsX;
+    const float u=x-world(i),v=y-world(j);
+    float d=CellSize;
+    if(i && wet(index-1)) d=std::min(d,u);
+    if(j && wet(index-cellsX)) d=std::min(d,v);
+    if(i+1<cellsX && wet(index+1)) d=std::min(d,CellSize-u);
+    if(j+1<cellsY && wet(index+cellsX)) d=std::min(d,CellSize-v);
+    return art::smooth(d/CellSize);
+}
+
 // A continuous Fire Wall or barrage can hit the same patch thousands of times.
 // Reuse its brush (including the gutter copies) rather than growing the stack
 // until it crowds out crossing tracks. Leave the original ink fixed in space.
 bool Surface::impact(Kind kind, Vec at, float radius, int now) {
-    if((kind!=Scorch && kind!=Blast) || !contains(at.x,at.y) || !(radius>0)) return false;
+    if((kind!=Scorch && kind!=Blast) || !touchesLand(at,radius)) return false;
     const auto address=directory[cell(at.y)/Cells*width+cell(at.x)/Cells];
     if(address&0xffff) {
         const float reach=std::min(5.f,radius*.45f);
@@ -254,12 +286,13 @@ bool Surface::burn(Vec center,float radius,bool beam) {
             if(u<0 || v<0 || u>=2*(cellsX-1) || v>=2*(cellsY-1)) continue;
             const int c=(v/2)*cellsX+u/2;
             if(wet(c) || !observable(c)) continue;
-            const float dx=(world(0)+(u+.5f)*step-center.x)/radius;
-            const float dy=(world(0)+(v+.5f)*step-center.y)/radius;
+            const float wx=world(0)+(u+.5f)*step,wy=world(0)+(v+.5f)*step;
+            const float dx=(wx-center.x)/radius;
+            const float dy=(wy-center.y)/radius;
             const float r=sqrtf(dx*dx+dy*dy);
             if(r>=1) continue;
             const float edge=.12f*art::randomAt(u/3,v/3,66)+.08f*art::randomAt(u,v,97);
-            const float soot=art::smooth((1-r-edge*(beam?.55f:1.f))*5.5f);
+            const float soot=art::smooth((1-r-edge*(beam?.55f:1.f))*5.5f)*shoreWeight(c,wx,wy);
             // No impact lip on a laser cut. Keep its center smooth when
             // several pulses overlap along a curve.
             const Pixel mark=colour({beam?.5f:.5f+.5f*dx,beam?.5f:.5f+.5f*dy,soot},
@@ -393,6 +426,7 @@ void Surface::paint(int index,const Stamp& m) {
             float d=r/m.radius+.18f*irregular+.18f*(ash-.5f);
             bend=art::smooth((1.035f-d)*3.7f);
             soot=(.52f+.24f*irregular+.24f*ash)*art::smooth((.99f-d)*2.8f);
+            soot*=shoreWeight(cell,x,y);
             if(m.kind==Scorch) {
                 // Preserve unburned blades and soil variation between passes.
                 float fuel=.26f+.65f*ash+.09f*irregular;

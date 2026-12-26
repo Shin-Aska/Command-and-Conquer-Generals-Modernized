@@ -32,6 +32,7 @@
 #include "W3DDevice/GameClient/W3DShaderManager.h"
 #include "W3DDevice/GameClient/W3DShroud.h"
 #include "W3DDevice/GameClient/W3DTreeBuffer.h"
+#include "W3DDevice/GameClient/Module/W3DTreeDraw.h"
 
 #include "Common/FileSystem.h"
 #include "Common/GameCommon.h"
@@ -46,7 +47,9 @@
 #endif
 #include "Lib/Clock.h"
 #include "Common/MapObject.h"
+#include "Common/Recorder.h"
 #include "Common/TerrainTypes.h"
+#include "Common/ThingTemplate.h"
 #include "GameClient/GameClient.h"
 #include "GameClient/ObserverCamera.h"
 #include "GameClient/Snow.h"
@@ -814,7 +817,7 @@ void W3DGrassBuffer::flagNeighbours(WorldHeightMap *map)
 }
 
 //-------------------------------------------------------------------------------------------------
-/** The trees over every cell: how many of the batched trees stand within GROVE_RADIUS of its middle,
+/** The trees over every cell: how many of the map's trees stand within GROVE_RADIUS of its middle,
 	and whether most of them are conifers.  That is what a grove's floor grows from (FoliagePlacement's
 	litter, ferns, saplings, logs and stumps, and the thinner grass under the canopy). */
 //-------------------------------------------------------------------------------------------------
@@ -826,12 +829,7 @@ void W3DGrassBuffer::addGroves(const W3DTreeBuffer *trees)
 	std::vector<UnsignedByte> conifers((size_t)m_width * m_height, 0);
 	const Int reach = (Int)ceilf(GROVE_RADIUS / MAP_XY_FACTOR);
 	Int counted = 0;
-	for (Int i = 0; i < trees->getNumTrees(); i++) {
-		Vector3 at;
-		Bool conifer = FALSE;
-		if (!trees->getTreeForFoliage(i, &at, &conifer)) {
-			continue;
-		}
+	auto countTree = [&](const Vector3 &at, Bool conifer) {
 		++counted;
 		const Int tx = (Int)floorf(at.X / MAP_XY_FACTOR) + m_border, ty = (Int)floorf(at.Y / MAP_XY_FACTOR) + m_border;
 		for (Int y = ty - reach; y <= ty + reach; y++) {
@@ -851,6 +849,32 @@ void W3DGrassBuffer::addGroves(const W3DTreeBuffer *trees)
 					}
 				}
 			}
+		}
+	};
+	// The grove grid is built once. A reload must sample the same canopy
+	// as map start, even if a blast has removed trees or created stumps.
+	if (MapObject::getFirstMapObject()) {
+		const Bool useTrees = TheGlobalData->m_useTrees || (TheRecorder && TheRecorder->isMultiplayer());
+		for (MapObject *obj = MapObject::getFirstMapObject(); obj; obj = obj->getNext()) {
+			if (obj->getFlag(FLAG_BRIDGE_FLAGS) || obj->getFlag(FLAG_ROAD_FLAGS)) continue;
+			const ThingTemplate *tmpl = finalOverrideOf(obj->getThingTemplate());
+			if (!tmpl || (!useTrees && tmpl->isKindOf(KINDOF_SHRUBBERY))) continue;
+			const ModuleInfo &draw = tmpl->getDrawModuleInfo();
+			for (Int i = 0; i < draw.getCount(); ++i) {
+				const ModuleData *module = draw.getNthData(i);
+				const auto *tree = module ? module->getAsW3DTreeDrawModuleData() : NULL;
+				if (!tree) continue;
+				const Coord3D &p = *obj->getLocation();
+				countTree(Vector3(p.x, p.y, p.z), coniferName(tree->m_modelName.str()));
+				break;
+			}
+		}
+	} else {
+		// A preview without a map object list can still supply a tree buffer.
+		for (Int i = 0; i < trees->getNumTrees(); ++i) {
+			Vector3 at;
+			Bool conifer = FALSE;
+			if (trees->getTreeForFoliage(i, &at, &conifer)) countTree(at, conifer);
 		}
 	}
 	for (size_t i = 0; i < conifers.size(); i++) {
@@ -1102,7 +1126,10 @@ void W3DGrassBuffer::prepareCover(WorldHeightMap *map)
 // Rebuild the same decals on load, without replaying explosions or tree hits.
 static void addWeaponCrater(BaseHeightMapRenderObjClass *terrain, const WeaponMark &mark)
 {
-	if (mark.kind==WeaponMark::Beam || mark.kind==WeaponMark::Heat) return;
+	// A partial scar can reach the bank even when its centre is wet.
+	// Keep the dry texels, but never place a whole debris decal on the bed.
+	if (mark.kind==WeaponMark::Beam || mark.kind==WeaponMark::Heat ||
+		(TheTerrainLogic && TheTerrainLogic->isUnderwater(mark.x,mark.y))) return;
 	const float radius=mark.kind==WeaponMark::Heavy ? std::clamp(mark.radius*.55f,6.f,42.f)
 		: mark.kind==WeaponMark::Demolition ? 36.f : 24.f;
 	terrain->addCrater(Vector3(mark.x,mark.y,0),radius);
