@@ -15879,6 +15879,34 @@ TOOLTIP:ChromaLighting
 "Maç sırasında Razer klavye, fare ve mousepad komut çubuğunu, elektriği, süper silahları ve parayı gösterir. Menülerde Synapse kendi ışığını yakar."
 END
 
+GUI:RallyPointStyle
+"Toplanma Noktaları"
+END
+
+GUI:RallyPointStyle0
+"Otomatik"
+END
+
+GUI:RallyPointStyle1
+"Yüksek Görünürlük"
+END
+
+GUI:RallyPointStyle2
+"İnce Kesik Çizgiler"
+END
+
+GUI:RallyPointStyle3
+"Klasik"
+END
+
+TOOLTIP:RallyPointStyle
+"Otomatik seçeneği modern grafiklerde belirgin oklar ve daha büyük bir bayrak, klasik grafiklerde ise orijinal bayrak ve çizgiyi gösterir. İnce Kesik Çizgiler önceki modern görünümü geri getirir."
+END
+
+OPTIONTIP:RallyPointStyle
+"Otomatik seçeneği grafik moduna uyar. Yüksek Görünürlük okları çimlerin üzerinde gösterir. İnce Kesik Çizgiler önceki modern görünümü geri getirir."
+END
+
 GUI:OrderLines
 "Emir Çizgileri"
 END
@@ -15896,11 +15924,19 @@ TOOLTIP:AircraftAltitudeLine
 END
 
 GUI:SelectionOutlines
-"Seçim Çizgileri"
+"Seçim Stili"
+END
+
+GUI:SelectionOutlines0
+"Klasik"
+END
+
+GUI:SelectionOutlines1
+"Modern"
 END
 
 TOOLTIP:SelectionOutlines
-"Seçili her birimin altında sahibinin renginde parlayan bir halka, seçili binanın çevresinde de aynı çizgi. Kapalıyken ikisi de çizilmez; emir çizgileri ve tıklanan yerdeki işaretler kalır."
+"Klasik stilde seçilen birim ve binalar kısa süreliğine parlar. Modern stil ayrıca birimlerin altına oyuncunun renginde bir halka, binaların çevresine de bir çizgi ekler. Can çubukları ve emir çizgileri ayrı ayarlanır."
 END
 
 GUI:GridKeys
@@ -24074,7 +24110,7 @@ OPTIONTIP:PlayerColors
 END
 
 OPTIONTIP:SelectionOutlines
-"Seçili her birliğin altında sahibinin renginde bir halka, seçili binanın çevresinde bir çizgi."
+"Modern stil, klasik seçim parlamasına birimlerin altındaki halkaları ve binaların çevresindeki çizgileri ekler."
 END
 
 OPTIONTIP:OrderLines

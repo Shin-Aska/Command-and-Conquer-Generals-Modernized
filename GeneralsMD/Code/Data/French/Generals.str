@@ -16557,6 +16557,34 @@ TOOLTIP:ChromaLighting
 "Pendant une partie, un clavier, une souris et un tapis Razer affichent la barre de commandes, l'énergie, les superarmes et l'argent. Dans les menus, Synapse garde son propre éclairage."
 END
 
+GUI:RallyPointStyle
+"Points de ralliement"
+END
+
+GUI:RallyPointStyle0
+"Automatique"
+END
+
+GUI:RallyPointStyle1
+"Haute visibilité"
+END
+
+GUI:RallyPointStyle2
+"Pointillés fins"
+END
+
+GUI:RallyPointStyle3
+"Classique"
+END
+
+TOOLTIP:RallyPointStyle
+"Le mode automatique affiche de grandes flèches et un drapeau agrandi avec les graphismes modernes, ou le drapeau et la ligne d’origine avec les graphismes classiques. Les pointillés fins rétablissent le style moderne précédent."
+END
+
+OPTIONTIP:RallyPointStyle
+"Le mode automatique suit les graphismes. Haute visibilité affiche les flèches au-dessus de l’herbe. Les pointillés fins rétablissent le style moderne précédent."
+END
+
 GUI:OrderLines
 "Lignes d'ordres"
 END
@@ -19458,11 +19486,19 @@ GUI:OptionsGroupModels
 END
 
 GUI:SelectionOutlines
-"Contour sélect."
+"Sélection"
+END
+
+GUI:SelectionOutlines0
+"Classique"
+END
+
+GUI:SelectionOutlines1
+"Moderne"
 END
 
 TOOLTIP:SelectionOutlines
-"Un anneau lumineux à la couleur de son propriétaire sous chaque unité sélectionnée, et le même trait autour d'un bâtiment sélectionné. Désactivé, ni l'un ni l'autre n'est dessiné ; les lignes d'ordre et les marques de clic restent."
+"Le style classique fait brièvement briller les unités et bâtiments sélectionnés. Le style moderne ajoute un cercle sous chaque unité et un contour autour de chaque bâtiment aux couleurs du joueur. Les barres de vie et les lignes d'ordre se règlent séparément."
 END
 
 GUI:SmoothMotion

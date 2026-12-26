@@ -14789,6 +14789,34 @@ TOOLTIP:ChromaLighting
 "Im Spiel zeigen eine Razer-Tastatur, -Maus und -Matte Befehlsleiste, Energie, Superwaffen und Geld. In den Menüs behält Synapse seine eigene Beleuchtung."
 END
 
+GUI:RallyPointStyle
+"Sammelpunkte"
+END
+
+GUI:RallyPointStyle0
+"Automatisch"
+END
+
+GUI:RallyPointStyle1
+"Gut sichtbar"
+END
+
+GUI:RallyPointStyle2
+"Feine Striche"
+END
+
+GUI:RallyPointStyle3
+"Klassisch"
+END
+
+TOOLTIP:RallyPointStyle
+"Automatisch zeigt bei moderner Grafik kräftige Pfeile und eine größere Flagge, bei klassischer Grafik die ursprüngliche Flagge mit Linie. Feine Striche stellt die bisherige moderne Darstellung wieder her."
+END
+
+OPTIONTIP:RallyPointStyle
+"Automatisch folgt dem Grafikmodus. Gut sichtbar zeigt Pfeile über dem Gras. Feine Striche stellt die bisherige moderne Darstellung wieder her."
+END
+
 GUI:OrderLines
 "Befehlslinien"
 END
@@ -17814,7 +17842,15 @@ GUI:ResolutionNote0
 END
 
 GUI:SelectionOutlines
-"Auswahlringe"
+"Auswahlstil"
+END
+
+GUI:SelectionOutlines0
+"Klassisch"
+END
+
+GUI:SelectionOutlines1
+"Modern"
 END
 
 GUI:Smoke0
@@ -17946,7 +17982,7 @@ TOOLTIP:MinimapSize
 END
 
 TOOLTIP:SelectionOutlines
-"Ein leuchtender Ring in der Farbe des Besitzers unter jeder ausgewählten Einheit und dieselbe Linie um ein ausgewähltes Gebäude. Aus wird keins von beiden gezeichnet; Befehlslinien und die Markierungen, wo du klickst, bleiben."
+"Bei klassischer Auswahl leuchten Einheiten und Gebäude kurz auf. Der moderne Stil zeigt zusätzlich Ringe unter Einheiten und Umrisse um Gebäude in der Spielerfarbe. Lebensbalken und Befehlslinien lassen sich separat einstellen."
 END
 
 TOOLTIP:SmoothMotion

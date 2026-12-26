@@ -1136,6 +1136,34 @@ TOOLTIP:ChromaLighting
 "During a match, a Razer keyboard, mouse and mousepad show the command bar, power, superweapons and money. In the menus Synapse keeps its own lighting."
 END
 
+GUI:RallyPointStyle
+"Rally Points"
+END
+
+GUI:RallyPointStyle0
+"Automatic"
+END
+
+GUI:RallyPointStyle1
+"High Visibility"
+END
+
+GUI:RallyPointStyle2
+"Thin Dashes"
+END
+
+GUI:RallyPointStyle3
+"Classic"
+END
+
+TOOLTIP:RallyPointStyle
+"Automatic uses bold arrows and a larger flag with Modern graphics, or the original flag and line with Classic graphics. Thin Dashes restores the previous Modern style."
+END
+
+OPTIONTIP:RallyPointStyle
+"Automatic follows the graphics mode. High Visibility draws arrows above grass. Thin Dashes restores the previous Modern style."
+END
+
 GUI:OrderLines
 "Order Lines"
 END
@@ -1153,11 +1181,19 @@ TOOLTIP:AircraftAltitudeLine
 END
 
 GUI:SelectionOutlines
-"Sel. Outlines"
+"Selection Style"
+END
+
+GUI:SelectionOutlines0
+"Classic"
+END
+
+GUI:SelectionOutlines1
+"Modern"
 END
 
 TOOLTIP:SelectionOutlines
-"A glowing ring in its owner's color under each selected unit, and the same line around a selected building. Off, neither is drawn; order lines and the marks where you click stay."
+"Classic briefly highlights selected units and buildings. Modern also draws a ring under each unit and an outline around each building in the player's color. Health bars and order lines have separate settings."
 END
 
 GUI:GridKeys
@@ -10548,7 +10584,7 @@ OPTIONTIP:PlayerColors
 END
 
 OPTIONTIP:SelectionOutlines
-"A ring in the owner's colour under each selected unit and a line round a selected building."
+"Modern adds unit rings and building outlines to the Classic selection flash."
 END
 
 OPTIONTIP:OrderLines
