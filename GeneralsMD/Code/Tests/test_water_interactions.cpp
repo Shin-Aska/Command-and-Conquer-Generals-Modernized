@@ -142,7 +142,9 @@ TEST(pressure_lifts_the_water_and_preserves_aircraft_payload) {
     CHECK(packet[5][0]==250 && packet[7][0]==Pressure);
     CHECK(packet[6][0]==c.front && packet[6][1]==c.width);
     CHECK(WaterAircraftRipple::HasAnalyticEvents(packet,3,0));
+    packet[0][0]=0;
     CHECK(frame.append(packet,WaterAircraftRipple::MaxEvents)==WaterAircraftRipple::MaxEvents);
+    CHECK(packet[0][0]==WaterAircraftRipple::MaxEvents && packet[2][0]==-65);
 }
 
 TEST(heat_merges_before_limiting_the_shared_packet) {
@@ -174,4 +176,137 @@ TEST(beam_and_steam_keep_their_water_level) {
     CHECK(frame.steamCount==2);
     for(int i=0;i<150;++i) frame.vent({20.f*i,80,3},14,.8f);
     CHECK(frame.steamCount==frame.steam.size());
+}
+
+TEST(nuclear_pigment_reaches_shallows_without_igniting_them) {
+    using veg::Surface;
+    CHECK(Surface::seabed(0)==255);
+    CHECK(Surface::seabed(40)==1);
+    CHECK(Surface::seabed(std::numeric_limits<float>::quiet_NaN())==1);
+    const auto shallow=Surface::seabed(3), mid=Surface::seabed(18);
+    CHECK(1<mid && mid<shallow);
+    auto cells=coast();
+    for(auto &c:cells) if(c) c=shallow;
+    Surface shore(64,64,0,cells);
+    CHECK(shore.fallout(offshore,200));
+    CHECK(shore.burnAt({322.5f,335,0})>.98f);
+    CHECK(shore.consumesTree(beach) && !shore.consumesTree(offshore));
+    CHECK(!shore.fallout(offshore,200));
+
+    // Paint a fully submerged strike at two depths. Only the sparse
+    // permanent atlas changes, never the active heat or tree mask.
+    unsigned previous=0;
+    for(uint8_t depth:{mid,shallow}) {
+        Surface bed(64,64,0,std::vector<uint8_t>(64*64,depth));
+        CHECK(!bed.touchesLand(offshore,200));
+        CHECK(!bed.imprint({315,335,55,WeaponMark::Beam}));
+        CHECK(!bed.imprint({315,335,55,WeaponMark::Heavy}));
+        CHECK(bed.ash.empty());
+        bed.setVisibility(std::vector<uint8_t>(64*64,0));
+        CHECK(!bed.fallout(offshore,200));
+        bed.setVisibility({});
+        CHECK(bed.fallout(offshore,200));
+        unsigned stain=0;
+        for(const auto &tile:bed.ash) for(auto pixel:tile.pixels)
+            stain=(std::max)(stain,(pixel>>16)&255u);
+        CHECK(stain>previous);
+        previous=stain;
+        CHECK(bed.sample(offshore)==Surface::Neutral && !bed.consumesTree(offshore));
+        CHECK(!bed.occupied && !bed.cacheBytes);
+        Surface loaded(64,64,0,std::vector<uint8_t>(64*64,depth));
+        CHECK(loaded.fallout(offshore,200));
+        CHECK(loaded.ash.size()==bed.ash.size() && loaded.directory==bed.directory);
+        for(unsigned i=0;i<loaded.ash.size() && i<bed.ash.size();++i)
+            CHECK(loaded.ash[i].pixels==bed.ash[i].pixels);
+    }
+}
+
+TEST(barrage_foam_follows_game_time_and_nearby_pressure_only) {
+    for(float fps:rates) {
+        History h;
+        h.advance(100,0,fps);
+        CHECK(h.add({{20,55,3},52.5f,100,Pressure},fps));
+        const auto wave=h.pulses.front();
+        CHECK(wave.lifetime()>3.8f && wave.reach()>150.f);
+        const float single=h.visualStrength(0,fps);
+        CHECK(h.add({{30,55,8},52.5f,100,Pressure},fps));
+        CHECK(h.add({{900,55,3},52.5f,100,Pressure},fps));
+        CHECK(h.add({{30,55,3},32,100,Heat},fps));
+        const int time=100+int(std::ceil(.4f*fps));
+        h.advance(time,0,fps);
+        CHECK(h.visualStrength(0,fps)==single);
+        CHECK(h.add({{40,55,3},52.5f,time,Pressure},fps));
+        CHECK(h.visualStrength(0,fps)==single);
+        h.advance(time+int(std::ceil(.3f*fps)),0,fps);
+        const float reduced=h.visualStrength(0,fps);
+        CHECK(reduced>.7f*single && reduced<.9f*single);
+        History loaded=h;
+        loaded.advance(h.tick,0,fps);
+        CHECK(loaded.visualStrength(0,fps)==reduced);
+        loaded.advance(100+int(std::ceil(wave.lifetime()*fps)),0,fps);
+        CHECK(loaded.count==1 && loaded.visualStrength(0,fps)==single);
+    }
+}
+
+TEST(barrage_packet_keeps_both_centres_ages_and_bounds) {
+    using namespace WaterAircraftRipple;
+    for(unsigned waves:{24u,32u}) {
+        Frame f;
+        for(unsigned i=0;i<waves;++i)
+            f.add({{float(i)*100,27,6},120.f-i,1.f-i*.01f,i*.1f,4.f,Pressure});
+        float packet[Registers][4]={};
+        CHECK(f.append(packet,0)==MaxEvents);
+        CHECK(packet[1][0]==-120 && packet[1][2]==100*(waves-1)+120-(waves-1));
+        unsigned n=0;
+        for(unsigned i=0;i<MaxEvents;++i) {
+            const unsigned j=HeaderRegisters+i*EventRegisters;
+            auto a=packet[j], b=packet[j+1], c=packet[j+2];
+            const auto &p=f.events[n++];
+            CHECK(a[0]==p.at.x && a[2]==6 && a[3]==p.radius && c[0]==Pressure);
+            if(c[3]>0) {
+                const auto &q=f.events[n++];
+                CHECK(c[1]==p.progress() && c[2]==p.strength && c[3]==q.strength);
+                CHECK(b[0]==q.at.x && b[1]==q.at.y && b[2]==q.radius && b[3]==q.progress());
+            } else {
+                CHECK(b[0]==p.front() && b[1]==p.width() && b[2]==p.strength && b[3]==p.seconds);
+            }
+        }
+        CHECK(n==waves);
+    }
+}
+
+TEST(barrage_shares_slots_only_on_the_same_water_level) {
+    using namespace WaterAircraftRipple;
+    Frame f;
+    f.add({{20,30,6},200,1,.1f,4,Pressure});
+    f.add({{50,20,9},150,1,.2f,4,Pressure});
+    f.add({{90,50,6},125,1,.3f,4,Pressure});
+    f.add({{35,70,6},60,.7f,1,6,Radiation});
+    float packet[Registers][4]={};
+    const unsigned used=MaxEvents-3, j=HeaderRegisters+EventRegisters*used;
+    packet[2][0]=-501; packet[4][3]=1;
+    CHECK(f.append(packet,used)==MaxEvents);
+    CHECK(packet[2][0]==-501 && packet[4][3]==1);
+    CHECK(packet[j][2]==6 && packet[j+1][0]==90 && packet[j+2][3]==1);
+    CHECK(packet[j+3][2]==9 && packet[j+5][3]==0);
+    CHECK(packet[j+8][0]==Radiation && packet[j+8][3]==0);
+}
+
+TEST(offshore_nuclear_scars_do_not_reserve_ground_fire_slots) {
+    auto cells=coast();
+    for(auto &c:cells) if(c) c=veg::Surface::seabed(6);
+    veg::Battlefield land(64,64,0,cells,1);
+    land.advance(100,1);
+    land.beginRadiation();
+    for(unsigned i=1;i<=veg::MaxRadiationZones;++i)
+        CHECK(!land.radiation(i,{140,300,0},125,100,1000));
+    CHECK(!land.surface.ash.empty() && land.radiationZones.empty());
+    CHECK(land.contacts.empty() && land.scorches==0);
+    const auto revision=land.surface.ashVersion;
+    land.advance(190,1);
+    land.beginRadiation();
+    CHECK(!land.radiation(1,{140,300,0},125,100,1000));
+    CHECK(land.surface.ashVersion==revision && land.contacts.empty());
+    CHECK(land.radiation(98,offshore,200,190,1100));
+    CHECK(land.radiationZones.size()==1 && land.contacts.size()==1);
 }
