@@ -60,6 +60,7 @@
 #include "GameClient/FXList.h"
 #include "GameClient/GameClient.h"
 #include "GameClient/VegetationEffects.h"
+#include "GameClient/WaterInteractions.h"
 #include "GameClient/InGameUI.h"
 #include "GameClient/ParticleSys.h"
 
@@ -1575,7 +1576,7 @@ void WeaponTemplate::dealDamageInternal(ObjectID sourceID, ObjectID victimID, co
 #if defined(ZH_RENDERER_SDL_GPU)
 		// Resolve once per detonation, including empty ground and delayed impacts.
 		// Victim count, particle names and the render rate cannot multiply a hit.
-		if (pos && radius > 0 && TheGameClient && TheGlobalData->m_interactiveVegetation &&
+		if (pos && radius > 0 && TheGameClient && (TheGlobalData->m_interactiveVegetation || WaterInteractions::enabled()) &&
 			!TheGlobalData->m_classicGraphics && (primaryDamage > 0 || secondaryDamage > 0)) {
 			const auto hit = VegetationEffects::detonation(*this, {VegetationEffects::Effect::Auto,
 				primaryDamage,primaryRadius,secondaryDamage,secondaryRadius,m_shockWaveAmount.raw(),getShockWaveRadius()},source);

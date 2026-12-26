@@ -29,6 +29,11 @@ inline bool wallFlame(const char *name)
 	return sameName(name, WallTemplate) || sameName(name, BlueWallTemplate);
 }
 
+inline bool dryBeamArt(const char *name)
+{
+	return sameName(name, "ParticleUplinkCannon_Magma") || sameName(name, "ParticleUplinkCannon_Fire");
+}
+
 inline bool flameJet(const char *name)
 {
 	return sameName(name, "FlameThrowerTrail02") || sameName(name, BlueJetTemplate);

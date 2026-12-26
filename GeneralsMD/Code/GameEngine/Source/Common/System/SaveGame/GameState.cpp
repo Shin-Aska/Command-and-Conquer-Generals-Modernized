@@ -66,6 +66,7 @@
 #include "GameClient/InGameUI.h"
 #include "GameClient/ParticleSys.h"
 #include "GameClient/TerrainVisual.h"
+#include "GameClient/WaterInteractions.h"
 #if defined(__linux__)
 #include "Platform/RenderTiming.h"
 #endif
@@ -463,6 +464,7 @@ void GameState::init( void )
 		addSnapshotBlock( "CHUNK_NuclearScars", &TheTerrainVisual->nuclearScars, SNAPSHOT_SAVELOAD );
 		addSnapshotBlock( "CHUNK_WeaponScars", &TheTerrainVisual->weaponScars, SNAPSHOT_SAVELOAD );
 		addSnapshotBlock( "CHUNK_VegetationScars", &TheTerrainVisual->areaScars, SNAPSHOT_SAVELOAD );
+		addSnapshotBlock( "CHUNK_WaterInteractions", WaterInteractions::snapshot(), SNAPSHOT_SAVELOAD );
 		if (auto *motion = TheTerrainVisual->vegetationSnapshot())
 			addSnapshotBlock( "CHUNK_VegetationMotion", motion, SNAPSHOT_SAVELOAD );
 	}
@@ -1852,6 +1854,7 @@ void GameState::xferSaveData( Xfer *xfer, SnapshotType which )
 					TheTerrainVisual->weaponScars.marks.empty()) continue;
 			if (TheTerrainVisual && blockInfo->snapshot==&TheTerrainVisual->areaScars &&
 					TheTerrainVisual->areaScars.marks.empty()) continue;
+			if (blockInfo->snapshot==WaterInteractions::snapshot() && WaterInteractions::empty()) continue;
 			if (auto *motion = TheTerrainVisual ? TheTerrainVisual->vegetationSnapshot() : nullptr;
 					motion && blockInfo->snapshot==motion && motion->empty()) continue;
 

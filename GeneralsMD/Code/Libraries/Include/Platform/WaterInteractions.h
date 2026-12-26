@@ -1,0 +1,209 @@
+#pragma once
+#include "Platform/WaterAircraftRipple.h"
+#include <algorithm>
+#include <array>
+#include <cmath>
+
+// Client-side surface events. Only short impacts are saved. The live fields
+// are sampled from their damage modules again after a reload or fog change.
+namespace WaterInteractions {
+enum Kind : unsigned char {
+    // 0..2 are the existing rotor, jet and aircraft impact packet kinds.
+    Pressure=3, Heat, Poison, Beta, Gamma, Radiation, Disabled
+};
+
+struct Point { float x=0, y=0, z=0; };
+struct Pulse {
+    Point at;
+    float radius=0;
+    int start=0;
+    Kind kind=Pressure;
+    bool fallback=false;
+    bool emitted=false;
+
+    bool valid() const {
+        return (kind==Pressure || kind==Heat || kind==Disabled) && start>=0 &&
+               std::isfinite(at.x) && std::isfinite(at.y) && std::isfinite(at.z) &&
+               radius>0 && radius<=300;
+    }
+    float lifetime() const {
+        if(kind==Disabled) return .30f;
+        if(kind==Heat) return .85f;
+        return std::clamp(1.7f+.017f*radius,1.8f,5.f);
+    }
+    float reach() const {
+        return kind==Pressure ? std::clamp(19.f+1.85f*radius,12.f,330.f) :
+                               std::clamp(radius*1.35f,12.f,65.f);
+    }
+};
+inline float distance2(Point a,Point b) {
+    const float x=a.x-b.x,y=a.y-b.y;
+    return x*x+y*y;
+}
+
+struct History {
+    static constexpr unsigned Capacity=32;
+    std::array<Pulse,Capacity> pulses{};
+    unsigned count=0;
+    int observer=-1, tick=-1;
+
+    void advance(int now,int viewer,float fps) {
+        if(viewer!=observer || now<tick) count=0;
+        observer=viewer;
+        tick=now;
+        unsigned n=0;
+        for(unsigned i=0;i<count;++i) {
+            const auto &p=pulses[i];
+            if(p.start<=now && (now-p.start)<fps*p.lifetime()) pulses[n++]=p;
+        }
+        count=n;
+    }
+
+    // One weapon can produce an FX list, several damage bands and a body
+    // impact. Retain the strongest band without restarting its clock.
+    bool add(Pulse p,float fps) {
+        if(!p.valid() || p.start!=tick) return false;
+        for(unsigned i=0;i<count;++i) {
+            auto &old=pulses[i];
+            const float separation=old.kind==Heat && p.kind==Heat ? 9.f : 4.f;
+            if(tick-old.start>.28f*fps || distance2(p.at,old.at)>separation*separation ||
+               std::abs(p.at.z-old.at.z)>2.f) continue;
+            if(!old.fallback && p.fallback) return false;
+            if(old.fallback==p.fallback && old.kind==p.kind && old.radius>=p.radius) return false;
+            p.start=old.start;
+            p.emitted=old.emitted;
+            old=p;
+            return true;
+        }
+        if(count==Capacity) {
+            // A stream of debris must not evict a large wave at ignition.
+            unsigned victim=0;
+            auto score=[&](const Pulse &a) {return a.radius*(1.f-(tick-a.start)/(fps*a.lifetime()));};
+            for(unsigned i=1;i<count;++i) if(score(pulses[i])<score(pulses[victim])) victim=i;
+            if(score(pulses[victim])>p.radius) return false;
+            pulses[victim]=p;
+        } else pulses[count++]=p;
+        return true;
+    }
+};
+
+struct Event {
+    Point at;
+    float radius, strength, seconds, duration;
+    Kind kind;
+
+    // Share the geometry with the shader. Both use world units.
+    float progress() const { return duration>0 ? std::clamp(seconds/duration,0.f,1.f) : 0.f; }
+    float front() const {
+        const float t=progress();
+        return radius*(.045f+.9f*t*(1.45f-.45f*t));
+    }
+    float width() const { return .046f*radius+(std::min)(.055f*radius,2.4f); }
+};
+
+// Shared fixed-size packet, updated once at the read barrier. Keep the
+// aircraft entries already written by this draw, including on river passes.
+struct Frame {
+    std::array<Event,WaterAircraftRipple::MaxEvents> events{};
+    unsigned count=0;
+    struct Steam { Point at; float radius,density; };
+    std::array<Steam,24> steam{};
+    unsigned steamCount=0;
+    void vent(Point p,float radius,float density) {
+        if(density<=0) return;
+        // Adjacent jets share a plume, independent of how often the weapon
+        // updates. Keep the centre on the wet side of the bank.
+        for(unsigned i=0;i<steamCount;++i) {
+            auto &v=steam[i];
+            if(distance2(p,v.at)>144 || std::abs(p.z-v.at.z)>2.f) continue;
+            v.radius=(std::max)(v.radius,radius);
+            v.density=(std::max)(v.density,density);
+            return;
+        }
+        if(steamCount<steam.size()) steam[steamCount++]={p,radius,density};
+    }
+    struct Crest { Point at; float front,width,amplitude; };
+    std::array<Crest,6> crests{};
+    unsigned crestCount=0;
+    // Drop the small sub-grid waves from the geometry pass. Their
+    // reflections, foam and fine travelling normals still run per pixel.
+    void prepareCrests() {
+        crestCount=0;
+        for(unsigned i=0;i<count && crestCount<crests.size();++i) {
+            const auto &e=events[i];
+            if(e.kind!=Pressure || e.radius<42.f || !(e.duration>0)) continue;
+            const float t=e.progress();
+            const float amplitude=(std::min)(1.8f,e.strength*e.radius*.013f)*(1.f-t*t);
+            crests[crestCount++]={e.at,e.front(),e.width(),amplitude};
+        }
+    }
+    bool intersects(float level,float minX,float minY,float maxX,float maxY) const {
+        for(unsigned i=0;i<crestCount;++i) {
+            const auto &c=crests[i];
+            const float r=c.front+1.5f*c.width;
+            if(std::abs(c.at.z-level)<.25f && c.at.x+r>=minX && c.at.x-r<=maxX &&
+               c.at.y+r>=minY && c.at.y-r<=maxY) return true;
+        }
+        return false;
+    }
+    float height(float x,float y,float level) const {
+        float h=0;
+        for(unsigned i=0;i<crestCount;++i) {
+            const auto &c=crests[i];
+            const float dx=x-c.at.x,dy=y-c.at.y;
+            const float edge=c.front+1.5f*c.width;
+            if(std::abs(dx)>edge || std::abs(dy)>edge || std::abs(c.at.z-level)>=.25f) continue;
+            const float u=(std::sqrt(dx*dx+dy*dy)-c.front)/c.width;
+            if(u>1.5f || u< -3.85f) continue;
+            auto lobe=[](float v) { float l=(std::max)(0.f,1.f-.45f*v*v); return l*l; };
+            h+=c.amplitude*(lobe(u)-.42f*lobe(u+2.35f));
+        }
+        return h;
+    }
+    void add(Event e) {
+        if(!(e.strength>0) || !(e.radius>0) || e.kind==Disabled) return;
+        auto score=[](const Event& a) { return a.strength*(std::min)(a.radius,130.f); };
+        unsigned i=count;
+        // Merge neighbouring jets before applying the packet limit. Reinsert
+        // a stronger replacement in order so the next cut drops the weakest.
+        if(e.kind==Heat) for(unsigned j=0;j<count;++j) {
+            const auto &a=events[j];
+            if(a.kind==Heat && std::abs(a.at.z-e.at.z)<2 &&
+               distance2(a.at,e.at)<.36f*a.radius*a.radius) {
+                if(score(e)<=score(a)) return;
+                i=j;
+                break;
+            }
+        }
+        if(i==count) {
+            if(count==events.size()) {
+                if(score(e)<=score(events[count-1])) return;
+                --i;
+            } else ++count;
+        }
+        while(i && score(e)>score(events[i-1])) { events[i]=events[i-1]; --i; }
+        events[i]=e;
+    }
+    unsigned append(float (&packet)[WaterAircraftRipple::Registers][4],unsigned used) const {
+        using namespace WaterAircraftRipple;
+        for(unsigned i=0;i<count && used<MaxEvents;++i) {
+            const Event &e=events[i];
+            const unsigned j=HeaderRegisters+EventRegisters*used;
+            float *a=packet[j],*b=packet[j+1],*c=packet[j+2];
+            a[0]=e.at.x; a[1]=e.at.y; a[2]=e.at.z; a[3]=e.radius;
+            b[0]=e.kind==Pressure ? e.front() : 0.f;
+            b[1]=e.kind==Pressure ? e.width() : 0.f;
+            b[2]=e.strength; b[3]=e.seconds;
+            c[0]=float(e.kind); c[1]=e.duration; c[2]=c[3]=0;
+            for(unsigned k=0;k<2;++k) {
+                const float lo=a[k]-e.radius,hi=a[k]+e.radius;
+                packet[1][k]=used ? (std::min)(packet[1][k],lo) : lo;
+                packet[1][k+2]=used ? (std::max)(packet[1][k+2],hi) : hi;
+            }
+            ++used;
+        }
+        packet[0][0]=float(used);
+        return used;
+    }
+};
+} // namespace WaterInteractions

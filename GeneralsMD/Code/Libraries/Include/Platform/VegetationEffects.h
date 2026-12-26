@@ -30,6 +30,7 @@ struct Hit {
     Effect effect=Effect::Off;
     float radius=0, scar=0, wave=0;
     WeaponMark::Kind kind=WeaponMark::Heavy;
+    bool timedFlame=false; // Repeated damage from one live patch, not a fresh impact.
 
     // A fuel-air detonation can reach the ground from above it. Project the
     // sphere onto the ground, keeping the old tolerance for ground contacts.

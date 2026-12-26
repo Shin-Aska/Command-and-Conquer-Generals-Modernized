@@ -42,6 +42,12 @@ float4 main([[vk::location(0)]] float4 local:TEXCOORD0):SV_Target0 {
     float taper=local.w>0?1+.28*max(0.,local.z):1;
     float3 p=float3(local.xy*taper,local.z);
     float radial=saturate(1-dot(p,p));
+    // Cold droplets have no heat or glow. The blue lane normally holds
+    // at most the soot's skylight (or the blue share of the flame).
+    if(local.w<=-4.) {
+        float mist=(-4.-local.w)*radial*radial;
+        return float4(0.,mist*.46,mist,0.);
+    }
     float heat=max(local.w,0)*radial;
     float soot=max(-local.w,0)*radial*radial;
     float sky=saturate(.52+dot(local.xyz,float3(-.62,-.35,.88)));
@@ -233,7 +239,7 @@ float4 main([[vk::location(0)]] float2 uv:TEXCOORD0,float4 pixel:SV_Position):SV
         float segment=stepLength*stride;
         float3 halo=float3(.024,.0041,.0005)*cell.a;
 #ifdef BLACK_NAPALM
-        halo+=float3(-.023,.0019,.0235)*cell.b;
+        halo+=float3(-.023,.0019,.0235)*min(cell.a,cell.b);
 #endif
         result.rgb+=halo*(1-result.a)*segment;
         float fuel=cell.r+.11*cell.a;
@@ -268,11 +274,15 @@ float4 main([[vk::location(0)]] float2 uv:TEXCOORD0,float4 pixel:SV_Position):SV
         float soot=cell.g*charcoal*(1-.83*fire)*Flow.w;
 #ifdef BLACK_NAPALM
         float sun=saturate(.60+.33*flow.b+.25*f.r);
+        float vapor=saturate((cell.b-cell.a)/max(.015,cell.g));
 #else
-        float sun=cell.b/max(.015,cell.g);
+        float sky=cell.b/max(.015,cell.g);
+        float sun=saturate(sky);
+        float vapor=saturate(sky-1.);
 #endif
         float light=.13+.42*sun+.26*f.g+.15*w.b-.16*cell.g;
         float3 smoke=max(.05,light)*float3(.96,.965,1.)+lerp(float3(1.36,.37,.074),float3(.15,.33,1.36),blue)*cell.a;
+        smoke=lerp(smoke,float3(.82,.89,.95)*(.88+.21*flow.b+.17*f.g),vapor);
 #ifdef WINTER
         // Backlit droplets scatter more light than soot. Only wall contacts
         // use the cold plume, never the independent spreading fire test.
@@ -289,7 +299,7 @@ float4 main([[vk::location(0)]] float2 uv:TEXCOORD0,float4 pixel:SV_Position):SV
         float4 incident=density(gridBase+gridDir*stop);
         float3 glow=float3(1.07,.33,.05)*incident.a;
 #ifdef BLACK_NAPALM
-        glow+=float3(-.97,.05,1.)*incident.b;
+        glow+=float3(-.97,.05,1.)*min(incident.a,incident.b);
 #endif
         result.rgb+=(1-result.a)*glow;
     }

@@ -39,6 +39,7 @@ std::vector<uint16_t> templateIndices(unsigned shape);
 struct Emitter {
     // Blue napalm occupies the high range of positive heat. Soot stays negative.
     static constexpr float Blue=4.f;
+    static constexpr float Steam=-4.f;
     Vec center;
     float strength;
     Vec radius;

@@ -56,6 +56,10 @@ static Hit describe(const WeaponTemplate& weapon,Area area,const char* field) {
         !(weapon.getAffectsMask()&(WEAPON_AFFECTS_ALLIES|WEAPON_AFFECTS_ENEMIES|WEAPON_AFFECTS_NEUTRALS)))
         return {};
     area.family=family(weapon.getDamageType());
+    // A damaging beam trail heats water for its actual lifetime. Its land
+    // trail is handled by the launcher, including the spaces between pulses.
+    const bool beam=field && weapon.getDamageType()==DAMAGE_PARTICLE_BEAM;
+    if (beam) area.family=Effect::Flame;
     if (area.family==Effect::Auto && rules.weapons.empty() && (!field || rules.fields.empty())) return {};
     if (!field && rules.weapons.empty() && (toxin(area.family) || area.family==Effect::Radiation)) return {};
     const auto name=weapon.getName();
@@ -77,7 +81,8 @@ static Hit describe(const WeaponTemplate& weapon,Area area,const char* field) {
     if (field && rule.effect==Effect::Auto && area.family==Effect::Flame &&
         (equal(field,"FireFieldUpgradedSmall") || equal(name.str(),"SmallFireFieldWeaponUpgraded")))
         area.family=Effect::BlueFlame;
-    const auto hit=resolve(area,name.str(),rule);
+    auto hit=resolve(area,name.str(),rule);
+    if (beam && rule.effect==Effect::Auto) hit.kind=WeaponMark::Beam;
     // An unrecognised or tiny effect leaves the old art-driven fallback
     // available. An explicit opt-out must also suppress a matching FX blast.
     if (hit.effect==Effect::Off && rule.effect!=Effect::Off) return {};
@@ -87,14 +92,21 @@ static Hit describe(const WeaponTemplate& weapon,Area area,const char* field) {
 Hit detonation(const WeaponTemplate& weapon,Area area,const Object* source) {
     // A timed emitter fires at its own position. Respect a Field opt-out
     // here too, so its periodic damage cannot keep scorching the same spot.
-    if (source && !rules.fields.empty() &&
+    const bool patch=source &&
         (source->isKindOf(KINDOF_CLEANUP_HAZARD) || source->isKindOf(KINDOF_NO_COLLIDE)) &&
-        !source->isKindOf(KINDOF_PROJECTILE) && !source->isKindOf(KINDOF_AIRCRAFT)) {
-        const auto field=source->getTemplate()->getName();
-        if (rules.fields.find(field.str())!=rules.fields.end())
-            return describe(weapon,area,field.str());
+        !source->isKindOf(KINDOF_PROJECTILE) && !source->isKindOf(KINDOF_AIRCRAFT);
+    const auto name=patch && !rules.fields.empty() ? source->getTemplate()->getName() : AsciiString();
+    auto hit=describe(weapon,area,!name.isEmpty() && rules.fields.find(name.str())!=rules.fields.end()
+        ? name.str() : nullptr);
+    if (patch && flame(hit.effect)) {
+        // Water follows the live owner. Recording every FireWeaponUpdate
+        // pulse would fill the impact history and boil after deletion.
+        static const NameKeyType fire=NAMEKEY("FireWeaponUpdate"), life=NAMEKEY("LifetimeUpdate"),
+            remove=NAMEKEY("DeletionUpdate");
+        hit.timedFlame=source->findUpdateModule(fire) &&
+            (source->findUpdateModule(life) || source->findUpdateModule(remove));
     }
-    return describe(weapon,area,nullptr);
+    return hit;
 }
 
 Hit fieldWeapon(const WeaponTemplate& weapon,Area area,const char* field) {

@@ -60,6 +60,7 @@
 #include "GameLogic/Module/FireWeaponUpdate.h"
 #include "GameLogic/Module/BodyModule.h"
 #include "GameClient/VegetationEffects.h"
+#include "GameClient/WaterInteractions.h"
 #include "GameLogic/Module/DeletionUpdate.h"
 #include "GameLogic/PartitionManager.h"
 #include "GameClient/ObserverCamera.h"
@@ -2148,13 +2149,14 @@ static constexpr size_t MaxFieldFires = 64;
 
 // Follow the damaging module. Custom art, a camera change and reloading
 // an active field must all produce the same exposure.
-static void collectWeaponFields(W3DGrassBuffer &grass,veg::Battlefield &field,int now,
+static void collectWeaponFields(W3DGrassBuffer *buffer,veg::Battlefield *land,int now,
 	std::vector<veg::Surface::Exposure> &exposure)
 {
 	using namespace VegetationEffects;
 	static NameKeyType lifetime=NAMEKEY("LifetimeUpdate"), deletion=NAMEKEY("DeletionUpdate"),
 		fire=NAMEKEY("FireWeaponUpdate");
 	const float fps=LOGICFRAMES_PER_GAME_SECOND_REAL;
+	const int observer=TheObserverCamera.getShroudPlayerIndex();
 	auto &history=TheTerrainVisual->weaponScars.marks;
 	for (Object *owner=TheGameLogic->getFirstObject(); owner; owner=owner->getNextObject()) {
 		// Retail poison and radiation have CLEANUP_HAZARD. Fire patches
@@ -2176,10 +2178,12 @@ static void collectWeaponFields(W3DGrassBuffer &grass,veg::Battlefield &field,in
 		const Coord3D &p=*owner->getPosition();
 		const auto *draw=owner->getDrawable();
 		if ((draw && (draw->getStealthLook()==STEALTHLOOK_INVISIBLE || draw->getFullyObscuredByShroud())) ||
-			!field.surface.contains(p.x,p.y) || TheTerrainLogic->isUnderwater(p.x,p.y) ||
-			ThePartitionManager->getShroudStatusForPlayer(field.observer,&p)!=CELLSHROUD_CLEAR) continue;
+			ThePartitionManager->getShroudStatusForPlayer(observer,&p)!=CELLSHROUD_CLEAR) continue;
 		const float z=TheTerrainRenderObject->getDrawHeight(p.x,p.y);
-		if (fabsf(p.z-z)>FIELD_ON_GROUND) continue;
+		Real level=0;
+		const bool wet=TheTerrainLogic->isUnderwater(p.x,p.y,&level);
+		if (p.z<z-FIELD_ON_GROUND || p.z>(wet ? level : z)+FIELD_ON_GROUND ||
+			(wet && p.z>level && TheTerrainLogic->findBridgeAt(&p))) continue;
 		const veg::Vec at{p.x,p.y,z};
 		const unsigned id=unsigned(owner->getID());
 		const auto objectName=owner->getTemplate()->getName();
@@ -2199,6 +2203,12 @@ static void collectWeaponFields(W3DGrassBuffer &grass,veg::Battlefield &field,in
 				weapon->getPrimaryDamage(bonus),weapon->getPrimaryDamageRadius(bonus),
 				weapon->getSecondaryDamage(bonus),weapon->getSecondaryDamageRadius(bonus)},objectName.str());
 			if (hit.radius<4) continue;
+			WaterInteractions::field(p,hit,born,expires,id,wet,level);
+			// A field centred in the channel can still burn the bank. Fire
+			// roots and individual scorch texels must themselves be on land.
+			if (!land || hit.kind==WeaponMark::Beam || !land->surface.touchesLand(at,hit.radius)) continue;
+			auto &field=*land;
+			auto &grass=*buffer;
 			static const bool report = std::getenv("ZH_VEGETATION_REPORT")!=nullptr;
 			if (report && now%90==0)
 				std::fprintf(stderr,"Vegetation field: tick=%d owner=%s weapon=%s type=%d radius=%.1f expires=%d\n",
@@ -2255,13 +2265,18 @@ static void updateWeaponFields(int now)
 	auto *grass=TheTerrainRenderObject?TheTerrainRenderObject->grassBuffer():nullptr;
 	auto *field=grass?grass->interactions():nullptr;
 	for (auto &entry : s_fieldStates) entry.second.radiationFire=false;
-	if (!field) return;
-	field->beginRadiation();
-	field->fieldFires.clear();
+	WaterInteractions::beginFields(now);
+	if (field) {
+		field->beginRadiation();
+		field->fieldFires.clear();
+	}
 	std::vector<veg::Surface::Exposure> exposure;
-	if (TheGlobalData->m_interactiveVegetation && TheTerrainVisual && TheTerrainLogic && ThePartitionManager &&
-		field->observer==TheObserverCamera.getShroudPlayerIndex())
-		collectWeaponFields(*grass,*field,now,exposure);
+	auto *land=field && TheGlobalData->m_interactiveVegetation &&
+		field->observer==TheObserverCamera.getShroudPlayerIndex() ? field : nullptr;
+	if ((land || WaterInteractions::enabled()) && TheTerrainRenderObject && TheTerrainVisual && TheTerrainLogic && ThePartitionManager)
+		collectWeaponFields(grass,land,now,exposure);
+	WaterInteractions::publish();
+	if (!field) return;
 	// If the original radiation cloud exists, keep its haze and heat in sync
 	// with the active owner. The vegetation does not require that particle.
 	for (auto &entry : s_fieldStates) {
@@ -2991,14 +3006,23 @@ void W3DParticleSystemManager::takeReadsForRender( void )
 					continue;
 				const Bool fire = sys->getTemplate()->isFireLook() &&
 					(sys->getShaderType() == ParticleSystemInfo::ADDITIVE || sys->getTemplate()->isEmissive());
-				const Bool steam = FireSmokePolicy::sameName(sys->getTemplate()->getName().str(), FireSmokePolicy::SteamTemplate);
-				if (!fire && !steam)
+				const auto name=sys->getTemplate()->getName();
+				const Bool steam = FireSmokePolicy::sameName(name.str(), FireSmokePolicy::SteamTemplate);
+				const bool groundFire = WaterInteractions::enabled() && FireSmokePolicy::dryBeamArt(name.str());
+				if (!fire && !steam && !groundFire)
 					continue;
 				const Coord3D local = {0.0f, 0.0f, 0.0f};
 				Coord3D emitter;
 				sys->getWorldEmissionPosition(local, &emitter);
 				Real waterZ = 0.0f;
 				const Bool hasWater = TheTerrainLogic->isUnderwater(emitter.x, emitter.y, &waterZ);
+				// Retail beam magma and flames have a one-unit lift and no
+				// FireLook tag. Preserve the beam, flash, sounds and damage.
+				if (groundFire && hasWater && emitter.z<=waterZ+1.1f) {
+					m_fireWaterFades.emplace(sys->getSystemID(),0.f);
+					continue;
+				}
+				if (!fire && !steam) continue;
 				const Real fade = fire ? FireLights::waterVisibility(hasWater, emitter.z, waterZ) : 1.0f;
 				if (fade < 1.0f)
 					m_fireWaterFades.emplace(sys->getSystemID(), fade);
@@ -3409,8 +3433,9 @@ void W3DParticleSystemManager::drawVegetationFire(RenderInfoClass &rinfo, const 
                                                   const W3DGrassBuffer &grass)
 {
     const auto *field = grass.interactions();
+    const auto &water=WaterInteractions::published();
     if (field->fires.empty() && field->radiationZones.empty() && field->beamPulses.empty() &&
-        field->fieldFires.empty()) return;
+        field->fieldFires.empty() && !water.steamCount) return;
 
     const float seconds = float(field->tick) / LOGICFRAMES_PER_GAME_SECOND_REAL;
     std::unordered_map<unsigned, float> visibleWalls;
@@ -3418,6 +3443,23 @@ void W3DParticleSystemManager::drawVegetationFire(RenderInfoClass &rinfo, const 
     const float wind = .78f;
     std::vector<veg::Emitter> sources;
     bool winter = false, wall = false;
+    // Deposit rising droplets in the same bounded volume as the flames.
+    // They never supply light, ignite grass or allocate another render pass.
+    for (unsigned i=0;i<water.steamCount;++i) {
+        const auto &v=water.steam[i];
+        const auto &p=v.at;
+        if (std::fabs(bbox.Center.X-p.x)>bbox.Extent.X+48.f ||
+            std::fabs(bbox.Center.Y-p.y)>bbox.Extent.Y+48.f) continue;
+        const float phase=seconds*.95f+p.x*.027f+p.y*.052f;
+        for (int j=0;j<3;++j) {
+            const float a=phase+j/3.f,t=a-std::floor(a);
+            const float size=v.radius*(.65f+.87f*t);
+            const float density=v.density*veg::art::smooth(4.f*t*(1.f-t))*.68f;
+            const float z=v.radius*(.47f+2.42f*t);
+            const veg::Vec at{p.x+z*(.20f+.26f*t),p.y+size*.24f*std::sin(a*4.f),p.z+z};
+            sources.push_back({at,veg::Emitter::Steam-density,{size,size*.86f,size*1.52f},.23f});
+        }
+    }
     m_fireSpriteWeights.assign(m_frameView.size(), 1.f);
     for (size_t v = 0; v < m_frameView.size(); ++v)
     {

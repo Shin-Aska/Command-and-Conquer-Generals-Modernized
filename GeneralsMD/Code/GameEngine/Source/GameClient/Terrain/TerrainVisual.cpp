@@ -31,6 +31,7 @@
 #include "PreRTS.h"	// This must go first in EVERY cpp file int the GameEngine
 #include "Common/Xfer.h"
 #include "GameClient/TerrainVisual.h"
+#include "GameClient/WaterInteractions.h"
 #include <cmath>
 
 
@@ -80,6 +81,7 @@ void TerrainVisual::reset( void )
 	nuclearScars.clear();
 	weaponScars.clear();
 	areaScars.clear();
+	WaterInteractions::reset();
 	m_filenameString.clear();
 
 }  // end reset

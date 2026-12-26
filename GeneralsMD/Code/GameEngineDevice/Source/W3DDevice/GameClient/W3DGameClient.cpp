@@ -48,6 +48,7 @@
 #include "GameClient/Drawable.h"
 #include "GameClient/GameClient.h"
 #include "GameClient/VegetationEffects.h"
+#include "GameClient/WaterInteractions.h"
 #include "GameClient/ObserverCamera.h"
 #include "GameClient/ParticleSys.h"
 #include "GameLogic/PartitionManager.h"
@@ -166,6 +167,10 @@ void W3DGameClient::addScorch(const Coord3D *pos, Real radius, Scorches type)
 	const Coord3D at = *pos;
 	LOGIC_AFTER_TICK( [=]() { addScorch( &at, radius, type ); } );
 	LOGIC_CENSUS( CENSUS_GAMECLIENT );
+	// Original effects (including the Particle Cannon) also request a
+	// terrain decal independently of the optional Battle Marks layer.
+	if (WaterInteractions::enabled() && TheTerrainLogic && TheTerrainLogic->isUnderwater(at.x,at.y))
+		return;
 	if (TheTerrainRenderObject)
 	{
 		Vector3 loc(pos->x, pos->y, pos->z);
@@ -178,13 +183,18 @@ void W3DGameClient::vegetationHit(const Coord3D &at, const VegetationEffects::Hi
 {
 #if defined(ZH_RENDERER_SDL_GPU)
 	LOGIC_AFTER_TICK( [=]() { vegetationHit(at,hit); } );
-	if (!TheTerrainRenderObject || !TheTerrainRenderObject->grassBuffer() || !TheTerrainLogic ||
-		!ThePartitionManager || !TheGlobalData->m_interactiveVegetation || TheGlobalData->m_classicGraphics ||
-		TheTerrainLogic->isUnderwater(at.x,at.y) ||
+	if (!TheTerrainLogic || !ThePartitionManager || TheGlobalData->m_classicGraphics ||
 		ThePartitionManager->getShroudStatusForPlayer(TheObserverCamera.getShroudPlayerIndex(),&at)!=CELLSHROUD_CLEAR)
 		return;
+	Real level=0,bed=0;
+	const bool wet=TheTerrainLogic->isUnderwater(at.x,at.y,&level,&bed);
+	if (wet && at.z>level && TheTerrainLogic->findBridgeAt(&at)) return;
+	// Both a hit on the bed and a hit at the waterline reach this surface.
+	// Keep the spherical projection for airbursts above it.
 	auto ground=hit;
-	if (ground.project(at.z-TheTerrainLogic->getGroundHeight(at.x,at.y)))
+	if (!ground.project(wet && at.z>=bed ? (std::max)(0.f,at.z-level) : at.z-bed)) return;
+	WaterInteractions::hit(at,ground);
+	if (TheGlobalData->m_interactiveVegetation && TheTerrainRenderObject && TheTerrainRenderObject->grassBuffer())
 		TheTerrainRenderObject->grassBuffer()->vegetationHit(at,ground);
 #endif
 }
@@ -196,9 +206,12 @@ void W3DGameClient::vegetationBlast(const Coord3D *pos, Real radius)
 	const Coord3D at = *pos;
 	LOGIC_AFTER_TICK( [=]() { vegetationBlast(&at, radius); } );
 	if (!TheTerrainRenderObject || !TheTerrainRenderObject->grassBuffer() || !TheTerrainLogic ||
-		!ThePartitionManager || TheTerrainLogic->isUnderwater(pos->x, pos->y) ||
+		!ThePartitionManager || TheGlobalData->m_classicGraphics ||
 		ThePartitionManager->getShroudStatusForPlayer(TheObserverCamera.getShroudPlayerIndex(), pos) != CELLSHROUD_CLEAR)
 		return;
+	Real level=0;
+	if (TheTerrainLogic->isUnderwater(pos->x,pos->y,&level) && pos->z>level &&
+		TheTerrainLogic->findBridgeAt(pos)) return;
 	TheTerrainRenderObject->grassBuffer()->blast(*pos, radius);
 #endif
 }
@@ -209,11 +222,15 @@ void W3DGameClient::weaponGroundHit(const Coord3D &at, WeaponMark::Kind kind, Re
 {
 #if defined(ZH_RENDERER_SDL_GPU)
 	LOGIC_AFTER_TICK( [=]() { weaponGroundHit(at,kind,radius,source,remnant); } );
-	if (!TheGlobalData->m_interactiveVegetation || !TheTerrainRenderObject || !ThePartitionManager ||
-		!TheTerrainLogic || !TheTerrainRenderObject->grassBuffer()) return;
-	const Bool visible = !TheTerrainLogic->isUnderwater(at.x,at.y) &&
-		at.z-TheTerrainLogic->getGroundHeight(at.x,at.y) <= 15.f &&
+	if (TheGlobalData->m_classicGraphics || !ThePartitionManager || !TheTerrainLogic) return;
+	Real level=0,bed=0;
+	const Bool wet=TheTerrainLogic->isUnderwater(at.x,at.y,&level,&bed);
+	const Bool visible = at.z-(wet ? level : bed) <= 15.f &&
+		!(wet && at.z>level && TheTerrainLogic->findBridgeAt(&at)) &&
 		ThePartitionManager->getShroudStatusForPlayer(TheObserverCamera.getShroudPlayerIndex(), &at) == CELLSHROUD_CLEAR;
+	if (visible && kind==WeaponMark::Beam)
+		WaterInteractions::hit(at,{VegetationEffects::Effect::Flame,radius});
+	if (!TheGlobalData->m_interactiveVegetation || !TheTerrainRenderObject || !TheTerrainRenderObject->grassBuffer()) return;
 	TheTerrainRenderObject->grassBuffer()->weaponGroundHit(
 		{at.x,at.y,radius,kind,unsigned(remnant)}, unsigned(source), visible);
 #endif
@@ -268,7 +285,7 @@ void W3DGameClient::structureFell(const Coord3D *pos, Real radius)
 /** The Water Splashes option: a blast or a falling body came down at pos.  In water it throws a splash
 	* and, where the water has depth, foam and rings, sized by radius, from the surface.
 	* ParticleSystemReforged.ini holds the systems, outside the multiplayer checksum.  Classic Graphics
-	* and renderers without this provider keep EA's water; Modern water has its own foam. */
+	* and renderers without this provider keep EA's water. */
 //-------------------------------------------------------------------------------------------------
 static Real waterSplashBrightness()
 {
@@ -296,11 +313,16 @@ Bool W3DGameClient::getAircraftWaterSplashLighting(const Coord3D *pos, Real &bri
 //-------------------------------------------------------------------------------------------------
 void W3DGameClient::splashInWater(const Coord3D *pos, Real radius)
 {
-	if (!TheGlobalData->m_waterSplashes || TheGlobalData->m_classicGraphics || TheGlobalData->m_waterStyle != 0
-		|| !DX8Wrapper::Supports_Renderer_Feature(RendererFeature::ClassicWaterSplashes))
-		return;
+	const bool modern = WaterInteractions::enabled();
+	if (!modern && (TheGlobalData->m_classicGraphics || !TheGlobalData->m_waterSplashes ||
+		TheGlobalData->m_waterStyle != 0 ||
+		!DX8Wrapper::Supports_Renderer_Feature(RendererFeature::ClassicWaterSplashes))) return;
 	const Coord3D at = *pos;
 	LOGIC_AFTER_TICK( [=]() { splashInWater( &at, radius ); } );
+	if (modern) {
+		WaterInteractions::hit(at,{VegetationEffects::Effect::Blast,radius},true);
+		return;
+	}
 
 	// any higher is a blast in the air; at or under the surface is what lands, since a shell comes down on
 	// the bed.  The surface, not the bed, is where the water shows.
