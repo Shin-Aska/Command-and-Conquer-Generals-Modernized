@@ -20,8 +20,10 @@ tracks which Linux features were accepted upstream.
 
 - **Modern water** ripples under explosions, steams under fire and shows
   active toxin and radiation fields. **Water Splashes** adds spray. Blasts
-  just offshore can topple trees and scorch the bank. Saves keep waves
-  in motion and restore the map's shoreline surf.
+  just offshore can topple trees and scorch the bank. Individual waves
+  remain visible during artillery barrages. With Interactive Vegetation on,
+  nuclear scorch marks extend into the shallows. Saves keep waves in motion
+  and restore the map's shoreline surf.
 
 - **Interactive Vegetation** reads mod weapons and timed hazards automatically.
   Blast waves flatten grass and topple trees. Saves preserve falling trees,
