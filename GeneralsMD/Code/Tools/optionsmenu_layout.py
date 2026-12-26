@@ -106,7 +106,7 @@ MENU_CHECKS = ["CheckTreeSway"]
 # Combo boxes OptionsMenu.cpp fills in by name for the same reason: the monitors on the desktop and
 # the audio endpoints are not a range a catalog row can describe, and the speaker setup is EA's
 # SpeakerType string in Options.ini, which the audio manager reads itself.
-MENU_COMBOS = ["ComboBoxMonitor", "ComboBoxSpeakerType", "ComboBoxAudioDevice"]
+MENU_COMBOS = ["ComboBoxMonitor", "ComboBoxGraphicsAdapter", "ComboBoxSpeakerType", "ComboBoxAudioDevice"]
 
 # The catalog's shadow rows, which stood in GameData.ini with no control until the Effects page.
 SHADOW_CHECKS = ["Check3DShadows", "Check2DShadows", "CheckCloudShadows", "CheckInfantryShadows",
@@ -141,6 +141,8 @@ CHECK, LABEL, COMBO, SLIDER = "Retaliation", "DetailLabel", "ComboBoxDetail", "S
 NEW_CONTROLS = [
     (LABEL,  "LabelMonitor",           "GUI:Monitor"),
     (COMBO,  "ComboBoxMonitor",        None),
+    (LABEL,  "LabelGraphicsAdapter",   "GUI:GraphicsAdapter"),
+    (COMBO,  "ComboBoxGraphicsAdapter", None),
     (LABEL,  "LabelWindowMode",        "GUI:WindowMode"),
     (COMBO,  "ComboBoxWindowMode",     None),
     (LABEL,  "LabelFullscreenScaling", "GUI:FullscreenScaling"),
@@ -324,9 +326,10 @@ READOUTS = [
 #   (name, label key whose entries 0..count-1 it shows, count)
 # The resolution's line is one short sentence, shown only when the monitor lists the picked size.
 NOTES = [("DetailNote", "GUI:DetailNote", 5), ("ResolutionNote", "GUI:ResolutionNote", 1),
-         ("RenderScaleNote", "GUI:RenderScaleNote", 1)]
+         ("RenderScaleNote", "GUI:RenderScaleNote", 1),
+         ("GraphicsAdapterNote", "GUI:GraphicsAdapterNote", 1)]
 NOTE_HEIGHT = 80
-NOTE_HEIGHTS = {"ResolutionNote": 20, "RenderScaleNote": 20}
+NOTE_HEIGHTS = {"ResolutionNote": 20, "RenderScaleNote": 20, "GraphicsAdapterNote": 60}
 
 
 def note_height(name):
@@ -406,6 +409,9 @@ GROUP_LAYOUT = [
             # beside Classic Graphics on the Graphics page if there were room
             # the Screen column is full with the monitor and the resolution note
             setting("LabelFrameRateLimit", "ComboBoxFrameRateLimit")]),
+        ("GUI:OptionsGroupHardware", [
+            setting("LabelGraphicsAdapter", "ComboBoxGraphicsAdapter"),
+            ("note", "GraphicsAdapterNote")]),
         # from Interface, whose first column ran past the page once HUD took Layout and HUD Width
         ("GUI:OptionsGroupMenus", [
             setting("LabelMenuTransitionSpeed", "SliderMenuTransitionSpeed", "ValueMenuTransitionSpeed"),

@@ -44,6 +44,11 @@ tracks which Linux features were accepted upstream.
   to 100% in steps of five percentage points. Menus, text and the HUD stay
   at the display resolution.
 
+- **Options → Display → Preferred GPU** shows the active GPU and lets
+  you choose a different one for the next launch. Automatic prefers a
+  compatible dedicated GPU. If your chosen GPU is unavailable, the game
+  falls back to Automatic.
+
 - **Options → Water → Water shading** lets you choose Full, Half or Quarter
   resolution for Modern water independently of the rest of the scene.
   Adjoining water surfaces meet without visible seams at lower settings.

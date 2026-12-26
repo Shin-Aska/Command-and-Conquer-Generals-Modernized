@@ -16153,6 +16153,30 @@ TOOLTIP:FullscreenScaling
 "La façon dont le plein écran remplit un moniteur dont la forme n'est pas celle de votre résolution, comme du 1920x1080 sur un écran 1920x1200 ou du 1024x768 sur un écran large. Étirer remplit chaque pixel ; l'autre garde les proportions de l'image avec des bandes noires."
 END
 
+GUI:OptionsGroupHardware
+"Matériel"
+END
+
+GUI:GraphicsAdapter
+"Carte graphique"
+END
+
+GUI:GraphicsAdapterAuto
+"Automatique"
+END
+
+GUI:GraphicsAdapterUnavailable
+"Indisponible"
+END
+
+GUI:GraphicsAdapterNote0
+"GPU actif\n%ls"
+END
+
+TOOLTIP:GraphicsAdapter
+"Choisissez le GPU à utiliser après le redémarrage. Le mode automatique privilégie une carte dédiée compatible. Ce réglage se modifie dans le menu principal."
+END
+
 GUI:Monitor
 "Moniteur"
 END

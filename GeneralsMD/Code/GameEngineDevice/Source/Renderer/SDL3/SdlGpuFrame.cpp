@@ -21,6 +21,8 @@
 // The device's frame on SDL3 GPU (decision 7, phase A3a).  See SdlGpuFrame.h.
 
 #include "SdlGpuFrame.h"
+#include "Platform/GraphicsAdapters.h"
+#include <algorithm>
 #include "SdlPipelineCache.h"
 #include "SdlGpuFlushPolicy.h"
 #include "SdlGpuDepthFormat.h"
@@ -252,8 +254,16 @@ SdlGpuFrame * SdlGpuFrame::Create(SDL_Window *window, unsigned int width, unsign
 	return Create_With_Diagnostics(window, width, height, error, optionalRayQuery, driverFailed);
 }
 
+#if defined(ZH_SDL_GPU_VULKAN_SIDECAR)
+static void SDLCALL CollectAdapter(void *context, SDL_PropertiesID list, const char *id)
+{
+	auto &devices = static_cast<GraphicsAdapters *>(context)->devices;
+	devices.push_back({id, SDL_GetStringProperty(list, id, "")});
+}
+#endif
+
 SdlGpuFrame * SdlGpuFrame::Create_With_Diagnostics(SDL_Window *window, unsigned int width, unsigned int height,
-	std::string &error, bool optionalRayQuery, bool &driverFailed)
+	std::string &error, bool optionalRayQuery, bool &driverFailed, GraphicsAdapters *adapters)
 {
 	driverFailed = true;
 	SdlGpuFrame * frame = new SdlGpuFrame();
@@ -278,8 +288,17 @@ SdlGpuFrame * SdlGpuFrame::Create_With_Diagnostics(SDL_Window *window, unsigned 
 #endif
 	// SDL checks this hint before the device creation property.
 	SDL_SetHintWithPriority(SDL_HINT_GPU_DRIVER, configuredDriver, SDL_HINT_OVERRIDE);
-	auto createDevice = [debug, configuredDriver](bool requireRayQuery, bool allowRayQuery) {
+	auto createDevice = [debug, configuredDriver, adapters](bool requireRayQuery, bool allowRayQuery) {
 		SDL_PropertiesID props = SDL_CreateProperties();
+#if defined(ZH_SDL_GPU_VULKAN_SIDECAR)
+		// The Vulkan backend reports eligible UUID/name pairs from the very
+		// same instance that ranks devices. A retry gets a fresh list.
+		const SDL_PropertiesID list = adapters ? SDL_CreateProperties() : 0;
+		if (list) {
+			SDL_SetNumberProperty(props, "gm.vulkan.adapters", list);
+			SDL_SetStringProperty(props, "gm.vulkan.preferred", adapters->preferred.c_str());
+		}
+#endif
 		SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_DEBUGMODE_BOOLEAN, debug);
 		SDL_SetStringProperty(props, SDL_PROP_GPU_DEVICE_CREATE_NAME_STRING, configuredDriver);
 #if defined(ZH_SDL_GPU_VULKAN)
@@ -294,6 +313,20 @@ SdlGpuFrame * SdlGpuFrame::Create_With_Diagnostics(SDL_Window *window, unsigned 
 			SDL_SetBooleanProperty(props, "zhr.vulkan.ray_query_optional", true);
 		}
 		SDL_GPUDevice *device = SDL_CreateGPUDeviceWithProperties(props);
+#if defined(ZH_SDL_GPU_VULKAN_SIDECAR)
+		if (list) {
+			if (device) {
+				adapters->activeId = SDL_GetStringProperty(props, "gm.vulkan.active", "");
+				adapters->devices.clear();
+				SDL_EnumerateProperties(list, CollectAdapter, adapters);
+				std::sort(adapters->devices.begin(), adapters->devices.end(),
+					[](const GraphicsAdapters::Device &a, const GraphicsAdapters::Device &b) {
+						return a.name == b.name ? a.id < b.id : a.name < b.name;
+					});
+			}
+			SDL_DestroyProperties(list);
+		}
+#endif
 		SDL_DestroyProperties(props);
 		return device;
 	};
@@ -317,6 +350,8 @@ SdlGpuFrame * SdlGpuFrame::Create_With_Diagnostics(SDL_Window *window, unsigned 
 	}
 	driverFailed = false;
 	const SDL_PropertiesID deviceProperties = SDL_GetGPUDeviceProperties(frame->GpuDevice);
+	if (adapters)
+		adapters->activeName = SDL_GetStringProperty(deviceProperties, SDL_PROP_GPU_DEVICE_NAME_STRING, "unknown");
 	fprintf(stderr, "SDL GPU driver: %s (%s), device: %s\n", actualDriver,
 		window ? "window" : "offscreen",
 		SDL_GetStringProperty(deviceProperties, SDL_PROP_GPU_DEVICE_NAME_STRING, "unknown"));

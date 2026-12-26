@@ -15318,6 +15318,30 @@ TOOLTIP:FullscreenScaling
 "Çözünürlüğün oranı monitörünkiyle aynı değilse tam ekranın nasıl dolacağı; 1920x1200 ekranda 1920x1080 ya da geniş ekranda 1024x768 gibi. Ekranı doldur her pikseli kaplar; diğeri görüntünün oranını korur, kenarlara siyah şerit koyar."
 END
 
+GUI:OptionsGroupHardware
+"Donanım"
+END
+
+GUI:GraphicsAdapter
+"Ekran kartı"
+END
+
+GUI:GraphicsAdapterAuto
+"Otomatik"
+END
+
+GUI:GraphicsAdapterUnavailable
+"Kullanılamıyor"
+END
+
+GUI:GraphicsAdapterNote0
+"Etkin ekran kartı\n%ls"
+END
+
+TOOLTIP:GraphicsAdapter
+"Yeniden başlattıktan sonra kullanılacak ekran kartını seçin. Otomatik seçim, uyumlu bir harici ekran kartına öncelik verir. Bu ayarı ana menüden değiştirebilirsiniz."
+END
+
 GUI:Monitor
 "Monitör"
 END

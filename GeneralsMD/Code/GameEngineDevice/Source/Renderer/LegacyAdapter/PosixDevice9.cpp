@@ -26,6 +26,7 @@
 #include "SdlCreationLog.h"
 #include "Platform/EngineShaderName.h"
 #include "Platform/RendererName.h"
+#include "Platform/GraphicsAdapters.h"
 #include "PosixImageOps.h"
 #include "PosixResources9.h"
 #include "SdlGpuFrame.h"
@@ -275,18 +276,31 @@ RenderResult PosixDevice9::Create_Gpu_Frame(bool offscreen)
 #else
 	SDL_Window *presentationWindow = reinterpret_cast<SDL_Window *>(Window);
 #endif
-	Gpu = SdlGpuFrame::Create_With_Diagnostics(presentationWindow, Parameters.BackBufferWidth, Parameters.BackBufferHeight,
-		error.Message, optionalRayQuery, error.DriverFailed);
-	if (Gpu == NULL) {
+	auto &adapters = GraphicsAdapters::current();
+	const auto createFrame = [&]() {
+		Gpu = SdlGpuFrame::Create_With_Diagnostics(presentationWindow, Parameters.BackBufferWidth, Parameters.BackBufferHeight,
+			error.Message, optionalRayQuery, error.DriverFailed, &adapters);
+		if (!Gpu) return false;
+		if (Gpu->Configure_Presentation(Parameters.PresentationInterval != D3DPRESENT_INTERVAL_IMMEDIATE)) return true;
+		error.Message = std::string("cannot configure window presentation: ") + SDL_GetError();
+		delete Gpu;
+		Gpu = NULL;
+		return false;
+	};
+	if (!createFrame() && !adapters.preferred.empty()) {
+		// A card can pass enumeration but fail to create a device or claim this window.
+		fprintf(stderr, "Selected GPU failed: %s. Retrying automatic selection.\n", error.Message.c_str());
+		adapters = {};
+		error = {};
+		createFrame();
+	}
+	if (!Gpu) {
 		fprintf(stderr, "PosixDevice9: SDL GPU frame creation failed: %s\n", error.Message.c_str());
 		return D3DERR_NOTAVAILABLE;
 	}
-	if (!Gpu->Configure_Presentation(Parameters.PresentationInterval != D3DPRESENT_INTERVAL_IMMEDIATE)) {
-		error.Message = std::string("cannot configure window presentation: ") + SDL_GetError();
-		fprintf(stderr, "PosixDevice9: %s\n", error.Message.c_str());
-		delete Gpu;
-		Gpu = NULL;
-		return D3DERR_NOTAVAILABLE;
+	if (adapters.indexOf(adapters.preferred) < 0) {
+		fprintf(stderr, "Selected GPU unavailable. Using automatic selection.\n");
+		adapters.preferred.clear();
 	}
 	Set_Renderer_Name(SDL_GetGPUDeviceDriver(Gpu->Device()));
 	GpuDeviceGeneration = Gpu->Device_Generation();

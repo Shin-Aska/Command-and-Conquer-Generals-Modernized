@@ -44,6 +44,8 @@
 #include "Common/Monitors.h"
 #include "Common/EarlyOptions.h"
 #include "Common/OptionsCatalog.h"
+#include "Platform/GraphicsAdapters.h"
+#include "Lib/WideCharFns.h"
 #include "Platform/RenderEffects.h"
 #include "Platform/RenderPost.h"
 #include "Platform/RenderTeamGlow.h"
@@ -124,6 +126,7 @@ static GameWindow *   comboBoxResolution       = NULL;
 
 static NameKeyType    comboBoxMonitorID         = NAMEKEY_INVALID;
 static GameWindow *   comboBoxMonitor          = NULL;
+static GameWindow *   comboBoxGraphicsAdapter  = NULL;
 
 // What the two display lists hold, entry for entry: the monitors on the desktop, and the sizes the
 // monitor picked in the first list offers.  Filled when the menu opens and, for the sizes, again
@@ -1420,12 +1423,11 @@ void ShowOptionsRestartNotice()
 		return;
 
 	UnicodeString list, message;
-	for( const OptionDef *option : changes )
+	for( const char *label : changes )
 	{
 		if( !list.isEmpty() ) list.concat( u"\n" );
 		list.concat( u"\u2022 " );
-		list.concat( TheGameText->fetch( strcmp( option->iniKey, "Smoke" ) == 0
-			? "GUI:OptionsRestartSmoke" : option->labelKey ) );
+		list.concat( TheGameText->fetch(label) );
 	}
 	message.format( TheGameText->fetch( "GUI:OptionsRestartMessage" ), list.str() );
 	MessageBoxOk( TheGameText->fetch( "GUI:OptionsRestartTitle" ), message, NULL );
@@ -1575,6 +1577,59 @@ static Bool readCatalogWidgets( OptionPreferences &out )
 }
 
 static const Color MENU_ENTRY_COLOR = GameMakeColor( 255, 255, 255, 255 );
+
+// Unlike the monitor, the adapter is chosen before the first window is drawn.
+// The list shows the next launch's choice. The note always describes this run.
+static UnicodeString adapterName( const std::string &name )
+{
+	std::vector<WideChar> text(name.size() + 1);
+	WideCharFromUtf8(name.c_str(), text.data(), text.size());
+	return UnicodeString(text.data());
+}
+
+static void fillGraphicsAdapterList()
+{
+	const auto &adapters = GraphicsAdapters::current();
+	GameWindow *combo = comboBoxGraphicsAdapter;
+	GameWindow *note = TheWindowManager->winGetWindowFromId(NULL, NAMEKEY("OptionsMenu.wnd:GraphicsAdapterNote"));
+	if( !combo ) return;
+	GadgetComboBoxReset(combo);
+	GadgetComboBoxAddEntry(combo, TheGameText->fetch("GUI:GraphicsAdapterAuto"), MENU_ENTRY_COLOR);
+	for( const auto &device : adapters.devices )
+		GadgetComboBoxAddEntry(combo, adapterName(adapters.label(device)), MENU_ENTRY_COLOR);
+	Int selected = adapters.indexOf(pref->getAsciiString("GraphicsAdapter", "").str());
+	if( selected < 0 )
+	{
+		// Keep the preference for a disconnected card until the user picks a replacement.
+		selected = GadgetComboBoxAddEntry(combo, TheGameText->fetch("GUI:GraphicsAdapterUnavailable"), MENU_ENTRY_COLOR);
+	}
+	GadgetComboBoxSetSelectedPos(combo, selected);
+	combo->winEnable(!adapters.devices.empty() || selected > 0);
+	if( note && !adapters.activeName.empty() )
+	{
+		UnicodeString text;
+		const UnicodeString name = adapterName(adapters.activeLabel());
+		text.format(TheGameText->fetch("GUI:GraphicsAdapterNote0"), name.str());
+		GadgetStaticTextSetText(note, text);
+	}
+}
+
+static void saveGraphicsAdapter( OptionPreferences &out )
+{
+	if( !comboBoxGraphicsAdapter || !comboBoxGraphicsAdapter->winGetEnabled() ) return;
+	Int index = -1;
+	GadgetComboBoxGetSelectedPos(comboBoxGraphicsAdapter, &index);
+	const auto &adapters = GraphicsAdapters::current();
+	if( index < 0 || index > (Int)adapters.devices.size() ) return;
+	const std::string selected = index == 0 ? "" : adapters.devices[index - 1].id;
+	const std::string previous = out.getAsciiString("GraphicsAdapter", "").str();
+	if( selected == previous ) return;
+	restartNotice.recordAdapter(adapters.preferred, previous, selected);
+	if( selected.empty() )
+		out.erase(AsciiString("GraphicsAdapter"));
+	else
+		out["GraphicsAdapter"] = selected.c_str();
+}
 
 //-------------------------------------------------------------------------------------------------
 /** The monitor picked in the monitor list. */
@@ -1950,6 +2005,7 @@ static void saveOptions( void )
 	// The catalog's controls, read back into GlobalData and onto Options.ini where the player changed
 	// them.  The monitor goes in with them, because a borderless window takes its size from it.
 	Bool rendererChanged = readCatalogWidgets( *pref );
+	saveGraphicsAdapter( *pref );
 	const MonitorEntry monitor = selectedMonitor();
 	TheWritableGlobalData->m_monitor = monitor.device;
 
@@ -3208,6 +3264,7 @@ static void cancelFirewallRefresh( void )
 
 static void forgetOptionsControls( void )
 {
+	comboBoxGraphicsAdapter = NULL;
 	cancelFirewallRefresh();
 	lockedOptionsControls.clear();
 	optionsLocksBuilt = FALSE;
@@ -3265,6 +3322,7 @@ void OptionsMenuInit( WindowLayout *layout, void *userData )
 	comboBoxResolution     = TheWindowManager->winGetWindowFromId( NULL, comboBoxResolutionID );
 	comboBoxMonitorID      = TheNameKeyGenerator->nameToKey( AsciiString( "OptionsMenu.wnd:ComboBoxMonitor" ) );
 	comboBoxMonitor        = TheWindowManager->winGetWindowFromId( NULL, comboBoxMonitorID );
+	comboBoxGraphicsAdapter = TheWindowManager->winGetWindowFromId(NULL, NAMEKEY("OptionsMenu.wnd:ComboBoxGraphicsAdapter"));
 	comboBoxDetailID			 = TheNameKeyGenerator->nameToKey( AsciiString( "OptionsMenu.wnd:ComboBoxDetail" ) );
 	comboBoxDetail		   = TheWindowManager->winGetWindowFromId( NULL, comboBoxDetailID );
 
@@ -3489,6 +3547,7 @@ void OptionsMenuInit( WindowLayout *layout, void *userData )
 
 	// the monitor the game is on, and the size it is showing there
 	fillMonitorList();
+	fillGraphicsAdapterList();
 	fillResolutionList( selectedMonitor(), TheDisplay->getWidth(), TheDisplay->getHeight(),
 		TheGlobalData->m_windowMode == WINDOW_MODE_WINDOWED );
 	fillAudioOutputLists();
@@ -3702,6 +3761,8 @@ void OptionsMenuInit( WindowLayout *layout, void *userData )
 		checkSendDelay->winEnable(FALSE);
 		buttonFirewallRefresh->winEnable(FALSE);
 
+		if( comboBoxGraphicsAdapter )
+			comboBoxGraphicsAdapter->winEnable(FALSE);
 		if (comboBoxDetail)
 			comboBoxDetail->winEnable(FALSE);
 		graphicsQualitySlider()->winEnable(FALSE);

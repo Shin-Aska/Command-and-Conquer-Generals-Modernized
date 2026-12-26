@@ -17805,6 +17805,30 @@ GUI:MinimapSize
 "Radargröße"
 END
 
+GUI:OptionsGroupHardware
+"Hardware"
+END
+
+GUI:GraphicsAdapter
+"Grafikkarte"
+END
+
+GUI:GraphicsAdapterAuto
+"Automatisch"
+END
+
+GUI:GraphicsAdapterUnavailable
+"Nicht verfügbar"
+END
+
+GUI:GraphicsAdapterNote0
+"Aktive GPU\n%ls"
+END
+
+TOOLTIP:GraphicsAdapter
+"Wählt die Grafikkarte für den nächsten Start. Automatisch bevorzugt eine kompatible dedizierte Grafikkarte. Diese Einstellung lässt sich im Hauptmenü ändern."
+END
+
 GUI:Monitor
 "Monitor"
 END

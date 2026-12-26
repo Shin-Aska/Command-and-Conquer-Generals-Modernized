@@ -6,6 +6,7 @@
 #include "Common/GlobalData.h"
 #include "Common/Monitors.h"
 #include "Platform/RendererName.h"
+#include "Platform/GraphicsAdapters.h"
 #include "PosixDevice9.h"
 #include "dx8wrapper.h"
 #include "fullscreenfit.h"
@@ -184,6 +185,25 @@ static int checkWindowRecovery()
 		params.AutoDepthStencilFormat = D3DFMT_D24S8;
 		CHECK(adapter->CreateDevice(0, D3DDEVTYPE_HAL, handle, 0, &params, &device) == D3D_OK);
 		CHECK(device && static_cast<PosixDevice9 *>(device)->Get_Gpu());
+
+		// Exercise the real window on each eligible adapter, including GPUs that
+		// automatic ranking would skip. Every creation refreshes the list.
+		auto &selection = GraphicsAdapters::current();
+		const auto devices = selection.devices;
+		const auto automatic = selection.activeId;
+		if (!devices.empty()) {
+			for (const auto &gpu : devices) {
+				if (device) { device->Release(); device = nullptr; }
+				selection.preferred = gpu.id;
+				CHECK(adapter->CreateDevice(0, D3DDEVTYPE_HAL, handle, 0, &params, &device) == D3D_OK);
+				CHECK(device && selection.activeId == gpu.id && selection.preferred == gpu.id);
+				std::printf("GPU selection: %s (%s)\n", selection.activeName.c_str(), selection.activeId.c_str());
+			}
+			if (device) { device->Release(); device = nullptr; }
+			selection.preferred = "missing-adapter";
+			CHECK(adapter->CreateDevice(0, D3DDEVTYPE_HAL, handle, 0, &params, &device) == D3D_OK);
+			CHECK(device && selection.activeId == automatic && selection.preferred.empty());
+		}
 	}
 	if (device) device->Release();
 	adapter->Release();

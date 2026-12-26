@@ -551,6 +551,30 @@ TOOLTIP:FullscreenScaling
 "How fullscreen fills a monitor whose shape your resolution does not have, such as 1920x1080 on a 1920x1200 screen or 1024x768 on a widescreen. Stretch fills every pixel; the other keeps the picture's proportions with black bars."
 END
 
+GUI:OptionsGroupHardware
+"Hardware"
+END
+
+GUI:GraphicsAdapter
+"Preferred GPU"
+END
+
+GUI:GraphicsAdapterAuto
+"Automatic"
+END
+
+GUI:GraphicsAdapterUnavailable
+"Unavailable"
+END
+
+GUI:GraphicsAdapterNote0
+"Active GPU\n%ls"
+END
+
+TOOLTIP:GraphicsAdapter
+"Choose the GPU to use after restarting. Automatic prefers a compatible dedicated GPU. You can change this setting from the main menu."
+END
+
 GUI:Monitor
 "Monitor"
 END

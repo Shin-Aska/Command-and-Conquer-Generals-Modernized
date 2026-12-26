@@ -37,6 +37,7 @@
 #include "Common/MessageBoxFlags.h"	// MessageBoxWrapper and its flags
 #include "Platform/SleepMilliseconds.h"
 #include "Platform/RendererName.h"
+#include "Platform/GraphicsAdapters.h"
 #include "Platform/WaterCaptureClock.h"
 #include "Platform/ModernWaterBuild.h"
 #if !defined(_WIN32)
@@ -1357,9 +1358,12 @@ void GameEngine::init( int argc, char *argv[] )
 		
 		// The saved window mode and monitor now determine the resolution. Upgrade
 		// once here, before command-line overrides and outside map GameData loads.
-		if( !TheGlobalData->m_classicGraphics )
 		{
 			OptionPreferences preferences;
+#if defined(ZH_RENDERER_SDL_VULKAN)
+			// A display choice shared by Classic and Modern, independent of GameLOD.
+			GraphicsAdapters::current().preferred = preferences.getAsciiString("GraphicsAdapter", "").str();
+#endif
 			if( upgradeGraphicsPreset(preferences) && !preferences.write() )
 				DEBUG_LOG(("Could not save upgraded graphics preset to Options.ini\n"));
 		}

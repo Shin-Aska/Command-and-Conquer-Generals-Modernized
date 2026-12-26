@@ -3090,6 +3090,7 @@ add_lib_test(test_gameengine gameengine ARGS --exclude=every_start_reaches_its_m
 target_compile_definitions(test_gameengine PRIVATE ZH_CODE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
 if(ZH_GAME_RENDERER STREQUAL "SDL_GPU" AND ZH_SDL_GPU_DRIVER STREQUAL "vulkan")
   # Run the release options checks without starting a game or requiring retail data.
+  add_test(NAME vulkan_options_adapters COMMAND test_gameengine graphics_adapter_)
   add_test(NAME vulkan_options_msaa COMMAND test_gameengine msaa_)
   add_test(NAME vulkan_options_shadows COMMAND test_gameengine vulkan_graphics_options_)
   add_test(NAME vulkan_options_presets COMMAND test_gameengine graphics_quality_slider)

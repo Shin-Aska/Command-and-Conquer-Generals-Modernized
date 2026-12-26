@@ -1,7 +1,9 @@
 #pragma once
 
 #include "Common/OptionsCatalog.h"
+#include <cstring>
 #include <map>
+#include <string>
 #include <vector>
 
 // The menu can be reopened many times before the next launch. Most setters change
@@ -17,20 +19,26 @@ public:
 		// Called before the setter. Returning to the value in use needs no restart.
 		const auto active = m_active.emplace( &option, option.get() ).first;
 		if( selected != active->second )
-			m_pending.push_back( &option );
+			m_pending.push_back( std::strcmp(option.iniKey, "Smoke") == 0 ? "GUI:OptionsRestartSmoke" : option.labelKey );
 	}
 
-	// Keep only catalog references across a resolution change, never windows.
-	std::vector<const OptionDef *> take()
+	void recordAdapter( const std::string &active, const std::string &previous, const std::string &selected )
 	{
-		std::vector<const OptionDef *> result;
+		if( selected != previous && selected != active )
+			m_pending.push_back("GUI:GraphicsAdapter");
+	}
+
+	// Only static label keys survive a resolution change, never windows.
+	std::vector<const char *> take()
+	{
+		std::vector<const char *> result;
 		result.swap( m_pending );
 		return result;
 	}
 
 private:
 	std::map<const OptionDef *, Int> m_active;
-	std::vector<const OptionDef *> m_pending;
+	std::vector<const char *> m_pending;
 };
 
 void ShowOptionsRestartNotice();

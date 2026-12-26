@@ -43,6 +43,7 @@
 #include <vector>
 #include "SdlGpuOrderedIndirect.h"
 
+struct GraphicsAdapters;
 struct SDL_GPUBuffer;
 struct SDL_GPUDevice;
 struct SDL_GPUGraphicsPipeline;
@@ -178,7 +179,7 @@ public:
 	static SdlGpuFrame * Create(SDL_Window *window, unsigned int width, unsigned int height, std::string & error, bool optionalRayQuery = false);
 	/// Distinguish device creation failures from subsequent window and target setup.
 	static SdlGpuFrame * Create_With_Diagnostics(SDL_Window *window, unsigned int width, unsigned int height,
-		std::string &error, bool optionalRayQuery, bool &driverFailed);
+		std::string &error, bool optionalRayQuery, bool &driverFailed, GraphicsAdapters *adapters = nullptr);
 	~SdlGpuFrame();
 
 	/// A failed flush or allocation retains the old attachments and dimensions.
