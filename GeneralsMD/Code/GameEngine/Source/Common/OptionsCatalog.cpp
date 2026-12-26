@@ -185,6 +185,7 @@ OPTION_INT_ACCESSORS( m_hotkeyScheme )
 OPTION_INT_ACCESSORS( m_playerColorScheme )
 OPTION_INT_ACCESSORS( m_textLanguage )
 OPTION_BOOL_ACCESSORS( m_showOrderLines )
+OPTION_INT_ACCESSORS( m_rallyPointStyle )
 OPTION_BOOL_ACCESSORS( m_aircraftAltitudeLine )
 OPTION_BOOL_ACCESSORS( m_selectionOutlines )
 OPTION_BOOL_ACCESSORS( m_showNetBox )
@@ -767,6 +768,10 @@ const OptionDef TheOptionCatalog[] =
 		OPTION_BOOL, APPLY_LIVE, 0, 1,
 		get_m_showOrderLines, set_m_showOrderLines },
 
+	{ "RallyPointStyle", OPT_WND( "ComboBoxRallyPointStyle" ), "GUI:RallyPointStyle",
+		OPTION_ENUM, APPLY_LIVE, 0, RALLY_POINT_STYLE_COUNT - 1,
+		get_m_rallyPointStyle, set_m_rallyPointStyle },
+
 	// The line from each aircraft in the air down to the ground under it.  Drawn fresh every frame, so
 	// the box takes it away at once.  On by default, unlike the rows around it: the owner wants it seen
 	// and left for the player who finds it noise to turn off.  No row in the quality table, it is not
@@ -775,12 +780,9 @@ const OptionDef TheOptionCatalog[] =
 		OPTION_BOOL, APPLY_LIVE, 0, 1,
 		get_m_aircraftAltitudeLine, set_m_aircraftAltitudeLine },
 
-	// The glowing ring in its owner's colour under each selected unit, and the same line round a
-	// selected building's footprint (W3DWaypointBuffer::takeSelectionRings, recordStructureOutline).
-	// Drawn fresh every frame, so the box takes them away at once.  On by default like the altitude
-	// line: the owner keeps them and leaves the player who finds them noise to turn them off.  Health
-	// bars, order lines and the order target's red flash do not ask it.  Client only, no quality row.
-	{ "SelectionOutlines",				OPT_WND( "CheckSelectionOutlines" ), "GUI:SelectionOutlines",
+	// Keep the saved yes/no preference. Classic (no) uses the selection flash and health bar.
+	// Modern (yes) adds W3DWaypointBuffer's unit rings and building outlines.
+	{ "SelectionOutlines",				OPT_WND( "ComboBoxSelectionOutlines" ), "GUI:SelectionOutlines",
 		OPTION_BOOL, APPLY_LIVE, 0, 1,
 		get_m_selectionOutlines, set_m_selectionOutlines },
 

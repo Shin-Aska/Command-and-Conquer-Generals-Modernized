@@ -2362,9 +2362,18 @@ void InGameUI::setRallyMarkersLoaded( Bool loaded )
 	theRallyMarkersLoaded = loaded;
 }
 
+Int InGameUI::rallyPointStyle( void )
+{
+	if( TheGlobalData == NULL )
+		return RALLY_POINT_CLASSIC;
+	if( TheGlobalData->m_rallyPointStyle != RALLY_POINT_AUTO )
+		return TheGlobalData->m_rallyPointStyle;
+	return TheGlobalData->m_classicGraphics ? RALLY_POINT_CLASSIC : RALLY_POINT_HIGH_VISIBILITY;
+}
+
 Bool InGameUI::rallyMarkersOn( void )
 {
-	return theRallyMarkersLoaded && TheGlobalData != NULL && !TheGlobalData->m_classicGraphics;
+	return theRallyMarkersLoaded && rallyPointStyle() != RALLY_POINT_CLASSIC;
 }
 
 //-------------------------------------------------------------------------------------------------

@@ -24830,6 +24830,53 @@ TEST(order_lines_are_a_live_check_box_that_starts_off)
 	TheWritableGlobalData = saved;
 }
 
+TEST(rally_point_style_defaults_to_classic_and_keeps_saved_choices)
+{
+	const OptionDef *def = findOptionDef( "RallyPointStyle" );
+	CHECK( def != NULL );
+	if( !def )
+		return;
+	CHECK_EQ( def->kind, OPTION_ENUM );
+	CHECK_EQ( def->apply, APPLY_LIVE );
+	CHECK_EQ( classicGraphicsValue( *def ), -1 );
+	CHECK_STR( def->widgetName, "OptionsMenu.wnd:ComboBoxRallyPointStyle" );
+
+	GlobalData *saved = TheWritableGlobalData;
+	TheWritableGlobalData = NEW GlobalData;
+	UserPreferences defaults;
+	loadOptionsFromPreferences( defaults );
+	CHECK_EQ( def->get(), (Int)RALLY_POINT_CLASSIC );
+	CHECK_EQ( optionDefaultValue( *def ), (Int)RALLY_POINT_CLASSIC );
+	TheWritableGlobalData->m_classicGraphics = FALSE;
+	CHECK_EQ( InGameUI::rallyPointStyle(), (Int)RALLY_POINT_CLASSIC );
+	TheWritableGlobalData->m_classicGraphics = TRUE;
+	CHECK_EQ( InGameUI::rallyPointStyle(), (Int)RALLY_POINT_CLASSIC );
+
+	for( Int style = RALLY_POINT_AUTO; style < RALLY_POINT_STYLE_COUNT; ++style )
+	{
+		UserPreferences pref;
+		def->set( style );
+		saveOptionsToPreferences( pref );
+		def->set( style == RALLY_POINT_AUTO ? RALLY_POINT_CLASSIC : RALLY_POINT_AUTO );
+		loadOptionsFromPreferences( pref );
+		CHECK_EQ( def->get(), style );
+		CHECK_EQ( optionDefaultValue( *def ), (Int)RALLY_POINT_CLASSIC );
+		for( Int classic = 0; classic <= 1; ++classic )
+		{
+			TheWritableGlobalData->m_classicGraphics = classic != 0;
+			const Int automatic = classic ? RALLY_POINT_CLASSIC : RALLY_POINT_HIGH_VISIBILITY;
+			const Int expected = style == RALLY_POINT_AUTO ? automatic : style;
+			CHECK_EQ( InGameUI::rallyPointStyle(), expected );
+			InGameUI::setRallyMarkersLoaded( TRUE );
+			CHECK_EQ( InGameUI::rallyMarkersOn(), expected != RALLY_POINT_CLASSIC );
+			InGameUI::setRallyMarkersLoaded( FALSE );
+			CHECK( !InGameUI::rallyMarkersOn() );
+		}
+	}
+	delete TheWritableGlobalData;
+	TheWritableGlobalData = saved;
+}
+
 TEST(classic_graphics_disables_modern_effects_but_keeps_shared_controls)
 {
 #if defined(ZH_RENDERER_SDL_VULKAN)
@@ -26423,7 +26470,7 @@ TEST(vegetation_layers_are_independent_live_options)
 	TheWritableGlobalData = saved;
 }
 
-TEST(selection_outlines_are_a_check_box_that_starts_on)
+TEST(selection_style_defaults_to_classic_and_keeps_saved_outline_choices)
 {
 	const OptionDef *def = findOptionDef( "SelectionOutlines" );
 	CHECK( def != NULL );
@@ -26431,18 +26478,32 @@ TEST(selection_outlines_are_a_check_box_that_starts_on)
 		return;
 	CHECK_EQ( (Int)def->kind, (Int)OPTION_BOOL );
 	CHECK_EQ( (Int)def->apply, (Int)APPLY_LIVE );
-	CHECK( strstr( def->widgetName, "CheckSelectionOutlines" ) != NULL );
+	CHECK_STR( def->widgetName, "OptionsMenu.wnd:ComboBoxSelectionOutlines" );
+	CHECK_EQ( classicGraphicsValue( *def ), -1 );
 
 	GlobalData *saved = TheWritableGlobalData;
 	GlobalData *scratch = NEW GlobalData;
 	TheWritableGlobalData = scratch;
 
-	CHECK( scratch->m_selectionOutlines );
-	def->set( 0 );
-	CHECK( !scratch->m_selectionOutlines );
+	UserPreferences defaults;
+	loadOptionsFromPreferences( defaults );
+	CHECK_EQ( optionEntryForValue( *def, def->get() ), 0 );
+	CHECK_EQ( optionDefaultValue( *def ), 0 );
+	for( Int entry = 0; entry <= 1; ++entry )
+	{
+		UserPreferences pref;
+		def->set( 1 - entry );
+		pref["SelectionOutlines"] = entry ? "yes" : "no";
+		loadOptionsFromPreferences( pref );
+		CHECK_EQ( optionEntryForValue( *def, def->get() ), entry );
+		def->set( optionValueForEntry( *def, 1 - entry ) );
+		CHECK_EQ( (Int)scratch->m_selectionOutlines, 1 - entry );
+		saveOptionsToPreferences( pref );
+		CHECK_STR( pref["SelectionOutlines"].str(), entry ? "no" : "yes" );
+	}
 
-	TheWritableGlobalData = saved;
 	delete scratch;
+	TheWritableGlobalData = saved;
 }
 
 TEST(high_static_lod_keeps_the_picture_settings)

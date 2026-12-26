@@ -184,8 +184,11 @@ NEW_CONTROLS = [
     (LABEL,  "LabelLanguage",          "GUI:Language"),
     (COMBO,  "ComboBoxLanguage",       None),
     (CHECK,  "CheckOrderLines",        "GUI:OrderLines"),
+    (LABEL,  "LabelRallyPointStyle",   "GUI:RallyPointStyle"),
+    (COMBO,  "ComboBoxRallyPointStyle", None),
     (CHECK,  "CheckAircraftAltitudeLine", "GUI:AircraftAltitudeLine"),
-    (CHECK,  "CheckSelectionOutlines", "GUI:SelectionOutlines"),
+    (LABEL,  "LabelSelectionOutlines", "GUI:SelectionOutlines"),
+    (COMBO,  "ComboBoxSelectionOutlines", None),
     (CHECK,  "CheckNetBox",            "GUI:NetBox"),
     (CHECK,  "CheckEmptyBuildingPips", "GUI:EmptyBuildingPips"),
     (CHECK,  "CheckZoomToCursor",      "GUI:ZoomToCursor"),
@@ -534,9 +537,9 @@ GROUP_LAYOUT = [
             setting("LabelHealthBars", "ComboBoxHealthBars"),
             setting("LabelHealthBarColors", "ComboBoxHealthBarColors"),
             setting("LabelPlayerColors", "ComboBoxPlayerColors"),
+            setting("LabelSelectionOutlines", "ComboBoxSelectionOutlines"),
             ("check", "CheckOrderLines"),
             ("check", "CheckAircraftAltitudeLine"),
-            ("check", "CheckSelectionOutlines"),
             ("check", "CheckEmptyBuildingPips")]),
         # after the battlefield: a combo row is taller than the box it replaced, and the first column
         # ran past the page with it there
@@ -577,7 +580,8 @@ MORE_GROUP_LAYOUT = [
                                 setting("LabelMinimapSize", "SliderMinimapSize", "ValueMinimapSize"),
                                 setting("LabelHotkeyScheme", "ComboBoxHotkeyScheme"),
                                 ("check", "CheckNetBox")]),
-        ("GUI:OptionsGroupBattlefield", [("check", "CheckHitFlash"), ("check", "CheckDamageNumbers")]),
+        ("GUI:OptionsGroupBattlefield", [("check", "CheckHitFlash"), ("check", "CheckDamageNumbers"),
+                                        setting("LabelRallyPointStyle", "ComboBoxRallyPointStyle")]),
         ("GUI:OptionsGroupMenus", [("check", "CheckSkipIntro"), ("check", "CheckSkipCutscenes")])]),
 ]
 MORE_BUTTON = (604, 66, 156, 28)
@@ -1024,6 +1028,9 @@ def build(layout):
                 heading.place(left - TEXT_NUDGE, heading_top, COLUMN_WIDTH, ROW_HEIGHT)
                 pages[page_name].children.append(heading)
                 top = heading_top + HEADING_PITCH - (4 if page_name == "PageInterface" and heading_key == "GUI:OptionsGroupMenus" else 0)
+                # Four dropdowns and three checkboxes fit the Interface column with
+                # four pixels less space after each row. Keep the full hit areas.
+                compact = page_name == "PageInterface" and heading_key == "GUI:OptionsGroupBattlefield"
                 # Keep the check boxes and hit areas inside the page even in
                 # the fourteen-row Battlefield column. The glyph itself is 18px.
                 pitch = CHECK_PITCH
@@ -1048,6 +1055,8 @@ def build(layout):
                     elif kind == "button":
                         put(page_name, item[1], left, top, 160, ROW_HEIGHT, "ButtonDefaults")
                     top += pitch if kind == "check" else item_height(item)
+                    if compact:
+                        top -= 4
                 if top > PAGE[1] + PAGE[3]:
                     raise ValueError("%s column %d exceeds the page: %d" % (page_name, column, top))
                 heading_top = top + (0 if page_name == "PageInterface" and heading_key == "GUI:OptionsGroupHud" else GROUP_GAP)
@@ -1288,13 +1297,11 @@ def selfcheck():
                 problems.append("%s runs %d to %d and SLIDER_RANGES does not give %s that range"
                                 % ((row["ini"],) + bounds + (widget,)))
 
-        if row["kind"] == "OPTION_ENUM":
-            constant = row["hi"].split()[0]
-            count = enum_count(constant)
-            if count is None:
-                problems.append("%s: no header declares %s" % (row["ini"], constant))
-                continue
-            for entry in range(int(row["lo"]), count):
+        if row["kind"] == "OPTION_ENUM" or (row["kind"] == "OPTION_BOOL" and widget.startswith("ComboBox")):
+            control = layout.find(widget)
+            if control and control.prop("WINDOWTYPE") != "WINDOWTYPE = COMBOBOX;":
+                problems.append("%s must be a native combo box" % widget)
+            for entry in range(bound(row["lo"]), bound(row["hi"]) + 1):
                 if "%s%d" % (label, entry) not in keys:
                     problems.append("%s entry %s%d is not in Patch.str" % (row["ini"], label, entry))
 
@@ -1351,6 +1358,7 @@ def selfcheck():
     if {"PageEffectsMore", "ButtonMoreEffects"} & controls:
         problems.append("Effects must fit on its first page")
     for page_name, column, names in (
+        ("PageInterface", 1, ("LabelSelectionOutlines", "ComboBoxSelectionOutlines")),
         ("PageGraphics", 2, ("CheckHeatHaze", "CheckHemiAmbient", "CheckAmbientOcclusion", "CheckInternalHdr", "CheckFirelight")),
         ("PageEffects", 1, ("CheckTerrainRelief", "CheckGroundFoliage", "CheckEnhancedGrass", "CheckInteractiveVegetation", "CheckEnhancedTrees", "CheckLeafLightingMotion", "CheckStructureCollapse", "CheckRagdoll")),
         ("PageEffects", 2, ("ComboBoxSmoke", "LabelCloudStyle", "ComboBoxCloudStyle", "CheckAircraftSurfaceEffects")),

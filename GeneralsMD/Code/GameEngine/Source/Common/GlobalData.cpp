@@ -1089,8 +1089,9 @@ GlobalData::GlobalData()
 	// the words the game shipped with until somebody picks a translation
 	m_textLanguage = TEXT_LANGUAGE_ENGLISH;
 	m_showOrderLines = FALSE;
+	m_rallyPointStyle = RALLY_POINT_CLASSIC;
 	m_aircraftAltitudeLine = TRUE;		// the owner's word: on until a player turns it off
-	m_selectionOutlines = TRUE;				// the same: the rings and building lines stay as they are until a player turns them off
+	m_selectionOutlines = FALSE;			// Classic unless Options.ini selects Modern.
 
 	m_particleEdit = FALSE;
 

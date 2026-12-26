@@ -152,6 +152,7 @@ SCREENS = {
                     persist=[("OptionsMenu.wnd:TabControls", "OptionsMenu.wnd:CheckCameraShake"),
                              ("OptionsMenu.wnd:TabControls", "OptionsMenu.wnd:CheckGridBuild"),
                              ("OptionsMenu.wnd:TabInterface", "OptionsMenu.wnd:ComboBoxHealthBars"),
+                             ("OptionsMenu.wnd:TabInterface", "OptionsMenu.wnd:ComboBoxSelectionOutlines"),
                              ("OptionsMenu.wnd:TabControls", "OptionsMenu.wnd:SliderScrollSpeed")]),
     # the login against a server nobody answers comes up under a "could not connect" box: OK it first
     "online": dict(args=["-online", "127.0.0.1:1", "-onlinelogin"], nav=["MessageBox.wnd:ButtonOk"]),

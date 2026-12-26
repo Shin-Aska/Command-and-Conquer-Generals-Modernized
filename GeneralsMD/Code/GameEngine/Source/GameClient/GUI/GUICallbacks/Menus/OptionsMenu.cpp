@@ -1227,6 +1227,14 @@ static GameWindow *findOptionWidget( const OptionDef& def )
 		NULL, TheNameKeyGenerator->nameToKey( AsciiString( def.widgetName ) ) );
 }
 
+// A two-way choice such as Classic/Modern can keep its yes/no Options.ini key.
+static OptionKind catalogWidgetKind( const OptionDef& def, GameWindow *widget )
+{
+	if( def.kind == OPTION_BOOL && BitTest( widget->winGetStyle(), GWS_COMBO_BOX ) )
+		return OPTION_ENUM;
+	return def.kind;
+}
+
 #if defined(__linux__) || defined(ZH_RENDERER_SDL_VULKAN)
 // Probe only a pending enable. Success remains cached on the actual device; Cancel
 // leaves the saved/live opt-in unchanged. Unsupported adapters remain clickable.
@@ -1368,7 +1376,7 @@ static void fillCatalogWidgets( void )
 			strcmp(def.iniKey, "UseOriginalMainMenu") == 0 && !OriginalMainMenuAvailable() ? 0 :
 			clampOptionValue( def, isHDPortraitChoice(def) ? getEarlyHDPortraitsEnabled() : def.get() );
 
-		switch( def.kind )
+		switch( catalogWidgetKind( def, widget ) )
 		{
 			case OPTION_BOOL:
 				GadgetCheckBoxSetChecked( widget, value != 0 );
@@ -1492,7 +1500,7 @@ static Bool readCatalogWidgets( OptionPreferences &out )
 #endif
 
 		Int value;
-		switch( def.kind )
+		switch( catalogWidgetKind( def, widget ) )
 		{
 			case OPTION_BOOL:
 				value = GadgetCheckBoxIsChecked( widget ) ? 1 : 0;

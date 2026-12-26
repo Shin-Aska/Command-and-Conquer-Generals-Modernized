@@ -186,6 +186,9 @@ enum { SUN_SHAFTS_LEVEL_COUNT = 3 };
 // What colours a health bar: 0 the health, green through red, 1 the owner's player colour.
 enum { HEALTH_BAR_COLORS_COUNT = 2 };
 
+// Automatic follows the graphics mode. Explicit choices apply in either mode.
+enum { RALLY_POINT_AUTO, RALLY_POINT_HIGH_VISIBILITY, RALLY_POINT_THIN, RALLY_POINT_CLASSIC, RALLY_POINT_STYLE_COUNT };
+
 // The in-game interface's layout ("HudLayout", GlobalData m_hudLayout): 0 Classic, today's bar along the
 // bottom, the default; 1 the Red Alert style sidebar down the right with a command strip along the
 // bottom (docs/plans/HUD-SIDEBAR-LAYOUT.md).  HudLayoutForScreen (GameClient/Display.h) places it.
