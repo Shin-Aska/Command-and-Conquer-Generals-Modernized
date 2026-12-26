@@ -251,6 +251,35 @@ TEST(visible_weapon_scars_replay_cold_on_the_seabed) {
     }
 }
 
+TEST(seabed_uses_the_impact_tick_between_draws) {
+    using VegetationEffects::Effect;
+    const std::vector<uint8_t> cells(64*64,veg::Surface::seabed(6));
+    for(float fps:rates) {
+        veg::Battlefield live(64,64,0,cells,1), loaded(64,64,0,cells,1);
+        std::vector<WeaponMark> marks;
+        live.advance(100,1,fps);
+        CHECK(live.strike(offshore,{Effect::Heavy,70,26,90,WeaponMark::Heavy},marks,104));
+        live.impact({215,335,18,WeaponMark::Beam,21},77,true,marks,105);
+        CHECK(live.tick==100);
+        CHECK(marks.size()==2);
+        if(marks.size()!=2) continue;
+        CHECK(marks[0].tick==104 && marks[1].tick==105);
+        auto saved=marks;
+        loaded.restore(saved[0],0,106,fps);
+        loaded.restore(saved[1],1,106,fps);
+        // A later band of the same blast arrives at the merge boundary.
+        const int frame=104+live.clock.ticks(9);
+        const VegetationEffects::Hit band{Effect::Heavy,70,42,90,WeaponMark::Heavy};
+        live.advance(frame,1,fps);
+        loaded.advance(frame,1,fps);
+        CHECK(live.strike(offshore,band,marks,frame));
+        CHECK(loaded.strike(offshore,band,saved,frame));
+        CHECK(marks.size()==2 && saved.size()==2);
+        CHECK(marks[0].radius==42 && saved[0].radius==42);
+        CHECK(marks[0].tick==104 && saved[0].tick==104);
+    }
+}
+
 TEST(seabed_ignores_hidden_deep_and_transient_contacts) {
     using veg::Surface;
     using VegetationEffects::Effect;

@@ -82,8 +82,8 @@ public:
     void scorch(Vec at,float radius);
     void blast(Vec at,float radius);
     void fallbackBlast(Vec at,float radius);
-    bool strike(Vec at,VegetationEffects::Hit hit,std::vector<WeaponMark>& history);
-    void impact(WeaponMark mark,unsigned source,bool visible,std::vector<WeaponMark>& history);
+    bool strike(Vec at,VegetationEffects::Hit hit,std::vector<WeaponMark>& history,int hitFrame=-1);
+    void impact(WeaponMark mark,unsigned source,bool visible,std::vector<WeaponMark>& history,int hitFrame=-1);
     void restore(const WeaponMark& mark,size_t index,int now=-1,float ticksPerGameSecond=30.f);
     void capture(Motion& out) const;
     bool resume(const Motion& in,int now,float ticksPerGameSecond);

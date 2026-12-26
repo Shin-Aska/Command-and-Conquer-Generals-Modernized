@@ -205,7 +205,7 @@ void Battlefield::restore(const WeaponMark& mark,size_t index,int now,float tick
     }
 }
 
-void Battlefield::impact(WeaponMark mark,unsigned source,bool visible,std::vector<WeaponMark>& history) {
+void Battlefield::impact(WeaponMark mark,unsigned source,bool visible,std::vector<WeaponMark>& history,int hitFrame) {
     WeaponMark prior{};
     if(mark.kind==WeaponMark::Beam) {
         auto last=beamTips.find(source);
@@ -220,7 +220,7 @@ void Battlefield::impact(WeaponMark mark,unsigned source,bool visible,std::vecto
         mark.launcher=source;
     }
     if(tick<0 || !visible || !surface.contains(mark.x,mark.y) || !(mark.radius>0)) return;
-    mark.tick=tick;
+    mark.tick=std::max(tick,hitFrame);
     mark.radius=std::clamp(mark.radius,6.f,96.f);
     auto stamp=[&](const WeaponMark& contact) {
         if(history.size()>=WeaponMark::MaxMarks ||
@@ -513,7 +513,7 @@ void Battlefield::fallbackBlast(Vec at,float radius) {
     if(auto* d=findStrike(at)) d->fallback=std::max(d->fallback,radius);
 }
 
-bool Battlefield::strike(Vec at,VegetationEffects::Hit hit,std::vector<WeaponMark>& history) {
+bool Battlefield::strike(Vec at,VegetationEffects::Hit hit,std::vector<WeaponMark>& history,int hitFrame) {
     using VegetationEffects::Effect;
     // A cold footprint can reach the bed without any land receiving a
     // shock or heat. Only test the scar's own radius against the shallows.
@@ -521,7 +521,11 @@ bool Battlefield::strike(Vec at,VegetationEffects::Hit hit,std::vector<WeaponMar
     if(hit.effect!=Effect::Off && !land && !surface.canImprint(at,hit.scar)) return false;
     auto* d=findStrike(at);
     if(!d) return false;
-    if(!d->resolved) d->at=at;
+    if(!d->resolved) {
+        d->at=at;
+        // Use the same merge window before and after restoring this hit.
+        d->start=std::max(d->start,hitFrame);
+    }
     d->resolved=true;
     if(hit.effect==Effect::Off) return false;
     if(VegetationEffects::flame(hit.effect)) {
@@ -546,7 +550,7 @@ bool Battlefield::strike(Vec at,VegetationEffects::Hit hit,std::vector<WeaponMar
         return surface.imprint(mark);
     }
     const size_t before=history.size();
-    impact({at.x,at.y,hit.scar,hit.kind},0,true,history);
+    impact({at.x,at.y,hit.scar,hit.kind},0,true,history,hitFrame);
     if(history.size()==before) return false;
     if(hit.kind==WeaponMark::Heavy) d->mark=before;
     return true;

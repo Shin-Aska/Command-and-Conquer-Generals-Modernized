@@ -1236,22 +1236,30 @@ void W3DGrassBuffer::blast(const Coord3D &at, Real radius)
 		m_field->fallbackBlast({at.x,at.y,at.z}, radius);
 }
 
+// These callbacks are flushed after GameLogic advances to the next tick.
+// The last vegetation draw can be several ticks older on a slow renderer.
+static int completedWeaponFrame()
+{
+	return TheGameLogic ? int(TheGameLogic->getFrame())-1 : -1;
+}
+
 void W3DGrassBuffer::vegetationHit(const Coord3D &at, const VegetationEffects::Hit &hit)
 {
 	if (!m_field || !TheTerrainVisual || m_field->observer!=TheObserverCamera.getShroudPlayerIndex()) return;
 	auto &marks=hit.kind>=WeaponMark::Heavy ? TheTerrainVisual->areaScars.marks : TheTerrainVisual->weaponScars.marks;
-	const bool added=m_field->strike({at.x,at.y,at.z},hit,marks);
+	const int frame=completedWeaponFrame();
+	const bool added=m_field->strike({at.x,at.y,at.z},hit,marks,frame);
 	if (added) addWeaponCrater(m_terrain,{at.x,at.y,hit.scar,hit.kind});
 	static const bool report = std::getenv("ZH_VEGETATION_REPORT")!=nullptr;
 	if (report)
 		std::fprintf(stderr,"Vegetation hit: tick=%d x=%.1f y=%.1f type=%d radius=%.1f wave=%.1f scar=%.1f stored=%d\n",
-			m_field->tick,at.x,at.y,int(hit.effect),hit.radius,hit.wave,hit.scar,int(added));
+			frame,at.x,at.y,int(hit.effect),hit.radius,hit.wave,hit.scar,int(added));
 }
 
 void W3DGrassBuffer::weaponGroundHit(const WeaponMark &mark, unsigned source, bool visible)
 {
 	if (!m_field || !TheTerrainVisual || m_field->observer!=TheObserverCamera.getShroudPlayerIndex()) return;
-	m_field->impact(mark,source,visible,TheTerrainVisual->weaponScars.marks);
+	m_field->impact(mark,source,visible,TheTerrainVisual->weaponScars.marks,completedWeaponFrame());
 	// Register these before the stock FX requests a normal crater. The
 	// ground-mark buffer already coalesces overlapping requests.
 	if (visible && m_field->surface.contains(mark.x,mark.y))
