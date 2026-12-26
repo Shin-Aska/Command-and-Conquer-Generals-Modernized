@@ -3002,6 +3002,22 @@ TEST(unit_limit_shares_840_between_the_players)
 	CHECK_EQ( UnitLimitPerPlayer( 1 ), 840 );
 }
 
+TEST(unit_limit_counts_sentry_drones_and_exempts_vehicle_add_ons)
+{
+	KindOfMaskType sentry = MAKE_KINDOF_MASK( KINDOF_VEHICLE );
+	sentry.set( KINDOF_DRONE );
+	sentry.set( KINDOF_SELECTABLE );
+
+	KindOfMaskType vehicleAddOn = sentry;
+	vehicleAddOn.set( KINDOF_NO_SELECT );
+
+	CHECK( UnitCapCountsKindOf( sentry, TRUE ) );
+	CHECK( !UnitCapCountsKindOf( vehicleAddOn, TRUE ) );
+	CHECK( !UnitCapCountsKindOf( sentry, FALSE ) );
+	CHECK( UnitCapCountsKindOf( MAKE_KINDOF_MASK( KINDOF_VEHICLE ), TRUE ) );
+	CHECK( (MATCH_RULE_LEGACY_MASK & MATCH_RULE_COUNT_STANDALONE_DRONES) == 0 );
+}
+
 /* Player.cpp: a build is refused when it and its payload would go past the share, not when the
    share is already full. */
 TEST(unit_limit_charges_a_transport_for_its_payload)
@@ -30226,7 +30242,7 @@ TEST(handicap_rides_the_slot_entry_and_full_health_leaves_the_string_unchanged)
 	const char *badRules[] = { "RV=2;AT=0;PR=0;RG=0;", "RV=1;PR=0;RG=0;",
 		"RV=1;AT=1;RG=0;", "RV=1;AT=1;PR=0;", "AT=0;", "RV=1;AT=2;PR=0;RG=0;",
 		"RV=1;AT=0;PR=fish;RG=0;", "RV=1;AT=0;PR=0;RG=fish;", "RV=1;RV=1;AT=0;PR=0;RG=0;",
-		"RV=1;AT=0;PR=0;PR=1;RG=0;", "RV=1;AT=0;PR=0;RG=0;ER=1000;",
+		"RV=1;AT=0;PR=0;PR=1;RG=0;", "RV=1;AT=0;PR=0;RG=0;ER=2000;",
 		"RV=1;AT=0;PR=0;RG=0;ER=fish;", "ER=1;", "RV=1;AT=0;PR=0;RG=0;ER=0;ER=1;" };
 	for (Int bad = 0; bad < (Int)ARRAY_SIZE(badRules); ++bad)
 	{

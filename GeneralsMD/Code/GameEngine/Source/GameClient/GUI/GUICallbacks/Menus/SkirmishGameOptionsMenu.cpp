@@ -854,6 +854,8 @@ void reallyDoStart( void )
 
 	if (isSkirmish)
 	{
+		TheSkirmishGameInfo->setMatchRuleEnabled( MATCH_RULE_COUNT_STANDALONE_DRONES,
+			TheSkirmishGameInfo->getUnitLimit() );
 		InitRandom(TheSkirmishGameInfo->getSeed());
 
 		GameMessage *msg = TheMessageStream->appendMessage( GameMessage::MSG_NEW_GAME );

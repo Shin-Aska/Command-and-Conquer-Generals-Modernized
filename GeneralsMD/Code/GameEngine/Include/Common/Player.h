@@ -158,6 +158,7 @@ Int SuperweaponBuildCap( Int restriction, const AsciiString &playerTemplateName,
 // players who are not watching.  UnitLimitPerPlayer is one player's share.
 enum { UNIT_LIMIT_TOTAL = 840 };
 Int UnitLimitPerPlayer( Int nonObserverPlayers );
+Bool UnitCapCountsKindOf( const KindOfMaskType &kindOf, Bool countStandaloneDrones );
 // Whether a build that adds unitsItAdds (a transport and its payload) goes past the share.  0 is no cap.
 Bool UnitCapRefuses( Int unitsTowardCap, Int unitsItAdds, UnsignedInt unitCap );
 

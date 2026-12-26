@@ -9,6 +9,10 @@ tracks which Linux features were accepted upstream.
 
 ## Windows and Linux unreleased
 
+- In new offline skirmishes with **Unit Limit** enabled, Sentry Drones use
+  one unit slot from the moment they are queued. Vehicle add-on drones
+  remain exempt.
+
 - Bomb Trucks now fade smoothly without a brief flash when they change
   disguise or a detector reveals them.
 

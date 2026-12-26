@@ -994,6 +994,9 @@ static void startAutoSkirmish( Int numPlayersWanted )
 	// New automated matches use classic defaults; explicit CLI picks are recorded in GameInfo.
 	TheSkirmishGameInfo->setSupplyRegrow( FALSE );
 	ApplyCommandLineMatchRules( TheSkirmishGameInfo );
+	TheSkirmishGameInfo->setUnitLimit( TheGlobalData->m_unitLimit );
+	TheSkirmishGameInfo->setMatchRuleEnabled( MATCH_RULE_COUNT_STANDALONE_DRONES,
+		TheSkirmishGameInfo->getUnitLimit() );
 	TheSkirmishGameInfo->setDirectStrikeMixed(FALSE);
 	TheSkirmishGameInfo->setAodLevel(AOD_LEVEL_EASY);
 	TheSkirmishGameInfo->setSuperweaponRestriction( (UnsignedShort)TheGlobalData->m_superweapons );

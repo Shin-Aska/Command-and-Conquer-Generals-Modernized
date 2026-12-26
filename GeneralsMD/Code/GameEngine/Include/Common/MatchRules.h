@@ -16,9 +16,10 @@ enum MatchRuleFlag
   MATCH_RULE_NORMALIZED_TUNNEL_HEALING = 1u << 8,
   MATCH_RULE_ENHANCED_RALLY_ORDERS = 1u << 9,
   MATCH_RULE_ENHANCED_PROJECTILE_FLIGHT = 1u << 10,
-  MATCH_RULE_ENHANCED_AIRCRAFT_FLIGHT = 1u << 11
+  MATCH_RULE_ENHANCED_AIRCRAFT_FLIGHT = 1u << 11,
+  MATCH_RULE_COUNT_STANDALONE_DRONES = 1u << 12
 };
-const unsigned int MATCH_RULE_SUPPORTED_MASK = (1u << 12) - 1;
+const unsigned int MATCH_RULE_SUPPORTED_MASK = (1u << 13) - 1;
 // Supported historical Reforged records retain the enhancements which were unconditional then.
-const unsigned int MATCH_RULE_LEGACY_MASK = MATCH_RULE_SUPPORTED_MASK;
+const unsigned int MATCH_RULE_LEGACY_MASK = (1u << 12) - 1;
 #endif
