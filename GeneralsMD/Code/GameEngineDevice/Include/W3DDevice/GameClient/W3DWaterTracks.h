@@ -36,6 +36,8 @@ Bool isWakWaveType(Int type);
 /// How many of a .wak file's records to read: what it claims, but never more than a file of this size
 /// holds, and none for a negative claim.
 Int wakTrackCount(Int fileSize, Int claimed);
+/// Position in an authored wave cycle, including staggered second crests.
+Int wakWavePhase(Int64 matchMs, Int offsetMs, Int cycleMs);
 
 /// Custom render object that draws animated tracks/waves on the water.
 /**
