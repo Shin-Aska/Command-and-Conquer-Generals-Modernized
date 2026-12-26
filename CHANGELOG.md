@@ -103,10 +103,11 @@ tracks which Linux features were accepted upstream.
   folders. Apply the beta to a copy of the base profile. Map previews now
   accept paths with either slash direction.
 
-- In Skirmish, **Advanced → Match rules** lets you choose 0.5× to 2.0× game speed and
-  15 to 60 simulation ticks per second independently. At 1.0×, both 30 and
-  60 ticks per second play at normal speed. Mods can no longer change the
-  pace through FramesPerSecondLimit. The rendering frame cap is separate.
+- The Skirmish lobby slider sets game speed from 0.5× to 2.0×. The simulation
+  rate defaults to the original 30 ticks per second. You can adjust it from
+  15 to 60 under **Advanced → Match rules**. At 1.0×, every tick rate plays
+  at normal speed. Mods can no longer change the pace through
+  FramesPerSecondLimit. The rendering frame cap is separate.
 
 - Enable Auto-building in Advanced Options to have idle workers and dozers
   pick up nearby unfinished buildings. Busy builders finish their current
