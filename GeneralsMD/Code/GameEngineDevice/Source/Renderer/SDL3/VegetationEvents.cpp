@@ -224,7 +224,7 @@ void Battlefield::impact(WeaponMark mark,unsigned source,bool visible,std::vecto
     mark.radius=std::clamp(mark.radius,6.f,96.f);
     auto stamp=[&](const WeaponMark& contact) {
         if(history.size()>=WeaponMark::MaxMarks ||
-           !surface.touchesLand({contact.x,contact.y,0},contact.radius)) return;
+           !surface.canImprint({contact.x,contact.y,0},contact.radius)) return;
         const bool changed=surface.imprint(contact);
         // A new pulse or hazard can matter even on ground that is already black.
         if(!changed && !contact.owner && !contact.launcher && contact.kind>=WeaponMark::Beam) return;
@@ -515,17 +515,18 @@ void Battlefield::fallbackBlast(Vec at,float radius) {
 
 bool Battlefield::strike(Vec at,VegetationEffects::Hit hit,std::vector<WeaponMark>& history) {
     using VegetationEffects::Effect;
-    // Do not fill the strike and scorch caches with open-water hits. An
-    // explicit opt-out can still cancel a larger FX fallback at this point.
-    if(hit.effect!=Effect::Off && !surface.touchesLand(at,std::max({hit.radius,hit.wave,hit.scar}))) return false;
+    // A cold footprint can reach the bed without any land receiving a
+    // shock or heat. Only test the scar's own radius against the shallows.
+    const bool land=surface.touchesLand(at,std::max({hit.radius,hit.wave,hit.scar}));
+    if(hit.effect!=Effect::Off && !land && !surface.canImprint(at,hit.scar)) return false;
     auto* d=findStrike(at);
     if(!d) return false;
     if(!d->resolved) d->at=at;
     d->resolved=true;
     if(hit.effect==Effect::Off) return false;
     if(VegetationEffects::flame(hit.effect)) {
-        scorch(at,hit.radius);
-    } else {
+        if(land) scorch(at,hit.radius);
+    } else if(land) {
         d->radius=std::max(d->radius,hit.radius);
         if(hit.wave>d->wave && d->painted) {
             for(auto& wave:shocks) if(distance2(d->at,wave.origin)<16.f && wave.start>=d->start)

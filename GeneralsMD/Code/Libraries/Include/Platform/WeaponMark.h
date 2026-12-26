@@ -1,7 +1,8 @@
 #pragma once
 
-// A visible, dry ground contact. Keep the serialized values independent of
-// weapon template IDs, which can change when the player switches mods.
+// A visible terrain contact, including the shallow bed in Modern water.
+// The serialized values are independent of weapon template IDs, which can
+// change when the player switches mods.
 struct WeaponMark {
     enum Kind : unsigned char { Scud, Beta, Gamma, Demolition, Beam, Heavy, Heat };
     float x=0, y=0, radius=0;

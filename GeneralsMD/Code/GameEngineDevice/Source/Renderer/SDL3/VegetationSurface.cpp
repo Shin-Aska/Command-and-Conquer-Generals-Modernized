@@ -78,15 +78,16 @@ void Surface::reset() {
 
 // Test the footprint before reserving pages, including when a blast starts
 // offshore. A wave can reach trees farther away than the actual burn.
-bool Surface::touchesLand(Vec p,float r) const {
+bool Surface::touches(Vec p,float r,bool includeBed) const {
     if(!contains(p.x,p.y) || !(r>0) || !std::isfinite(r)) return false;
+    auto accepts=[&](int c) { return includeBed ? markable(c) : !wet(c) && observable(c); };
     const int origin=cell(p.y)*cellsX+cell(p.x);
-    if(!wet(origin) && observable(origin)) return true;
+    if(accepts(origin)) return true;
     const int x0=cell(std::max(world(0),p.x-r)),x1=cell(std::min(world(cellsX-2),p.x+r));
     const int y0=cell(std::max(world(0),p.y-r)),y1=cell(std::min(world(cellsY-2),p.y+r));
     for(int y=y0;y<=y1;++y) for(int x=x0;x<=x1;++x) {
         const int c=y*cellsX+x;
-        if(wet(c) || !observable(c)) continue;
+        if(!accepts(c)) continue;
         const float dx=std::max(0.f,fabsf(world(x)+.5f*CellSize-p.x)-.5f*CellSize);
         const float dy=std::max(0.f,fabsf(world(y)+.5f*CellSize-p.y)-.5f*CellSize);
         if(dx*dx+dy*dy<r*r) return true;
@@ -101,12 +102,12 @@ uint8_t Surface::seabed(float depth) {
 
 // Soften the last dry texels next to the water mask. Use world coordinates
 // for the gutters too, so neighboring atlas pages meet at the same value.
-float Surface::shoreWeight(int index,float x,float y,bool nuclear) const {
+float Surface::shoreWeight(int index,float x,float y,bool includeBed) const {
     if(water.empty()) return 1.f;
-    // Only the permanent nuclear footprint crosses the waterline. Leave
-    // no clear line between the burned sand and the darkened shallows.
-    if(nuclear && wet(index)) return (water[index]-1)*(1.f/254.f);
-    auto edge=[&](int c) { return nuclear ? water[c]==1 : wet(c); };
+    // Cold scars continue through the waterline. Heat, tracks and other
+    // temporary vegetation brushes still fade out on the dry side.
+    if(includeBed && wet(index)) return (water[index]-1)*(1.f/254.f);
+    auto edge=[&](int c) { return includeBed ? water[c]==1 : wet(c); };
     const int i=index%cellsX,j=index/cellsX;
     const float u=x-world(i),v=y-world(j);
     float d=CellSize;
@@ -296,14 +297,20 @@ bool Surface::burn(Vec center,float radius,BurnShape shape) {
             const int u=x*AshInterior+i-1,v=y*AshInterior+j-1;
             if(u<0 || v<0 || u>=2*(cellsX-1) || v>=2*(cellsY-1)) continue;
             const int c=(v/2)*cellsX+u/2;
-            if(!observable(c) || (wet(c) && (!nuclear || water[c]==1))) continue;
+            if(!markable(c)) continue;
             const float wx=world(0)+(u+.5f)*step,wy=world(0)+(v+.5f)*step;
             const float dx=(wx-center.x)/radius;
             const float dy=(wy-center.y)/radius;
             const float r=sqrtf(dx*dx+dy*dy);
             if(r>=1) continue;
             const float edge=.12f*art::randomAt(u/3,v/3,66)+.08f*art::randomAt(u,v,97);
-            const float soot=art::smooth((1-r-edge*(beam?.55f:1.f))*5.5f)*shoreWeight(c,wx,wy,nuclear);
+            float soot=art::smooth((1-r-edge*(beam?.55f:1.f))*5.5f)*shoreWeight(c,wx,wy,true);
+            // Sand shows through between adjacent craters. Keep a narrower
+            // continuous channel for the beam and the full nuclear footprint.
+            if(wet(c) && !nuclear) {
+                const float rim=art::smooth((r+edge-.18f)*1.25f);
+                soot*=beam ? .84f-.65f*rim : .73f-.51f*rim;
+            }
             // No impact lip on a laser cut. Keep its center smooth when
             // several pulses overlap along a curve.
             const Pixel mark=colour({beam?.5f:.5f+.5f*dx,beam?.5f:.5f+.5f*dy,soot},

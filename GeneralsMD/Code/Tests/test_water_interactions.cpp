@@ -204,9 +204,6 @@ TEST(nuclear_pigment_reaches_shallows_without_igniting_them) {
     for(uint8_t depth:{mid,shallow}) {
         Surface bed(64,64,0,std::vector<uint8_t>(64*64,depth));
         CHECK(!bed.touchesLand(offshore,200));
-        CHECK(!bed.imprint({315,335,55,WeaponMark::Beam}));
-        CHECK(!bed.imprint({315,335,55,WeaponMark::Heavy}));
-        CHECK(bed.ash.empty());
         bed.setVisibility(std::vector<uint8_t>(64*64,0));
         CHECK(!bed.fallout(offshore,200));
         bed.setVisibility({});
@@ -224,6 +221,56 @@ TEST(nuclear_pigment_reaches_shallows_without_igniting_them) {
         for(unsigned i=0;i<loaded.ash.size() && i<bed.ash.size();++i)
             CHECK(loaded.ash[i].pixels==bed.ash[i].pixels);
     }
+}
+
+TEST(visible_weapon_scars_replay_cold_on_the_seabed) {
+    using veg::Surface;
+    using VegetationEffects::Effect;
+    for(auto kind:{WeaponMark::Scud,WeaponMark::Beta,WeaponMark::Gamma,WeaponMark::Demolition,
+                   WeaponMark::Beam,WeaponMark::Heavy,WeaponMark::Heat}) {
+        std::vector<uint8_t> cells(64*64,Surface::seabed(6));
+        veg::Battlefield live(64,64,0,cells,1), loaded(64,64,0,cells,1);
+        std::vector<WeaponMark> marks;
+        live.advance(100,1);
+        const VegetationEffects::Hit hit{kind==WeaponMark::Heat ? Effect::Flame : Effect::Heavy,70,42,90,kind};
+        if(kind==WeaponMark::Beam) live.impact({315,335,18,kind,21},77,true,marks);
+        else CHECK(live.strike(offshore,hit,marks));
+        live.finish();
+        CHECK(marks.size()==1 && marks[0].kind==kind);
+        CHECK(!live.surface.ash.empty() && live.surface.burnAt(offshore)==0);
+        CHECK(live.surface.sample(offshore)==Surface::Neutral && live.surface.occupied==0);
+        CHECK(live.contacts.empty() && live.shocks.empty() && live.scorches==0 && live.blasts==0);
+        if(marks.empty()) continue;
+        loaded.restore(marks[0],0,101,30);
+        CHECK(loaded.surface.directory==live.surface.directory);
+        CHECK(loaded.surface.ash.size()==live.surface.ash.size());
+        for(size_t i=0;i<loaded.surface.ash.size() && i<live.surface.ash.size();++i)
+            CHECK(loaded.surface.ash[i].pixels==live.surface.ash[i].pixels);
+        CHECK(loaded.shocks.empty() && loaded.contacts.empty() && loaded.fires.empty());
+        for(const auto &pulse:loaded.beamPulses) CHECK(!pulse.visible);
+    }
+}
+
+TEST(seabed_ignores_hidden_deep_and_transient_contacts) {
+    using veg::Surface;
+    using VegetationEffects::Effect;
+    const VegetationEffects::Hit heavy{Effect::Heavy,90,24,150};
+    std::vector<WeaponMark> marks;
+    auto cells=std::vector<uint8_t>(64*64,Surface::seabed(48));
+    // The pressure front can reach this shelf, but the scar cannot.
+    for(int y=0;y<64;++y) for(int x=38;x<64;++x) cells[y*64+x]=Surface::seabed(4);
+    veg::Battlefield field(64,64,0,cells,1);
+    field.advance(100,1);
+    CHECK(!field.strike(offshore,heavy,marks));
+    field.impact({315,335,18,WeaponMark::Beam,21},77,true,marks);
+    const veg::Vec shelf{435,335,0};
+    CHECK(!field.strike(shelf,{Effect::Blast,50,0,52.5f},marks));
+    CHECK(!field.strike(shelf,{Effect::Flame,30},marks));
+    field.surface.setVisibility(std::vector<uint8_t>(64*64,0));
+    CHECK(!field.strike(shelf,heavy,marks));
+    field.impact({435,335,18,WeaponMark::Beam,21},77,true,marks);
+    field.finish();
+    CHECK(marks.empty() && field.surface.ash.empty() && field.surface.occupied==0);
 }
 
 TEST(barrage_foam_follows_game_time_and_nearby_pressure_only) {
