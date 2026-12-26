@@ -29,10 +29,12 @@ struct Pulse {
     float lifetime() const {
         if(kind==Disabled) return .30f;
         if(kind==Heat) return .85f;
-        return std::clamp(1.7f+.017f*radius,1.8f,5.f);
+        // A heavy shell's outgoing wave must outlast the spray, including
+        // when several rounds arrive within a single game second.
+        return std::clamp(1.7f+.017f*radius+std::clamp((radius-12.f)*.033f,0.f,1.55f),1.8f,6.f);
     }
     float reach() const {
-        return kind==Pressure ? std::clamp(19.f+1.85f*radius,12.f,330.f) :
+        return kind==Pressure ? (std::min)(375.f,19.f+1.85f*radius+std::clamp((radius-12.f)*.95f,0.f,68.f)) :
                                std::clamp(radius*1.35f,12.f,65.f);
     }
 };
@@ -57,6 +59,25 @@ struct History {
             if(p.start<=now && (now-p.start)<fps*p.lifetime()) pulses[n++]=p;
         }
         count=n;
+    }
+
+    // Let adjacent impacts share the white water. Count nearby waves in
+    // game time so a camera cut or a reload won't brighten the whole salvo.
+    float visualStrength(unsigned index,float fps) const {
+        const auto &p=pulses[index];
+        const float base=std::clamp(.45f+.012f*p.radius,.45f,1.6f);
+        float crowd=0;
+        if(p.kind==Pressure) for(unsigned i=0;i<count;++i) {
+            const auto &q=pulses[i];
+            if(i==index || q.kind!=Pressure || std::abs(q.at.z-p.at.z)>2.f) continue;
+            const float distance=distance2(p.at,q.at);
+            const float span=.65f*(p.reach()+q.reach());
+            if(distance>=span*span) continue;
+            const float age=(tick-q.start)/fps;
+            const float wet=std::clamp((std::min)(age*4.f,(q.lifetime()-age)*1.25f),0.f,1.f);
+            crowd+=wet*(1.f-distance/(span*span))*(std::min)(1.f,q.radius/p.radius);
+        }
+        return base/std::sqrt(1.f+crowd*.56f);
     }
 
     // One weapon can produce an FX list, several damage bands and a body
@@ -98,13 +119,13 @@ struct Event {
         const float t=progress();
         return radius*(.045f+.9f*t*(1.45f-.45f*t));
     }
-    float width() const { return .046f*radius+(std::min)(.055f*radius,2.4f); }
+    float width() const { return .032f*radius+(std::min)(.055f*radius,2.4f); }
 };
 
 // Shared fixed-size packet, updated once at the read barrier. Keep the
 // aircraft entries already written by this draw, including on river passes.
 struct Frame {
-    std::array<Event,WaterAircraftRipple::MaxEvents> events{};
+    std::array<Event,2*WaterAircraftRipple::MaxEvents> events{};
     unsigned count=0;
     struct Steam { Point at; float radius,density; };
     std::array<Steam,24> steam{};
@@ -186,8 +207,45 @@ struct Frame {
     }
     unsigned append(float (&packet)[WaterAircraftRipple::Registers][4],unsigned used) const {
         using namespace WaterAircraftRipple;
-        for(unsigned i=0;i<count && used<MaxEvents;++i) {
+        // The aircraft pass writes the rows and bounds. We always own
+        // the count, including when no slot remains for a weapon.
+        if(used>=MaxEvents) {
+            packet[0][0]=float(MaxEvents);
+            return MaxEvents;
+        }
+        auto expand=[&](const Event &e) {
+            const float p[]={e.at.x,e.at.y};
+            for(unsigned k=0;k<2;++k) {
+                const float lo=p[k]-e.radius,hi=p[k]+e.radius;
+                packet[1][k]=used ? (std::min)(packet[1][k],lo) : lo;
+                packet[1][k+2]=used ? (std::max)(packet[1][k+2],hi) : hi;
+            }
+        };
+        // Keep the existing packet and single-impact layout. If a salvo
+        // overflows, two pressure fronts can share one level and one row
+        // triplet. Pair only our own events, never an aircraft or a field.
+        const unsigned first=used;
+        for(unsigned i=0;i<count;++i) {
             const Event &e=events[i];
+            if(e.kind==Pressure && count-i>MaxEvents-used) {
+                // Pack before the slots fill so weaker fields and jets can
+                // still render alongside a barrage. c.w identifies a pair.
+                bool paired=false;
+                for(unsigned k=first;k<used;++k) {
+                    const unsigned j=HeaderRegisters+EventRegisters*k;
+                    float *a=packet[j],*b=packet[j+1],*c=packet[j+2];
+                    if(c[0]!=Pressure || c[3]>0 || std::abs(a[2]-e.at.z)>.01f) continue;
+                    // Keep both centres, radii, normalized ages and strengths.
+                    c[1]=c[1]>0 ? std::clamp(b[3]/c[1],0.f,1.f) : 0.f;
+                    c[2]=b[2]; c[3]=e.strength;
+                    b[0]=e.at.x; b[1]=e.at.y; b[2]=e.radius; b[3]=e.progress();
+                    expand(e);
+                    paired=true;
+                    break;
+                }
+                if(paired) continue;
+            }
+            if(used==MaxEvents) continue;
             const unsigned j=HeaderRegisters+EventRegisters*used;
             float *a=packet[j],*b=packet[j+1],*c=packet[j+2];
             a[0]=e.at.x; a[1]=e.at.y; a[2]=e.at.z; a[3]=e.radius;
@@ -195,11 +253,7 @@ struct Frame {
             b[1]=e.kind==Pressure ? e.width() : 0.f;
             b[2]=e.strength; b[3]=e.seconds;
             c[0]=float(e.kind); c[1]=e.duration; c[2]=c[3]=0;
-            for(unsigned k=0;k<2;++k) {
-                const float lo=a[k]-e.radius,hi=a[k]+e.radius;
-                packet[1][k]=used ? (std::min)(packet[1][k],lo) : lo;
-                packet[1][k+2]=used ? (std::max)(packet[1][k+2],hi) : hi;
-            }
+            expand(e);
             ++used;
         }
         packet[0][0]=float(used);

@@ -8,10 +8,16 @@ inline const char *ShadingSource() {
 struct SurfaceReaction {
     float2 slope;
     float foam;
+    float trough;
     float boil;
     float clock;
     float4 stain;
 };
+// Two pressure waves can share a packet slot in a barrage. Use the same
+// profile as Event::front and Event::width on the displaced mesh.
+float2 pressureProfile(float radius,float t) {
+    return float2(radius*(0.045+0.9*t*(1.45-0.45*t)),0.032*radius+min(0.055*radius,2.4));
+}
 void waterReaction(inout SurfaceReaction r,float2 p,float2 delta,float radius,float2 crestShape,
                    float age,float life,float strength,float kind,float wet,float footprint)
 {
@@ -26,19 +32,27 @@ void waterReaction(inout SurfaceReaction r,float2 p,float2 delta,float radius,fl
         float t=saturate(age/max(life,0.01));
         float width=max(crestShape.y,0.01);
         float x=(d-crestShape.x)/width;
-        if(x>2.2 || x< -5.0) return;
-        float fine=oceanNoise(p*0.26+float2(0.48,-0.65)*age);
-        float patch=oceanNoise(p*0.065+float2(-0.2,0.1)*age);
-        x+=0.57*(patch-0.5)+0.29*(fine-0.5);
-        float fade=gain*(1.0-smoothstep(0.44,1.0,t));
-        float crest=exp2(-2.2*x*x);
-        float tail=x+2.35;
-        float trough=exp2(-1.35*tail*tail);
+        if(x>2.2 || x< -7.0) return;
+        float fine=oceanNoise(p*0.26+float2(1.7,-2.1)*t);
+        float patch=oceanNoise(p*0.065+float2(-0.72,0.43)*t);
+        x+=0.69*(patch-0.5)+0.31*(fine-0.5);
+        float fade=gain*(1.0-smoothstep(0.49,1.0,t));
+        float crest=exp2(-5.3*x*x);
+        // A dark hollow and a second breaking edge keep the wave readable
+        // in sun glare as well as over pale sand. Overlap by height, not
+        // by adding a white disc for every round in a salvo.
+        float tail=x+2.25;
+        float hollow=exp2(-2.1*(x+1.15)*(x+1.15));
+        float following=exp2(-3.1*tail*tail)*smoothstep(0.06,0.22,t);
+        float back=x+4.85;
+        float wake=exp2(-1.8*back*back)*smoothstep(0.12,0.36,t);
         float resolved=1.0-smoothstep(0.9,2.8,footprint/width);
-        r.slope+=radial*(tail*trough*0.36-x*crest*1.13)*fade*resolved;
-        float lip=(crest+0.32*trough)*smoothstep(0.14,0.69,0.58*fine+0.42*patch);
+        r.slope+=radial*((x+1.15)*hollow*0.31-x*crest*1.18-tail*following*0.43-back*wake*0.21)*fade*resolved;
+        r.trough=max(r.trough,saturate(hollow*fade));
+        float lace=smoothstep(0.18,0.78,0.58*fine+0.42*patch);
+        float lip=crest*(0.24+0.76*lace)+following*(0.04+0.28*lace)+0.12*wake*lace;
         float froth=(1.0-smoothstep(0.0,0.36,t))*(1.0-smoothstep(0.0,0.36,q))*fine;
-        r.foam=max(r.foam,saturate((1.45*lip+froth)*fade));
+        r.foam=max(r.foam,saturate((1.17*lip+froth)*fade));
         return;
     }
     float eddy=oceanNoise(p*0.092+float2(0.2,-0.13)*age);

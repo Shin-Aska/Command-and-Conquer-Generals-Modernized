@@ -138,6 +138,20 @@ void emit(Point wet,float scale,float velocity,bool steam) {
     sys->setSizeMultiplier(scale);
     sys->setVelocityMultiplier(&v);
     sys->setSaveable(FALSE);
+    if(!steam) {
+        // WaterSplashThrow grows for its entire life. Use a short falling
+        // column here, leaving the long-lived white water to the surface.
+        // Edit only this instance and keep the template's game-time units.
+        auto &life=sys->m_lifetime.raw();
+        const float span=life.getMaximumValue();
+        const float limit=18.f+6.f*scale;
+        if(span>limit) {
+            const float factor=limit/span;
+            life.setRange(life.getMinimumValue()*factor,limit,life.getDistributionType());
+            for(auto &key:sys->m_alphaKey)
+                key.frame.setRaw(unsigned(key.frame.raw()*factor+.5f));
+        }
+    }
     const auto &sun=TheGlobalData->m_terrainLighting[TheGlobalData->m_timeOfDay][0];
     const float brightness=std::clamp(.3f*(sun.ambient.red+sun.diffuse.red)+
         .59f*(sun.ambient.green+sun.diffuse.green)+.11f*(sun.ambient.blue+sun.diffuse.blue),.12f,1.f);
@@ -155,9 +169,9 @@ void throwSpray(const Pulse &p) {
         return;
     }
     if(!TheGlobalData->m_waterSplashes) return;
-    const float scale=std::clamp(p.radius/15.f,.25f,3.8f);
-    emit(wet,scale,scale,false);
-    if(p.radius<40) return;
+    const float scale=std::clamp(.24f+p.radius*.013f,.3f,2.1f);
+    emit(wet,scale,.65f+scale*.65f,false);
+    if(p.radius<90) return;
     // A broad blast throws a broken crown, not one map-sized particle.
     const float reach=(std::min)(p.radius*.32f,51.f);
     for(int i=0;i<7;++i) {
@@ -233,7 +247,7 @@ void beginFields(int now) {
             if(age<.32f) throwSpray(p);
             p.emitted=true;
         }
-        const float amount=std::clamp(.45f+.012f*p.radius,.45f,1.6f);
+        const float amount=s.history.visualStrength(i,fps);
         s.next.add({p.at,p.reach(),amount,age,p.lifetime(),p.kind});
         if(p.kind==Heat) {
             Point wet;

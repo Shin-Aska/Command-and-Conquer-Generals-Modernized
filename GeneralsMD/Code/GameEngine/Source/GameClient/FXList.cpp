@@ -34,6 +34,7 @@
 
 #include "GameClient/FXList.h"
 #include "GameClient/AircraftEffects.h"
+#include "GameClient/WaterInteractions.h"
 
 #include "Common/DrawModule.h"
 #include "Common/LogicThread.h"
@@ -730,8 +731,12 @@ public:
 			{ 0, 0, 0, 0 }
 		};
 
-		ParticleSystemFXNugget* nugget = newInstance( ParticleSystemFXNugget );	
+		ParticleSystemFXNugget* nugget = newInstance( ParticleSystemFXNugget );
 		ini->initFromINI(nugget, myFieldParse);
+		// Classify the material once, independently of the weapon, faction
+		// or FX list that uses it. Leave custom particle systems alone.
+		nugget->m_landParticle = nugget->isDryGroundVisual() ||
+			nugget->m_name == "ArtilleryBarrageDebris" || nugget->m_name == "ArtilleryBarrageShockwave";
 		((FXList*)instance)->addFXNugget(nugget);
 	}
 
@@ -739,6 +744,14 @@ protected:
 
 	void reallyDoFX(const Coord3D *primary, const Matrix3D* mtx, ObjectID thingToAttachTo, Real overrideRadius, const Coord2D *footprint = NULL ) const
 	{
+		// Only replace dirt at the point of contact. The light, sound,
+		// projectile and any effects on a bridge deck still play.
+		if (m_landParticle && !theAircraftCrashFX && WaterInteractions::enabled() && TheTerrainLogic) {
+			Real level=0;
+			if (TheTerrainLogic->isUnderwater(primary->x,primary->y,&level) &&
+				primary->z<=level+2.f && !(primary->z>level && TheTerrainLogic->findBridgeAt(primary)))
+				return;
+		}
 		Coord3D offset = m_offset;
 		if (mtx)
 		{
@@ -852,6 +865,7 @@ private:
 	Bool						m_useCallersRadius;
 	Bool						m_atTarget;
 	Bool						m_ricochet;
+	Bool						m_landParticle = FALSE;
 };  
 EMPTY_DTOR(ParticleSystemFXNugget)
 

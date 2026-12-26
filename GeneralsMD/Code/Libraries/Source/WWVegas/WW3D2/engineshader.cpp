@@ -1508,12 +1508,30 @@ float4 main(Input input) : SV_Target
             if(physicalRotorSurface && c.x==0.0 && c.w==1.0) continue;
             float2 delta=world.xy-a.xy;
             float radius=max(a.w,0.01);
-            if(abs(delta.x)>radius || abs(delta.y)>radius || abs(baseLevel-a.z)>2.0) continue;
+            if(abs(baseLevel-a.z)>2.0) continue;
             if(c.x>2.5) {
-                float wet=smoothstep(0.04,0.95,min(depth,rotorBedDepth));
-                waterReaction(reaction,world.xy,delta,radius,b.xy,b.w,c.y,b.z,c.x,wet,footprint);
+                float waterDepth=min(depth,rotorBedDepth);
+                float wet=smoothstep(0.04,0.95,waterDepth);
+                // Pressure waves steepen in the shallows before dying out
+                // on the bank. Heat and field opacity keep their old fade.
+                if(c.x==3.0) wet*=1.0+0.38*(1.0-smoothstep(3.0,14.0,waterDepth));
+                bool paired=c.x==3.0 && c.w>0.0;
+                // Test each centre independently. The second wave may be the
+                // only one in view, including on the other side of a river.
+                [loop] for(int wave=0;wave<(paired ? 2 : 1);++wave) {
+                    bool second=wave!=0;
+                    float2 offset=second ? world.xy-b.xy : delta;
+                    float reach=second ? b.z : radius;
+                    if(any(abs(offset)>reach)) continue;
+                    float age=paired && !second ? c.y : b.w;
+                    float gain=paired ? (second ? c.w : c.z) : b.z;
+                    float2 profile=paired ? pressureProfile(reach,age) : b.xy;
+                    waterReaction(reaction,world.xy,offset,reach,profile,age,paired ? 1.0 : c.y,
+                                  gain,c.x,wet,footprint);
+                }
                 continue;
             }
+            if(abs(delta.x)>radius || abs(delta.y)>radius) continue;
             float3 travelling;
             float2 travelHeading=b.xy;
             float waveNumber;
@@ -2304,6 +2322,7 @@ float4 main(Input input) : SV_Target
     if(aircraftRipples) hlsl+=R"HLSL(
     foam=max(foam,reaction.foam);
     foamWithoutShore=max(foamWithoutShore,reaction.foam);
+    body*=1.0-0.31*reaction.trough;
     body=lerp(body,reaction.stain.rgb*(0.17+0.83*daylight*sunVisible),reaction.stain.a);
 )HLSL";
 	if(coastalSurf) hlsl+="    float gpuCoastPrevious=foam;\n    foam=max(foam,gpuCoastFoam);\n";
