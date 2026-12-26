@@ -2415,7 +2415,7 @@ GUI:WaterSplashes
 END
 
 TOOLTIP:WaterSplashes
-"With Original Graphics off, shells and debris splash on Original water. With Air Wash/Crash enabled under Effects, aircraft impacts throw up spray and foam on either water style. Low jets also kick up spray on Modern water."
+"With Original Graphics off, shells and debris splash on both water styles. With Air Wash/Crash enabled under Effects, aircraft impacts throw up spray and foam on either water style. Low jets also kick up spray on Modern water."
 END
 
 GUI:Atmosphere
@@ -10292,7 +10292,7 @@ OPTIONTIP:WaterFoam
 END
 
 OPTIONTIP:WaterSplashes
-"With Modern graphics, Air Wash/Crash under Effects adds impact spray and foam on either water style. Shells and debris also splash on Original water."
+"With Modern graphics, Air Wash/Crash under Effects adds impact spray and foam on either water style. Shells and debris also splash on both water styles."
 END
 
 OPTIONTIP:WaterShadingResolution

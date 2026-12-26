@@ -17966,7 +17966,7 @@ TOOLTIP:UnderwaterClarity
 END
 
 TOOLTIP:WaterSplashes
-"Bei ausgeschalteter Originalgrafik spritzt beim Einschlag von Granaten und Trümmern im Originalwasser Gischt auf. Sind die Flugzeugeffekte unter Effekte aktiv, erzeugen Flugzeugabstürze bei beiden Wasserstilen Gischt und Schaum. Im modernen Wasser wirbeln auch tief fliegende Jets Gischt auf."
+"Bei ausgeschalteter Originalgrafik spritzt beim Einschlag von Granaten und Trümmern bei beiden Wasserstilen Gischt auf. Sind die Flugzeugeffekte unter Effekte aktiv, erzeugen Flugzeugabstürze bei beiden Wasserstilen Gischt und Schaum. Im modernen Wasser wirbeln auch tief fliegende Jets Gischt auf."
 END
 
 TOOLTIP:Weather

@@ -19514,7 +19514,7 @@ GUI:WaterSplashes
 END
 
 TOOLTIP:WaterSplashes
-"Quand le Rendu d’origine est désactivé, les obus et les débris soulèvent des gerbes dans l’eau d’origine. Si les Effets aériens sont activés dans l’onglet Effets, un avion qui s’écrase produit des gerbes et de l’écume avec les deux styles d’eau. Les avions à réaction qui volent à basse altitude soulèvent aussi des embruns dans l’eau moderne."
+"Quand le Rendu d’origine est désactivé, les obus et les débris soulèvent des gerbes avec les deux styles d’eau. Si les Effets aériens sont activés dans l’onglet Effets, un avion qui s’écrase produit des gerbes et de l’écume avec les deux styles d’eau. Les avions à réaction qui volent à basse altitude soulèvent aussi des embruns dans l’eau moderne."
 END
 
 GUI:Weather

@@ -16929,7 +16929,7 @@ GUI:WaterSplashes
 END
 
 TOOLTIP:WaterSplashes
-"Orijinal Grafik kapalıyken mermiler ve enkaz Orijinal suda su sıçratır. Efektler sekmesinde Uçak Efektleri açıkken suya düşen uçaklar her iki su stilinde de su ve köpük sıçratır. Modern suda alçaktan geçen jetler de su sıçratır."
+"Orijinal Grafik kapalıyken mermiler ve enkaz her iki su stilinde de su sıçratır. Efektler sekmesinde Uçak Efektleri açıkken suya düşen uçaklar her iki su stilinde de su ve köpük sıçratır. Modern suda alçaktan geçen jetler de su sıçratır."
 END
 
 GUI:Atmosphere
@@ -23818,7 +23818,7 @@ OPTIONTIP:WaterFoam
 END
 
 OPTIONTIP:WaterSplashes
-"Modern grafiklerde Efektler sekmesinde Uçak Efektleri açıkken suya düşen uçaklar her iki su stilinde de su ve köpük sıçratır. Mermiler ve enkaz da Orijinal suda su sıçratır."
+"Modern grafiklerde Efektler sekmesinde Uçak Efektleri açıkken suya düşen uçaklar her iki su stilinde de su ve köpük sıçratır. Mermiler ve enkaz da her iki su stilinde de su sıçratır."
 END
 
 OPTIONTIP:WaterShadingResolution

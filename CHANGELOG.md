@@ -18,9 +18,15 @@ tracks which Linux features were accepted upstream.
 - Switching to Classic graphics preserves your Modern settings. Ultra
   is unavailable until you turn off **Original Graphics**.
 
+- **Modern water** ripples under explosions, steams under fire and shows
+  active toxin and radiation fields. **Water Splashes** adds spray. Blasts
+  just offshore can topple trees and scorch the bank. Saves keep waves
+  in motion and restore the map's shoreline surf.
+
 - **Interactive Vegetation** reads mod weapons and timed hazards automatically.
   Blast waves flatten grass and topple trees. Saves preserve falling trees,
-  tracks and scorch marks. Their timing follows game speed at every tick rate.
+  stumps, tracks and scorch marks without growing new shrubs around the damage.
+  The effects follow game speed at every tick rate.
   Heavy impacts leave permanent scars. Poisoned plants recover when the field
   clears. Mod authors can override individual weapons and fields in
   [VegetationEffects.ini](GeneralsMD/Code/Data/INI/VegetationEffects.ini).
