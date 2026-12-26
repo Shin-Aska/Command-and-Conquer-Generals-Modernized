@@ -605,10 +605,9 @@ void AIDockProcessDockState::setNextDockActionFrame()
 	SupplyTruckAIInterface *supplyTruck = getMachineOwner()->getAI()->getSupplyTruckAIInterface();
 	if( supplyTruck )
 	{
-		UnsignedInt delay = supplyTruck->getActionDelayForDock( getMachineGoalObject() );
-		m_nextDockActionFrame = TheGameLogic->getFrame() + delay;
-		// ... and let the docker keep where that window ends, which times its next leg
-		supplyTruck->noteDockActionWindow( delay );
+		const UnsignedInt delay = supplyTruck->getActionDelayForDock( getMachineGoalObject() );
+		m_nextDockActionFrame = FrameAfterDelay( TheGameLogic->getFrame(), delay );
+		supplyTruck->setDockActionEndFrame( m_nextDockActionFrame );
 		return;
 	}
 

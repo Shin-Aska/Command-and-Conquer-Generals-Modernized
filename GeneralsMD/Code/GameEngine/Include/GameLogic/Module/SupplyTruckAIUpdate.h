@@ -60,7 +60,7 @@ inline Bool supplyDockHasNextBox( Int stockLeft, Int dockerBoxes, Int dockerMax 
 inline UnsignedInt supplyDockLegDelay( UnsignedInt dockDelay, UnsignedInt now, UnsignedInt lastActionFrame )
 {
 	// 0 is a docker that has never docked
-	const UnsignedInt earliest = lastActionFrame + SUPPLY_DOCK_MIN_LEG_FRAMES;
+	const UnsignedInt earliest = FrameAfterDelay( lastActionFrame, SUPPLY_DOCK_MIN_LEG_FRAMES );
 	if( lastActionFrame == 0 || now >= earliest || earliest - now <= dockDelay )
 		return dockDelay;
 
@@ -78,12 +78,15 @@ inline UnsignedInt supplyDockLegDelay( UnsignedInt dockDelay, UnsignedInt now, U
 //-------------------------------------------------------------------------------------------------
 inline UnsignedInt supplyWarehouseActionDelay( UnsignedInt perBoxDelay, Int stockLeft, Int dockerBoxes, Int dockerMax )
 {
-	const Int room = dockerMax - dockerBoxes;
-	Int boxes = ( stockLeft < room ) ? stockLeft : room;
+	const Int64 room = (Int64)dockerMax - dockerBoxes;
+	Int64 boxes = ( stockLeft < room ) ? stockLeft : room;
 	if( boxes < 1 )
 		boxes = 1;			// nothing to take, but the docker still walks up and finds that out
 
-	return perBoxDelay * (UnsignedInt)boxes;
+	// A mod can price one box to take longer than a match. Keep the whole load
+	// from wrapping back to a short wait before the dock schedules the transfer.
+	const UnsignedInt64 delay = (UnsignedInt64)perBoxDelay * (UnsignedInt64)boxes;
+	return delay > UINT_MAX ? UINT_MAX : (UnsignedInt)delay;
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -234,9 +237,8 @@ public:
 	virtual Int getUpgradedSupplyBoost() const = 0;
 	virtual Int getMaxBoxes() const = 0;			///< how many boxes a full load is
 
-	/** The dock state announces how long the load it is working on takes; the end of that window
-		* times the shortest leg to the next docking.  (See AIDockProcessDockState.) */
-	virtual void noteDockActionWindow( UnsignedInt frames ) = 0;
+	/// The dock's absolute transfer frame also times the shortest leg to the next docking.
+	virtual void setDockActionEndFrame( UnsignedInt frame ) = 0;
 };
 
 //-------------------------------------------------------------------------------------------------
@@ -277,7 +279,7 @@ public:
 	virtual Int getUpgradedSupplyBoost() const { return 0; }
 	virtual Int getMaxBoxes() const { return getSupplyTruckAIUpdateModuleData()->m_maxBoxesData; }
 
-	virtual void noteDockActionWindow( UnsignedInt frames );
+	void setDockActionEndFrame( UnsignedInt frame ) override { m_dockActionEndFrame = frame; }
 
 	virtual UpdateSleepTime update();
 	virtual void aiDoCommand(const AICommandParms* parms);

@@ -201,6 +201,8 @@ static int GetSystemMetrics( int which )
 #include "GameLogic/AIIdentity.h"
 #include "GameLogic/Module/ProductionUpdate.h"
 #include "GameLogic/Module/SupplyTruckAIUpdate.h"
+#include "GameLogic/Module/ChinookAIUpdate.h"
+#include "GameLogic/Module/WorkerAIUpdate.h"
 #include "GameLogic/Module/SpecialAbilityUpdate.h"
 #include "GameClient/InGameUI.h"
 #include "GameClient/GlobalLanguage.h"
@@ -19429,6 +19431,90 @@ TEST(a_supply_visit_costs_what_the_load_costs)
 
 	// one box, one delay - which is what every trip used to cost per box
 	CHECK_EQ( 30u, supplyWarehouseActionDelay( 30, 1, 7, 8 ) );
+}
+
+TEST(supply_load_delay_saturates_only_when_the_actual_load_overflows)
+{
+	const UnsignedInt perBox = UINT_MAX / 2 + 1;
+	CHECK_EQ( supplyWarehouseActionDelay( perBox, 2, 0, 2 ), UINT_MAX );
+	CHECK_EQ( supplyWarehouseActionDelay( UINT_MAX / 3, 3, 0, 3 ), UINT_MAX );
+	CHECK_EQ( supplyWarehouseActionDelay( perBox - 1, 2, 0, 2 ), UINT_MAX - 1 );
+	CHECK_EQ( supplyWarehouseActionDelay( perBox, 1, 0, 2 ), perBox );
+	CHECK_EQ( supplyWarehouseActionDelay( perBox, 2, 1, 2 ), perBox );
+	CHECK_EQ( supplyWarehouseActionDelay( UINT_MAX, INT_MAX, 0, INT_MAX ), UINT_MAX );
+	CHECK_EQ( supplyWarehouseActionDelay( 0, INT_MAX, 0, INT_MAX ), 0u );
+	CHECK_EQ( supplyWarehouseActionDelay( 1, 2, -1, INT_MAX ), 2u );
+}
+
+TEST(supply_dock_leg_respects_a_completion_frame_at_the_limit)
+{
+	// At 50 Hz, 2147483520 ms per box fits for 40 boxes. Starting after frame 255 would wrap the deadline.
+	const UnsignedInt load = supplyWarehouseActionDelay( 107374176, 40, 0, 99 );
+	CHECK_EQ( load, UINT_MAX - 255 );
+	CHECK_EQ( FrameAfterDelay( 100, supplyDockLegDelay( load, 100, 0 ) ), UINT_MAX - 155 );
+	CHECK_EQ( FrameAfterDelay( 600, supplyDockLegDelay( load, 600, 0 ) ), UINT_MAX );
+
+	// A saturated collection window is also the starting point for the next leg.
+	CHECK_EQ( supplyDockLegDelay( 5, 1000, UINT_MAX ), UINT_MAX - 1000 );
+	CHECK_EQ( supplyDockLegDelay( 5, UINT_MAX - 20, UINT_MAX - 2 ), 20u );
+	CHECK_EQ( supplyDockLegDelay( 5, 1000, 0 ), 5u );
+}
+
+TEST(supply_collectors_keep_their_stock_load_times)
+{
+	CHECK( bootOnce() );
+	LatchRestore<GameSpeedState> timing( TheGameSpeed, TheGameSpeed );
+	GameSpeed_set( 100, 30 );
+	SupplyTruckAIUpdateModuleData truck;
+	WorkerAIUpdateModuleData worker;
+	ChinookAIUpdateModuleData chinook;
+	DurationIniBlock( "MaxBoxes = 4\r\nSupplyWarehouseActionDelay = 1000\r\nEnd\r\n" )
+		.initFromINIMultiProc( &truck, SupplyTruckAIUpdateModuleData::buildFieldParse );
+	DurationIniBlock( "MaxBoxes = 1\r\nSupplyWarehouseActionDelay = 150\r\nEnd\r\n" )
+		.initFromINIMultiProc( &worker, WorkerAIUpdateModuleData::buildFieldParse );
+	DurationIniBlock( "MaxBoxes = 8\r\nSupplyWarehouseActionDelay = 1200\r\nEnd\r\n" )
+		.initFromINIMultiProc( &chinook, ChinookAIUpdateModuleData::buildFieldParse );
+
+	CHECK_EQ( supplyWarehouseActionDelay( truck.m_warehouseDelay, 40, 0, truck.m_maxBoxesData ), 120u );
+	CHECK_EQ( supplyWarehouseActionDelay( worker.m_warehouseDelay, 40, 0, worker.m_maxBoxesData ), 5u );
+	CHECK_EQ( supplyWarehouseActionDelay( chinook.m_warehouseDelay, 40, 0, chinook.m_maxBoxesData ), 288u );
+}
+
+TEST(supply_warehouse_delays_from_mod_inis_stay_long_at_every_match_rate)
+{
+	CHECK( bootOnce() );
+	LatchRestore<GameSpeedState> timing( TheGameSpeed, TheGameSpeed );
+	// EPA's temporary supply drone uses long delays to move without collecting supplies.
+	const char *fields = "MaxBoxes = 99\r\nSupplyWarehouseActionDelay = 99999999999999999999\r\n"
+	                     "SupplyCenterActionDelay = 99999999999999999999\r\nEnd\r\n";
+	SupplyTruckAIUpdateModuleData truck;
+	WorkerAIUpdateModuleData worker;
+	DurationIniBlock( fields ).initFromINIMultiProc( &truck, SupplyTruckAIUpdateModuleData::buildFieldParse );
+	DurationIniBlock( fields ).initFromINIMultiProc( &worker, WorkerAIUpdateModuleData::buildFieldParse );
+	CHECK_EQ( truck.m_maxBoxesData, 99 );
+	CHECK_EQ( worker.m_maxBoxesData, 99 );
+	CHECK_EQ( truck.m_warehouseDelay.raw(), (UnsignedInt)MAX_INI_DURATION_MSEC );
+	CHECK_EQ( worker.m_warehouseDelay.raw(), truck.m_warehouseDelay.raw() );
+
+	// At 50 Hz the old product was 2^32 + 64, so the load finished in 64 frames.
+	GameSpeed_set( 100, 50 );
+	CHECK_EQ( truck.m_centerDelay.get(), 107374184u );
+	CHECK_EQ( worker.m_centerDelay.get(), 107374184u );
+	CHECK_EQ( supplyWarehouseActionDelay( truck.m_warehouseDelay, 40, 0, truck.m_maxBoxesData ), UINT_MAX );
+	CHECK_EQ( supplyWarehouseActionDelay( worker.m_warehouseDelay, 99, 59, worker.m_maxBoxesData ), UINT_MAX );
+
+	for( Int hz = SKIRMISH_MIN_TICK_RATE; hz <= SKIRMISH_MAX_TICK_RATE; ++hz )
+		for( Int speed : { 50, 100, 125, 150, 200 } )
+		{
+			GameSpeed_set( speed, hz );
+			const UnsignedInt perBox = truck.m_warehouseDelay;
+			CHECK_EQ( worker.m_warehouseDelay.get(), perBox );
+			for( Int boxes = 1; boxes <= truck.m_maxBoxesData; ++boxes )
+			{
+				const UnsignedInt expected = perBox > UINT_MAX / boxes ? UINT_MAX : perBox * boxes;
+				CHECK_EQ( supplyWarehouseActionDelay( perBox, boxes, 0, truck.m_maxBoxesData ), expected );
+			}
+		}
 }
 
 /** A worker standing in the gap between a supply pile and a stash built beside it docked at both
