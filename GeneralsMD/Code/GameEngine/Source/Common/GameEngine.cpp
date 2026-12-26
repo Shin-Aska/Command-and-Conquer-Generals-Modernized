@@ -1355,6 +1355,15 @@ void GameEngine::init( int argc, char *argv[] )
 		ini.load( AsciiString( "Data\\INI\\GameDataDebug.ini" ), INI_LOAD_OVERWRITE, NULL );
 	#endif
 		
+		// The saved window mode and monitor now determine the resolution. Upgrade
+		// once here, before command-line overrides and outside map GameData loads.
+		if( !TheGlobalData->m_classicGraphics )
+		{
+			OptionPreferences preferences;
+			if( upgradeGraphicsPreset(preferences) && !preferences.write() )
+				DEBUG_LOG(("Could not save upgraded graphics preset to Options.ini\n"));
+		}
+
 		// special-case: parse command-line parameters after loading global data
 		parseCommandLine(argc, argv);
 

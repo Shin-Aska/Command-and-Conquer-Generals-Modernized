@@ -15898,11 +15898,11 @@ GUI:UltraRequiresModern
 END
 
 GUI:DetailNote0
-"Rendu moderne à 100 % avec eau en pleine résolution, reflets hybrides et traçage matériel si disponible."
+"Échelle 3D à 100 %, reflets hybrides et traçage matériel si disponible."
 END
 
 GUI:DetailNote1
-"Échelle 3D à 100 %, ombres portées et textures en taille réelle. Eau moderne à demi-résolution avec reflets hybrides."
+"Échelle 3D à 100 %, ombres portées et textures en taille réelle. Reflets hybrides sur l’eau moderne."
 END
 
 GUI:DetailNote2

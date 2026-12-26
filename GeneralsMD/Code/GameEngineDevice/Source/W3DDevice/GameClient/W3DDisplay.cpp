@@ -1414,7 +1414,10 @@ void W3DDisplay::init( void )
             UserPreferences preferences; preferences.load("Options.ini");
             preferences["UseHardwareRayTracing"]="no";
             preferences.write();
-            HardwareRayTracing::QueueUnavailableNotice();
+            // Ultra requests ray tracing where supported. Match the menu's quiet
+            // fallback when an updated preset first reaches the actual device.
+            if (!TheGameLODManager || TheGameLODManager->getStaticLODLevel() != STATIC_GAME_LOD_ULTRA)
+                HardwareRayTracing::QueueUnavailableNotice();
             DEBUG_LOG(("Hardware ray tracing saved enable refused: %s\n",error.c_str()));
         }
     }

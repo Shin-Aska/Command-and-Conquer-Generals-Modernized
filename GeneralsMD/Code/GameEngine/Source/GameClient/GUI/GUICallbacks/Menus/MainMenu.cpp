@@ -259,6 +259,7 @@ void AcceptResolution();
 void DeclineResolution();
 GameWindow *resAcceptMenu = NULL;
 extern DisplaySettings oldDispSettings, newDispSettings;
+extern Bool RestoreResolutionSampling( UserPreferences &out );
 extern Bool dispChanged;
 //static time_t timeStarted = 0, currentTime = 0;
 //
@@ -1386,6 +1387,8 @@ void DeclineResolution()
 
 		OptionPreferences optionPref;
 		optionPref["Resolution"] = prefString;
+		if( RestoreResolutionSampling(optionPref) )
+			TheDisplay->applyGraphicsOptions();
 		optionPref.write();
 
 		RebuildOptionsLayouts( TRUE );

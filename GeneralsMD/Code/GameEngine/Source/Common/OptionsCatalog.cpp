@@ -1091,8 +1091,8 @@ const Int TheOptionCatalogCount = (sizeof( TheOptionCatalog ) / sizeof( TheOptio
 //
 // Low, Medium, High and Ultra are steps 0, 4, 7 and 10. Some water controls list their
 // best option first, so the entry numbers for those rows decrease as quality rises.
-// The menu fills in a column and saves the player's choices on Accept. A preset name
-// alone sets the GameLOD fields. Older Modern profiles also inherit Interactive Vegetation below.
+// The menu fills in a column and saves the player's choices on Accept. Older Modern
+// High and Ultra profiles pick up the current column once when the presets change.
 //
 // costMs records the savings from lowering one setting with the rest at maximum
 // in a 900-unit, four-army fight at 1920x1080 on a GeForce RTX 2060 (Direct3D 11,
@@ -1217,6 +1217,36 @@ const GraphicsQualityRow *findGraphicsQualityRow( const char *control )
 			return &TheGraphicsQualityTable[ i ];
 
 	return NULL;
+}
+
+GraphicsPresetSampling graphicsPresetSampling( Int step, Int width, Int height, Bool classic )
+{
+	GraphicsPresetSampling sampling = {
+		findGraphicsQualityRow("ComboBoxMSAA")->values[step],
+		findGraphicsQualityRow("ComboBoxWaterShadingResolution")->values[step]
+	};
+	if( classic || step <= TheGraphicsQualityAnchors[STATIC_GAME_LOD_MEDIUM] )
+		return sampling;
+
+	// High and Ultra render at native resolution. Use the same bands between
+	// anchors so moving the slider right never reduces either sampling setting.
+	const Int64 pixels = Int64(width) * height;
+	const Int band = pixels <= 2500000 ? 0 : pixels <= 4200000 ? 1 : pixels <= 6000000 ? 2 : 3;
+	// Each band steps down from 8x / 4x / 2x to Off. At 4K the water
+	// targets match the dimensions used by the same presets at 1080p.
+	sampling.msaaLevel = max(0, min(3, sampling.msaaLevel) - band);
+	if( band == 3 )
+		sampling.waterShading = min(2, sampling.waterShading + 1);
+	else if( band == 2 )
+		sampling.waterShading = max(1, sampling.waterShading);
+	return sampling;
+}
+
+Int GraphicsPresetSampling::valueFor( const GraphicsQualityRow &row, Int step ) const
+{
+	if( strcmp(row.control, "ComboBoxMSAA") == 0 ) return msaaLevel;
+	if( strcmp(row.control, "ComboBoxWaterShadingResolution") == 0 ) return waterShading;
+	return row.values[step];
 }
 
 //-----------------------------------------------------------------------------
@@ -1407,14 +1437,95 @@ static Int graphicsQualityOptionIndex( const GraphicsQualityRow &row )
 	return -1;
 }
 
+// Version the preset definitions independently of game releases.
+static const Int GRAPHICS_PRESET_VERSION = 1;
+
+void markGraphicsPresetCurrent( UserPreferences &pref )
+{
+	if( pref.getInt("GraphicsPresetVersion", 0) < GRAPHICS_PRESET_VERSION )
+		pref.setInt("GraphicsPresetVersion", GRAPHICS_PRESET_VERSION);
+}
+
+Bool upgradeGraphicsPreset( UserPreferences &pref )
+{
+	if( TheGlobalData->m_classicGraphics || pref.getInt("GraphicsPresetVersion", 0) >= GRAPHICS_PRESET_VERSION )
+		return FALSE;
+
+	// Only the saved selection opts in. A Custom profile can have the same slider
+	// position and even the same individual values as an old named preset.
+	const auto selected = pref.find("StaticGameLOD");
+	if( selected == pref.end() ) return FALSE;
+	const Int level = GameLODManager::getStaticGameLODIndex(selected->second);
+	if( level != STATIC_GAME_LOD_HIGH && level != STATIC_GAME_LOD_ULTRA ) return FALSE;
+
+	const Int step = TheGraphicsQualityAnchors[level];
+	const auto sampling = graphicsPresetSampling(step, TheGlobalData->m_xResolution, TheGlobalData->m_yResolution, FALSE);
+	for( Int i = 0; i < TheGraphicsQualityTableCount; ++i )
+	{
+		const GraphicsQualityRow &row = TheGraphicsQualityTable[i];
+		const Int entry = sampling.valueFor(row, step);
+		if( entry < 0 ) continue;
+		// The building marker is saved directly by Options, outside the catalog.
+		if( strcmp(row.control, "CheckBehindBuilding") == 0 )
+		{
+			TheWritableGlobalData->m_enableBehindBuildingMarkers = entry != 0;
+			pref["BuildingOcclusion"] = entry ? "yes" : "no";
+			continue;
+		}
+		const Int index = graphicsQualityOptionIndex(row);
+		if( index < 0 ) continue; // GameLODManager applies the named level's own fields.
+		const OptionDef &def = TheOptionCatalog[index];
+		const Int value = def.kind == OPTION_ENUM ? optionValueForEntry(def, entry) : entry;
+		def.set(value);
+		pref[def.iniKey] = formatOptionValue(def, value);
+	}
+	TheWritableGlobalData->m_graphicsQuality = step;
+	pref.setInt("GraphicsQuality", step);
+	markGraphicsPresetCurrent(pref);
+	return TRUE;
+}
+
+void saveCustomDetailPreferences( UserPreferences &pref )
+{
+	// GameLOD supplies these values for named presets. Its legacy preference
+	// readers expect yes/no, and ExtraAnimations is the inverse of draw module LOD.
+	const GlobalData &data = *TheGlobalData;
+	pref["StaticGameLOD"] = "Custom";
+	pref.setInt("TextureReduction", max(0, data.m_textureReductionFactor));
+	pref.setInt("MaxParticleCount", data.m_maxParticleCount);
+	pref["UseShadowVolumes"] = data.m_useShadowVolumes ? "yes" : "no";
+	pref["UseShadowDecals"] = data.m_useShadowDecals ? "yes" : "no";
+	pref["UseLightMap"] = data.m_useLightMap ? "yes" : "no";
+	pref["ShowSoftWaterEdge"] = data.m_showSoftWaterEdge ? "yes" : "no";
+	pref["ExtraAnimations"] = data.m_useDrawModuleLOD ? "no" : "yes";
+	pref["TreeSway"] = data.m_useTreeSway ? "yes" : "no";
+	pref["DynamicLOD"] = data.m_enableDynamicLOD ? "yes" : "no";
+	pref["ShowTrees"] = data.m_useTrees ? "yes" : "no";
+}
+
+static const GraphicsQualityRow *graphicsQualityRowForOption( const OptionDef &def )
+{
+	const char *name = def.widgetName ? strrchr( def.widgetName, ':' ) : NULL;
+	return name ? findGraphicsQualityRow( name + 1 ) : NULL;
+}
+
+Bool graphicsOptionLockedInMatch( const OptionDef &def )
+{
+	// Newly created drawables would pick up different lighting or shadows from
+	// those already on the map. Switching graphics mode changes these too.
+	if( def.apply == APPLY_NEXT_MAP ) return graphicsQualityRowForOption(def) != NULL;
+	// Smoke also affects the live particle cap, but the particle templates
+	// for both effects are fixed when the particle manager starts.
+	return strcmp(def.iniKey, "ClassicGraphics") == 0
+		|| strcmp(def.iniKey, "Smoke") == 0 || strcmp(def.iniKey, "ParticleBounce") == 0;
+}
+
 //-----------------------------------------------------------------------------
 Int classicGraphicsValue( const OptionDef &def )
 {
 	// The Modern water controls are dormant in Classic.
 	if( isModernWaterOption( def ) ) return 0;
-	if( !def.widgetName || !*def.widgetName ) return -1;
-	const char *name = strrchr( def.widgetName, ':' );
-	const GraphicsQualityRow *row = name ? findGraphicsQualityRow( name + 1 ) : NULL;
+	const GraphicsQualityRow *row = graphicsQualityRowForOption(def);
 	if( !row || row->values[0] < 0 ) return -1;
 
 	// These also affect the original renderer or the original particle systems.
@@ -1497,8 +1608,7 @@ void loadOptionsFromPreferences( UserPreferences& pref )
 		def.set( parseOptionValue( def, it->second ) );
 	}
 	// Profiles saved before Interactive Vegetation have no key. Use the same
-	// column as the menu, including a Custom slider position. A saved choice
-	// (even an in-match opt-out that kept the preset name) always wins.
+	// column as the menu, including a Custom slider position. A saved choice always wins.
 	if( !TheGlobalData->m_classicGraphics && pref.find("InteractiveVegetation") == pref.end() )
 	{
 		const auto lod = pref.find("StaticGameLOD");

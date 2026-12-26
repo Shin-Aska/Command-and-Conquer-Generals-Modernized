@@ -25582,6 +25582,207 @@ TEST(graphics_quality_slider_balances_scene_and_water_resolution)
     }
 }
 
+TEST(graphics_quality_slider_adjusts_modern_sampling_for_output_pixels)
+{
+    const struct { Int width, height, highAA, highWater, ultraAA, ultraWater; } cases[] = {
+        {1920, 1080, 2, 1, 3, 0},
+        {2500, 1000, 2, 1, 3, 0},
+        {2501, 1000, 1, 1, 2, 0},
+        {2560, 1440, 1, 1, 2, 0},
+        {2800, 1500, 1, 1, 2, 0},
+        {2801, 1500, 0, 1, 1, 1},
+        {3440, 1440, 0, 1, 1, 1},
+        {4000, 1500, 0, 1, 1, 1},
+        {4001, 1500, 0, 2, 0, 1},
+        {3840, 2160, 0, 2, 0, 1},
+        {5120, 1440, 0, 2, 0, 1},
+        {65536, 65536, 0, 2, 0, 1}
+    };
+    const auto *aa = findGraphicsQualityRow("ComboBoxMSAA");
+    const auto *water = findGraphicsQualityRow("ComboBoxWaterShadingResolution");
+    for (const auto &c : cases) {
+        const auto high = graphicsPresetSampling(TheGraphicsQualityAnchors[STATIC_GAME_LOD_HIGH], c.width, c.height, FALSE);
+        const auto ultra = graphicsPresetSampling(TheGraphicsQualityAnchors[STATIC_GAME_LOD_ULTRA], c.width, c.height, FALSE);
+        CHECK_EQ(high.msaaLevel, c.highAA);
+        CHECK_EQ(high.waterShading, c.highWater);
+        CHECK_EQ(ultra.msaaLevel, c.ultraAA);
+        CHECK_EQ(ultra.waterShading, c.ultraWater);
+        GraphicsPresetSampling previous = {0, 2};
+        for (Int step = 0; step < GRAPHICS_QUALITY_STEPS; ++step) {
+            const auto classic = graphicsPresetSampling(step, c.width, c.height, TRUE);
+            CHECK_EQ(classic.msaaLevel, aa->values[step]);
+            CHECK_EQ(classic.waterShading, water->values[step]);
+            const auto current = graphicsPresetSampling(step, c.width, c.height, FALSE);
+            CHECK(current.msaaLevel >= previous.msaaLevel && current.msaaLevel < OPTION_MSAA_LEVEL_COUNT);
+            CHECK(current.waterShading <= previous.waterShading && current.waterShading >= 0);
+            if (step <= TheGraphicsQualityAnchors[STATIC_GAME_LOD_MEDIUM]) {
+                CHECK_EQ(current.msaaLevel, classic.msaaLevel);
+                CHECK_EQ(current.waterShading, classic.waterShading);
+            }
+            previous = current;
+        }
+    }
+}
+
+TEST(graphics_quality_slider_upgrades_saved_modern_high_and_ultra_once)
+{
+    GlobalData *saved = TheWritableGlobalData;
+    GlobalData *data = NEW GlobalData;
+    TheWritableGlobalData = data;
+    const struct { const char *name; Int width, height, step, aa, water; } profiles[] = {
+        {"High",  3840, 2160,  7, 0, 2},
+        {"Ultra", 3840, 2160, 10, 0, 1},
+        {"HIGH",  2560, 1440,  7, 1, 1},
+        {"ultra", 3440, 1440, 10, 1, 1}
+    };
+    for (const auto &profile : profiles) {
+        UserPreferences pref;
+        pref["ClassicGraphics"] = "no";
+        pref["StaticGameLOD"] = profile.name;
+        pref["GraphicsQuality"] = "4";
+        pref["Resolution"] = "1920 1080"; // The resolved borderless size takes precedence.
+        pref["MSAA"] = "3";
+        pref["WaterShadingResolution"] = "0";
+        pref["WaterReflection"] = "3";
+        pref["RenderScale"] = "75";
+        pref["BuildingOcclusion"] = "no";
+        pref["HudScale"] = "120";
+        pref["FrameRateLimit"] = "4";
+        pref["MusicVolume"] = "23";
+        loadOptionsFromPreferences(pref);
+        data->m_xResolution = profile.width;
+        data->m_yResolution = profile.height;
+        CHECK(upgradeGraphicsPreset(pref));
+        CHECK_EQ(data->m_graphicsQuality, profile.step);
+        CHECK_EQ(data->m_msaaLevel, profile.aa);
+        CHECK_EQ(data->m_waterShadingResolution, profile.water);
+        CHECK_EQ(data->m_waterReflection, 2);
+        CHECK_EQ(data->m_renderScale, 100);
+        CHECK_EQ(pref.getInt("MSAA", -1), profile.aa);
+        CHECK_EQ(pref.getInt("WaterShadingResolution", -1), profile.water);
+        CHECK_STR(pref["BuildingOcclusion"].str(), profile.step == 10 ? "yes" : "no");
+        CHECK_STR(pref["WaterFftResolution"].str(), "256");
+        CHECK_STR(pref["StaticGameLOD"].str(), profile.name);
+        CHECK_STR(pref["Resolution"].str(), "1920 1080");
+        CHECK_STR(pref["HudScale"].str(), "120");
+        CHECK_STR(pref["FrameRateLimit"].str(), "4");
+        CHECK_STR(pref["MusicVolume"].str(), "23");
+        pref["MSAA"] = "2";
+        loadOptionsFromPreferences(pref);
+        CHECK(!upgradeGraphicsPreset(pref));
+        CHECK_EQ(data->m_msaaLevel, 2);
+    }
+
+    for (const char *name : {"Low", "Medium", "Custom", "High", ""}) {
+        UserPreferences pref;
+        if (*name) pref["StaticGameLOD"] = name;
+        pref["ClassicGraphics"] = strcmp(name, "High") == 0 ? "yes" : "no";
+        pref["GraphicsQuality"] = "10";
+        pref["IdealStaticGameLOD"] = "Ultra";
+        loadOptionsFromPreferences(pref);
+        const UserPreferences before = pref;
+        CHECK(!upgradeGraphicsPreset(pref));
+        CHECK(pref == before);
+    }
+    delete data;
+    TheWritableGlobalData = saved;
+}
+
+TEST(graphics_quality_match_locks_cover_map_and_particle_settings_but_leave_live_edits_available)
+{
+    for (const char *key : {"ClassicGraphics", "LightingStyle", "MapLight", "TeamGlow",
+                            "UseShadowVolumesForSkins", "ShadowsForProjectiles", "ShadowsForProps",
+                            "Smoke", "ParticleBounce"}) {
+        const OptionDef *def = findOptionDef(key);
+        CHECK(def && graphicsOptionLockedInMatch(*def));
+    }
+    // Asset preloading runs only during loading. HD portraits only change the next launch.
+    for (const char *key : {"RenderScale", "WaterShadingResolution", "MSAA", "TextureFilter",
+                            "ShadowQuality", "HeatHaze", "AssetPreloading", "HDPortraits", "TextLanguage"}) {
+        const OptionDef *def = findOptionDef(key);
+        CHECK(def && !graphicsOptionLockedInMatch(*def));
+    }
+}
+
+TEST(graphics_quality_in_match_edit_carries_the_active_detail_into_custom)
+{
+    GlobalData *saved = TheWritableGlobalData;
+    GlobalData *data = NEW GlobalData;
+    TheWritableGlobalData = data;
+    UserPreferences pref;
+    pref["StaticGameLOD"] = "Ultra";
+    pref["ClassicGraphics"] = "no";
+    pref["GraphicsQuality"] = "10";
+    pref["MSAA"] = "1";
+    pref["WaterShadingResolution"] = "2";
+    // An earlier Custom setup can leave stale values beside the selected preset.
+    pref["TextureReduction"] = "2";
+    pref["MaxParticleCount"] = "100";
+    pref["UseShadowVolumes"] = "no";
+    data->m_classicGraphics = FALSE;
+    data->m_textureReductionFactor = 0;
+    data->m_maxParticleCount = 5000;
+    data->m_useShadowVolumes = TRUE;
+    data->m_useShadowDecals = FALSE;
+    data->m_useLightMap = TRUE;
+    data->m_showSoftWaterEdge = FALSE;
+    data->m_useDrawModuleLOD = FALSE;
+    data->m_useTreeSway = FALSE;
+    data->m_enableDynamicLOD = FALSE;
+    data->m_useTrees = TRUE;
+
+    saveCustomDetailPreferences(pref);
+    CHECK_STR(pref["StaticGameLOD"].str(), "Custom");
+    CHECK_STR(pref["TextureReduction"].str(), "0");
+    CHECK_STR(pref["MaxParticleCount"].str(), "5000");
+    CHECK_STR(pref["UseShadowVolumes"].str(), "yes");
+    CHECK_STR(pref["UseShadowDecals"].str(), "no");
+    CHECK_STR(pref["UseLightMap"].str(), "yes");
+    CHECK_STR(pref["ShowSoftWaterEdge"].str(), "no");
+    CHECK_STR(pref["ExtraAnimations"].str(), "yes");
+    CHECK_STR(pref["TreeSway"].str(), "no");
+    CHECK_STR(pref["DynamicLOD"].str(), "no");
+    CHECK_STR(pref["ShowTrees"].str(), "yes");
+    CHECK(!upgradeGraphicsPreset(pref));
+    CHECK_STR(pref["GraphicsQuality"].str(), "10");
+    CHECK_STR(pref["MSAA"].str(), "1");
+    CHECK_STR(pref["WaterShadingResolution"].str(), "2");
+    delete data;
+    TheWritableGlobalData = saved;
+}
+
+TEST(graphics_quality_resolution_changes_preserve_explicit_sampling_preferences)
+{
+    GlobalData *saved = TheWritableGlobalData;
+    GlobalData *data = NEW GlobalData;
+    TheWritableGlobalData = data;
+    // Older profiles may carry a manual override beside a versioned preset name.
+    for (const char *name : {"Custom", "Ultra"}) {
+        UserPreferences pref;
+        pref["ClassicGraphics"] = "no";
+        pref["StaticGameLOD"] = name;
+        pref["GraphicsQuality"] = "10";
+        pref["MSAA"] = "1";
+        pref["WaterShadingResolution"] = "2";
+        pref["RenderScale"] = "90";
+        if (strcmp(name, "Ultra") == 0) markGraphicsPresetCurrent(pref);
+        for (const char *size : {"1920 1080", "3840 2160", "2560 1440"}) {
+            pref["Resolution"] = size;
+            loadOptionsFromPreferences(pref);
+            CHECK(!upgradeGraphicsPreset(pref));
+            CHECK_EQ(data->m_msaaLevel, 1);
+            CHECK_EQ(data->m_waterShadingResolution, 2);
+            saveOptionsToPreferences(pref);
+            CHECK_STR(pref["MSAA"].str(), "1");
+            CHECK_STR(pref["WaterShadingResolution"].str(), "2");
+            CHECK_STR(pref["RenderScale"].str(), "90");
+            CHECK_STR(pref["StaticGameLOD"].str(), name);
+        }
+    }
+    delete data;
+    TheWritableGlobalData = saved;
+}
+
 TEST(modern_water_wave_and_reflection_settings_follow_the_slider_and_saved_overrides)
 {
     const GraphicsQualityRow *reflections = findGraphicsQualityRow("CheckWaterReflectionEnabled");

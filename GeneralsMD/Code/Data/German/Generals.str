@@ -14330,11 +14330,11 @@ GUI:UltraRequiresModern
 END
 
 GUI:DetailNote0
-"Moderne Grafik bei 100 % mit voller Wasserauflösung, hybriden Reflexionen und HW-Raytracing, falls verfügbar."
+"100 % 3D-Skalierung, hybride Reflexionen und HW-Raytracing, falls verfügbar."
 END
 
 GUI:DetailNote1
-"100 % 3D-Skalierung, Schlagschatten und volle Texturgröße. Modernes Wasser mit halber Auflösung und hybriden Reflexionen."
+"100 % 3D-Skalierung, Schlagschatten und volle Texturgröße. Modernes Wasser mit hybriden Reflexionen."
 END
 
 GUI:DetailNote2

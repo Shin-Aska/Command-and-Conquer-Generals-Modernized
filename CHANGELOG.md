@@ -50,8 +50,15 @@ tracks which Linux features were accepted upstream.
 
 - With **Original Graphics** off, all four presets use Modern water.
   Low and Medium use 65% and 75% render scale respectively, with Quarter
-  water shading and reflections off. High and Ultra use 100% render scale
-  and Hybrid reflections, with Half shading on High and Full on Ultra.
+  water shading and reflections off. High and Ultra keep 100% render scale
+  and Hybrid reflections, adjusting MSAA and water shading to the display
+  resolution. At 4K both turn off MSAA. High uses Quarter water shading and
+  Ultra uses Half. Existing High and Ultra profiles pick up the new presets
+  on first launch after updating. Custom settings survive updates and
+  resolution changes. Editing a preset setting during a match switches
+  to Custom. The preset list, Original Graphics, map lighting, team glow,
+  object shadow switches, smoke thickness and particle bounce stay locked
+  until you return to the main menu.
   Path Tracing remains available under **Options → Water**.
 
 - Modern water now limits extreme wave heights before they can cause

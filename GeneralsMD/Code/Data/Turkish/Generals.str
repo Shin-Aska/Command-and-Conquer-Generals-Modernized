@@ -15131,11 +15131,11 @@ GUI:UltraRequiresModern
 END
 
 GUI:DetailNote0
-"Modern grafik, %100 ölçek, tam çözünürlükte su, hibrit yansımalar ve destekleniyorsa donanımsal ışın izleme."
+"%100 ölçek, hibrit yansımalar ve destekleniyorsa donanımsal ışın izleme."
 END
 
 GUI:DetailNote1
-"%100 ölçek, nesne gölgeleri ve tam boy kaplamalar. Modern suda yarım çözünürlük ve hibrit yansımalar."
+"%100 ölçek, nesne gölgeleri ve tam boy kaplamalar. Modern suda hibrit yansımalar."
 END
 
 GUI:DetailNote2

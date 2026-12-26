@@ -304,6 +304,27 @@ extern Int maxGraphicsQualityStep( Bool classic );
 /** The row for this control, or NULL. */
 extern const GraphicsQualityRow *findGraphicsQualityRow( const char *control );
 
+/** Sampling values for an explicit quality selection. Manual settings are stored independently. */
+struct GraphicsPresetSampling
+{
+	Int msaaLevel;
+	Int waterShading;
+
+	Int valueFor( const GraphicsQualityRow &row, Int step ) const;
+};
+extern GraphicsPresetSampling graphicsPresetSampling( Int step, Int width, Int height, Bool classic );
+
+/** Refresh an older named Modern preset once, using the resolved startup display size.
+	* Returns TRUE when the caller should write the upgraded preferences. */
+extern Bool upgradeGraphicsPreset( UserPreferences &pref );
+extern void markGraphicsPresetCurrent( UserPreferences &pref );
+
+/** Save the live detail settings that Custom must supply in place of a named preset. */
+extern void saveCustomDetailPreferences( UserPreferences &pref );
+
+/** Graphics controls that depend on the loaded map, its drawables or particle templates. */
+extern Bool graphicsOptionLockedInMatch( const OptionDef &def );
+
 /** The effective value of a Modern effect under Classic, or -1 for a shared setting. */
 extern Int classicGraphicsValue( const OptionDef& def );
 extern Bool graphicsQualityRowIsReforged( const GraphicsQualityRow &row );

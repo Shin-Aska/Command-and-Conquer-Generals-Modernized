@@ -266,11 +266,11 @@ GUI:UltraRequiresModern
 END
 
 GUI:DetailNote0
-"Modern graphics at 100% scale with full water shading, Hybrid reflections and Hardware RT where supported."
+"100% render scale, Hybrid reflections and hardware ray tracing where supported."
 END
 
 GUI:DetailNote1
-"100% render scale, cast shadows and full-size textures. Modern water uses Half shading and Hybrid reflections."
+"100% render scale, cast shadows and full-size textures. Modern water uses Hybrid reflections."
 END
 
 GUI:DetailNote2
