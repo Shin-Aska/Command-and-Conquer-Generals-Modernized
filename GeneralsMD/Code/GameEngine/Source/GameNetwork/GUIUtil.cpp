@@ -1154,30 +1154,15 @@ static void drawSimulationTickTrack(GameWindow *window, WinInstanceData *)
   TheDisplay->drawFillRect(r.lo.x, y-1, r.width(), 2, UIStyle::menuColor(UIStyle::MUTED));
 }
 
-static WindowMsgHandledType simulationTickSliderInput(GameWindow *window, UnsignedInt msg,
-                                                      WindowMsgData data1, WindowMsgData data2)
-{
-  if (msg == GWM_LEFT_DOWN)
-  {
-    TheWindowManager->winSetFocus(window);
-    return MSG_HANDLED;
-  }
-  if (msg == GWM_CHAR && (data2 & KEY_STATE_DOWN) && (data1 == KEY_LEFT || data1 == KEY_RIGHT))
-  {
-    const Int position = max(0, min(90, GadgetSliderGetPosition(window) + (data1 == KEY_RIGHT ? 2 : -2)));
-    GadgetSliderSetPosition(window, position);
-    TheWindowManager->winSendSystemMsg(window->winGetOwner(), GSM_SLIDER_TRACK, (WindowMsgData)window, position);
-    return MSG_HANDLED;
-  }
-  return GadgetHorizontalSliderInput(window, msg, data1, data2);
-}
-
 static void placeSkirmishSpeedControls(GameWindow *slider, GameWindow *readout, Real sx)
 {
   if (readout)
     readout->winSetSize((Int)(70*sx), classicWindowRect(readout).height());
   if (!slider || !slider->winGetParent()) return;
-  slider->winSetInputFunc(simulationTickSliderInput);
+  // The first stop is half speed, followed by the normal room choices.
+  slider->winSetInputFunc(GadgetHorizontalSliderInput);
+  GadgetSliderSetStep(slider, 1);
+  TheWindowManager->winSendSystemMsg(slider, GSM_SET_MIN_MAX, 0, PLAYER_GAME_SPEED_COUNT);
 
   // The speed caption is unnamed in some WNDs. Even a NO_INPUT label can
   // intercept a click before it reaches the slider. Hit tests include both edges.
@@ -1192,7 +1177,7 @@ static void placeSkirmishSpeedControls(GameWindow *slider, GameWindow *readout, 
     if (box.lo.x < track.lo.x && box.hi.x >= track.lo.x &&
         box.lo.y < track.hi.y && box.hi.y > track.lo.y)
     {
-      if (TheGameText) GadgetStaticTextSetText(label, TheGameText->fetch("GUI:SimulationTickRate"));
+      if (TheGameText) GadgetStaticTextSetText(label, TheGameText->fetch("GUI:GameSpeed"));
       label->winSetSize(track.lo.x-box.lo.x-1, box.height());
     }
   }
@@ -1305,9 +1290,10 @@ void CreateClassicLobbyControls(GameWindow *parent, const char *layoutFilename)
     else if (style == GWS_HORZ_SLIDER)
     {
       SliderData slider = {};
-      slider.minVal = 0; slider.maxVal = 90;
+      slider.minVal = SKIRMISH_MIN_TICK_RATE;
+      slider.maxVal = SKIRMISH_MAX_TICK_RATE;
       control = TheWindowManager->gogoGadgetSlider(owner, status, x*scale, y*scale, w*scale, h*scale, &data, &slider, font, TRUE);
-      control->winSetInputFunc(simulationTickSliderInput);
+      GadgetSliderSetStep(control, 1);
       control->winSetDrawFunc(drawSimulationTickTrack);
       UIStyle::setMenuKey(GadgetSliderGetThumb(control), FALSE);
     }

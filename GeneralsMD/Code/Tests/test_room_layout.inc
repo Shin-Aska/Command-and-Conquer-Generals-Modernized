@@ -1,4 +1,5 @@
 #include "GameClient/GadgetSlider.h"
+#include "GameClient/GUICallbacks.h"
 
 // The Classic room's seat list (docs/plans/MENU-REDESIGN.md, package 3a; the design is
 // experiments/proofs/2026-11-24/lobbies/classic/README-classic-room.md in the wrapper): seats grouped
@@ -259,35 +260,45 @@ TEST(advanced_lobby_tabs_work_after_returning_from_the_score_screen)
 	windows.winDestroyAll();
 }
 
-TEST(simulation_tick_slider_claims_focus_and_steps_one_tick)
+TEST(skirmish_speed_slider_steps_through_the_five_speed_choices)
 {
 	CHECK(bootOnce());
 	CameraInputFixture engine;
 	ProductionInputWindows windows;
 	TheWindowManager = &windows;
-	GameWindow *room = windows.winCreate(NULL, WIN_STATUS_ENABLED, 0, 0, 800, 600, NULL);
+	SkirmishGameInfo game;
+	game.init();
+	LatchRestore<SkirmishGameInfo *> binding(TheSkirmishGameInfo, &game);
+	GameWindow *room = windows.winCreate(NULL, WIN_STATUS_ENABLED, 0, 0, 800, 600, SkirmishGameOptionsMenuSystem);
+	room->winSetWindowId(NAMEKEY("SkirmishGameOptionsMenu.wnd:SkirmishGameOptionsMenuParent"));
 	GameWindow *track = windows.winCreate(room, WIN_STATUS_ENABLED, 0, 0, 103, 26, GadgetHorizontalSliderSystem);
 	track->winSetWindowId(NAMEKEY("SkirmishGameOptionsMenu.wnd:SliderGameSpeed"));
 	track->winGetInstanceData()->m_style = GWS_HORZ_SLIDER;
 	track->winSetOwner(room);
-	SliderData *data = NEW SliderData;
-	data->minVal = 0; data->maxVal = 90; data->position = 30; data->numTicks = 1;
+	SliderData *data = NEW SliderData();
+	data->minVal = 0; data->maxVal = 90; // Ignore the range from a legacy WND.
 	track->winSetUserData(data);
-	windows.winCreate(track, WIN_STATUS_ENABLED, 30, 0, 13, 16, NULL);
+	GameWindow *thumb = windows.winCreate(track, WIN_STATUS_ENABLED, 30, 0, 13, 16, NULL);
+	thumb->winSetWindowId(NAMEKEY("SkirmishGameOptionsMenu.wnd:SpeedThumb"));
 	GameWindow *page = windows.winCreate(room, WIN_STATUS_HIDDEN, 0, 0, 800, 600, NULL);
 	page->winSetWindowId(NAMEKEY("SkirmishGameOptionsMenu.wnd:PageAdvancedRules"));
 	CreateClassicLobbyControls(room, "SkirmishGameOptionsMenu.wnd");
-	windows.winSendInputMsg(track, GWM_LEFT_DOWN, 0, 0);
+	CHECK_EQ(data->minVal, 0);
+	CHECK_EQ(data->maxVal, (Int)PLAYER_GAME_SPEED_COUNT);
+	windows.winSendInputMsg(track, GWM_LEFT_DOWN, 52, 0);
 	CHECK(windows.winGetFocus() == track);
+	CHECK_EQ(game.getGameSpeedPercent(), 125);
 	windows.winSendInputMsg(track, GWM_CHAR, KEY_RIGHT, KEY_STATE_DOWN);
-	CHECK_EQ(data->position, 32); // 30 -> 31 ticks, in the slider's doubled coordinates
+	CHECK_EQ(game.getGameSpeedPercent(), 150);
 	windows.winSendInputMsg(track, GWM_CHAR, KEY_LEFT, KEY_STATE_DOWN);
-	CHECK_EQ(data->position, 30);
-	GadgetSliderSetPosition(track, 90);
+	CHECK_EQ(game.getGameSpeedPercent(), 125);
+	windows.winSendInputMsg(track, GWM_LEFT_DRAG, 102, 0);
 	windows.winSendInputMsg(track, GWM_CHAR, KEY_RIGHT, KEY_STATE_DOWN);
-	CHECK_EQ(data->position, 90);
-	GadgetSliderSetPosition(track, 0);
+	CHECK_EQ(game.getGameSpeedPercent(), 200);
+	windows.winSendInputMsg(track, GWM_LEFT_UP, 0, 0);
 	windows.winSendInputMsg(track, GWM_CHAR, KEY_LEFT, KEY_STATE_DOWN);
-	CHECK_EQ(data->position, 0);
+	CHECK_EQ(game.getGameSpeedPercent(), 50);
+	windows.winSendInputMsg(track, GWM_CHAR, KEY_RIGHT, KEY_STATE_DOWN);
+	CHECK_EQ(game.getGameSpeedPercent(), 100);
 	windows.winDestroyAll();
 }

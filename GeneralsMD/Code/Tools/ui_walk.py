@@ -1110,10 +1110,10 @@ class Walk(object):
         """Reopening Advanced reuses the controls. A new room reads Skirmish.ini."""
         row, slider = values
         speeds = (50, 100, 125, 150, 200)
-        if row not in range(len(speeds)) or slider is None:
+        if row not in range(len(speeds)) or slider not in range(15, 61):
             self.record("Skirmish.ini timing", "lost", "missing speed or tick control", [leaf(tab)])
             return
-        expected = (str(speeds[row]), str(15 + (slider + 1) // 2))
+        expected = (str(speeds[row]), str(slider))
         path = os.path.join(self.game.userdir, "Skirmish.ini")
         try:
             with open(path, encoding="latin1") as f:
@@ -1127,6 +1127,21 @@ class Walk(object):
         slot = speed.group(1) if speed else ("100" if prefs.get("SlotList") else None)
         self.record("Skirmish.ini timing", "ok" if saved == expected and slot == expected[0] else "lost",
                     "selected %s, saved %s, slot speed %s" % (expected, saved, slot), [leaf(tab)])
+
+    def check_lobby_speed(self, tab, row, ticks):
+        """Move the lobby slider after choosing a non-default tick rate in Advanced."""
+        spec = self.game.spec
+        speed, rate = spec["independent"]
+        self.game.send("uiclick " + spec["accept"])
+        lobby = named(settle(self.game))
+        change = self.change_value(SKIRMISH + "SliderGameSpeed")
+        self.game.click_until(spec["reopen"])
+        self.game.send("uiclick " + tab)
+        back = named(settle(self.game))
+        actual = (back.get(speed, {}).get("v"), back.get(rate, {}).get("v"))
+        passed = rate not in lobby and change and change[0] == row and change[1] != row and actual == (change[1], ticks)
+        self.record("Lobby speed preserves simulation ticks", "ok" if passed else "lost",
+                    "Advanced %s, lobby %s, Advanced %s" % ((row, ticks), change, actual), [leaf(tab)])
 
     def walk_persist(self):
         """Values set, accepted, and read back once the screen is opened again."""
@@ -1166,6 +1181,8 @@ class Walk(object):
                     self.record("%s preserves %s" % (leaf(name), leaf(other)),
                                 "ok" if kept is not None and kept == actual else "lost",
                                 "%s -> %s" % (kept, actual), [leaf(tab)])
+                    if name == pair[1]:
+                        self.check_lobby_speed(tab, kept, new)
                 dependent = spec.get("enabled_if_checked", {}).get(name)
                 if dependent:
                     enabled = named(back).get(dependent, {}).get("e")
