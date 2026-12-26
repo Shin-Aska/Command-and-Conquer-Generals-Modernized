@@ -42,6 +42,7 @@
 #include "Common/GameLOD.h"
 #include "Common/OptionsCatalog.h"
 #include "GameClient/TerrainVisual.h"
+#include "GameClient/WaterInteractions.h"
 #include "Vegetation/CoverRules.h"
 #include "Vegetation/VegetationCover.h"
 #endif
@@ -1161,10 +1162,14 @@ void W3DGrassBuffer::beginInteractions(std::unique_ptr<veg::Motion> &resume)
 	}
 	if (!m_field) {
 		std::vector<uint8_t> water(size_t(m_width)*m_height);
+		const bool bedMarks=WaterInteractions::enabled();
 		for (Int y=0; y<m_height; ++y)
-			for (Int x=0; x<m_width; ++x)
-				water[y*m_width+x] = TheTerrainLogic->isUnderwater(
-					(x-m_border+.5f)*MAP_XY_FACTOR, (y-m_border+.5f)*MAP_XY_FACTOR);
+			for (Int x=0; x<m_width; ++x) {
+				Real level=0,bed=0;
+				if (TheTerrainLogic->isUnderwater((x-m_border+.5f)*MAP_XY_FACTOR,
+					(y-m_border+.5f)*MAP_XY_FACTOR,&level,&bed))
+					water[y*m_width+x] = bedMarks ? veg::Surface::seabed(level-bed) : 1;
+			}
 		m_field = std::make_unique<veg::Battlefield>(m_width, m_height, m_border, std::move(water), viewer);
 		// Replay only cold damage. A restored remnant still has to be
 		// validated by the particle manager before a flame can appear.
@@ -2466,7 +2471,8 @@ void W3DGrassBuffer::gatherMarks(CameraClass *camera)
 			const float wx = surface.world(x0)+x*(MAP_XY_FACTOR*.5f);
 			const float wy = surface.world(y0)+y*(MAP_XY_FACTOR*.5f);
 			const float z = m_terrain->drawnHalfZ(2*x0+x,2*y0+y)+.055f;
-			m_marks.vertices.push_back({{wx,wy,z},snowy(wx,wy) ? 1.f : 0.f});
+			const bool submerged=surface.wet((y0+y/2)*m_width+x0+x/2);
+			m_marks.vertices.push_back({{wx,wy,z},submerged ? -1.f : snowy(wx,wy) ? 1.f : 0.f});
 		}
 		for (int y=0; y<2*h; ++y) for (int x=0; x<2*w; ++x) {
 			const int tl = y*pitch+x;

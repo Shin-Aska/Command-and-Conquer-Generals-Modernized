@@ -11,7 +11,7 @@ struct Batch {
     unsigned slot,count;
     uint64_t revision;
 };
-struct MarkVertex {Vec position;float snow;};
+struct MarkVertex {Vec position;float material;}; // -1 submerged, 0 soil, 1 snow
 struct Marks {
     std::vector<MarkVertex> vertices;
     std::vector<uint32_t> indices;

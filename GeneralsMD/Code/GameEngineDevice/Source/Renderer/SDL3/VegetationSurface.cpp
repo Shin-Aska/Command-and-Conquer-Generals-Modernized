@@ -94,17 +94,26 @@ bool Surface::touchesLand(Vec p,float r) const {
     return false;
 }
 
+uint8_t Surface::seabed(float depth) {
+    if(!std::isfinite(depth)) return 1;
+    return uint8_t(1+int(254.f*art::smooth((36.f-depth)/33.f)+.5f));
+}
+
 // Soften the last dry texels next to the water mask. Use world coordinates
 // for the gutters too, so neighboring atlas pages meet at the same value.
-float Surface::shoreWeight(int index,float x,float y) const {
+float Surface::shoreWeight(int index,float x,float y,bool nuclear) const {
     if(water.empty()) return 1.f;
+    // Only the permanent nuclear footprint crosses the waterline. Leave
+    // no clear line between the burned sand and the darkened shallows.
+    if(nuclear && wet(index)) return (water[index]-1)*(1.f/254.f);
+    auto edge=[&](int c) { return nuclear ? water[c]==1 : wet(c); };
     const int i=index%cellsX,j=index/cellsX;
     const float u=x-world(i),v=y-world(j);
     float d=CellSize;
-    if(i && wet(index-1)) d=std::min(d,u);
-    if(j && wet(index-cellsX)) d=std::min(d,v);
-    if(i+1<cellsX && wet(index+1)) d=std::min(d,CellSize-u);
-    if(j+1<cellsY && wet(index+cellsX)) d=std::min(d,CellSize-v);
+    if(i && edge(index-1)) d=std::min(d,u);
+    if(j && edge(index-cellsX)) d=std::min(d,v);
+    if(i+1<cellsX && edge(index+1)) d=std::min(d,CellSize-u);
+    if(j+1<cellsY && edge(index+cellsX)) d=std::min(d,CellSize-v);
     return art::smooth(d/CellSize);
 }
 
@@ -259,18 +268,20 @@ void Surface::setExposure(const std::vector<Exposure>& fields) {
 }
 
 bool Surface::fallout(Vec center,float radius) {
-    return radius>=100 && radius<=300 && burn(center,radius,false);
+    return radius>=100 && radius<=300 && burn(center,radius,BurnShape::Fallout);
 }
 
 bool Surface::imprint(const WeaponMark& mark) {
     return mark.kind<=WeaponMark::Heat && mark.radius>=4 && mark.radius<=96 &&
-        burn({mark.x,mark.y,0},mark.radius,mark.kind==WeaponMark::Beam || mark.kind==WeaponMark::Heat);
+        burn({mark.x,mark.y,0},mark.radius,
+             mark.kind==WeaponMark::Beam || mark.kind==WeaponMark::Heat ? BurnShape::Beam : BurnShape::Crater);
 }
 
 // Bake once per visible strike. RG locates the crater, B kills plants and A
 // ranks overlapping strikes by distance from their cores. The same world
 // samples are written into both gutters. No timers or per-frame repaint.
-bool Surface::burn(Vec center,float radius,bool beam) {
+bool Surface::burn(Vec center,float radius,BurnShape shape) {
+    const bool beam=shape==BurnShape::Beam,nuclear=shape==BurnShape::Fallout;
     if(!contains(center.x,center.y)) return false;
     constexpr float step=Size/AshInterior;
     const float span=radius+step;
@@ -285,14 +296,14 @@ bool Surface::burn(Vec center,float radius,bool beam) {
             const int u=x*AshInterior+i-1,v=y*AshInterior+j-1;
             if(u<0 || v<0 || u>=2*(cellsX-1) || v>=2*(cellsY-1)) continue;
             const int c=(v/2)*cellsX+u/2;
-            if(wet(c) || !observable(c)) continue;
+            if(!observable(c) || (wet(c) && (!nuclear || water[c]==1))) continue;
             const float wx=world(0)+(u+.5f)*step,wy=world(0)+(v+.5f)*step;
             const float dx=(wx-center.x)/radius;
             const float dy=(wy-center.y)/radius;
             const float r=sqrtf(dx*dx+dy*dy);
             if(r>=1) continue;
             const float edge=.12f*art::randomAt(u/3,v/3,66)+.08f*art::randomAt(u,v,97);
-            const float soot=art::smooth((1-r-edge*(beam?.55f:1.f))*5.5f)*shoreWeight(c,wx,wy);
+            const float soot=art::smooth((1-r-edge*(beam?.55f:1.f))*5.5f)*shoreWeight(c,wx,wy,nuclear);
             // No impact lip on a laser cut. Keep its center smooth when
             // several pulses overlap along a curve.
             const Pixel mark=colour({beam?.5f:.5f+.5f*dx,beam?.5f:.5f+.5f*dy,soot},
@@ -317,7 +328,8 @@ bool Surface::burn(Vec center,float radius,bool beam) {
 }
 
 float Surface::burnAt(Vec p) const {
-    if(!contains(p.x,p.y)) return 0;
+    // A submerged stain is only pigment. It cannot consume a tree.
+    if(!contains(p.x,p.y) || wet(cell(p.y)*cellsX+cell(p.x))) return 0;
     const int x=cell(p.x)/Cells,y=cell(p.y)/Cells;
     const auto entry=directory[y*width+x]>>16;
     if(!entry) return 0;

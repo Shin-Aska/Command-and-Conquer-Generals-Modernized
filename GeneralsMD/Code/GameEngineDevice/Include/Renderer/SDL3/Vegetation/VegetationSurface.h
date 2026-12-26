@@ -63,6 +63,10 @@ public:
     // Optional, immutable per-observer test mask. Empty means a fully visible
     // sandbox. A camera leaving a cell is never a visibility change.
     void setVisibility(std::vector<uint8_t> cells);
+    // Keep the original dry (0) and water-only (1) mask values. In Modern
+    // water the remaining range describes how much of a nuclear mark can
+    // be seen on the submerged terrain. No second map-sized texture.
+    static uint8_t seabed(float depth);
     bool wet(int cell) const {return !water.empty() && water[cell];}
     bool observable(int cell) const {return visibility.empty() || visibility[cell];}
     bool touchesLand(Vec center,float radius) const;
@@ -112,8 +116,9 @@ private:
     std::vector<uint8_t> visibility,water;
     std::vector<Ink> scratch;
     std::vector<Exposure> exposure;
-    float shoreWeight(int index,float x,float y) const;
-    bool burn(Vec center,float radius,bool beam);
+    float shoreWeight(int index,float x,float y,bool nuclear=false) const;
+    enum class BurnShape { Crater, Beam, Fallout };
+    bool burn(Vec center,float radius,BurnShape shape);
     void paint(int index,const Stamp&);
     static unsigned slot(Pixel addr) {return (addr&255)-1+Columns*(((addr>>8)&255)-1);}
     void raster(Page&,int now);

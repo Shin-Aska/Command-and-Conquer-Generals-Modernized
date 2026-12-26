@@ -275,9 +275,9 @@ RadiationZone* Battlefield::radiation(uint32_t owner,Vec at,float radius,int bor
     radius=std::min(radius,300.f);
     auto it=std::find_if(radiationZones.begin(),radiationZones.end(),[&](const auto& z){return z.owner==owner;});
     if(it==radiationZones.end()) {
-        // Even the ninth simultaneous strike burns the ground once. It can
-        // take a fire slot later without repainting that ground every frame.
-        if(radiationZones.size()>=MaxRadiationZones) {
+        // Paint once, even when all fire slots are occupied. A submerged
+        // strike stains the bed without taking a slot or sending heat pulses.
+        if(radiationZones.size()>=MaxRadiationZones || !surface.touchesLand(at,radius)) {
             if(waitingRadiation.emplace(owner,expires).second) surface.fallout(at,radius);
             return nullptr;
         }

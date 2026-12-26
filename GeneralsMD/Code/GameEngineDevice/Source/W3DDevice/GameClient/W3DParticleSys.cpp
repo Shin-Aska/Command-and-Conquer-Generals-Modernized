@@ -69,8 +69,8 @@
 #include "GameClient/Drawable.h"
 #include "Platform/WaterFoamParticlePolicy.h"
 #include "Platform/FireSmokePolicy.h"
-#if defined(ZH_RENDERER_SDL_GPU)
 #include "GameClient/TerrainVisual.h"
+#if defined(ZH_RENDERER_SDL_GPU)
 #include "W3DDevice/GameClient/W3DGrassBuffer.h"
 #endif
 #include <map>
@@ -2204,9 +2204,10 @@ static void collectWeaponFields(W3DGrassBuffer *buffer,veg::Battlefield *land,in
 				weapon->getSecondaryDamage(bonus),weapon->getSecondaryDamageRadius(bonus)},objectName.str());
 			if (hit.radius<4) continue;
 			WaterInteractions::field(p,hit,born,expires,id,wet,level);
-			// A field centred in the channel can still burn the bank. Fire
-			// roots and individual scorch texels must themselves be on land.
-			if (!land || hit.kind==WeaponMark::Beam || !land->surface.touchesLand(at,hit.radius)) continue;
+			// A major fallout field can stain the bed even when the entire
+			// footprint is submerged. Flames and tree reactions still need land.
+			const bool bed=wet && hit.effect==Effect::Radiation && hit.radius>=100 && WaterInteractions::enabled();
+			if (!land || hit.kind==WeaponMark::Beam || (!bed && !land->surface.touchesLand(at,hit.radius))) continue;
 			auto &field=*land;
 			auto &grass=*buffer;
 			static const bool report = std::getenv("ZH_VEGETATION_REPORT")!=nullptr;
@@ -2378,6 +2379,18 @@ static void updateGroundFields( const std::vector<ParticleSystem *> &systems )
 			life = WWMath::Max( life, (Int)p->getLifetimeLeft() );
 
 		std::map<FieldKey, FieldState>::iterator st = s_fieldStates.find( key );
+		// A saved emitter can outlive the radiation object by several seconds.
+		// On reload it loses its binding. An existing nuclear scar with no live
+		// owner is cold. Leave new blasts and unrelated ownerless FX alone.
+		if (palette == 1 && owner == INVALID_ID && st == s_fieldStates.end()
+			&& radius >= 100 && TheTerrainVisual && now > 1 && sys->getStartFrame() < unsigned(now - 1)) {
+			const auto &scars = TheTerrainVisual->nuclearScars;
+			if (scars.observer == TheObserverCamera.getShroudPlayerIndex()
+				&& std::any_of(scars.strikes.begin(), scars.strikes.end(), [&](const auto &strike) {
+					const Real dx = strike.x - pos.x, dy = strike.y - pos.y;
+					return dx * dx + dy * dy <= FIELD_OBJECT_REACH * FIELD_OBJECT_REACH;
+				})) continue;
+		}
 		// A blast FX can precede its cleanup object within the same tick. Adopt
 		// that unbound visual when the owner arrives rather than drawing it twice.
 		if (cloudsSupported && st == s_fieldStates.end() && palette >= 0 && owner != INVALID_ID) {

@@ -389,13 +389,15 @@ SamplerState FogSampler:register(s0,space0);
 struct MarkOut {
     float4 p:SV_Position;
     [[vk::location(0)]] float4 coords:TEXCOORD0;
-    [[vk::location(1)]] float2 terrain:TEXCOORD1;
+    [[vk::location(1)]] float3 terrain:TEXCOORD1;
 };
 MarkOut main([[vk::location(0)]] float4 vertex:POSITION) {
     MarkOut o;
     o.p=project(vertex.xyz);
     o.coords=sheet(vertex.xy);
-    o.terrain=float2(vertex.w,Shroud.SampleLevel(FogSampler,(vertex.xy+Fog.xy)*Fog.zw,0).r);
+    // One signed material channel: snow above zero, submerged soil below.
+    o.terrain=float3(saturate(vertex.w),Shroud.SampleLevel(FogSampler,(vertex.xy+Fog.xy)*Fog.zw,0).r,
+                     saturate(-vertex.w));
     return o;
 }
 )";
@@ -482,7 +484,7 @@ float grain(float2 p) {
     q+=dot(q,q.yzx+19.19);
     return frac((q.x+q.y)*q.z);
 }
-float4 main([[vk::location(0)]] float4 coords:TEXCOORD0,[[vk::location(1)]] float2 terrain:TEXCOORD1):SV_Target0 {
+float4 main([[vk::location(0)]] float4 coords:TEXCOORD0,[[vk::location(1)]] float3 terrain:TEXCOORD1):SV_Target0 {
     float4 permanent;
     float4 mask=impression(coords,permanent);
     float compact=saturate(length(mask.xy));
@@ -510,7 +512,11 @@ float4 main([[vk::location(0)]] float4 coords:TEXCOORD0,[[vk::location(1)]] floa
             if(dot(offset,offset)<1) age=Zones[i].w;
         }
         float detail=(soilNoise(world*2.4)-.5)*(1-smoothstep(.18,.55,pixel));
-        float4 scar=falloutSoil(world,permanent,.5+detail,age);
+        float4 scar=falloutSoil(world,permanent,.5+detail,terrain.z>0 ? 0 : age);
+        // Dark silt lies on the bottom before refraction. Keep some of the
+        // original sand or gravel visible and never light it like hot ash.
+        scar.rgb=lerp(scar.rgb,scar.rgb*float3(.71,.91,1.04)+float3(.018,.035,.04),terrain.z);
+        scar.a*=1.-.19*terrain.z;
         float damage=smoothstep(0.,.76,permanent.b*(1+.24*grit+.16*broken));
         tint=lerp(tint,scar.rgb,damage);
         opacity=lerp(opacity,scar.a,damage);
