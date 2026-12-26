@@ -1452,7 +1452,7 @@ void RTS3DScene::Flush(RenderInfoClass & rinfo)
 	if (m_customPassMode == SCENE_PASS_DEFAULT && Get_Extra_Pass_Polygon_Mode() == EXTRA_PASS_DISABLE && !modernFullMirror)
 	{
 		W3DGroundMarkers_drawOnWater();
-		W3DRallyMarkers_drawOnWater();		// and the rally point's (W3DRallyMarkers)
+		W3DRallyMarkers_drawAfterWater();
 	}
 
 	if (m_customPassMode == SCENE_PASS_DEFAULT && Get_Extra_Pass_Polygon_Mode() == EXTRA_PASS_DISABLE)
