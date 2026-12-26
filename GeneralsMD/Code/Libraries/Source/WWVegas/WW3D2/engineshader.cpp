@@ -1314,8 +1314,14 @@ float4 oceanMeshHullDiagnostic(float3 world,float level,float time,float offshor
 	hlsl += (!shoreOption || strcmp(shoreOption,"0")!=0)
 		? "static const bool shoreFoamEnabled=true;\n" : "static const bool shoreFoamEnabled=false;\n";
     if(physicalRotor) hlsl+=WaterAircraftRipple::PhysicalSource();
-    if(aircraftRipples) hlsl+=WaterAircraftRipple::ShadingSource();
-    if(aircraftRipples) hlsl+=WaterInteractions::ShadingSource();
+    if(aircraftRipples) {
+        static_assert(WaterAircraftRipple::HeaderRegisters == 2 && WaterAircraftRipple::EventRegisters == 3,
+            "aircraft shader reads two header rows and three rows per event");
+        hlsl += "static const int aircraftRippleMaxEvents=" + std::to_string(WaterAircraftRipple::MaxEvents) + ";\n";
+        hlsl += "static const int aircraftRippleEventRegisters=" + std::to_string(WaterAircraftRipple::EventRegisters) + ";\n";
+        hlsl+=WaterAircraftRipple::ShadingSource();
+        hlsl+=WaterInteractions::ShadingSource();
+    }
 	hlsl += R"HLSL(
 float4 main(Input input) : SV_Target
 {
@@ -1455,10 +1461,6 @@ float4 main(Input input) : SV_Target
     float surfaceTerrainHeight=TerrainParameters.w>0.5?terrainHeight(world.xy):baseLevel-20.0;
 )HLSL";
     if(aircraftRipples) {
-        static_assert(WaterAircraftRipple::HeaderRegisters == 2 && WaterAircraftRipple::EventRegisters == 3,
-            "aircraft shader reads two header rows and three rows per event");
-        hlsl += "    static const int aircraftRippleMaxEvents=" + std::to_string(WaterAircraftRipple::MaxEvents) + ";\n";
-        hlsl += "    static const int aircraftRippleEventRegisters=" + std::to_string(WaterAircraftRipple::EventRegisters) + ";\n";
         hlsl+=R"HLSL(
     float rotorBedDepth=baseLevel-surfaceTerrainHeight;
     float2 rotorBedGradient=fftParameterGradient(rotorBedDepth,dx,dy);
@@ -2070,6 +2072,10 @@ float4 main(Input input) : SV_Target
     hlsl+=R"HLSL(        float3 gravelBed=lerp(scene,bedLuminance*float3(0.66,1.08,1.0),0.62);
         scene=lerp(scene,gravelBed*gravelLight*0.79,ford.w*terrainMask);
     }
+)HLSL";
+    if(aircraftRipples) hlsl+=R"HLSL(
+    scene=waterBedReaction(scene,bottom.xy,baseLevel,baseLevel-bottom.z,terrainMask,
+                           saturate(0.60*material.b+0.40*broadMaterial.a));
 )HLSL";
     if (river) hlsl+=R"HLSL(    // Caustics use the same scrolling bank coordinates on every river.
     // Estimate the pixel footprint before distorting the light. Refraction

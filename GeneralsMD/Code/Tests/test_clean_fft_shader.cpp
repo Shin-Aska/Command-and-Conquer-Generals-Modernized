@@ -46,6 +46,7 @@ TEST(clean_shader_stages_compile_with_split_cache_bindings) {
         CHECK(pixel.find("pressureProfile(reach,age)")!=std::string::npos);
         CHECK(pixel.find("second ? world.xy-b.xy : delta")!=std::string::npos);
         CHECK(pixel.find("waterReaction(reaction,world.xy,offset,reach,profile")!=std::string::npos);
+        CHECK(pixel.find("waterBedReaction(scene,bottom.xy,baseLevel,baseLevel-bottom.z,terrainMask")!=std::string::npos);
         CHECK(pixel.find("foam=max(foam,reaction.foam)")!=std::string::npos);
         CHECK(pixel.find("body=lerp(body,reaction.stain.rgb")!=std::string::npos);
         CHECK(pixel.find("bubbleTime=2.7*reaction.clock")!=std::string::npos);
@@ -96,6 +97,7 @@ TEST(aircraft_ripples_compile_in_river_shader) {
     CHECK(pixel.find("pressureProfile(reach,age)")!=std::string::npos);
     CHECK(pixel.find("second ? world.xy-b.xy : delta")!=std::string::npos);
     CHECK(pixel.find("waterReaction(reaction,world.xy,offset,reach,profile")!=std::string::npos);
+    CHECK(pixel.find("waterBedReaction(scene,bottom.xy,baseLevel,baseLevel-bottom.z,terrainMask")!=std::string::npos);
     CHECK(pixel.find("foam=max(foam,reaction.foam)")!=std::string::npos);
     CHECK(pixel.find("body=lerp(body,reaction.stain.rgb")!=std::string::npos);
     CHECK(pixel.find("bubbleTime=2.7*reaction.clock")!=std::string::npos);

@@ -120,6 +120,9 @@ struct Event {
         return radius*(.045f+.9f*t*(1.45f-.45f*t));
     }
     float width() const { return .032f*radius+(std::min)(.055f*radius,2.4f); }
+    float bedRadius() const {
+        return kind==Pressure ? (std::max)(2.f,(radius-19.f)*.39f) : radius;
+    }
 };
 
 // Shared fixed-size packet, updated once at the read barrier. Keep the
@@ -207,24 +210,29 @@ struct Frame {
     }
     unsigned append(float (&packet)[WaterAircraftRipple::Registers][4],unsigned used) const {
         using namespace WaterAircraftRipple;
-        // The aircraft pass writes the rows and bounds. We always own
-        // the count, including when no slot remains for a weapon.
+        // Header 0.yzw bounds the disturbed bed (half extent, centre).
+        // Exclude aircraft and the much wider outgoing surface waves.
+        packet[0][1]=packet[0][2]=packet[0][3]=0;
         if(used>=MaxEvents) {
             packet[0][0]=float(MaxEvents);
             return MaxEvents;
         }
+        const unsigned first=used;
+        float bedLo[2]{},bedHi[2]{};
         auto expand=[&](const Event &e) {
             const float p[]={e.at.x,e.at.y};
+            const float bed=e.bedRadius();
             for(unsigned k=0;k<2;++k) {
                 const float lo=p[k]-e.radius,hi=p[k]+e.radius;
                 packet[1][k]=used ? (std::min)(packet[1][k],lo) : lo;
                 packet[1][k+2]=used ? (std::max)(packet[1][k+2],hi) : hi;
+                bedLo[k]=used==first ? p[k]-bed : (std::min)(bedLo[k],p[k]-bed);
+                bedHi[k]=used==first ? p[k]+bed : (std::max)(bedHi[k],p[k]+bed);
             }
         };
         // Keep the existing packet and single-impact layout. If a salvo
         // overflows, two pressure fronts can share one level and one row
         // triplet. Pair only our own events, never an aircraft or a field.
-        const unsigned first=used;
         for(unsigned i=0;i<count;++i) {
             const Event &e=events[i];
             if(e.kind==Pressure && count-i>MaxEvents-used) {
@@ -257,6 +265,11 @@ struct Frame {
             ++used;
         }
         packet[0][0]=float(used);
+        if(used>first) {
+            packet[0][1]=.5f*(std::max)(bedHi[0]-bedLo[0],bedHi[1]-bedLo[1])+.01f;
+            packet[0][2]=.5f*(bedHi[0]+bedLo[0]);
+            packet[0][3]=.5f*(bedHi[1]+bedLo[1]);
+        }
         return used;
     }
 };

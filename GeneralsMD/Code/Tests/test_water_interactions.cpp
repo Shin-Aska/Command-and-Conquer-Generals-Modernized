@@ -137,6 +137,8 @@ TEST(pressure_lifts_the_water_and_preserves_aircraft_payload) {
     packet[2][0]=-65;packet[4][0]=2;
     for(int i=0;i<60;++i) frame.add({{250,float(i),4},28,.5f,1,0,Poison});
     CHECK(frame.append(packet,1)==WaterAircraftRipple::MaxEvents);
+    CHECK(packet[0][2]-packet[0][1]>0); // The rotor does not disturb the bed.
+    CHECK(packet[0][3]+packet[0][1]<450); // The wave outruns its silt.
     CHECK(packet[2][0]==-65 && packet[4][0]==2);
     CHECK(packet[1][0]==-160 && packet[1][2]==450);
     CHECK(packet[5][0]==250 && packet[7][0]==Pressure);
@@ -144,7 +146,7 @@ TEST(pressure_lifts_the_water_and_preserves_aircraft_payload) {
     CHECK(WaterAircraftRipple::HasAnalyticEvents(packet,3,0));
     packet[0][0]=0;
     CHECK(frame.append(packet,WaterAircraftRipple::MaxEvents)==WaterAircraftRipple::MaxEvents);
-    CHECK(packet[0][0]==WaterAircraftRipple::MaxEvents && packet[2][0]==-65);
+    CHECK(packet[0][0]==WaterAircraftRipple::MaxEvents && packet[0][1]==0 && packet[2][0]==-65);
 }
 
 TEST(heat_merges_before_limiting_the_shared_packet) {
@@ -161,8 +163,11 @@ TEST(heat_merges_before_limiting_the_shared_packet) {
     CHECK(!frame.crestCount);
     float packet[WaterAircraftRipple::Registers][4]={};
     CHECK(frame.append(packet,0)==3);
+    CHECK(packet[0][1]>=80.5f && packet[0][1]<81);
+    CHECK(packet[0][2]==190.5f && packet[0][3]==289.5f);
     CHECK(packet[0][0]==3 && packet[4][0]==Heat && packet[7][0]==Beta);
     CHECK(packet[3][0]==0 && packet[3][1]==0);
+    CHECK(Frame{}.append(packet,0)==0 && packet[0][1]==0);
 }
 
 TEST(beam_and_steam_keep_their_water_level) {
@@ -257,6 +262,9 @@ TEST(barrage_packet_keeps_both_centres_ages_and_bounds) {
         float packet[Registers][4]={};
         CHECK(f.append(packet,0)==MaxEvents);
         CHECK(packet[1][0]==-120 && packet[1][2]==100*(waves-1)+120-(waves-1));
+        CHECK(packet[0][2]-packet[0][1]>-40 && packet[0][3]==27);
+        for(unsigned i=0;i<waves;++i)
+            CHECK(std::abs(f.events[i].at.x-packet[0][2])+f.events[i].bedRadius()<=packet[0][1]);
         unsigned n=0;
         for(unsigned i=0;i<MaxEvents;++i) {
             const unsigned j=HeaderRegisters+i*EventRegisters;
