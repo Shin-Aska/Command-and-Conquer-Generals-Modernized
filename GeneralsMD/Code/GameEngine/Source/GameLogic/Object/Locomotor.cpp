@@ -38,6 +38,7 @@
 #define DEFINE_LOCO_APPEARANCE_NAMES
 
 #include "Common/INI.h"
+#include "Common/Recorder.h"
 #include "GameLogic/GameLogic.h"
 #include "GameLogic/PartitionManager.h"
 #include "GameLogic/Locomotor.h"
@@ -63,6 +64,11 @@ static Bool enhancedProjectileFlight()
 static Bool enhancedAircraftFlight()
 {
 	return TheGameLogic != NULL && TheGameLogic->isMatchRuleEnabled(MATCH_RULE_ENHANCED_AIRCRAFT_FLIGHT);
+}
+
+static Bool legacyInfantryTurning()
+{
+	return TheRecorder && TheRecorder->usesLegacyInfantryTurning();
 }
 
 static const Real DONUT_TIME_DELAY_SECONDS=2.5f;
@@ -1179,8 +1185,7 @@ void Locomotor::locoUpdate_moveTowardsAngle(Object* obj, Real goalAngle)
 			m_yawRate = 0.0f;	// this turn is rotateTowardsPosition's, which parking needs to stop dead on the heading
 		}
 		// a soldier turning to aim may still be walking off the end of his approach
-		if (TheGameLogic && TheGameLogic->isMatchRuleEnabled(MATCH_RULE_ENHANCED_GROUP_STEERING)
-			&& m_template->m_appearance == LOCO_LEGS_TWO)
+		if (m_template->m_appearance == LOCO_LEGS_TWO && !legacyInfantryTurning())
 			brakeLegs(obj, physics);
 		handleBehaviorZ(obj, physics, *obj->getPosition());
 	}
@@ -2445,7 +2450,7 @@ static Bool isJetTurningHome( const Object *obj )
 //-------------------------------------------------------------------------------------------------
 void Locomotor::moveTowardsPositionLegs(Object* obj, PhysicsBehavior *physics, const Coord3D& goalPos, Real onPathDistToGoal, Real desiredSpeed)
 {
-	if (!TheGameLogic || !TheGameLogic->isMatchRuleEnabled(MATCH_RULE_ENHANCED_GROUP_STEERING))
+	if (legacyInfantryTurning())
 	{
 		if (getIsDownhillOnly() && obj->getPosition()->z < goalPos.z)
 		{
@@ -4144,14 +4149,16 @@ void Locomotor::maintainCurrentPositionHover(Object* obj, PhysicsBehavior *physi
 /// a soldier with nowhere to go comes to a stop; TRUE while he still moves
 Bool Locomotor::maintainCurrentPositionLegs(Object* obj, PhysicsBehavior *physics)
 {
-	if (!TheGameLogic || !TheGameLogic->isMatchRuleEnabled(MATCH_RULE_ENHANCED_GROUP_STEERING))
-	{
-		physics->setTurning(TURN_NONE);
-		physics->scrubVelocity2D(0.0f);
-		return FALSE;
-	}
 	physics->setTurning(TURN_NONE);
-	return brakeLegs(obj, physics);
+	// Climbers share this stop routine but have their own drive and descent rules.
+	const Bool brake = m_template->m_appearance == LOCO_CLIMBER
+		? TheGameLogic && TheGameLogic->isMatchRuleEnabled(MATCH_RULE_ENHANCED_GROUP_STEERING)
+		: !legacyInfantryTurning();
+	if (brake)
+		return brakeLegs(obj, physics);
+
+	physics->scrubVelocity2D(0.0f);
+	return FALSE;
 }
 
 //-------------------------------------------------------------------------------------------------

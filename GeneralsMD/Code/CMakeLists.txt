@@ -3633,6 +3633,12 @@ if(Python3_Interpreter_FOUND)
       set_tests_properties(test_mod_bridge_save PROPERTIES ENVIRONMENT "ZH_DATA_DIR=${ZH_GAME_DATA}")
     endif()
     if(ZH_PLATFORM_LINUX)
+      add_test(NAME test_infantry_turning COMMAND "${Python3_EXECUTABLE}" -B
+        "${TESTS}/run_infantry_turn_check.py" "${_mod_test_game}" "${CMAKE_BINARY_DIR}/overlay")
+      set_tests_properties(test_infantry_turning PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
+      if(ZH_GAME_DATA)
+        set_tests_properties(test_infantry_turning PROPERTIES ENVIRONMENT "ZH_DATA_DIR=${ZH_GAME_DATA}")
+      endif()
       # CTest runs on Ubuntu after the Sniper build container exits. Let the
       # space probe use CC or cc on the host where it loads the helper.
       add_test(NAME test_mod_enospc COMMAND "${Python3_EXECUTABLE}" -B

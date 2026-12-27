@@ -167,6 +167,7 @@ public:
 	PlaybackCursor getPlaybackCursor( void );
 	Bool hasPlaybackLeft( void ) { return m_mode == RECORDERMODETYPE_PLAYBACK && m_file != NULL; }	///< FALSE once the last command is read
 	Bool usesLegacyEffectPlanePlacement() const { return m_mode == RECORDERMODETYPE_PLAYBACK && m_legacyEffectPlanePlacement; }
+	Bool usesLegacyInfantryTurning() const { return m_mode == RECORDERMODETYPE_PLAYBACK && m_legacyInfantryTurning; }
 	Bool resumePlayback( AsciiString filename, const PlaybackCursor &cursor );	///< FALSE when the replay will not open again
 	Int getPlaybackFramesPerSecond( void );						///< the logic rate the game was played at, 0 when it was not recorded
 	Int getReplayPeaceTime() const;							///< local skirmish's recorded truce in minutes, -1 for legacy/other modes
@@ -300,6 +301,7 @@ protected:
 	Int m_playbackPeaceTime;
 
 	Bool m_legacyEffectPlanePlacement = FALSE;
+	Bool m_legacyInfantryTurning = FALSE;
 	ReplayGameInfo m_gameInfo;
 	Bool m_wasDesync;
 

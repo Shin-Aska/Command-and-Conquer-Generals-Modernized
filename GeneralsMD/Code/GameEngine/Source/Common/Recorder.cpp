@@ -818,6 +818,8 @@ void RecorderClass::startRecording(GameDifficulty diff, Int originalGameMode, In
 	// refuses another rate and plays the speed back
 	m_recordedOptions = theSlotList;
 	theSlotList.concat(replayLogicRateField(gameSpeedPercent, tickRate));
+	// Older recordings tied infantry turns to the host's Group steering option.
+	theSlotList.concat("IFT=1;");
 	// Recording begins before GameLogic clears disallowed command-line overrides. Use the
 	// same local/rated boundary here; network recordings retain only their host's PT option.
 	Int peaceTime = TheSkirmishGameInfo ? TheSkirmishGameInfo->getPeaceTime() : m_gameInfo.getPeaceTime();
@@ -1114,6 +1116,7 @@ Bool RecorderClass::readReplayHeader(ReplayHeader& header)
 	}
 	const Bool legacyEffectPlanePlacement = stamp != std::string::npos &&
 		takeReplayHeaderField(header.gameOptions, "FXP=", 0) == 0;
+	const Bool independentInfantryTurning = takeReplayHeaderField(header.gameOptions, "IFT=", 0) != 0;
 	if (takeReplayHeaderField(header.gameOptions, "AR=", 0) != 0)
 	{
 		DEBUG_LOG(("UNSUPPORTED CONTENT: Art of Defense reference-defence replays require their original Reforged build.\n"));
@@ -1173,6 +1176,8 @@ Bool RecorderClass::readReplayHeader(ReplayHeader& header)
 	if (header.forPlayback)
 	{
 		m_legacyEffectPlanePlacement = legacyEffectPlanePlacement;
+		m_legacyInfantryTurning = !independentInfantryTurning &&
+			!m_gameInfo.isMatchRuleEnabled(MATCH_RULE_ENHANCED_GROUP_STEERING);
 	}
 	else
 	{
@@ -1680,6 +1685,7 @@ Bool RecorderClass::openRejoinFeed( AsciiString path, UnsignedInt &framesHeld, B
 
 	const Int speed = takeReplayGameSpeed( options );
 	const Int rate = takeReplayLogicRate( options );
+	takeReplayHeaderField(options, "IFT=", 0); // replay metadata, outside the lobby's match options
 	const char *refusal = NULL;
 	if (!ok)
 		refusal = "the header is cut short";
