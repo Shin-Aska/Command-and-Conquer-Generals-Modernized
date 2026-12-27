@@ -3998,6 +3998,33 @@ TEST(attack_move_turns_on_whoever_is_shooting_it)
 	CHECK( !AIAttackMove_shouldRetaliate( 0xffffffff, 0xfffffff0, WINDOW, false, true ) );
 }
 
+extern Bool AI_updateWalkAnimation(const Coord3D &velocity, UnsignedInt now, UnsignedInt &lastStepFrame);
+
+TEST(infantry_hold_a_stride_across_a_short_pause_then_stand_until_the_next_step)
+{
+	LatchRestore<GameSpeedState> timing(TheGameSpeed, TheGameSpeed);
+	const Coord3D stopped = { 0.0f, 0.0f, 0.0f };
+	const Coord3D settling = { 0.0f, 0.0f, -0.00001f };
+	const Coord3D walking = { 0.5f, 0.0f, 0.0f };
+	const Coord3D slowStep = { 0.0f, -0.01f, 0.0f };
+	for (Int hz : { 30, 60 })
+	{
+		GameSpeed_set(100, hz);
+		UnsignedInt lastStep = 0;
+		CHECK(!AI_updateWalkAnimation(stopped, 1, lastStep));
+		CHECK(AI_updateWalkAnimation(walking, 10, lastStep));
+		CHECK(AI_updateWalkAnimation(stopped, 11, lastStep));
+		CHECK(AI_updateWalkAnimation(walking, 12, lastStep));
+
+		// The move state can be suspended while the pathfinder works.
+		const UnsignedInt expiry = 12 + hz / 3;
+		CHECK(AI_updateWalkAnimation(settling, expiry - 1, lastStep));
+		CHECK(!AI_updateWalkAnimation(settling, expiry, lastStep));
+		CHECK(!AI_updateWalkAnimation(stopped, expiry + 1, lastStep));
+		CHECK(AI_updateWalkAnimation(slowStep, expiry + 2, lastStep));
+	}
+}
+
 extern Bool AIUpdate_canCopyTeamState( StateID state, Bool effectivelyDead, Bool aiDead );
 
 TEST(a_reinforcement_skips_a_dying_teammate_when_copying_orders)

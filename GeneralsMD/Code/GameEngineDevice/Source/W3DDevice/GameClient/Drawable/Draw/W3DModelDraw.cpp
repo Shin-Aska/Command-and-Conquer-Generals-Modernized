@@ -2486,6 +2486,14 @@ void W3DModelDraw::adjustAnimSpeedToMovementSpeed()
 					Real desiredDurationInMsec = dist / speed * GAME_MSEC_PER_LOGICFRAME_REAL;	// the W3D clock runs game time
 					setCurAnimDurationInMsec(desiredDurationInMsec);
 				}
+				else if (m_curState->m_mode == RenderObjClass::ANIM_MODE_LOOP &&
+						getDrawable()->isKindOf(KINDOF_INFANTRY) && m_renderObject &&
+						m_renderObject->Class_ID() == RenderObjClass::CLASSID_HLOD)
+				{
+					// Hold this stride during a brief stop. Otherwise the loop keeps
+					// the last running speed until the move state switches to idle.
+					static_cast<HLodClass*>(m_renderObject)->Set_Animation_Frame_Rate_Multiplier(0.0f);
+				}
 			}
 		}
 	}
