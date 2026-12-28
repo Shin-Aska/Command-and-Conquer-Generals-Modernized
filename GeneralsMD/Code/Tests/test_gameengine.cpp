@@ -34284,6 +34284,37 @@ TEST(skirmish_timing_save_and_replay_preserve_both_inputs)
 	CHECK_EQ(legacy.gameSpeedPercent(), 100);
 }
 
+TEST(save_load_restores_cinematic_input_hold_only_in_campaign)
+{
+	CHECK(bootOnce());
+	CameraInputFixture fixture;
+	CountdownTestEngine script;
+	LatchRestore<ScriptEngine *> binding(TheScriptEngine, &script);
+	const Int oldMode = TheGameLogic->getGameMode();
+	fixture.global->m_assetPreloading = FALSE;
+	fixture.ui->setInputEnabled(TRUE);
+	fixture.mouse.setVisibility(TRUE);
+	TheGameLogic->setGameMode(GAME_SINGLE_PLAYER);
+	// The camera fixture overrides getInputEnabled for its own event routing.
+	TheGameLogic->finishSaveLoadScreen();
+	CHECK(fixture.ui->InGameUI::getInputEnabled());
+	CHECK(fixture.mouse.getVisibility());
+
+	script.setInputHeldByScript(TRUE);
+	TheGameLogic->finishSaveLoadScreen();
+	CHECK(!fixture.ui->InGameUI::getInputEnabled());
+	CHECK(!fixture.mouse.getVisibility());
+	CHECK(script.isInputHeldByScript());
+
+	fixture.ui->setInputEnabled(TRUE);
+	fixture.mouse.setVisibility(TRUE);
+	TheGameLogic->setGameMode(GAME_SKIRMISH);
+	TheGameLogic->finishSaveLoadScreen();
+	CHECK(fixture.ui->InGameUI::getInputEnabled());
+	CHECK(fixture.mouse.getVisibility());
+	TheGameLogic->setGameMode(oldMode);
+}
+
 TEST(save_load_preloads_the_restored_shortcut_images_once_before_play)
 {
 	CHECK(bootOnce());

@@ -1422,11 +1422,24 @@ void GameLogic::finishSaveLoadScreen()
 		preloadRestoredShortcutImages();
 		TheDisplay->preloadRenderPipelines(RenderWarmupPhase::FinishMapLoad);
 	}
-	if (!m_loadScreen) return;
-	finishLoadProgress();
-	TheMouse->setVisibility(TRUE);
-	deleteLoadScreen();
-	TheWritableGlobalData->m_loadScreenRender = FALSE;
+	if (m_loadScreen)
+	{
+		finishLoadProgress();
+		TheMouse->setVisibility(TRUE);
+		deleteLoadScreen();
+		TheWritableGlobalData->m_loadScreenRender = FALSE;
+	}
+
+	// The UI resets on load. A saved DISABLE_INPUT still owns campaign input
+	// until the matching ENABLE_INPUT runs, even when loading without a bar.
+#if defined(_DEBUG) || defined(_INTERNAL)
+	if (TheGlobalData->m_disableScriptedInputDisabling) return;
+#endif
+	if (GameEngine_isPacingCinematic())
+	{
+		if (TheInGameUI) TheInGameUI->setInputEnabled(FALSE);
+		if (TheMouse) TheMouse->setVisibility(FALSE);
+	}
 }
 
 // ------------------------------------------------------------------------------------------------
