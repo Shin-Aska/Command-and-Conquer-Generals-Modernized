@@ -47,6 +47,8 @@
 #include "sphere.h"
 #include "thread.h"
 #include "wwmemlog.h"
+#include <climits>
+#include <stdexcept>
 
 // Made full size once, for the reason DEFAULT_VB_SIZE in dx8vertexbuffer.cpp gives: each time the
 // buffer fills, the next lock is a DISCARD the Direct3D 11 driver has to rename.
@@ -70,8 +72,8 @@ static unsigned short _DynamicDX8IndexBufferSize=DEFAULT_IB_SIZE;
 static unsigned short _DynamicDX8IndexBufferOffset=0;	
 
 static int _IndexBufferCount;
-static int _IndexBufferTotalIndices;
-static int _IndexBufferTotalSize;
+static unsigned _IndexBufferTotalIndices;
+static unsigned _IndexBufferTotalSize;
 
 // ----------------------------------------------------------------------------
 //
@@ -79,20 +81,25 @@ static int _IndexBufferTotalSize;
 //
 // ----------------------------------------------------------------------------
 
-IndexBufferClass::IndexBufferClass(unsigned type_, unsigned short index_count_)
+IndexBufferClass::IndexBufferClass(unsigned type_, unsigned index_count_, bool wide_)
 	:
+	engine_refs(0),
 	index_count(index_count_),
 	type(type_),
-	engine_refs(0)
+	wide(wide_)
 {
 	WWASSERT(type==BUFFER_TYPE_DX8 || type==BUFFER_TYPE_SORTING);
 	WWASSERT(index_count);
 
+	// D3D expresses buffer sizes and lock offsets in unsigned bytes.
+	if (index_count > UINT_MAX / Get_Index_Size())
+		throw std::length_error("index buffer byte size overflow");
+
 	_IndexBufferCount++;
 	_IndexBufferTotalIndices+=index_count;
-	_IndexBufferTotalSize+=index_count*sizeof(unsigned short);
+	_IndexBufferTotalSize+=index_count*Get_Index_Size();
 #ifdef VERTEX_BUFFER_LOG
-	WWDEBUG_SAY(("New IB, %d indices, size %d bytes\n",index_count,index_count*sizeof(unsigned short)));
+	WWDEBUG_SAY(("New IB, %d indices, size %d bytes\n",index_count,index_count*Get_Index_Size()));
 	WWDEBUG_SAY(("Total IB count: %d, total %d indices, total size %d bytes\n",
 		_IndexBufferCount,
 		_IndexBufferTotalIndices,
@@ -104,9 +111,9 @@ IndexBufferClass::~IndexBufferClass()
 {
 	_IndexBufferCount--;
 	_IndexBufferTotalIndices-=index_count;
-	_IndexBufferTotalSize-=index_count*sizeof(unsigned short);
+	_IndexBufferTotalSize-=index_count*Get_Index_Size();
 #ifdef VERTEX_BUFFER_LOG
-	WWDEBUG_SAY(("Delete IB, %d indices, size %d bytes\n",index_count,index_count*sizeof(unsigned short)));
+	WWDEBUG_SAY(("Delete IB, %d indices, size %d bytes\n",index_count,index_count*Get_Index_Size()));
 	WWDEBUG_SAY(("Total IB count: %d, total %d indices, total size %d bytes\n",
 		_IndexBufferCount,
 		_IndexBufferTotalIndices,
@@ -146,53 +153,35 @@ void IndexBufferClass::Release_Engine_Ref() const
 //
 // ----------------------------------------------------------------------------
 
-void IndexBufferClass::Copy(unsigned int* indices,unsigned first_index,unsigned count)
+template<class Index>
+static void Copy_Indices(IndexBufferClass* buffer, const Index* indices, unsigned first, unsigned count)
 {
 	WWASSERT(indices);
-
-	if (first_index) {
-		DX8IndexBufferClass::AppendLockClass l(this,first_index,count);
-		unsigned short* inds=l.Get_Index_Array();
-		for (unsigned v=0;v<count;++v) {
-			*inds++=(unsigned short)(*indices++);
-		}
-	}
-	else {
-		DX8IndexBufferClass::WriteLockClass l(this);
-		unsigned short* inds=l.Get_Index_Array();
-		for (unsigned v=0;v<count;++v) {
-			*inds++=(unsigned short)(*indices++);
+	if (!count) return;
+	IndexBufferClass::AppendLockClass lock(buffer,first,count);
+	if (buffer->Is_Wide()) {
+		unsigned* dst=lock.Get_Index_Array32();
+		for (unsigned i=0;i<count;++i) dst[i]=indices[i];
+	} else {
+		unsigned short* dst=lock.Get_Index_Array();
+		for (unsigned i=0;i<count;++i) {
+			WWASSERT(indices[i]<=USHRT_MAX);
+			dst[i]=static_cast<unsigned short>(indices[i]);
 		}
 	}
 }
 
-// ----------------------------------------------------------------------------
+void IndexBufferClass::Copy(unsigned int* indices,unsigned first_index,unsigned count)
+{
+	Copy_Indices(this,indices,first_index,count);
+}
 
 void IndexBufferClass::Copy(unsigned short* indices,unsigned first_index,unsigned count)
 {
-	WWASSERT(indices);
-
-	if (first_index) {
-		DX8IndexBufferClass::AppendLockClass l(this,first_index,count);
-		unsigned short* inds=l.Get_Index_Array();
-		for (unsigned v=0;v<count;++v) {
-			*inds++=*indices++;
-		}
-	}
-	else {
-		DX8IndexBufferClass::WriteLockClass l(this);
-		unsigned short* inds=l.Get_Index_Array();
-		for (unsigned v=0;v<count;++v) {
-			*inds++=*indices++;
-		}
-	}
+	Copy_Indices(this,indices,first_index,count);
 }
 
 // ----------------------------------------------------------------------------
-//
-//
-// ----------------------------------------------------------------------------
-
 
 IndexBufferClass::WriteLockClass::WriteLockClass(IndexBufferClass* index_buffer_, int flags) : index_buffer(index_buffer_)
 {
@@ -205,21 +194,21 @@ IndexBufferClass::WriteLockClass::WriteLockClass(IndexBufferClass* index_buffer_
 		//	No device means no D3D buffer; write into the scratch block instead. See
 		//	DX8IndexBufferClass::Get_Scratch_Indices.
 		if (static_cast<DX8IndexBufferClass*>(index_buffer)->Get_DX8_Index_Buffer()==NULL) {
-			indices=static_cast<DX8IndexBufferClass*>(index_buffer)->Get_Scratch_Indices();
+			indices=static_cast<DX8IndexBufferClass*>(index_buffer)->scratch_indices;
 			break;
 		}
 		DX8_Assert();
 		indices=NULL;	// a failed Lock need not write it, and the D3D11 twin's End copies into it
 		DX8_ErrorCode(static_cast<DX8IndexBufferClass*>(index_buffer)->Get_DX8_Index_Buffer()->Lock(
 			0,
-			index_buffer->Get_Index_Count()*sizeof(WORD),
-			(void**)&indices,
+			index_buffer->Get_Index_Count()*index_buffer->Get_Index_Size(),
+			&indices,
 			flags));
 #if !defined(ZH_RENDERER_SDL_GPU)
 		{
 			void* mirror=dx11_lock.Begin(
 				static_cast<DX8IndexBufferClass*>(index_buffer)->Get_DX11_Twin(),indices,0,0,flags);
-			if (mirror) indices=(unsigned short*)mirror;
+			if (mirror) indices=mirror;
 		}
 #endif
 		break;
@@ -265,37 +254,40 @@ IndexBufferClass::AppendLockClass::AppendLockClass(IndexBufferClass* index_buffe
 	index_buffer(index_buffer_)
 {
 	DX8_THREAD_ASSERT();
-	WWASSERT(start_index+index_range<=index_buffer->Get_Index_Count());
 	WWASSERT(index_buffer);
 	WWASSERT(!index_buffer->Engine_Refs());
+	if (start_index>index_buffer->Get_Index_Count() || index_range>index_buffer->Get_Index_Count()-start_index)
+		throw std::out_of_range("index buffer lock range");
+	const unsigned byte_offset=start_index*index_buffer->Get_Index_Size();
+	const unsigned byte_count=index_range*index_buffer->Get_Index_Size();
 	index_buffer->Add_Ref();
 	switch (index_buffer->Type()) {
 	case BUFFER_TYPE_DX8:
-		DX8_Assert();
 		if (static_cast<DX8IndexBufferClass*>(index_buffer)->index_buffer==NULL) {
-			indices=static_cast<DX8IndexBufferClass*>(index_buffer)->Get_Scratch_Indices()+start_index;
+			indices=static_cast<DX8IndexBufferClass*>(index_buffer)->scratch_indices+byte_offset;
 			break;
 		}
+		DX8_Assert();
 		indices=NULL;	// as above
 		DX8_ErrorCode(static_cast<DX8IndexBufferClass*>(index_buffer)->index_buffer->Lock(
-			start_index*sizeof(unsigned short),
-			index_range*sizeof(unsigned short),
-			(void**)&indices,
+			byte_offset,
+			byte_count,
+			&indices,
 			0));
 #if !defined(ZH_RENDERER_SDL_GPU)
 		{
 			void* mirror=dx11_lock.Begin(
 				static_cast<DX8IndexBufferClass*>(index_buffer)->Get_DX11_Twin(),
 				indices,
-				start_index*sizeof(unsigned short),
-				index_range*sizeof(unsigned short),
+				byte_offset,
+				byte_count,
 				0);	// Default (no) flags, as above
-			if (mirror) indices=(unsigned short*)mirror;
+			if (mirror) indices=mirror;
 		}
 #endif
 		break;
 	case BUFFER_TYPE_SORTING:
-		indices=static_cast<SortingIndexBufferClass*>(index_buffer)->index_buffer+start_index;
+		indices=static_cast<SortingIndexBufferClass*>(index_buffer)->index_buffer+byte_offset;
 		break;
 	default:
 		WWASSERT(0);
@@ -332,24 +324,26 @@ IndexBufferClass::AppendLockClass::~AppendLockClass()
 //
 // ----------------------------------------------------------------------------
 
-DX8IndexBufferClass::DX8IndexBufferClass(unsigned short index_count_,UsageType usage)
+DX8IndexBufferClass::DX8IndexBufferClass(unsigned index_count_,UsageType usage,bool wide_)
 	:
-	IndexBufferClass(BUFFER_TYPE_DX8,index_count_)
+	IndexBufferClass(BUFFER_TYPE_DX8,index_count_,wide_)
 {
 	DX8_THREAD_ASSERT();
 	WWASSERT(index_count);
 	index_buffer=NULL;
 	scratch_indices=NULL;
 	dx11_twin=NULL;
+	const unsigned byte_count=index_count*Get_Index_Size();
+	const D3DFORMAT format=Is_Wide() ? D3DFMT_INDEX32 : D3DFMT_INDEX16;
 
 	//	Same as the vertex buffer: no render device, no D3D buffer.  See Create_Vertex_Buffer.
 	if (DX8Wrapper::_Get_D3D_Device() == NULL) {
-		scratch_indices=W3DNEWARRAY unsigned short[index_count];
+		scratch_indices=W3DNEWARRAY unsigned char[byte_count];
 		return;
 	}
 
 #if !defined(ZH_RENDERER_SDL_GPU)
-	dx11_twin=Direct3D11_Twin_Index_Buffer(sizeof(WORD)*index_count,(usage&USAGE_DYNAMIC)!=0);
+	dx11_twin=Direct3D11_Twin_Index_Buffer(byte_count,(usage&USAGE_DYNAMIC)!=0,Is_Wide());
 #endif
 
 	unsigned usage_flags=
@@ -362,9 +356,9 @@ DX8IndexBufferClass::DX8IndexBufferClass(unsigned short index_count_,UsageType u
 	}
 
 	RenderResult ret=DX8Wrapper::_Get_D3D_Device()->CreateIndexBuffer(
-		sizeof(WORD)*index_count,
+		byte_count,
 		usage_flags,
-		D3DFMT_INDEX16,
+		format,
 		(usage&USAGE_DYNAMIC) ? D3DPOOL_DEFAULT : D3DPOOL_MANAGED,
 		&index_buffer,
 		NULL);	// pSharedHandle, D3D9's extra parameter, reserved and always null
@@ -387,9 +381,9 @@ DX8IndexBufferClass::DX8IndexBufferClass(unsigned short index_count_,UsageType u
 
 		// Try again...
 		ret=DX8Wrapper::_Get_D3D_Device()->CreateIndexBuffer(
-			sizeof(WORD)*index_count,
+			byte_count,
 			usage_flags,
-			D3DFMT_INDEX16,
+			format,
 			D3DPOOL_MANAGED,
 			&index_buffer,
 			NULL);	// pSharedHandle, D3D9's extra parameter, reserved and always null
@@ -404,7 +398,7 @@ DX8IndexBufferClass::DX8IndexBufferClass(unsigned short index_count_,UsageType u
 	//	and loses its Direct3D 11 twin for the same reason.
 	DX8_ErrorCode(ret);
 	index_buffer=NULL;
-	scratch_indices=W3DNEWARRAY unsigned short[index_count];
+	scratch_indices=W3DNEWARRAY unsigned char[byte_count];
 #if !defined(ZH_RENDERER_SDL_GPU)
 	delete dx11_twin;
 #endif
@@ -428,14 +422,14 @@ DX8IndexBufferClass::~DX8IndexBufferClass()
 //
 // ----------------------------------------------------------------------------
 
-SortingIndexBufferClass::SortingIndexBufferClass(unsigned short index_count_)
+SortingIndexBufferClass::SortingIndexBufferClass(unsigned index_count_,bool wide_)
 	:
-	IndexBufferClass(BUFFER_TYPE_SORTING,index_count_)
+	IndexBufferClass(BUFFER_TYPE_SORTING,index_count_,wide_)
 {
 	WWMEMLOG(MEM_RENDERER);
 	WWASSERT(index_count);
 
-	index_buffer=W3DNEWARRAY unsigned short[index_count];
+	index_buffer=W3DNEWARRAY unsigned char[index_count*Get_Index_Size()];
 }
 
 // ----------------------------------------------------------------------------
@@ -547,7 +541,7 @@ DynamicIBAccessClass::WriteLockClass::WriteLockClass(DynamicIBAccessClass* ib_ac
 		}
 		break;
 	case BUFFER_TYPE_DYNAMIC_SORTING:
-		Indices=static_cast<SortingIndexBufferClass*>(DynamicIBAccess->IndexBuffer)->index_buffer;
+		Indices=reinterpret_cast<unsigned short*>(static_cast<SortingIndexBufferClass*>(DynamicIBAccess->IndexBuffer)->index_buffer);
 		Indices+=DynamicIBAccess->IndexBufferOffset;
 		break;
 	default:

@@ -41,16 +41,16 @@ class SortingRendererClass
 public:
 	static void Insert_Triangles(
 		const SphereClass& bounding_sphere,
-		unsigned short start_index, 
-		unsigned short polygon_count,
-		unsigned short min_vertex_index,
-		unsigned short vertex_count);
+		unsigned start_index,
+		unsigned polygon_count,
+		unsigned min_vertex_index,
+		unsigned vertex_count);
 
 	static void Insert_Triangles(
-		unsigned short start_index, 
-		unsigned short polygon_count,
-		unsigned short min_vertex_index,
-		unsigned short vertex_count);
+		unsigned start_index,
+		unsigned polygon_count,
+		unsigned min_vertex_index,
+		unsigned vertex_count);
 
 	/// Quads laid out four vertices each, in order, from min_vertex_index; the pool sorts one entry
 	/// a quad and does not read the index buffer.  glow: the quads' normals hold a fire's glow, which

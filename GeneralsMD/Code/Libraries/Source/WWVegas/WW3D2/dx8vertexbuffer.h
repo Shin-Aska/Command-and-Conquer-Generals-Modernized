@@ -88,12 +88,12 @@ class VertexBufferClass : public W3DMPO, public RefCountClass
 	//W3DMPO_GLUE(VertexBufferClass)
 
 protected:
-	VertexBufferClass(unsigned type, unsigned FVF, unsigned short VertexCount, unsigned vertex_size=0);
+	VertexBufferClass(unsigned type, unsigned FVF, unsigned VertexCount, unsigned vertex_size=0);
 	virtual ~VertexBufferClass();
 public:
 
 	inline const FVFInfoClass& FVF_Info() const { return *fvf_info; }
-	inline unsigned short Get_Vertex_Count() const { return VertexCount; }
+	inline unsigned Get_Vertex_Count() const { return VertexCount; }
 	inline unsigned Type() const { return type; }
 
 	void Add_Engine_Ref() const;
@@ -126,7 +126,7 @@ public:
 
 protected:
 	unsigned							type;
-	unsigned short					VertexCount;
+	unsigned							VertexCount;
 	mutable int						engine_refs;
 	FVFInfoClass*					fvf_info;
 };
@@ -134,10 +134,9 @@ protected:
 
 
 /**
-** Dynamic vertex buffer access is a wrapper to a single cycled dynamic vertex
-** buffer.
-** DynamicVBAccess gains an access to the dynamic vertex buffer and only
-** only of these are allowed at any one time.
+** Dynamic vertex buffer access reserves a range in the shared ring. Requests
+** larger than the ring use a separate buffer at offset zero. Only one access
+** per buffer type is allowed at a time.
 **
 ** The dynamic fvf buffers are always of the same type.
 **
@@ -152,7 +151,7 @@ class DynamicVBAccessClass
 
 	const FVFInfoClass& FVFInfo;
 	unsigned Type;
-	unsigned short VertexCount;
+	unsigned VertexCount;
 	unsigned short VertexBufferOffset;
 	VertexBufferClass* VertexBuffer;
 //	static VertexFormatXYZNDUV2* _Get_Sorting_Vertex_Array();
@@ -165,13 +164,13 @@ public:
 	// Note: Even though the constructor takes fvf as a parameter, currently the
 	// only acceptable parameter is "dynamic_fvf_type". Any other type will
 	// result to an assert.
-	DynamicVBAccessClass(unsigned type,unsigned fvf,unsigned short vertex_count);
+	DynamicVBAccessClass(unsigned type,unsigned fvf,unsigned vertex_count);
 	~DynamicVBAccessClass();
 
 	// Access fvf
 	const FVFInfoClass& FVF_Info() const { return FVFInfo; }
 	unsigned Get_Type() const { return Type; }
-	unsigned short Get_Vertex_Count() const { return VertexCount; }
+	unsigned Get_Vertex_Count() const { return VertexCount; }
 	VertexBufferClass* Peek_Vertex_Buffer() const { return VertexBuffer; }	///< the array or buffer the range lives in, no reference added
 	unsigned short Get_Vertex_Buffer_Offset() const { return VertexBufferOffset; }
 
@@ -231,11 +230,11 @@ public:
 		USAGE_NPATCHES=4
 	};
 
-	DX8VertexBufferClass(unsigned FVF, unsigned short VertexCount, UsageType usage=USAGE_DEFAULT, unsigned vertex_size=0); // Vertex size not used with FVF formats
-	DX8VertexBufferClass(const Vector3* vertices, const Vector3* normals, const Vector2* tex_coords, unsigned short VertexCount,UsageType usage=USAGE_DEFAULT);
-	DX8VertexBufferClass(const Vector3* vertices, const Vector3* normals, const Vector4* diffuse, const Vector2* tex_coords, unsigned short VertexCount,UsageType usage=USAGE_DEFAULT);
-	DX8VertexBufferClass(const Vector3* vertices, const Vector4* diffuse, const Vector2* tex_coords, unsigned short VertexCount,UsageType usage=USAGE_DEFAULT);
-	DX8VertexBufferClass(const Vector3* vertices, const Vector2* tex_coords, unsigned short VertexCount,UsageType usage=USAGE_DEFAULT);
+	DX8VertexBufferClass(unsigned FVF, unsigned VertexCount, UsageType usage=USAGE_DEFAULT, unsigned vertex_size=0); // Vertex size not used with FVF formats
+	DX8VertexBufferClass(const Vector3* vertices, const Vector3* normals, const Vector2* tex_coords, unsigned VertexCount,UsageType usage=USAGE_DEFAULT);
+	DX8VertexBufferClass(const Vector3* vertices, const Vector3* normals, const Vector4* diffuse, const Vector2* tex_coords, unsigned VertexCount,UsageType usage=USAGE_DEFAULT);
+	DX8VertexBufferClass(const Vector3* vertices, const Vector4* diffuse, const Vector2* tex_coords, unsigned VertexCount,UsageType usage=USAGE_DEFAULT);
+	DX8VertexBufferClass(const Vector3* vertices, const Vector2* tex_coords, unsigned VertexCount,UsageType usage=USAGE_DEFAULT);
 
 	IDirect3DVertexBuffer9* Get_DX8_Vertex_Buffer() { return VertexBuffer; }
 
@@ -282,7 +281,7 @@ class SortingVertexBufferClass : public VertexBufferClass
 protected:
 	~SortingVertexBufferClass();
 public:
-	SortingVertexBufferClass(unsigned short VertexCount);
+	SortingVertexBufferClass(unsigned VertexCount);
 };
 
 

@@ -224,12 +224,12 @@ struct RenderStateStruct
 	Matrix4x4 view;
 	unsigned vertex_buffer_types[MAX_VERTEX_STREAMS];
 	unsigned index_buffer_type;
-	unsigned short vba_offset;
-	unsigned short vba_count;
-	unsigned short iba_offset;
+	unsigned vba_offset;
+	unsigned vba_count;
+	unsigned iba_offset;
 	VertexBufferClass* vertex_buffers[MAX_VERTEX_STREAMS];
 	IndexBufferClass* index_buffer;
-	unsigned short index_base_offset;
+	unsigned index_base_offset;
 
 	RenderStateStruct();
 	~RenderStateStruct();
@@ -252,10 +252,8 @@ struct RenderStateStruct
 ** exactly as DX8VertexBufferClass's does, so a caller writes its vertices once and both buffers
 ** end up holding them.
 **
-** It is deliberately not a VertexBufferClass.  Those are reference counted, registered
-** engine-wide, capped at 65535 vertices and carry an FVF, and none of the five callers wants any
-** of that - the water grid alone is larger than the cap, and two of them describe their vertices
-** with a declaration rather than an FVF.
+** VertexBufferClass carries an FVF and participates in engine-wide reference counting.
+** Owned geometry can instead describe its vertices with a declaration.
 **
 ** Nothing names Direct3D in the interface, which is the point: D2 replaces what is behind Create
 ** and the locks and no caller changes.
@@ -272,8 +270,7 @@ public:
 	// creations did.
 	bool Create_Vertices(unsigned byte_count, bool refilled_every_frame);
 
-	// Index buffers in this engine are 16 bit without exception, so there is no format here and
-	// the backend's own mirror does not take one either.
+	// Owned geometry uses 16-bit indices. W3D meshes select their width in IndexBufferClass.
 	bool Create_Indices(unsigned index_count, bool refilled_every_frame);
 
 	void Release();
@@ -449,17 +446,17 @@ class DX8Wrapper
 
 	static void Draw_Sorting_IB_VB(
 		unsigned primitive_type,
-		unsigned short start_index,
-		unsigned short polygon_count,
-		unsigned short min_vertex_index,
-		unsigned short vertex_count);
+		unsigned start_index,
+		unsigned polygon_count,
+		unsigned min_vertex_index,
+		unsigned vertex_count);
 
 	static void Draw(
 		unsigned primitive_type,
-		unsigned short start_index,
-		unsigned short polygon_count,
-		unsigned short min_vertex_index=0,
-		unsigned short vertex_count=0);
+		unsigned start_index,
+		unsigned polygon_count,
+		unsigned min_vertex_index=0,
+		unsigned vertex_count=0);
 
 public:
 #ifdef EXTENDED_STATS
@@ -510,9 +507,9 @@ public:
 	static void Set_Vertex_Buffer(const VertexBufferClass* vb, unsigned stream=0);
 	static void Set_Vertex_Buffer(const DynamicVBAccessClass& vba);
 	/// A range of a sorting vertex array reserved earlier, bound the way a dynamic sorting access binds it
-	static void Set_Sorting_Vertex_Range(VertexBufferClass* vb, unsigned short offset, unsigned short count);
-	static void Set_Index_Buffer(const IndexBufferClass* ib,unsigned short index_base_offset);
-	static void Set_Index_Buffer(const DynamicIBAccessClass& iba,unsigned short index_base_offset);
+	static void Set_Sorting_Vertex_Range(VertexBufferClass* vb, unsigned offset, unsigned count);
+	static void Set_Index_Buffer(const IndexBufferClass* ib,unsigned index_base_offset);
+	static void Set_Index_Buffer(const DynamicIBAccessClass& iba,unsigned index_base_offset);
 	static void Set_Index_Buffer_Index_Offset(unsigned offset);
 
 	static void Get_Render_State(RenderStateStruct& state);
@@ -585,20 +582,20 @@ public:
 	static bool Draw_Ordered_Ranges(const RigidOrderedRanges::Range *,const float *worlds,unsigned count);
 	static void Draw_Triangles(
 		unsigned buffer_type,
-		unsigned short start_index,
-		unsigned short polygon_count,
-		unsigned short min_vertex_index,
-		unsigned short vertex_count);
+		unsigned start_index,
+		unsigned polygon_count,
+		unsigned min_vertex_index,
+		unsigned vertex_count);
 	static void Draw_Triangles(
-		unsigned short start_index,
-		unsigned short polygon_count,
-		unsigned short min_vertex_index,
-		unsigned short vertex_count);
+		unsigned start_index,
+		unsigned polygon_count,
+		unsigned min_vertex_index,
+		unsigned vertex_count);
 	static void Draw_Strip(
-		unsigned short start_index,
-		unsigned short index_count,
-		unsigned short min_vertex_index,
-		unsigned short vertex_count);
+		unsigned start_index,
+		unsigned polygon_count,
+		unsigned min_vertex_index,
+		unsigned vertex_count);
 
 	/*
 	** Geometry the caller built, and what it takes to draw it.  See OwnedGeometryClass above.

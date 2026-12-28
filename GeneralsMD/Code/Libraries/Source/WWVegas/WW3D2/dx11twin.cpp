@@ -32,13 +32,14 @@ static const D3DPOOL DYNAMIC_POOL = D3DPOOL_DEFAULT;
 static const DWORD DYNAMIC_USAGE = D3DUSAGE_DYNAMIC|D3DUSAGE_WRITEONLY;
 
 DX11BufferTwinClass::DX11BufferTwinClass(unsigned char * mirror, unsigned byte_count,
-	ID3D11Buffer * buffer, ID3D11DeviceContext * context, bool dynamic)
+	ID3D11Buffer * buffer, ID3D11DeviceContext * context, bool dynamic, bool wide_indices)
 	:
 	Mirror_Bytes(mirror),
 	Byte_Total(byte_count),
 	D3D11Buffer(buffer),
 	Context(context),
-	Dynamic(dynamic)
+	Dynamic(dynamic),
+	WideIndices(wide_indices)
 {
 }
 
@@ -97,7 +98,7 @@ void DX11BufferTwinClass::Unmap()
 }
 
 static DX11BufferTwinClass * create(ID3D11Device * device, ID3D11DeviceContext * context,
-	unsigned byte_count, bool dynamic, bool index_buffer)
+	unsigned byte_count, bool dynamic, bool index_buffer, bool wide_indices)
 {
 	const D3DPOOL pool = dynamic ? DYNAMIC_POOL : STATIC_POOL;
 	const DWORD usage = dynamic ? DYNAMIC_USAGE : STATIC_USAGE;
@@ -111,19 +112,19 @@ static DX11BufferTwinClass * create(ID3D11Device * device, ID3D11DeviceContext *
 	}
 
 	return new DX11BufferTwinClass(new unsigned char[byte_count], byte_count, buffer, context,
-		dynamic);
+		dynamic, wide_indices);
 }
 
 DX11BufferTwinClass * DX11Twin_Create_Vertex_Buffer(ID3D11Device * device,
 	ID3D11DeviceContext * context, unsigned byte_count, bool dynamic)
 {
-	return create(device, context, byte_count, dynamic, false);
+	return create(device, context, byte_count, dynamic, false, false);
 }
 
 DX11BufferTwinClass * DX11Twin_Create_Index_Buffer(ID3D11Device * device,
-	ID3D11DeviceContext * context, unsigned byte_count, bool dynamic)
+	ID3D11DeviceContext * context, unsigned byte_count, bool dynamic, bool wide_indices)
 {
-	return create(device, context, byte_count, dynamic, true);
+	return create(device, context, byte_count, dynamic, true, wide_indices);
 }
 
 DX11BufferLockClass::DX11BufferLockClass()

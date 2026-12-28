@@ -49,6 +49,8 @@
 #include "thread.h"
 #include "wwmemlog.h"
 #include "d3dx9runtime.h"
+#include <climits>
+#include <stdexcept>
 
 // The shared dynamic buffer is made at the most a 16 bit vertex count can name, once.  Every time
 // it fills, the next lock is a DISCARD, and on the Direct3D 11 frame each DISCARD is a buffer the
@@ -68,15 +70,19 @@ static unsigned short _DynamicSortingVertexArraySize=0;
 // array every few particle systems - and global operator new[] zeroes every byte it hands out, which
 // put memset at a tenth of a hundred-thousand-particle frame.  A full array waits here instead, and
 // once the flush has let go of it (this list is its only holder) it is handed out again.
-static const unsigned short SORTING_VERTEX_ARRAY_SIZE=65535;
+static const unsigned short SORTING_VERTEX_ARRAY_SIZE=DEFAULT_VB_SIZE;
 static const int MAX_RETIRED_SORTING_VERTEX_ARRAYS=16;
 static SortingVertexBufferClass* _RetiredSortingVertexArrays[MAX_RETIRED_SORTING_VERTEX_ARRAYS];
 static unsigned short _DynamicSortingVertexArrayOffset=0;	
 
 static bool _DynamicDX8VertexBufferInUse=false;
 static DX8VertexBufferClass* _DynamicDX8VertexBuffer=NULL;
-static unsigned short _DynamicDX8VertexBufferSize=DEFAULT_VB_SIZE;
 static unsigned short _DynamicDX8VertexBufferOffset=0;
+
+// Oversized skins start at vertex zero in their own buffers. A single large mesh
+// must not move the shared ring past the offsets used by particles and effects.
+static DX8VertexBufferClass* _LargeDynamicVertexBuffer=NULL;
+static SortingVertexBufferClass* _LargeSortingVertexArray=NULL;
 
 static const FVFInfoClass _DynamicFVFInfo(dynamic_fvf_type);
 
@@ -92,10 +98,10 @@ static int _VertexBufferTotalSize;
 //
 // ----------------------------------------------------------------------------
 
-VertexBufferClass::VertexBufferClass(unsigned type_, unsigned FVF, unsigned short vertex_count_, unsigned vertex_size)
+VertexBufferClass::VertexBufferClass(unsigned type_, unsigned FVF, unsigned vertex_count_, unsigned vertex_size)
 	:
-	VertexCount(vertex_count_),
 	type(type_),
+	VertexCount(vertex_count_),
 	engine_refs(0)
 {
 	WWMEMLOG(MEM_RENDERER);
@@ -103,6 +109,11 @@ VertexBufferClass::VertexBufferClass(unsigned type_, unsigned FVF, unsigned shor
 	WWASSERT(type==BUFFER_TYPE_DX8 || type==BUFFER_TYPE_SORTING);
 	WWASSERT((FVF!=0 && vertex_size==0) || (FVF==0 && vertex_size!=0));
 	fvf_info=W3DNEW FVFInfoClass(FVF,vertex_size);
+	// Both the device and its CPU mirror use unsigned byte offsets.
+	if (VertexCount && fvf_info->Get_FVF_Size() > UINT_MAX / VertexCount) {
+		delete fvf_info;
+		throw std::length_error("vertex buffer byte count overflow");
+	}
 
 	_VertexBufferCount++;
 	_VertexBufferTotalVertices+=VertexCount;
@@ -261,7 +272,8 @@ VertexBufferClass::AppendLockClass::AppendLockClass(VertexBufferClass* VertexBuf
 	DX8_THREAD_ASSERT();
 	WWASSERT(VertexBuffer);
 	WWASSERT(!VertexBuffer->Engine_Refs());
-	WWASSERT(start_index+index_range<=VertexBuffer->Get_Vertex_Count());
+	WWASSERT(start_index<=VertexBuffer->Get_Vertex_Count() &&
+		index_range<=VertexBuffer->Get_Vertex_Count()-start_index);
 	VertexBuffer->Add_Ref();
 	switch (VertexBuffer->Type()) {
 	case BUFFER_TYPE_DX8:
@@ -341,7 +353,7 @@ VertexBufferClass::AppendLockClass::~AppendLockClass()
 //
 // ----------------------------------------------------------------------------
 
-SortingVertexBufferClass::SortingVertexBufferClass(unsigned short VertexCount)
+SortingVertexBufferClass::SortingVertexBufferClass(unsigned VertexCount)
 	:
 	VertexBufferClass(BUFFER_TYPE_SORTING, dynamic_fvf_type, VertexCount)
 {
@@ -365,7 +377,7 @@ SortingVertexBufferClass::~SortingVertexBufferClass()
 
 //	bool dynamic=false,bool softwarevp=false);
 
-DX8VertexBufferClass::DX8VertexBufferClass(unsigned FVF, unsigned short vertex_count_, UsageType usage, unsigned vertex_size)
+DX8VertexBufferClass::DX8VertexBufferClass(unsigned FVF, unsigned vertex_count_, UsageType usage, unsigned vertex_size)
 	:
 	VertexBufferClass(BUFFER_TYPE_DX8, FVF, vertex_count_, vertex_size),
 	VertexBuffer(NULL)
@@ -379,7 +391,7 @@ DX8VertexBufferClass::DX8VertexBufferClass(
 	const Vector3* vertices,
 	const Vector3* normals, 
 	const Vector2* tex_coords, 
-	unsigned short VertexCount,
+	unsigned VertexCount,
 	UsageType usage)
 	:
 	VertexBufferClass(BUFFER_TYPE_DX8, D3DFVF_XYZ|D3DFVF_TEX1|D3DFVF_NORMAL, VertexCount),
@@ -400,7 +412,7 @@ DX8VertexBufferClass::DX8VertexBufferClass(
 	const Vector3* normals, 
 	const Vector4* diffuse,
 	const Vector2* tex_coords, 
-	unsigned short VertexCount,
+	unsigned VertexCount,
 	UsageType usage)
 	:
 	VertexBufferClass(BUFFER_TYPE_DX8, D3DFVF_XYZ|D3DFVF_TEX1|D3DFVF_NORMAL|D3DFVF_DIFFUSE, VertexCount),
@@ -421,7 +433,7 @@ DX8VertexBufferClass::DX8VertexBufferClass(
 	const Vector3* vertices,
 	const Vector4* diffuse,
 	const Vector2* tex_coords, 
-	unsigned short VertexCount,
+	unsigned VertexCount,
 	UsageType usage)
 	:
 	VertexBufferClass(BUFFER_TYPE_DX8, D3DFVF_XYZ|D3DFVF_TEX1|D3DFVF_DIFFUSE, VertexCount),
@@ -440,7 +452,7 @@ DX8VertexBufferClass::DX8VertexBufferClass(
 DX8VertexBufferClass::DX8VertexBufferClass(
 	const Vector3* vertices,
 	const Vector2* tex_coords, 
-	unsigned short VertexCount,
+	unsigned VertexCount,
 	UsageType usage)
 	:
 	VertexBufferClass(BUFFER_TYPE_DX8, D3DFVF_XYZ|D3DFVF_TEX1, VertexCount),
@@ -814,11 +826,12 @@ void DX8VertexBufferClass::Copy(const Vector3* loc, const Vector2* uv, const Vec
 //
 // ----------------------------------------------------------------------------
 
-DynamicVBAccessClass::DynamicVBAccessClass(unsigned t,unsigned fvf,unsigned short vertex_count_)
+DynamicVBAccessClass::DynamicVBAccessClass(unsigned t,unsigned fvf,unsigned vertex_count_)
 	:
-	Type(t),
 	FVFInfo(_DynamicFVFInfo),
+	Type(t),
 	VertexCount(vertex_count_),
+	VertexBufferOffset(0),
 	VertexBuffer(0)
 {
 	WWASSERT(fvf==dynamic_fvf_type);
@@ -836,11 +849,11 @@ DynamicVBAccessClass::~DynamicVBAccessClass()
 {
 	if (Type==BUFFER_TYPE_DYNAMIC_DX8) {
 		_DynamicDX8VertexBufferInUse=false;
-		_DynamicDX8VertexBufferOffset+=(unsigned) VertexCount;
+		if (VertexCount<=DEFAULT_VB_SIZE) _DynamicDX8VertexBufferOffset+=VertexCount;
 	}
 	else {
 		_DynamicSortingVertexArrayInUse=false;
-		_DynamicSortingVertexArrayOffset+=VertexCount;
+		if (VertexCount<=SORTING_VERTEX_ARRAY_SIZE) _DynamicSortingVertexArrayOffset+=VertexCount;
 	}
 	
 	REF_PTR_RELEASE (VertexBuffer);
@@ -852,12 +865,13 @@ void DynamicVBAccessClass::_Deinit()
 {
 	WWASSERT ((_DynamicDX8VertexBuffer == NULL) || (_DynamicDX8VertexBuffer->Num_Refs() == 1));
 	REF_PTR_RELEASE(_DynamicDX8VertexBuffer);
+	REF_PTR_RELEASE(_LargeDynamicVertexBuffer);
 	_DynamicDX8VertexBufferInUse=false;
-	_DynamicDX8VertexBufferSize=DEFAULT_VB_SIZE;
 	_DynamicDX8VertexBufferOffset=0;
 
 	WWASSERT ((_DynamicSortingVertexArray == NULL) || (_DynamicSortingVertexArray->Num_Refs() == 1));
 	REF_PTR_RELEASE(_DynamicSortingVertexArray);
+	REF_PTR_RELEASE(_LargeSortingVertexArray);
 	for (int i=0;i<MAX_RETIRED_SORTING_VERTEX_ARRAYS;++i) {
 		REF_PTR_RELEASE(_RetiredSortingVertexArrays[i]);
 	}
@@ -871,55 +885,68 @@ void DynamicVBAccessClass::Allocate_DX8_Dynamic_Buffer()
 {
 	WWMEMLOG(MEM_RENDERER);
 	WWASSERT(!_DynamicDX8VertexBufferInUse);
-	_DynamicDX8VertexBufferInUse=true;
 
-	// If requesting more vertices than dynamic vertex buffer can fit, delete the vb
-	// and adjust the size to the new count.
-	if (VertexCount>_DynamicDX8VertexBufferSize) {
-		REF_PTR_RELEASE(_DynamicDX8VertexBuffer);
-		_DynamicDX8VertexBufferSize=VertexCount;
-		if (_DynamicDX8VertexBufferSize<DEFAULT_VB_SIZE) _DynamicDX8VertexBufferSize=DEFAULT_VB_SIZE;
+	const bool large=VertexCount>DEFAULT_VB_SIZE;
+	DX8VertexBufferClass*& buffer=large ? _LargeDynamicVertexBuffer : _DynamicDX8VertexBuffer;
+	if (buffer && buffer->Get_Vertex_Count()<VertexCount) {
+		REF_PTR_RELEASE(buffer);
 	}
 
 	// One made while the device refused buffers is a scratch block; try for a real one again, but
 	// only once the device says it is back, not on every draw while it still refuses
-	if (_DynamicDX8VertexBuffer && _DynamicDX8VertexBuffer->Get_DX8_Vertex_Buffer()==NULL
+	if (buffer && buffer->Get_DX8_Vertex_Buffer()==NULL
 			&& DX8Wrapper::_Get_D3D_Device()!=NULL
 			&& DX8Wrapper::_Get_D3D_Device()->TestCooperativeLevel()==D3D_OK) {
-		REF_PTR_RELEASE(_DynamicDX8VertexBuffer);
+		REF_PTR_RELEASE(buffer);
 	}
 
 	// Create a new vb if one doesn't exist currently
-	if (!_DynamicDX8VertexBuffer) {
+	if (!buffer) {
 		unsigned usage=DX8VertexBufferClass::USAGE_DYNAMIC;
-		if (DX8Wrapper::Get_Current_Caps()->Support_NPatches()) {
+		if (DX8Wrapper::Has_Current_Caps() && DX8Wrapper::Get_Current_Caps()->Support_NPatches()) {
 			usage|=DX8VertexBufferClass::USAGE_NPATCHES;
 		}
 
-		_DynamicDX8VertexBuffer=NEW_REF(DX8VertexBufferClass,(
-			dynamic_fvf_type, 
-			_DynamicDX8VertexBufferSize,
+		buffer=NEW_REF(DX8VertexBufferClass,(
+			dynamic_fvf_type,
+			large ? VertexCount : DEFAULT_VB_SIZE,
 			(DX8VertexBufferClass::UsageType)usage));
-		_DynamicDX8VertexBufferOffset=0;
+		if (!large) _DynamicDX8VertexBufferOffset=0;
 	}
 
-	// Any room at the end of the buffer?
-	if (((unsigned)VertexCount+_DynamicDX8VertexBufferOffset)>_DynamicDX8VertexBufferSize) {
-		_DynamicDX8VertexBufferOffset=0;
+	// Large buffers are always locked with DISCARD. Only the shared buffer cycles.
+	if (!large) {
+		if (VertexCount+_DynamicDX8VertexBufferOffset>DEFAULT_VB_SIZE) {
+			_DynamicDX8VertexBufferOffset=0;
+		}
+		VertexBufferOffset=_DynamicDX8VertexBufferOffset;
 	}
 
-	REF_PTR_SET(VertexBuffer,_DynamicDX8VertexBuffer);
-	VertexBufferOffset=_DynamicDX8VertexBufferOffset;
+	REF_PTR_SET(VertexBuffer,buffer);
+	_DynamicDX8VertexBufferInUse=true;
 }
 
 void DynamicVBAccessClass::Allocate_Sorting_Dynamic_Buffer()
 {
 	WWMEMLOG(MEM_RENDERER);
 	WWASSERT(!_DynamicSortingVertexArrayInUse);
+	if (VertexCount>SORTING_VERTEX_ARRAY_SIZE) {
+		// Sorted draws read the CPU vertices at flush. A queued reference keeps
+		// the previous pose alive even if the next one needs the same capacity.
+		if (_LargeSortingVertexArray && (_LargeSortingVertexArray->Num_Refs()!=1 ||
+				_LargeSortingVertexArray->Get_Vertex_Count()<VertexCount)) {
+			REF_PTR_RELEASE(_LargeSortingVertexArray);
+		}
+		if (!_LargeSortingVertexArray) {
+			_LargeSortingVertexArray=NEW_REF(SortingVertexBufferClass,(VertexCount));
+		}
+		REF_PTR_SET(VertexBuffer,_LargeSortingVertexArray);
+		_DynamicSortingVertexArrayInUse=true;
+		return;
+	}
 	_DynamicSortingVertexArrayInUse=true;
 
 	unsigned new_vertex_count=_DynamicSortingVertexArrayOffset+VertexCount;
-	WWASSERT(new_vertex_count<65536);
 	if (_DynamicSortingVertexArray && new_vertex_count>_DynamicSortingVertexArraySize) {
 		int slot=0;
 		while (slot<MAX_RETIRED_SORTING_VERTEX_ARRAYS && _RetiredSortingVertexArrays[slot]) {
@@ -990,7 +1017,7 @@ DynamicVBAccessClass::WriteLockClass::WriteLockClass(DynamicVBAccessClass* dynam
 		}
 */
 #endif
-		WWASSERT(_DynamicDX8VertexBuffer);
+		WWASSERT(DynamicVBAccess->VertexBuffer);
 //		WWASSERT(!_DynamicDX8VertexBuffer->Engine_Refs());
 
 		if (static_cast<DX8VertexBufferClass*>(DynamicVBAccess->VertexBuffer)->Get_DX8_Vertex_Buffer()==NULL) {
@@ -1069,6 +1096,6 @@ void DynamicVBAccessClass::_Reset(bool frame_changed)
 
 unsigned short DynamicVBAccessClass::Get_Default_Vertex_Count(void)
 {
-	return _DynamicDX8VertexBufferSize;
+	return DEFAULT_VB_SIZE;
 }
 

@@ -1605,6 +1605,7 @@ bool DX11BackendClass::Draw_Shadow_Casters(const ShadowCasterRun * runs, unsigne
 	unsigned bound_stride = 0;
 	unsigned bound_texture_offset = 0;
 	ID3D11Buffer * bound_indices = NULL;
+	DXGI_FORMAT bound_index_format = DXGI_FORMAT_UNKNOWN;
 	bool bound_strip = false;
 	bool states_known = false;
 	ShadowCasterKind bound_kind = SHADOW_CASTER_RIGID;
@@ -1644,9 +1645,10 @@ bool DX11BackendClass::Draw_Shadow_Casters(const ShadowCasterRun * runs, unsigne
 			bound_stride = stride;
 			bound_texture_offset = run.TextureOffset;
 		}
-		if (index == 0 || run.Indices != bound_indices) {
-			context->IASetIndexBuffer(run.Indices, DXGI_FORMAT_R16_UINT, 0);
+		if (run.Indices != bound_indices || run.IndexFormat != bound_index_format) {
+			context->IASetIndexBuffer(run.Indices, run.IndexFormat, 0);
 			bound_indices = run.Indices;
+			bound_index_format = run.IndexFormat;
 		}
 		if (index == 0 || run.Strip != bound_strip) {
 			context->IASetPrimitiveTopology(run.Strip

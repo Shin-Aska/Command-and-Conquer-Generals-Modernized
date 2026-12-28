@@ -66,12 +66,16 @@ class IndexBufferClass : public W3DMPO, public RefCountClass
 protected:
 	virtual ~IndexBufferClass();
 public:
-	IndexBufferClass(unsigned type, unsigned short index_count);
+	IndexBufferClass(unsigned type, unsigned index_count, bool wide=false);
 
 	void Copy(unsigned int* indices,unsigned start_index,unsigned index_count);
 	void Copy(unsigned short* indices,unsigned start_index,unsigned index_count);
 
-	inline unsigned short Get_Index_Count() const { return index_count; }
+	// The number of entries and the width of a vertex reference are independent.
+	// A dense mesh may use more than 65535 entries while still fitting 16-bit vertices.
+	inline unsigned Get_Index_Count() const { return index_count; }
+	inline bool Is_Wide() const { return wide; }
+	inline unsigned Get_Index_Size() const { return wide ? sizeof(unsigned) : sizeof(unsigned short); }
 
 	inline unsigned Type() const { return type; }
 
@@ -82,7 +86,7 @@ public:
 	class WriteLockClass
 	{
 		IndexBufferClass* index_buffer;
-		unsigned short* indices;
+		void* indices;
 #if !defined(ZH_RENDERER_SDL_GPU)
 		DX11BufferLockClass dx11_lock;
 #endif
@@ -90,13 +94,14 @@ public:
 		WriteLockClass(IndexBufferClass* index_buffer, int flags=0);
 		~WriteLockClass();
 
-		unsigned short* Get_Index_Array() { return indices; }
+		unsigned short* Get_Index_Array() { return index_buffer->Is_Wide() ? NULL : static_cast<unsigned short*>(indices); }
+		unsigned* Get_Index_Array32() { return index_buffer->Is_Wide() ? static_cast<unsigned*>(indices) : NULL; }
 	};
 
 	class AppendLockClass
 	{
 		IndexBufferClass* index_buffer;
-		unsigned short* indices;
+		void* indices;
 #if !defined(ZH_RENDERER_SDL_GPU)
 		DX11BufferLockClass dx11_lock;
 #endif
@@ -104,7 +109,8 @@ public:
 		AppendLockClass(IndexBufferClass* index_buffer,unsigned start_index, unsigned index_range);
 		~AppendLockClass();
 
-		unsigned short* Get_Index_Array() { return indices; }
+		unsigned short* Get_Index_Array() { return index_buffer->Is_Wide() ? NULL : static_cast<unsigned short*>(indices); }
+		unsigned* Get_Index_Array32() { return index_buffer->Is_Wide() ? static_cast<unsigned*>(indices) : NULL; }
 	};
 
 	static unsigned Get_Total_Buffer_Count();
@@ -113,8 +119,9 @@ public:
 
 protected:
 	mutable int					engine_refs;
-	unsigned short				index_count;		// number of indices
+	unsigned						index_count;		// number of indices
 	unsigned						type;
+	bool							wide;
 };
 
 
@@ -185,11 +192,8 @@ public:
 		USAGE_NPATCHES=4
 	};
 
-	DX8IndexBufferClass(unsigned short index_count,UsageType usage=USAGE_DEFAULT);
+	DX8IndexBufferClass(unsigned index_count,UsageType usage=USAGE_DEFAULT,bool wide=false);
 	~DX8IndexBufferClass();
-
-	void Copy(unsigned int* indices,unsigned start_index,unsigned index_count);
-	void Copy(unsigned short* indices,unsigned start_index,unsigned index_count);
 
 	inline IDirect3DIndexBuffer9* Get_DX8_Index_Buffer()	{ return index_buffer; }
 
@@ -198,7 +202,8 @@ public:
 	// the terrain, the trees and the bridges all build theirs while the map loads, long before
 	// anything would be drawn.  Writing into this instead keeps every one of those callers honest
 	// and costs a heap block that nothing ever reads.
-	inline unsigned short* Get_Scratch_Indices()				{ return scratch_indices; }
+	unsigned short* Get_Scratch_Indices() { return Is_Wide() ? NULL : reinterpret_cast<unsigned short*>(scratch_indices); }
+	unsigned* Get_Scratch_Indices32() { return Is_Wide() ? reinterpret_cast<unsigned*>(scratch_indices) : NULL; }
 
 	// The Direct3D 11 copy of this buffer, or null on a run without -dx11.  A lock hands out the
 	// twin's mirror instead of the D3D9 pointer; see dx11twin.h.
@@ -206,7 +211,7 @@ public:
 
 private:
 	IDirect3DIndexBuffer9*	index_buffer;		// actual dx8 index buffer
-	unsigned short*			scratch_indices;	// used instead when there is no device
+	unsigned char*			scratch_indices;	// used instead when there is no device
 	DX11BufferTwinClass*	dx11_twin;			// the Direct3D 11 copy, null without -dx11
 };
 
@@ -222,11 +227,14 @@ class SortingIndexBufferClass : public IndexBufferClass
 	friend IndexBufferClass::AppendLockClass;
 	friend DynamicIBAccessClass::WriteLockClass;
 public:
-	SortingIndexBufferClass(unsigned short index_count);
+	SortingIndexBufferClass(unsigned index_count,bool wide=false);
 	~SortingIndexBufferClass();
 
-protected:
-	unsigned short* index_buffer;
+	const unsigned short* Get_Sorting_Index_Array() const { return Is_Wide() ? NULL : reinterpret_cast<const unsigned short*>(index_buffer); }
+	const unsigned* Get_Sorting_Index_Array32() const { return Is_Wide() ? reinterpret_cast<const unsigned*>(index_buffer) : NULL; }
+
+private:
+	unsigned char* index_buffer;
 };
 
 extern int IndexBufferExceptionFunc(void);
