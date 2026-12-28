@@ -297,7 +297,9 @@ bool SdlPostOcclusion::Apply_World(SdlGpuFrame &frame, const SdlTarget &scene, c
 bool SdlPostOcclusion::Apply_Chain(SdlGpuFrame &frame, const SdlTarget &scene, const SdlPostSceneInputs &inputs)
 {
     Impl &s = *State;
-    if (!s.valid(frame, scene, inputs, SdlSceneCapturePhase::BeforeTransparent) || Was_Occluded(frame, scene)) return false;
+    const auto phase = inputs.Capture.Phase == SdlSceneCapturePhase::OpaqueScene
+        ? SdlSceneCapturePhase::OpaqueScene : SdlSceneCapturePhase::BeforeTransparent;
+    if (!s.valid(frame, scene, inputs, phase) || Was_Occluded(frame, scene)) return false;
     const unsigned format = SdlGpuFrame::Target_Colour_Format(scene);
     if (!s.program(Impl::Chain, format) || !s.images(scene, false) || !s.white()) return false;
     SDL_GPUTexture *copy = s.Targets.Copy[format_slot(format)];

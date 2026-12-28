@@ -515,10 +515,15 @@ void PosixDevice9::Post_Opaque(bool allowWorldAO)
     // Warm haze still composes later, but its surface recorder must be ready
     // before the first water draw, including with sky and AO both disabled.
     if (haze && !Post->EnvironmentReady) Post_Sky(false);
-    if (!worldAO && !weather) return;
+    // Water blends over opaque colour but keeps the depth of the terrain
+    // and submerged objects. Compose the chain's contact shading under the
+    // water too. The later hooks still handle views without this capture.
+    const bool chainAO = !worldAO && Post->Processor.Needs_BeforePost_Depth();
+    if (!worldAO && !chainAO && !weather) return;
     SdlPostSceneInputs inputs;
     if (Post->inputs(*this, *Gpu, SdlSceneCapturePhase::OpaqueScene, inputs)) {
         if (worldAO) Post->Processor.Apply_World_AO(*Gpu, Post->Scene, inputs);
+        else if (chainAO) Post->Processor.Apply_Chain_AO(*Gpu, Post->Scene, inputs);
         if (weather && Post->EnvironmentReady) Post->Atmosphere.Apply_Ground_Haze(*Gpu, Post->Scene, inputs);
     }
 }
