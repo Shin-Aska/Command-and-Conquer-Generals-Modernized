@@ -362,6 +362,14 @@ bool PosixDevice9::Stage_Ends_Cascade(unsigned int stage) const
 		|| ((ts[D3DTSS_COLORARG1] & D3DTA_SELECTMASK) == D3DTA_TEXTURE && Textures[stage] == NULL);
 }
 
+// A previous draw can leave a texture factor in ARG0. Only the two
+// three-input operations read it. Use the warmup default for the others
+// so they share the same program without changing the device state.
+static RenderUInt32 combiner_argument0(RenderUInt32 operation, RenderUInt32 argument)
+{
+	return operation == D3DTOP_MULTIPLYADD || operation == D3DTOP_LERP ? argument : D3DTA_CURRENT;
+}
+
 void PosixDevice9::Build_Combiner_Description(CombinerDescription &description) const
 {
 	// memset first, as dx11backend's does: descriptions are compared with memcmp, padding included.
@@ -403,11 +411,11 @@ void PosixDevice9::Build_Combiner_Description(CombinerDescription &description) 
 		}
 		CombinerStage &stage = description.Stages[index];
 		stage.ColourOperation = ts[D3DTSS_COLOROP];
-		stage.ColourArgument0 = ts[D3DTSS_COLORARG0];
+		stage.ColourArgument0 = combiner_argument0(stage.ColourOperation, ts[D3DTSS_COLORARG0]);
 		stage.ColourArgument1 = ts[D3DTSS_COLORARG1];
 		stage.ColourArgument2 = ts[D3DTSS_COLORARG2];
 		stage.AlphaOperation = ts[D3DTSS_ALPHAOP];
-		stage.AlphaArgument0 = ts[D3DTSS_ALPHAARG0];
+		stage.AlphaArgument0 = combiner_argument0(stage.AlphaOperation, ts[D3DTSS_ALPHAARG0]);
 		stage.AlphaArgument1 = ts[D3DTSS_ALPHAARG1];
 		stage.AlphaArgument2 = ts[D3DTSS_ALPHAARG2];
 		stage.TextureCoordinateIndex = ts[D3DTSS_TEXCOORDINDEX];
