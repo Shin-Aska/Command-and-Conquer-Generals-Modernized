@@ -2847,8 +2847,10 @@ target_include_directories(test_optional_render_allocation PRIVATE ${CMAKE_CURRE
 find_package(Threads REQUIRED)
 target_link_libraries(test_water_shore_work PRIVATE Threads::Threads)
 
-add_lib_test(test_projected_shadow_gpu)
-target_include_directories(test_projected_shadow_gpu PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/GameEngineDevice/Include)
+foreach(name test_projected_shadow_gpu test_w3d_model_lod)
+  add_lib_test(${name})
+  target_include_directories(${name} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/GameEngineDevice/Include)
+endforeach()
 # W3DDevice/GameClient/TerrainRelief.h: the Ground Relief option's relief, made from the terrain atlas.
 add_lib_test(test_terrain_relief)
 target_include_directories(test_terrain_relief PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/GameEngineDevice/Include)
