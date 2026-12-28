@@ -606,6 +606,7 @@ protected:
 	static void Capture_Report();
 	/// PERF1's timing aid (PosixDevice9Timing.cpp): ZH_GPU_TIMING="delay,count", ZH_GPU_TIMING_SYNC=1.
 	static bool Timing_Is_Asked();
+	static bool Timing_Defers_Log();
 	static void Timing_Water_Draw(bool river, bool mainLevel, bool scaled, bool events,
 		unsigned programs, unsigned pipelines);
 	void Timing_Frame_Start();

@@ -90,7 +90,7 @@
 #include "GameClient/ParticleSys.h"
 #include "GameClient/TerrainVisual.h"
 #include "Platform/RenderWarmup.h"
-#if defined(__linux__)
+#if defined(__linux__) || defined(ZH_RENDERER_SDL_VULKAN)
 #include "Platform/RenderTiming.h"
 #endif
 #include "GameClient/View.h"
@@ -1652,7 +1652,7 @@ void GameLogic::startNewGame( Bool loadingSaveGame )
 	}  // end if
 
 	m_rankLevelLimit = 1000;	// this is reset every game.
-#if defined(__linux__)
+#if defined(__linux__) || defined(ZH_RENDERER_SDL_VULKAN)
 	if (!loadingSaveGame && !isInShellGame())
 		PosixGpuTimingLoadMarker("load-begin", m_frame);
 #endif
@@ -2914,7 +2914,7 @@ void GameLogic::startNewGame( Bool loadingSaveGame )
 		if (!isInShellGame() && !m_loadingWithoutScreen && TheGlobalData->m_assetPreloading)
 			TheDisplay->preloadRenderPipelines(RenderWarmupPhase::FinishMapLoad);
 	}
-#if defined(__linux__)
+#if defined(__linux__) || defined(ZH_RENDERER_SDL_VULKAN)
 	if (!loadingSaveGame && !isInShellGame())
 		PosixGpuTimingLoadMarker("load-ready", m_frame);
 #endif

@@ -67,7 +67,7 @@
 #include "GameClient/ParticleSys.h"
 #include "GameClient/TerrainVisual.h"
 #include "GameClient/WaterInteractions.h"
-#if defined(__linux__)
+#if defined(__linux__) || defined(ZH_RENDERER_SDL_VULKAN)
 #include "Platform/RenderTiming.h"
 #endif
 #include "GameLogic/AI.h"
@@ -844,7 +844,7 @@ Bool GameState::loadCheckpoint( AsciiString filepath, const std::function< Bool(
 // ------------------------------------------------------------------------------------------------
 Bool GameState::loadRejoinCheckpoint( AsciiString filepath, const std::function< Bool( void ) > &afterReset )
 {
-#if defined(__linux__)
+#if defined(__linux__) || defined(ZH_RENDERER_SDL_VULKAN)
 	PosixGpuTimingLoadMarker("load-begin", TheGameLogic->getFrame());
 #endif
 	TheGameStateMap->clearScratchPadMaps();
@@ -956,7 +956,7 @@ SaveCode GameState::loadGame( AvailableGameInfo gameInfo )
 	if( refuseUnloadableSave( gameInfo.saveGameInfo ) )
 		return SC_INVALID_DATA;
 
-#if defined(__linux__)
+#if defined(__linux__) || defined(ZH_RENDERER_SDL_VULKAN)
 	PosixGpuTimingLoadMarker("load-begin", TheGameLogic->getFrame());
 #endif
 
@@ -2078,7 +2078,7 @@ void GameState::gameStatePostProcessLoad(Bool finishDiskMapLoad)
 
 	// last, so nothing the load did can draw from the stream after it is put back
 	TheGameLogic->restoreLoadedRandomState();
-#if defined(__linux__)
+#if defined(__linux__) || defined(ZH_RENDERER_SDL_VULKAN)
 	if (!TheGameLogic->isInShellGame())
 		PosixGpuTimingLoadMarker("load-ready", TheGameLogic->getFrame());
 #endif

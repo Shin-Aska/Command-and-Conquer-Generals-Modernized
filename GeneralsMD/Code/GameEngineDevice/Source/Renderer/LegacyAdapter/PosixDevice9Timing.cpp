@@ -236,6 +236,15 @@ bool PosixDevice9::Timing_Is_Asked()
 	return timing_state().Asked;
 }
 
+bool PosixDevice9::Timing_Defers_Log()
+{
+	const TimingState &state = timing_state();
+	if (!state.Asked || state.Reported) return false;
+	if (!state.Frame.empty()) return true;
+	if (state.ColdMode) return state.ColdSequence.armed;
+	return state.LogicMode && state.StampValid && state.StampFrame >= state.LogicWindow.first;
+}
+
 void PosixDevice9::Timing_Water_Draw(bool river, bool mainLevel, bool scaled, bool events,
 	unsigned programs, unsigned pipelines)
 {
@@ -274,10 +283,15 @@ void PosixDevice9::Timing_Present(double present_ms, unsigned int draws)
 	if (state.LastPresent != 0 && (double)(now - state.LastPresent) / 1.0e6 > 50.0) {
 		// A long frame, split into the device's parts: what is left is the engine's.
 		const double frame_ms = (double)(now - state.LastPresent) / 1.0e6;
-		fprintf(stderr, "PosixDevice9 timing: LONG FRAME %.1f ms at %.1f s: device draw %.2f, flushes %u (%.2f ms), present %.2f"
-			" (swapchain wait %.2f, offscreen wait %.2f), %u draws; the engine's own %.1f ms\n", frame_ms,
+		// A synchronous debug write here can stall the following sample. Share
+		// the creation log's bounded buffer, including in timing-only captures.
+		char line[512];
+		snprintf(line, sizeof(line), "PosixDevice9 timing: LONG FRAME %.1f ms at %.1f s: device draw %.2f, flushes %u (%.2f ms), present %.2f"
+			" (swapchain wait %.2f, offscreen wait %.2f), %u draws; the engine's own %.1f ms", frame_ms,
 			(double)(state.LastPresent - state.FirstPresent) / 1.0e9, TimingDrawMs, flushes, flush_ms, present_ms, acquire_ms,
 			offscreen_ms, draws, frame_ms - TimingDrawMs - flush_ms - present_ms);
+		if (Timing_Defers_Log()) Sdl_Creation_Log_Line(line);
+		else fprintf(stderr, "%s\n", line);
 	}
 	const bool stampValid = state.StampValid;
 	state.StampValid = false;
@@ -290,9 +304,11 @@ void PosixDevice9::Timing_Present(double present_ms, unsigned int draws)
 		if (state.ColdMode &&state.Frame.empty()) {
 			state.ColdFirstPresentNs = now;
 			state.ColdPreviousPresentNs = state.LastPresent;
-			fprintf(stderr, "PosixDevice9 cold-marker: first-gameplay-present logic=%u present_monotonic_ns=%llu previous_present_ns=%llu load_ready_to_present_ms=%.9f\n",
+			char line[320];
+			snprintf(line, sizeof(line), "PosixDevice9 cold-marker: first-gameplay-present logic=%u present_monotonic_ns=%llu previous_present_ns=%llu load_ready_to_present_ms=%.9f",
 				state.StampFrame, (unsigned long long) now, (unsigned long long) state.LastPresent,
 				(double)(now - state.ColdLoadReadyNs) / 1.0e6);
+			Sdl_Creation_Log_Line(line);
 		}
 		const double frame_ms = (double)(now - state.LastPresent) / 1.0e6;
 		state.Frame.push_back(frame_ms);
@@ -344,6 +360,9 @@ void PosixDevice9::Timing_Report()
 		return;
 	}
 	state.Reported = true;
+	// The last timestamp is now final. Preserve the ordering of the buffered
+	// creation, slow-frame and first-present records before printing the summary.
+	Sdl_Creation_Log_Flush();
 	if (state.LogicMode || state.ColdMode) {
 		if (state.ColdMode) {
 			fprintf(stderr, "PosixDevice9 timing: COLD first=%u samples=%zu expected=%u rejected=%u status=%s failure=%s; first interval includes the loading transition%s\n",

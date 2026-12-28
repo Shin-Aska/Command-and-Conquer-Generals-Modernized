@@ -724,8 +724,8 @@ RenderResult PosixDevice9::Present(const RenderRect *, const RenderRect *, Rende
 			Sdl_Creation_Log_Line(line);
 		}
 		last_present = now;
-		// The frame's lines, written here outside the draws and the present that are timed.
-		Sdl_Creation_Log_Flush();
+		// The frame interval includes the time between draws and presentation.
+		if (!Timing_Defers_Log()) Sdl_Creation_Log_Flush();
 	}
 	const bool timing = Timing_Is_Asked();
 	const Uint64 present_start = timing ? SDL_GetTicksNS() : 0;
