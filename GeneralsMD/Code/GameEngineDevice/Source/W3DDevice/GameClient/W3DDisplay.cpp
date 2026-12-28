@@ -5965,7 +5965,6 @@ Bool W3DDisplay::preloadRenderPipelines(RenderWarmupPhase phase)
 		options.AircraftRipples = TheGlobalData->m_aircraftSurfaceEffects;
 		WaterPerformanceSettings::Apply(TheGlobalData->m_waterReflectionEnabled, TheGlobalData->m_waterFftResolution,
 			TheGlobalData->m_waterRefractionQuality, TheGlobalData->m_waterReflectionDetail, TheGlobalData->m_waterShadingResolution);
-		waterConfiguration.activeFftResolution = waterConfiguration.requestedFftResolution;
 		const auto reflection = WaterScreenReflection::ResolveRuntime(
 			TheGlobalData->m_waterReflection, waterConfiguration.sceneReflections);
 		options.ScreenSpace = WaterScreenReflection::Traces(reflection);

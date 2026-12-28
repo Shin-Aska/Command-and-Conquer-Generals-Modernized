@@ -7932,6 +7932,30 @@ TEST(water_full_mirror_admits_only_hybrid_modern_map_water)
 }
 #endif
 
+TEST(water_quality_matches_preload_before_first_fft_and_keeps_allocation_fallback)
+{
+	using namespace WaterPerformanceSettings;
+	const auto saved = Applied();
+	Applied() = Configuration{};
+
+	// A reloaded flood grid and spillway can be the only visible water.
+	// Neither prepares an ocean before looking up its preloaded pixel program.
+	Apply(false, 1, Simple, 0, 2);
+	CHECK_EQ(Applied().activeFftResolution, 128u);
+
+	// A later FFT draw can retain an older ocean if the new allocation fails.
+	Applied().activeFftResolution = 64;
+	Apply(true, 1, Full);
+	CHECK_EQ(Applied().requestedFftResolution, 128u);
+	CHECK_EQ(Applied().activeFftResolution, 64u);
+
+	Apply(true, 2, Full);
+	CHECK_EQ(Applied().activeFftResolution, 256u);
+	Apply(true, 0, Full);
+	CHECK_EQ(Applied().activeFftResolution, 64u);
+	Applied() = saved;
+}
+
 TEST(water_quality_keeps_scene_depth_independent_of_colour_demand)
 {
 	using namespace WaterPerformanceSettings;

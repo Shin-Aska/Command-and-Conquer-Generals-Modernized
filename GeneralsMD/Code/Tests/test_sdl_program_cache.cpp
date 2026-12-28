@@ -405,9 +405,11 @@ int main()
         CHECK(&cache.Engine_Pixel_Program(ENGINE_SHADER_WATER_TRAPEZOID,waterPipeline)==tiers[tier]);++tier;
     }
     const auto builtTiers=cache.Programs_Built();tier=0;
-    for(unsigned resolution:{64u,128u,256u}) for(unsigned refraction=0;refraction<3;++refraction) for(bool reflections:{false,true}) {
-        auto &settings=WaterPerformanceSettings::Applied();settings.activeFftResolution=resolution;
-        settings.refraction=WaterPerformanceSettings::Refraction(refraction);settings.sceneReflections=reflections;
+    // A flood can draw before any FFT allocation. Revisit the warmed programs
+    // through the render settings alone, without publishing an ocean first.
+    WaterPerformanceSettings::Applied()=WaterPerformanceSettings::Configuration{};
+    for(int detail=0;detail<3;++detail) for(int refraction=0;refraction<3;++refraction) for(bool reflections:{false,true}) {
+        WaterPerformanceSettings::Apply(reflections,detail,refraction);
         CHECK(&cache.Engine_Pixel_Program(ENGINE_SHADER_WATER_TRAPEZOID,waterPipeline)==tiers[tier++]);
     }
     CHECK(cache.Programs_Built()==builtTiers);WaterPerformanceSettings::Applied()=savedWater;
