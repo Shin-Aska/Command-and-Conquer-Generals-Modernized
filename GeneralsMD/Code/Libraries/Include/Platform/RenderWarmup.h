@@ -74,5 +74,7 @@ inline RenderWarmupStats Preload_Render_Pipelines(bool, const RenderWarmupOption
 #else
 RenderWarmupStats Preload_Render_Pipelines(bool modernWater, const RenderWarmupOptions &options = {});
 struct IDirect3DDevice9;
+class IDirect3DBaseTexture9;
+bool Preload_Render_Image(IDirect3DDevice9 *device, IDirect3DBaseTexture9 *texture);
 bool Finish_Render_Warmup_Frame(IDirect3DDevice9 *device);
 #endif

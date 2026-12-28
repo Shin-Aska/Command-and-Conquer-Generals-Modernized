@@ -1410,7 +1410,7 @@ static void preloadRestoredShortcutImages()
 		if (!image || BitTest(image->getStatus(), IMAGE_STATUS_RAW_TEXTURE)) continue;
 		const AsciiString filename = image->getFilename();
 		if (filename.isNotEmpty() && loaded.insert(filename).second)
-			TheDisplay->preloadImageTexture(filename);
+			TheDisplay->preloadImageTexture(filename, TRUE);
 	}
 }
 

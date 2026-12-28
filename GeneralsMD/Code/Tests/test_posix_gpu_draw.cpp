@@ -363,6 +363,14 @@ static void check_textures(PosixDevice9 *device)
 	// A8R8G8B8, four texels.
 	const uint32_t texels[4] = { RED, GREEN, BLUE, YELLOW };
 	IDirect3DTexture9 *argb = make_texture(device, 2, 2, D3DFMT_A8R8G8B8, texels, sizeof(texels));
+	// Reloading can prepare several shortcut images from one sheet. The
+	// first real draw should reuse that copy without uploading again.
+	const auto uploads = device->Get_Mirrors()->Textures_Uploaded();
+	CHECK(!Preload_Render_Image(nullptr, argb));
+	CHECK(!Preload_Render_Image(device, nullptr));
+	CHECK(Preload_Render_Image(device, argb));
+	CHECK(Preload_Render_Image(device, argb));
+	CHECK(device->Get_Mirrors()->Textures_Uploaded() == uploads + 1);
 	begin(device, 0xFF000000);
 	device->SetTexture(0, argb);
 	device->SetTextureStageState(0, D3DTSS_COLOROP, D3DTOP_MODULATE);
@@ -372,6 +380,7 @@ static void check_textures(PosixDevice9 *device)
 	CHECK_PIXEL(20, 10, GREEN);
 	CHECK_PIXEL(10, 20, BLUE);
 	CHECK_PIXEL(20, 20, YELLOW);
+	CHECK(device->Get_Mirrors()->Textures_Uploaded() == uploads + 1);
 
 	// DXT1: one block, colour 0 pure red (RGB565 0xF800), every index 0.
 	const uint8_t block[8] = { 0x00, 0xF8, 0x00, 0x00, 0, 0, 0, 0 };

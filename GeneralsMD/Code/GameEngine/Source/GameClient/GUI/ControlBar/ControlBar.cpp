@@ -36,6 +36,7 @@
 #include "Lib/Clock.h"
 
 #include <map>
+#include <set>
 #define DEFINE_GUI_COMMMAND_NAMES
 #define DEFINE_COMMAND_OPTION_NAMES
 #define DEFINE_WEAPONSLOTTYPE_NAMES
@@ -6666,6 +6667,21 @@ void ControlBar::initSpecialPowershortcutBar( Player *player)
 
 	arrangeSpecialPowerShortcutGrid();
 
+	// The stock tray backgrounds belong to the slot windows, separate from
+	// the command icons restored by a save. A hidden bar can first show its
+	// high-resolution sheet on the second frame of gameplay.
+	if (TheGlobalData->m_loadScreenRender && TheGlobalData->m_assetPreloading && !m_sidebarLayout && !m_trayLaidOutFor)
+	{
+		std::set<AsciiString> loaded;
+		for (Int slot = 0; slot < m_currentlyUsedSpecialPowersButtons; ++slot)
+		{
+			const Image *image = m_specialPowerShortcutButtonParents[slot]->winGetEnabledImage(0);
+			if (!image) continue;
+			const Image *art = image->withClassicHudArtwork();
+			if (art != image && loaded.insert(art->getFilename()).second)
+				TheDisplay->preloadImageTexture(art->getFilename(), TRUE);
+		}
+	}
 }
 
 //-------------------------------------------------------------------------------------------------

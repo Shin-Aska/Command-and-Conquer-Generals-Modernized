@@ -34291,7 +34291,10 @@ TEST(save_load_preloads_the_restored_shortcut_images_once_before_play)
 	struct ShortcutDisplay : CinematicCameraDisplay
 	{
 		std::vector<AsciiString> images;
-		void preloadImageTexture(AsciiString name) override { images.push_back(name); }
+		void preloadImageTexture(AsciiString name, Bool upload) override {
+			CHECK(upload);
+			images.push_back(name);
+		}
 	} display;
 	RankInfoStore ranks;
 	PlayerTemplateStore templates;

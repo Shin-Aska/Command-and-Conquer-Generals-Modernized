@@ -163,7 +163,7 @@ public:
 #endif
 	virtual void preloadModelAssets( AsciiString model );			///< preload model asset
 	virtual void preloadTextureAssets( AsciiString texture );	///< preload texture asset
-	virtual void preloadImageTexture( AsciiString texture );
+	void preloadImageTexture( AsciiString texture, Bool upload = FALSE ) override;
 	void drawLoadScreen() override;
 	static Bool isRenderPreloadingEnabled();
 	Bool preloadRenderPipelines(RenderWarmupPhase phase) override;

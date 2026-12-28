@@ -20,6 +20,7 @@
 #include "LegacyRenderDispatch.h"
 #include "PosixDevice9.h"
 #include "SdlGpuFrame.h"
+#include "SdlResourceMirror.h"
 #include "SdlLegacyPipeline.h"
 #include "SdlProgramCache.h"
 #include "ffshader.h"
@@ -759,6 +760,13 @@ RenderWarmupStats PosixDevice9::Warm_Up_Render_Pipelines(bool modernWater, unsig
         Prewarm_Post(options);
     }
     return warmup.run();
+}
+
+bool Preload_Render_Image(IDirect3DDevice9 *device, IDirect3DBaseTexture9 *texture)
+{
+    auto *mirrors = device ? static_cast<PosixDevice9 *>(device)->Get_Mirrors() : nullptr;
+    std::string error;
+    return texture && mirrors && mirrors->Texture(texture, error);
 }
 
 bool Finish_Render_Warmup_Frame(IDirect3DDevice9 *device)

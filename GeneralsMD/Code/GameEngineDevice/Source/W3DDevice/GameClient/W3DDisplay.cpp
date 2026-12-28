@@ -6025,11 +6025,18 @@ void W3DDisplay::preloadTextureAssets( AsciiString texture )
 	* Texture Quality reduction, so a 4096 wide bar painting was drawn at 2048 below the top setting.
 	* Asked for the way Render2D asks, one level, which the loader never reduces. */
 //-------------------------------------------------------------------------------------------------
-void W3DDisplay::preloadImageTexture( AsciiString texture )
+void W3DDisplay::preloadImageTexture( AsciiString texture, Bool upload )
 {
 	if( m_assetManager )
 	{
 		TextureClass *theTexture = m_assetManager->Get_Texture( texture.str(), MIP_LEVELS_1 );
+		if (!theTexture) return;
+#if defined(ZH_RENDERER_SDL_VULKAN)
+		// Get_Texture decodes the image. Queue its GPU copy with the loading
+		// frame so the first visible shortcut need not upload the whole sheet.
+		if (upload && TheGlobalData->m_loadScreenRender && !LogicThread::isInsideWindow() && isRenderPreloadingEnabled())
+			Preload_Render_Image(DX8Wrapper::_Get_D3D_Device(), theTexture->Peek_D3D_Base_Texture());
+#endif
 		theTexture->Release_Ref();
 	}
 }
