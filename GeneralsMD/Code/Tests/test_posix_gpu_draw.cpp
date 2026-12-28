@@ -829,6 +829,11 @@ static void check_dirty_mips(PosixDevice9 *device)
 			check_mip_colours(frame, gpuTexture, colours, levels);
 		}
 
+		// A later full replacement must still cycle when an encoded reader
+		// is holding the original image.
+		MipReadback heldBase(frame->Device(), gpuTexture, 0, 16);
+		CHECK(heldBase.Ready());
+		const uint32_t previousBase = colours[0];
 		for (unsigned level = 0; level < levels; ++level) {
 			colours[level] ^= 0x00010101;
 			fill_mip(texture, level, 16u >> level, colours[level]);
@@ -836,6 +841,7 @@ static void check_dirty_mips(PosixDevice9 *device)
 		CHECK(mirrors->Texture(texture, error) == gpuTexture);
 		CHECK(frame->Pending_Upload_Bytes() == 1364);
 		CHECK(frame->Flush());
+		CHECK(heldBase.Has_Colour(previousBase));
 		check_mip_colours(frame, gpuTexture, colours, levels);
 	}
 	texture->Release();
