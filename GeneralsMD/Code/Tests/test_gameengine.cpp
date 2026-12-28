@@ -3179,6 +3179,62 @@ TEST(unit_limit_shares_840_between_the_players)
 	CHECK_EQ( UnitLimitPerPlayer( 1 ), 840 );
 }
 
+TEST(unit_limit_counts_sentry_drones_and_exempts_vehicle_add_ons)
+{
+	KindOfMaskType sentry = MAKE_KINDOF_MASK( KINDOF_VEHICLE );
+	sentry.set( KINDOF_DRONE );
+	sentry.set( KINDOF_SELECTABLE );
+
+	KindOfMaskType vehicleAddOn = sentry;
+	vehicleAddOn.set( KINDOF_NO_SELECT );
+
+	CHECK( UnitCapCountsKindOf( sentry, TRUE ) );
+	CHECK( !UnitCapCountsKindOf( vehicleAddOn, TRUE ) );
+	CHECK( !UnitCapCountsKindOf( sentry, FALSE ) );
+	CHECK( UnitCapCountsKindOf( MAKE_KINDOF_MASK( KINDOF_VEHICLE ), TRUE ) );
+	CHECK( (MATCH_RULE_LEGACY_MASK & MATCH_RULE_REVISED_UNIT_LIMIT) == 0 );
+}
+
+TEST(unit_limit_exempts_stinger_crew)
+{
+	KindOfMaskType crew = MAKE_KINDOF_MASK( KINDOF_INFANTRY );
+	crew.set( KINDOF_SPAWNS_ARE_THE_WEAPONS );
+
+	CHECK( !UnitCapCountsKindOf( crew, TRUE ) );
+	CHECK( UnitCapCountsKindOf( crew, FALSE ) );
+	CHECK( UnitCapCountsKindOf( MAKE_KINDOF_MASK( KINDOF_INFANTRY ), TRUE ) );
+
+	crew.set( KINDOF_SELECTABLE );
+	CHECK( UnitCapCountsKindOf( crew, TRUE ) );
+}
+
+TEST(unit_limit_rule_preserves_ai_choices_for_validation)
+{
+	GlobalData *saved = TheWritableGlobalData;
+	TheWritableGlobalData = NEW GlobalData;
+	SkirmishGameInfo game;
+	game.init();
+	game.setEnhancedRulesMask(MATCH_RULE_REPEAT_PRODUCTION | MATCH_RULE_AUTO_BUILDING);
+	GameSlot *computer = game.getSlot(1);
+	computer->setState(SLOT_BRUTAL_AI);
+	computer->setAIPersonality(AIPERSONA_TURTLE);
+	computer->setAIRating(AILevelAboveHardRating[0]);
+
+	for (Bool unitLimit : {TRUE, FALSE})
+	{
+		game.setUnitLimit(unitLimit);
+		game.updateSkirmishUnitLimitRules();
+		CHECK_EQ(game.isMatchRuleEnabled(MATCH_RULE_REVISED_UNIT_LIMIT), unitLimit);
+		CHECK(game.isMatchRuleEnabled(MATCH_RULE_REPEAT_PRODUCTION));
+		CHECK(game.isMatchRuleEnabled(MATCH_RULE_AUTO_BUILDING));
+		CHECK(!game.isMatchRuleEnabled(MATCH_RULE_ENHANCED_STRATEGIC_AI));
+		CHECK_EQ(computer->getAIPersonality(), (Int)AIPERSONA_TURTLE);
+		CHECK_EQ(computer->getAIRating(), AILevelAboveHardRating[0]);
+	}
+	delete TheWritableGlobalData;
+	TheWritableGlobalData = saved;
+}
+
 /* Player.cpp: a build is refused when it and its payload would go past the share, not when the
    share is already full. */
 TEST(unit_limit_charges_a_transport_for_its_payload)
@@ -30941,6 +30997,18 @@ TEST(handicap_rides_the_slot_entry_and_full_health_leaves_the_string_unchanged)
 	host.setSlot(1, savedComputer);
 	CHECK(ParseAsciiStringToGameInfo(&guest, picked));
 
+	host.setUnitLimit(TRUE);
+	host.updateSkirmishUnitLimitRules();
+	const AsciiString droneCap = GameInfoOptionsString(&host, mapPath, 0);
+	CHECK(strstr(droneCap.str(), "RV=2;AT=0;PR=0;RG=0;ER=4000;") != NULL);
+	CHECK(ParseAsciiStringToGameInfo(&guest, droneCap));
+	CHECK(guest.getUnitLimit());
+	CHECK(guest.isMatchRuleEnabled(MATCH_RULE_REVISED_UNIT_LIMIT));
+	CHECK(!guest.isMatchRuleEnabled(MATCH_RULE_REPEAT_PRODUCTION));
+	CHECK(!guest.isMatchRuleEnabled(MATCH_RULE_AUTO_BUILDING));
+	host.setUnitLimit(FALSE);
+	host.updateSkirmishUnitLimitRules();
+
 	// a string from before the column, and one whose value no build wrote
 	CHECK( ParseAsciiStringToGameInfo( &guest, untouched ) );
 	for( Int i = 0; i < MAX_SLOTS; ++i )
@@ -31137,7 +31205,7 @@ TEST(handicap_rides_the_slot_entry_and_full_health_leaves_the_string_unchanged)
 	CHECK( ParseAsciiStringToGameInfo(&guest, legacyRoundTrip) );
 	CHECK_EQ( guest.getMatchRulesVersion(), 0 );
 
-	const char *badRules[] = { "RV=3;AT=0;PR=0;RG=0;ER=0;", "RV=2;AT=0;PR=0;RG=0;ER=4000;", "RV=1;PR=0;RG=0;",
+	const char *badRules[] = { "RV=3;AT=0;PR=0;RG=0;ER=0;", "RV=2;AT=0;PR=0;RG=0;ER=8000;", "RV=1;PR=0;RG=0;",
 		"RV=1;AT=1;RG=0;", "RV=1;AT=1;PR=0;", "AT=0;", "RV=1;AT=2;PR=0;RG=0;",
 		"RV=1;AT=0;PR=fish;RG=0;", "RV=1;AT=0;PR=0;RG=fish;", "RV=1;RV=1;AT=0;PR=0;RG=0;",
 		"RV=1;AT=0;PR=0;PR=1;RG=0;", "RV=1;AT=0;PR=0;RG=0;ER=1000;",

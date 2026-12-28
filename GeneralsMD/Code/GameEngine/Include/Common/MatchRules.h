@@ -18,10 +18,11 @@ enum MatchRuleFlag
   MATCH_RULE_ENHANCED_PROJECTILE_FLIGHT = 1u << 10,
   MATCH_RULE_ENHANCED_AIRCRAFT_FLIGHT = 1u << 11,
   MATCH_RULE_REPEAT_PRODUCTION = 1u << 12,
-  MATCH_RULE_AUTO_BUILDING = 1u << 13
+  MATCH_RULE_AUTO_BUILDING = 1u << 13,
+  MATCH_RULE_REVISED_UNIT_LIMIT = 1u << 14
 };
 const int MATCH_RULES_VERSION_CURRENT = 2;
-const unsigned int MATCH_RULE_SUPPORTED_MASK = (1u << 14) - 1;
+const unsigned int MATCH_RULE_SUPPORTED_MASK = (1u << 15) - 1;
 // Supported historical Reforged records retain the enhancements which were unconditional then.
 const unsigned int MATCH_RULE_LEGACY_MASK = (1u << 12) - 1;
 #endif

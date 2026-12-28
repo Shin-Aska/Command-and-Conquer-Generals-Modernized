@@ -846,6 +846,7 @@ void reallyDoStart( void )
 
 	if (isSkirmish)
 	{
+		TheSkirmishGameInfo->updateSkirmishUnitLimitRules();
 		InitRandom(TheSkirmishGameInfo->getSeed());
 
 		GameMessage *msg = TheMessageStream->appendMessage( GameMessage::MSG_NEW_GAME );

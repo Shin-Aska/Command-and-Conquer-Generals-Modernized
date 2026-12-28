@@ -325,6 +325,7 @@ public:
   // the retail game.  UnitLimitPerPlayer in Player.h turns the player count into each one's share.
   inline Bool getUnitLimit( void ) const;
   void setUnitLimit( Bool unitLimit );
+  void updateSkirmishUnitLimitRules();
 
   // The lobby's Pro Rules check box (PRO-RULES.md, the list ProRulesBanThing and its neighbours in
   // Player.h hold).  New matches default off; legacy options keep their recorded value.

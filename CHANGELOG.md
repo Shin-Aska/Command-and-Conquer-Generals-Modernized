@@ -13,6 +13,10 @@ tracks which Linux features were accepted upstream.
   between game updates. The glow stays attached at higher frame rates,
   and fast rockets leave fewer gaps between smoke puffs.
 
+- In new offline skirmishes with **Unit Limit** enabled, Sentry Drones use
+  one unit slot from the moment they are queued. A Stinger Site's three
+  built-in defenders and vehicle add-on drones use no unit slots.
+
 - Bomb Trucks now fade smoothly without a brief flash when they change
   disguise or a detector reveals them.
 

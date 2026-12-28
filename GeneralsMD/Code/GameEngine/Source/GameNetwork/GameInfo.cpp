@@ -1122,6 +1122,15 @@ void GameInfo::setUnitLimit( Bool unitLimit )
   m_unitLimit = unitLimit;
 }
 
+void GameInfo::updateSkirmishUnitLimitRules()
+{
+  // Preserve the AI seat choices for start-of-match validation.
+  if (m_unitLimit)
+    m_enhancedRulesMask |= MATCH_RULE_REVISED_UNIT_LIMIT;
+  else
+    m_enhancedRulesMask &= ~MATCH_RULE_REVISED_UNIT_LIMIT;
+}
+
 void GameInfo::setProRules( Bool proRules )
 {
   m_proRules = proRules;
