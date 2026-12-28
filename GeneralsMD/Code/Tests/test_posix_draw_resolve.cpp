@@ -709,13 +709,13 @@ int main()
 	setenv("ZH_SUN_SHADOW_MODE", "mapped", 1);
 	CHECK(SunShadow::RequestedMode() == Mode::Mapped);
 	setenv("ZH_SUN_SHADOW_MODE", "capture-only", 1);
-#if defined(__linux__)
+#if defined(__linux__) || defined(ZH_RENDERER_SDL_VULKAN)
 	CHECK(SunShadow::RequestedMode() == Mode::CaptureOnly);
 #else
 	CHECK(SunShadow::RequestedMode() == Mode::Mapped);
 #endif
 	setenv("ZH_SUN_SHADOW_MODE", "legacy", 1);
-#if defined(__linux__)
+#if defined(__linux__) || defined(ZH_RENDERER_SDL_VULKAN)
 	CHECK(SunShadow::RequestedMode() == Mode::Legacy);
 #else
 	CHECK(SunShadow::RequestedMode() == Mode::Mapped);
