@@ -253,12 +253,135 @@ TEST(water_grid_unstepped_is_not_the_golden)
 #include "Platform/WaterHullPoseCache.h"
 #include "Platform/WaterObstacleIndex.h"
 #include "Platform/WaterOpticalContext.h"
+#include "Platform/WaterReservoir.h"
 #include <cmath>
 
 namespace {
 WaterOpticalContext::Polygon opticalRectangle(float x0,float y0,float x1,float y1,float level=4) {
 	return {{{x0,y0,level},{x1,y0,level},{x1,y1,level},{x0,y1,level}}};
 }
+}
+
+TEST(water_distant_height_change_preserves_both_optical_fields_and_cage_payloads)
+{
+	using namespace WaterOpticalContext;
+	const int width=96,height=48,border=2;
+	const std::vector<WaterOpticalContext::Polygon> polygons={opticalRectangle(-50,-50,330,510,10)};
+	const std::vector<float> levels={10,3};
+	std::vector<uint8_t> initial(width*height,20);
+	for (int y=0; y<height; ++y)
+		for (int x=0; x<30; ++x) initial[y*width+x]=uint8_t((std::max)(0,x-20));
+	auto changed=initial;
+	const int remote=22*width+80;
+	changed[remote]=19;
+	changed.back()=18;
+	auto admitted=[&]() {
+		return DistantHeightEdit(initial.data(),changed.data(),width,height,border,10,1,polygons,levels);
+	};
+	CHECK(admitted());
+	for (float level : levels) {
+		Field original,fresh;
+		CHECK(Build(initial.data(),width,height,border,10,1,level,polygons,original));
+		CHECK(Build(changed.data(),width,height,border,10,1,level,polygons,fresh));
+		CHECK(original.wet==fresh.wet && original.links==fresh.links && original.shore==fresh.shore);
+		CHECK(original.physicalShore==fresh.physicalShore && original.ocean==fresh.ocean);
+		CHECK(original.exposure==fresh.exposure && original.coast==fresh.coast);
+		std::vector<uint8_t> support;
+		WaterReservoir::WaveSupport(original,width,height,support);
+		WaterWaveCage::Field previous,cage;
+		CHECK(WaterWaveCage::Build(initial.data(),width,height,border,10,1,level,original,previous,support.data()));
+		CHECK(WaterWaveCage::Build(changed.data(),width,height,border,10,1,level,fresh,cage,support.data()));
+		for (size_t i=0; i<changed.size(); ++i)
+			CHECK_EQ((previous.texels[i]&0xff00ffffu)|(uint32_t(changed[i])<<16),cage.texels[i]);
+	}
+	CHECK(!DistantHeightEdit(initial.data(),changed.data(),width,height,border,10,1,polygons,{3}));
+	changed[remote]=9; // Crossing the reservoir's physical coast outside its polygon.
+	CHECK(!admitted());
+	initial[remote]=4;
+	changed[remote]=2; // Crossing only the grid elevation is still unsafe.
+	CHECK(!admitted());
+	changed=initial;
+	CHECK(!admitted());
+	changed[width+31]=19;
+	CHECK(!admitted());
+}
+
+TEST(water_reservoir_requires_exact_terrain_polygons_and_bridge_inputs)
+{
+	using namespace WaterReservoir;
+	Level level;
+	level.width=48;
+	level.height=36;
+	level.border=2;
+	level.elevation=10;
+	level.polygons={opticalRectangle(50,50,390,300,10)};
+	level.bridges={{{80,120},{220,120},20}};
+	level.heights.assign(level.width*level.height,20);
+	for (int y=9; y<28; ++y)
+		for (int x=10; x<36; ++x) level.heights[y*level.width+x]=0;
+	auto water=level.polygons;
+	auto spans=level.bridges;
+	auto terrain=level.heights;
+	auto matches=[&]() { return level.Matches(48,36,2,terrain,water,spans); };
+	CHECK(SingleLevel(water,10));
+	CHECK(!SingleLevel(water,9) && !SingleLevel({},10));
+	CHECK(level.Build(10,1));
+	CHECK(matches());
+	CHECK(!level.source && level.medium.depth.empty());
+	CHECK(!level.topology.Cells().empty());
+	CHECK(!level.Matches(48,36,1,terrain,water,spans));
+	terrain[0]++;
+	CHECK(!matches());
+	terrain=level.heights;
+	spans[0].width+=1;
+	CHECK(!matches());
+	spans.clear();
+	CHECK(!matches());
+	spans=level.bridges;
+	water[0].points[0].z=9;
+	CHECK(!SingleLevel(water,10) && !matches());
+	water[0].points[0].z=10;
+	water[0].points[0].x+=1;
+	CHECK(!matches());
+	water=level.polygons;
+	water.push_back(level.polygons.front());
+	CHECK(!SingleLevel(water,10) && !matches());
+
+	const auto &field=level.optical;
+	std::vector<WaterBodyAnalysis::VisualConnection> links;
+	WaterBridgeConnections::Build(field.wet.data(),field.links.data(),48,36,2,10,spans,links);
+	WaterLocalWaveField::Field ordinary;
+	CHECK(WaterLocalWaveField::Build(field.wet.data(),field.exposure.data(),field.links.data(),
+		48,36,2,10,ordinary,links,false));
+	CHECK(ordinary.texels==level.heading.texels);
+	CHECK_EQ(level.support[15*48+10],255);
+	CHECK_EQ(level.support[15*48+9],255);
+	CHECK_EQ(level.support[0],0);
+
+	level.heights.pop_back();
+	CHECK(!level.Build(10,1));
+}
+
+TEST(water_reservoir_open_edge_matches_the_ordinary_medium_and_direction)
+{
+	WaterReservoir::Level level;
+	level.width=64;
+	level.height=48;
+	level.elevation=10;
+	level.polygons={opticalRectangle(-100,-100,680,525,10)};
+	level.heights.assign(level.width*level.height,0);
+	for (int y=0; y<level.height; ++y)
+		for (int x=42; x<level.width; ++x) level.heights[y*level.width+x]=20;
+	CHECK(level.Build(10,1));
+	CHECK(level.source);
+	const auto &field=level.optical;
+	WaterMediumDepth::Field depth;
+	CHECK(WaterMediumDepth::Build(level.heights.data(),field.wet.data(),field.shore.data(),64,48,10,1,10,depth));
+	CHECK(WaterCleanShore::Build(depth,field.wet.data(),10));
+	CHECK(depth.depth==level.medium.depth && depth.shoreConfidence==level.medium.shoreConfidence);
+	WaterWaveHeading::Field sea;
+	CHECK(WaterWaveHeading::Build(field.wet.data(),field.exposure.data(),64,48,0,10,sea,nullptr,nullptr,field.links.data()));
+	CHECK(sea.prevailing.x==level.prevailing.x && sea.prevailing.y==level.prevailing.y);
 }
 
 TEST(water_optical_context_keeps_enclosed_pools_clear_inside_an_ocean_polygon)

@@ -77,6 +77,45 @@ inline bool SamePolygons(const std::vector<Polygon>& a, const std::vector<Polygo
     return true;
 }
 
+// A distant foundation can change the packed terrain height without changing
+// any water field. Even outside the polygons, a wet/dry transition would
+// change the physical coast distance, so check every cached elevation.
+inline bool DistantHeightEdit(const uint8_t *before, const uint8_t *after, int width, int height,
+    int border, float spacing, float heightScale, const std::vector<Polygon> &polygons,
+    const std::vector<float> &levels) {
+    if (!before || !after || width < 2 || height < 2 || width > MaxDimension || height > MaxDimension
+        || size_t(width)*height > MaxCells || border < 0 || border > ((std::min)(width,height)-2)/2
+        || !std::isfinite(spacing) || spacing <= 0 || !std::isfinite(heightScale) || heightScale <= 0
+        || levels.empty() || levels.size() > MaxLevels || polygons.empty()) return false;
+    for (float level : levels) if (!std::isfinite(level)) return false;
+    int left=width, right=-1, top=height, bottom=-1;
+    for (int i=0; i<width*height; ++i) {
+        if (before[i]==after[i]) continue;
+        for (float level : levels)
+            if ((before[i]*heightScale < level) != (after[i]*heightScale < level)) return false;
+        left=(std::min)(left,i%width); right=(std::max)(right,i%width);
+        top=(std::min)(top,i/width); bottom=(std::max)(bottom,i/width);
+    }
+    if (right<0) return false;
+    // Include the dry extension, normal and wave-cage samples, and the entire
+    // physical shore band. An overlap takes the ordinary rebuild path.
+    const float guard=PhysicalShoreRange+4*spacing;
+    for (const auto &polygon : polygons) {
+        if (polygon.points.size()<3) return false;
+        const auto &first=polygon.points.front();
+        if (std::find(levels.begin(),levels.end(),first.z)==levels.end()) return false;
+        float x0=first.x,x1=x0,y0=first.y,y1=y0;
+        for (const auto &p : polygon.points) {
+            if (!std::isfinite(p.x) || !std::isfinite(p.y) || p.z!=first.z) return false;
+            x0=(std::min)(x0,p.x); x1=(std::max)(x1,p.x);
+            y0=(std::min)(y0,p.y); y1=(std::max)(y1,p.y);
+        }
+        if ((right-border)*spacing >= x0-guard && (left-border)*spacing <= x1+guard
+            && (bottom-border)*spacing >= y0-guard && (top-border)*spacing <= y1+guard) return false;
+    }
+    return true;
+}
+
 inline bool Build(const uint8_t* heights, int width, int height, int border,
                   float spacing, float heightScale, float level,
                   const std::vector<Polygon>& polygons, Field& result) {

@@ -89,6 +89,7 @@ class Drawable;
 class MeshModelClass;
 class W3DWaterPathScene;
 namespace WaterFlood { class Field; }
+namespace WaterReservoir { struct Level; }
 
 #include <memory>
 #include <vector>
@@ -507,6 +508,9 @@ protected:
 	Bool m_modernFoamFixedGrid=FALSE,m_modernFoamPlanar=TRUE;
 #if ZH_VULKAN_WATER
 	std::unique_ptr<WaterFlood::Field> m_damField;
+	struct ReservoirWork;
+	std::unique_ptr<ReservoirWork> m_reservoirWork;
+	std::unique_ptr<WaterReservoir::Level> prepareReservoirLevel(Real level);
 	Bool m_drawingFlood=FALSE, m_mappedFlood=FALSE;
 	void drawDamSpillway(Bool fine);
 #endif
@@ -628,11 +632,13 @@ protected:
 	void updateModernWaterShore(void);
 	Real modernHullDamping(Real x,Real y,Real level) const;
 	Bool modernHasHull(UnsignedInt objectID) const;
-	void clearModernWaterOpticalTextures(void);
+	void clearModernWaterMeshCaches(void);
+	void clearModernWaterOpticalTextures(bool replacingLevel = false);
 	void refreshModernWaterOpticalPolygons(void);
-	TextureClass *modernWaterOpticalTexture(Real level);
+	TextureClass *modernWaterOpticalTexture(Real level, WaterReservoir::Level *ready = nullptr);
 #if ZH_VULKAN_WATER
-	Bool prepareModernWaterMedium(const WaterOpticalContext::Field &field, Real level);
+	Bool updateDistantWaterHeights(const UnsignedByte *heights);
+	Bool prepareModernWaterMedium(const WaterOpticalContext::Field &field, Real level, WaterReservoir::Level *ready);
 	Bool modernWaterMediumApplies(Real level, Bool river=FALSE) const;
 #endif
 	void drawModernWaterPatch(const Vector3 points[4], Bool river, Real riverStart = 0, Real riverEnd = 1);
@@ -653,7 +659,7 @@ private:
 		const ModernWaterHeadingDiagnostics &diagnostics);
 	void prepareModernWaterClean(ModernOpticalTexture &cached);
 	void prepareModernWaterMapAwareHeading(ModernOpticalTexture &cached, Real level,
-		const ModernWaterHeadingDiagnostics &diagnostics);
+		const ModernWaterHeadingDiagnostics &diagnostics, WaterReservoir::Level *ready = nullptr);
 	void prepareModernWaterLocalDiscs(const WaterOpenSeaSplit::Mask &mask, Real level, Real margin);
 #endif
 

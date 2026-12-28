@@ -45,8 +45,12 @@
 #include "GameClient/WaterInteractions.h"
 #include "GameClient/AircraftWaterSurface.h"
 #if ZH_VULKAN_WATER
+#include "Common/LogicThread.h"
 #include "Common/OptionsCatalog.h"
 #include "Platform/WaterFlood.h"
+#include "Platform/WaterReservoir.h"
+#include <future>
+#include <system_error>
 #include "W3DDevice/GameClient/FloodPhysics.h"
 #include "Platform/RenderTiming.h"
 #endif
@@ -2012,6 +2016,97 @@ void WaterRenderObjClass::invalidateModernWaterShore(void)
 	}
 }
 
+#if ZH_VULKAN_WATER
+static WaterReservoir::Bridges waterBridgesAt(Real level)
+{
+	WaterReservoir::Bridges bridges;
+	if (TheTerrainLogic)
+		for (Bridge *bridge = TheTerrainLogic->getFirstBridge(); bridge; bridge = bridge->getNext()) {
+			const BridgeInfo *info = bridge->peekBridgeInfo();
+			if (level >= min(info->from.z, info->to.z))
+				continue;
+			if (bridges.size() >= WaterBridgeConnections::MaxBridges)
+				break;
+			bridges.push_back({{info->from.x, info->from.y}, {info->to.x, info->to.y}, info->bridgeWidth});
+		}
+	return bridges;
+}
+
+struct WaterRenderObjClass::ReservoirWork
+{
+	std::future<std::unique_ptr<WaterReservoir::Level>> job;
+	std::unique_ptr<WaterReservoir::Level> completed;
+	TextureClass *heading = nullptr;
+
+	// Storage from the previous elevation, never a prediction or valid pixels.
+	TextureClass *spareHeading = nullptr;
+
+	~ReservoirWork() { REF_PTR_RELEASE(heading); REF_PTR_RELEASE(spareHeading); }
+
+	bool poll()
+	{
+		if (!job.valid()) return true;
+		if (job.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return false;
+		REF_PTR_RELEASE(heading);
+		completed = job.get();
+		return true;
+	}
+
+	void preloadHeading(Int side);
+};
+
+std::unique_ptr<WaterReservoir::Level> WaterRenderObjClass::prepareReservoirLevel(Real level)
+{
+	// A draw can reach here before the first client update. Snapshot the
+	// live grid and bridges only while no simulation tick is running beside us.
+	if (LogicThread::isInsideWindow()) return nullptr;
+	// Flat dam reservoirs can fall in whole map units. Only speculate on one
+	// step, and never wait for it or use a prediction to advance simulation.
+	using Level = WaterReservoir::Level;
+	if (!m_modernClean || !m_waterMovement.Current() || !WaterFftSampling::Enabled() ||
+		WaterTuning::Configured()[WaterTuning::TravelMode] || !TheGlobalData || !TheGlobalData->m_assetPreloading ||
+		!TheTerrainLogic || !TheTerrainLogic->getWaterGrid()->isMotionEnabled() ||
+		m_modernHeights.size() > Level::CellLimit || !WaterReservoir::SingleLevel(m_modernOpticalPolygons, level))
+		return nullptr;
+	std::unique_ptr<Level> ready;
+	try {
+		if (!m_reservoirWork) m_reservoirWork = std::make_unique<ReservoirWork>();
+		auto &work = *m_reservoirWork;
+		if (!work.poll()) return nullptr;
+		auto solved = std::move(work.completed);
+		if (solved && !m_modernWaveSourceReady && solved->Matches(m_modernHeightWidth, m_modernHeightHeight,
+			m_modernHeightBorder, m_modernHeights, m_modernOpticalPolygons, waterBridgesAt(level)))
+			ready = std::move(solved);
+		if (!ready) REF_PTR_RELEASE(work.heading);
+		if (level >= 1) {
+			// Initialize the shared spectrum constant on the render thread.
+			WaterWaveHeading::ReferenceWavelength();
+			auto input = std::make_unique<Level>();
+			input->width = m_modernHeightWidth;
+			input->height = m_modernHeightHeight;
+			input->border = m_modernHeightBorder;
+			input->heights = m_modernHeights;
+			input->elevation = level - 1;
+			input->polygons = m_modernOpticalPolygons;
+			for (auto &point : input->polygons.front().points) point.z = input->elevation;
+			input->bridges = waterBridgesAt(input->elevation);
+			work.job = std::async(std::launch::async, [input = std::move(input)]() mutable -> std::unique_ptr<Level> {
+				if (!input->Build(MAP_XY_FACTOR, MAP_HEIGHT_SCALE)) return nullptr;
+				return std::move(input);
+			});
+		}
+	} catch (const std::system_error &) {
+		// No worker available. The synchronous solve still applies.
+	} catch (const std::bad_alloc &) {
+		// The speculative copy or its solve could not be allocated.
+	} catch (ErrorCode error) {
+		// Engine allocations can signal exhaustion with an ErrorCode.
+		if (error != ERROR_OUT_OF_MEMORY) throw;
+	}
+	return ready;
+}
+#endif
+
 void WaterRenderObjClass::prepareModernWaterShore(void)
 {
 #if ZH_MODERN_WATER
@@ -2034,6 +2129,20 @@ void WaterRenderObjClass::prepareModernWaterShore(void)
 	prepared.levels = levels.size();
 	if (m_modernOpticalPolygonsValid && !m_modernHeights.empty()
 		&& levels.size() <= WaterShoreHistory::MaxLevels) {
+		const char *surf = getenv("ZH_WATER_SURF_GPU");
+		const bool coastal = surf && strcmp(surf, "1") == 0;
+#if ZH_VULKAN_WATER
+		if (levels.size() == 1 && !coastal) {
+			if (auto ready = prepareReservoirLevel(Real(levels.front()))) {
+				modernWaterOpticalTexture(ready->elevation, ready.get());
+				prepared.source = std::move(ready->shore);
+				prepared.topology = std::move(ready->topology);
+				prepared.result = WaterShoreHistory::BuildResult::Ready;
+				m_modernShorePreparation = std::move(prepared);
+				return;
+			}
+		}
+#endif
 		// Complete all levels before collecting pointers; the prepared payload owns
 		// its source contexts and topology and retains no optical-field pointers.
 		for (double level : levels)
@@ -2045,8 +2154,7 @@ void WaterRenderObjClass::prepareModernWaterShore(void)
 					fields.push_back({level, &field.shoreContext});
 					break;
 				}
-		const char *surf = getenv("ZH_WATER_SURF_GPU");
-		if (surf && strcmp(surf, "1") == 0 && fields.size() == levels.size()) {
+		if (coastal && fields.size() == levels.size()) {
 			prepared.coastalAttempted = TRUE;
 			prepared.coastalResult = prepared.coastal.Build(m_modernHeights.data(), m_modernHeightWidth,
 				m_modernHeightHeight,
@@ -2885,6 +2993,54 @@ Bool WaterRenderObjClass::uploadFordField(TextureClass *texture) const
 
 // Bed material detail and its mip chain are generated once and ship with the executable.
 // The terrain fallback refreshes when the map heights or dimensions change.
+#if ZH_VULKAN_WATER
+Bool WaterRenderObjClass::updateDistantWaterHeights(const UnsignedByte *heights)
+{
+	if (!m_modernHeightTexture || !m_modernOpticalPolygonsValid || m_modernFordsChanged ||
+		m_modernCoastalReady || m_modernShared || !m_modernWaveSourceReady) return FALSE;
+	std::vector<float> levels;
+	for (const auto &entry : m_modernOpticalTextures) {
+		if (!entry.texture) return FALSE;
+		levels.push_back(entry.level);
+	}
+	const Int width=m_modernHeightWidth, height=m_modernHeightHeight, side=m_modernHeightSide;
+	if (!WaterOpticalContext::DistantHeightEdit(m_modernHeights.data(), heights, width, height,
+		m_modernHeightBorder, MAP_XY_FACTOR, MAP_HEIGHT_SCALE, m_modernOpticalPolygons, levels)) return FALSE;
+
+	// The shader samples terrain even outside authored water. Keep the cage
+	// radii and support, the medium's depth and the separate ford mip intact.
+	auto patch = [&](TextureClass *texture, Bool cage) {
+		SurfaceClass *surface = texture->Get_Surface_Level();
+		if (!surface) return false;
+		Int pitch = 0;
+		void *bits = surface->Lock(&pitch);
+		const bool ready = bits && pitch >= side * 4;
+		if (ready) {
+			for (Int y=0; y<side; ++y) {
+				auto *row = (UnsignedInt *)((char *)bits+y*pitch);
+				for (Int x=0; x<side; ++x) {
+					const size_t n = size_t(min(y,height-1))*width+min(x,width-1);
+					const UnsignedInt h = heights[n];
+					if (h == m_modernHeights[n]) continue;
+					if (cage) row[x] = (row[x] & 0xff00ffffu) | (h<<16);
+					else row[x] = (h<<16) | (m_modernMediumReady ? row[x] & 0xff00u : h<<8) | h;
+				}
+			}
+		}
+		if (bits) surface->Unlock();
+		REF_PTR_RELEASE(surface);
+		return ready;
+	};
+	if (!patch(m_modernHeightTexture,FALSE)) return FALSE;
+	for (const auto &entry : m_modernOpticalTextures)
+		if (entry.waveCage && !patch(entry.waveCage,TRUE)) return FALSE;
+
+	memcpy(m_modernHeights.data(), heights, m_modernHeights.size());
+	clearModernWaterMeshCaches();
+	return TRUE;
+}
+#endif
+
 void WaterRenderObjClass::updateModernWaterTextures(void)
 {
 #if ZH_MODERN_WATER
@@ -2930,10 +3086,14 @@ void WaterRenderObjClass::updateModernWaterTextures(void)
 	}
 	const Int width = map->getXExtent(), height = map->getYExtent();
 	const size_t count = (size_t)width * height;
-	const Bool sameTerrain=map == m_modernHeightMap && map->getDataPtr() == m_modernHeightData &&
+	const Bool sameMap=map == m_modernHeightMap && map->getDataPtr() == m_modernHeightData &&
 		map->getBorderSize() == m_modernHeightBorder && width == m_modernHeightWidth && height == m_modernHeightHeight &&
-		m_modernHeights.size() == count && memcmp(m_modernHeights.data(), map->getDataPtr(), count) == 0;
+		m_modernHeights.size() == count;
+	const Bool sameTerrain=sameMap && memcmp(m_modernHeights.data(), map->getDataPtr(), count) == 0;
 	if(sameTerrain && m_modernHeightTexture && !m_modernFordsChanged) return;
+#if ZH_VULKAN_WATER
+	if (sameMap && !sameTerrain && updateDistantWaterHeights(map->getDataPtr())) return;
+#endif
 	if(!sameTerrain) invalidateModernWaterShore();
 	if(m_modernHeightMap && (m_modernHeightMap!=map || m_modernHeightData!=map->getDataPtr())) { clearModernWaterFoam();m_modernBowAdmissions.Clear(); }
 	clearModernWaterOpticalTextures();
@@ -3066,7 +3226,38 @@ void WaterRenderObjClass::prewarmStaticMapData(void)
 		for (const auto &polygon : m_modernOpticalPolygons)
 			if (!polygon.points.empty())
 				modernWaterOpticalTexture(polygon.points[0].z);
+#if ZH_VULKAN_WATER
+	// The moving grid has a separate base elevation. It can be the first
+	// water drawn, even before an upstream reservoir starts to empty.
+	if (TheTerrainLogic && m_modernOpticalPolygonsValid &&
+		m_modernOpticalPolygons.size() < WaterOpticalContext::MaxLevels) {
+		WaterGrid *grid = TheTerrainLogic->getWaterGrid();
+		if (grid->isMotionEnabled() && grid->getMeshData()) {
+			Matrix3D transform;
+			grid->getTransform(&transform);
+			modernWaterOpticalTexture(transform.Get_Z_Translation());
+		}
+	}
+#endif
 	const double opticalDone = trace ? modernWaterProfileMilliseconds() : 0;
+#if ZH_VULKAN_WATER
+	// The initial camera can miss a second lake entirely. Its optical field,
+	// cage and heading are already decoded here, but otherwise their first
+	// GPU transfer lands in the middle of a pan. Leave view-dependent foam
+	// alone and bound speculative uploads on large maps.
+	if (m_modernOpticalTextures.size() > 1 && TheGlobalData->m_loadScreenRender &&
+		!LogicThread::isInsideWindow() && W3DDisplay::isRenderPreloadingEnabled()) {
+		size_t remaining = 16u * 1024 * 1024;
+		for (const auto &entry : m_modernOpticalTextures) {
+			for (auto *texture : {entry.texture, entry.waveCage, entry.heading}) {
+				if (!texture) continue;
+				const size_t bytes = size_t(texture->Get_Width()) * texture->Get_Height() * sizeof(uint32_t);
+				if (bytes <= remaining && Preload_Render_Image(DX8Wrapper::_Get_D3D_Device(), texture->Peek_D3D_Base_Texture()))
+					remaining -= bytes;
+			}
+		}
+	}
+#endif
 	size_t proofLevels = 0, proofReady = 0, proofBuildsBefore = 0, proofBuildsAfter = 0, proofBytes = 0,
 		proofEntries = 0;
 #if ZH_VULKAN_WATER
@@ -3131,12 +3322,11 @@ void WaterRenderObjClass::prewarmStaticMapData(void)
 #endif
 }
 
-void WaterRenderObjClass::clearModernWaterOpticalTextures(void)
+void WaterRenderObjClass::clearModernWaterMeshCaches(void)
 {
 	m_modernProjectedSamples.Clear();
 #if ZH_VULKAN_WATER
-	// The existing optical invalidation covers terrain bytes, map identity/dimensions,
-	// authored polygons/levels and device resets. Static CPU samples share that lifetime.
+	// Geometry and culling proofs depend on the exact terrain bytes.
 	m_modernTopologyCache.Clear();
     m_modernRotorSubdivision.Clear();
     m_modernRotorCollection.Clear();
@@ -3145,17 +3335,31 @@ void WaterRenderObjClass::clearModernWaterOpticalTextures(void)
 	m_modernTerrainProofCache.Clear();
 	m_modernStaticSamples.Clear();
 	m_modernCacheSettingsValid = FALSE;
+#endif
+	m_modernObstacleIndex.Clear();
+}
+
+void WaterRenderObjClass::clearModernWaterOpticalTextures(bool replacingLevel)
+{
+	clearModernWaterMeshCaches();
+#if ZH_VULKAN_WATER
 	m_modernWaveSourceReady = FALSE;
 	m_modernWaveSourcePresent = FALSE;
 	// A/B experiment only: share the static terrain/shoreline cache lifetime.
 	m_modernMediumReady = FALSE;
 	m_modernMediumDepth = WaterMediumDepth::Field{};
 	m_modernCleanDepth = WaterCleanPrecompute::Image{};
-	PosixWaterCleanClear(DX8Wrapper::_Get_D3D_Device());
+	// Invalidate bindings in either case. A consecutive reservoir level can
+	// fully rewrite the same depth and rotation textures with new revisions.
+	if (replacingLevel)
+		PosixWaterCleanBind(DX8Wrapper::_Get_D3D_Device(),nullptr,nullptr,false);
+	else {
+		PosixWaterCleanClear(DX8Wrapper::_Get_D3D_Device());
+		if (m_reservoirWork) REF_PTR_RELEASE(m_reservoirWork->spareHeading);
+	}
     if(m_modernClean)WaterTuning::SetMapDirection(0,0,false);
 	m_modernSharedField = WaterSharedField::Field{};
 #endif
-	m_modernObstacleIndex.Clear();
 	for (size_t i=0;i<m_modernOpticalTextures.size();++i) {
 		REF_PTR_RELEASE(m_modernOpticalTextures[i].texture);
 		REF_PTR_RELEASE(m_modernOpticalTextures[i].waveCage);
@@ -3187,8 +3391,35 @@ void WaterRenderObjClass::refreshModernWaterOpticalPolygons(void)
 		polygons.push_back(polygon);
 	}
 	if (valid!=m_modernOpticalPolygonsValid || !WaterOpticalContext::SamePolygons(polygons,m_modernOpticalPolygons)) {
+		bool replacingLevel = false;
+#if ZH_VULKAN_WATER
+		// A change to the reservoir cannot affect the fixed grid's empty
+		// optical mask if neither polygon set contains its level. Transfer
+		// ownership before releasing the other levels and their GPU textures.
+		ModernOpticalTexture grid = {0, NULL};
+		if (valid && m_modernOpticalPolygonsValid && m_drawnMotionEnabled &&
+			m_modernOpticalPolygons.size()==1 && polygons.size()==1 && m_modernClean) {
+			const Real z = m_drawnTransform.Get_Z_Translation();
+			const Real oldLevel = m_modernOpticalPolygons[0].points[0].z;
+			const Real newLevel = polygons[0].points[0].z;
+			if (fabsf(oldLevel-z) >= 1 && fabsf(newLevel-z) >= 1 &&
+				WaterReservoir::SingleLevel(m_modernOpticalPolygons, oldLevel) &&
+				WaterReservoir::SingleLevel(polygons, newLevel)) {
+				replacingLevel = m_reservoirWork && oldLevel == newLevel + 1 && m_modernHeightSide <= 512;
+				for (auto &entry : m_modernOpticalTextures) {
+					if (!grid.texture && entry.level == z && entry.texture && entry.heading)
+						std::swap(grid,entry);
+					else if (replacingLevel && entry.level == oldLevel && !m_reservoirWork->spareHeading)
+						std::swap(m_reservoirWork->spareHeading,entry.heading);
+				}
+			}
+		}
+#endif
 		invalidateModernWaterShore();
-		clearModernWaterOpticalTextures();
+		clearModernWaterOpticalTextures(replacingLevel);
+#if ZH_VULKAN_WATER
+		if (grid.texture) m_modernOpticalTextures.push_back(std::move(grid));
+#endif
 		if(m_modernOpticalPolygonsValid) { clearModernWaterFoam();m_modernBowAdmissions.Clear(); }
 		m_modernOpticalPolygons.swap(polygons);
 		m_modernOpticalPolygonsValid=valid;
@@ -3205,7 +3436,7 @@ template <typename WordCount>
 static TextureClass *uploadModernWaterHeading(const std::vector<uint32_t> &texels,
 	Int width, Int height, Int side, WordCount wordsPerCell,
 	const WaterMediumDepth::Field *medium = NULL, bool mediumActive = true,
-	const WaterSharedField::Field *shared = NULL)
+	const WaterSharedField::Field *shared = NULL, TextureClass **spare = nullptr)
 {
 	// A/B experiment only: append D without overwriting the cage texture's G/B radii.
 	// Clean rotation atlas (sampled RGBA): 0=U(RG),grad(BA); 1=amplitude(R),
@@ -3214,7 +3445,13 @@ static TextureClass *uploadModernWaterHeading(const std::vector<uint32_t> &texel
 	// 6=shore distance(R). Words 0-4 keep the default map-aware layout intact.
 	const bool shore = medium && WaterCleanSpectrum::Enabled() && WaterCleanShore::Enabled();
 	const WordCount stride = wordsPerCell + (medium ? 1 : 0) + (shore ? 1 : 0);
-	TextureClass *texture = NEW_REF(TextureClass,
+	TextureClass *texture = nullptr;
+	if (spare && *spare) {
+		std::swap(texture,*spare);
+		if (texture->Get_Width() != stride * side || texture->Get_Height() != side * (shared ? 3 : 1))
+			REF_PTR_RELEASE(texture);
+	}
+	if (!texture) texture = NEW_REF(TextureClass,
 		(stride * side, side * (shared ? 3 : 1), WW3D_FORMAT_A8R8G8B8, MIP_LEVELS_1));
 	SurfaceClass *surface = texture ? texture->Get_Surface_Level() : NULL;
 	Int pitch = 0;
@@ -3245,6 +3482,26 @@ static TextureClass *uploadModernWaterHeading(const std::vector<uint32_t> &texel
 	if (!uploaded)
 		REF_PTR_RELEASE(texture);
 	return texture;
+}
+
+// The first falling level can add a six MiB heading upload in the same frame
+// as the debris and spray. Only stage it on the render thread during loading,
+// if the CPU solve already finished. Never wait or touch live water history.
+void WaterRenderObjClass::ReservoirWork::preloadHeading(Int side)
+{
+	if (!job.valid() || side <= 0 || side > 512) return;
+	try {
+		if (!poll() || !completed || !completed->source ||
+			completed->width > side || completed->height > side) return;
+		heading = uploadModernWaterHeading(completed->heading.texels, completed->width, completed->height,
+			side, WaterLocalWaveField::TexelsPerCell, &completed->medium);
+		if (heading)
+			Preload_Render_Image(DX8Wrapper::_Get_D3D_Device(), heading->Peek_D3D_Base_Texture());
+	} catch (const std::bad_alloc &) {
+		// A missing image is retried through the normal path if needed.
+	} catch (ErrorCode error) {
+		if (error != ERROR_OUT_OF_MEMORY) throw;
+	}
 }
 
 struct WaterRenderObjClass::ModernWaterHeadingDiagnostics {
@@ -3283,11 +3540,15 @@ void WaterRenderObjClass::prepareModernWaterCompatibilityHeading(ModernOpticalTe
 
 // Publish eligibility only for this map's successfully prepared source medium. Optional
 // depth/rotation GPU caches can still fail soft without revoking a valid source selection.
-Bool WaterRenderObjClass::prepareModernWaterMedium(const WaterOpticalContext::Field &field, Real level)
+Bool WaterRenderObjClass::prepareModernWaterMedium(const WaterOpticalContext::Field &field, Real level,
+    WaterReservoir::Level *ready)
 {
     m_modernMediumReady = FALSE;
-    if (!m_modernOneMediumWind || !m_modernWaveSourcePresent || level != m_modernWaveSourceLevel
-        || !WaterMediumDepth::Build(m_modernHeights.data(), field.wet.data(), field.shore.data(),
+    if (!m_modernOneMediumWind || !m_modernWaveSourcePresent || level != m_modernWaveSourceLevel)
+        return FALSE;
+    if (ready)
+        m_modernMediumDepth = std::move(ready->medium);
+    else if (!WaterMediumDepth::Build(m_modernHeights.data(), field.wet.data(), field.shore.data(),
             m_modernHeightWidth, m_modernHeightHeight, MAP_XY_FACTOR, MAP_HEIGHT_SCALE,
             level, m_modernMediumDepth))
         return FALSE;
@@ -3320,29 +3581,22 @@ void WaterRenderObjClass::prepareModernWaterClean(ModernOpticalTexture &cached)
 }
 
 void WaterRenderObjClass::prepareModernWaterMapAwareHeading(ModernOpticalTexture &cached, Real level,
-	const ModernWaterHeadingDiagnostics &diagnostics)
+	const ModernWaterHeadingDiagnostics &diagnostics, WaterReservoir::Level *ready)
 {
 	WaterOpticalContext::Field &field = cached.shoreContext;
-	std::vector<WaterBridgeConnections::Bridge> bridges;
-	if (TheTerrainLogic)
-		for (Bridge *bridge = TheTerrainLogic->getFirstBridge(); bridge; bridge = bridge->getNext()) {
-			const BridgeInfo *info = bridge->peekBridgeInfo();
-			if (level >= min(info->from.z, info->to.z))
-				continue;
-			if (bridges.size() >= WaterBridgeConnections::MaxBridges)
-				break;
-			bridges.push_back({{info->from.x, info->from.y}, {info->to.x, info->to.y}, info->bridgeWidth});
-		}
+	const auto bridges = ready ? ready->bridges : waterBridgesAt(level);
 	std::vector<WaterBodyAnalysis::VisualConnection> connections;
-	WaterBridgeConnections::Build(field.wet.data(), field.links.data(), m_modernHeightWidth, m_modernHeightHeight,
-		m_modernHeightBorder, MAP_XY_FACTOR, bridges, connections);
 	WaterLocalWaveField::Field heading;
+	if (ready) heading = std::move(ready->heading);
+	if (!ready || diagnostics.enabled)
+		WaterBridgeConnections::Build(field.wet.data(), field.links.data(), m_modernHeightWidth, m_modernHeightHeight,
+			m_modernHeightBorder, MAP_XY_FACTOR, bridges, connections);
 	const bool allowSource = m_modernWaveSourcePresent && level == m_modernWaveSourceLevel;
 	const bool cleanMain = m_modernClean && modernWaterMediumApplies(level);
 	const double travelAngle = WaterTuning::EffectiveTravelAngle(WaterTuning::Configured());
 	const double radians = travelAngle * WaterFftSpectrum::Pi / 180;
 	const WaterWaveHeading::Vector travel = {float(cos(radians)), float(sin(radians))};
-	if (WaterLocalWaveField::Build(field.wet.data(), field.exposure.data(), field.links.data(),
+	if (ready || WaterLocalWaveField::Build(field.wet.data(), field.exposure.data(), field.links.data(),
 		m_modernHeightWidth, m_modernHeightHeight, m_modernHeightBorder, MAP_XY_FACTOR, heading, connections,
 		allowSource,
 		// A/B experiment only: swell travel-time speed uses the same effective depth.
@@ -3368,10 +3622,23 @@ void WaterRenderObjClass::prepareModernWaterMapAwareHeading(ModernOpticalTexture
 				fwrite(heading.analysis.direction.data(), sizeof(WaterBodyAnalysis::Direction), field.wet.size(), dump);
 				fclose(dump);
 			}
-		TextureClass *headingTexture = uploadModernWaterHeading(heading.texels, m_modernHeightWidth,
+		TextureClass *headingTexture = nullptr;
+		if (ready && cleanMain && m_reservoirWork && m_reservoirWork->heading) {
+			// Matches() has checked terrain, reservoir geometry and bridges.
+			// A change of shore packing still requires a fresh atlas.
+			const unsigned stride = WaterLocalWaveField::TexelsPerCell + 1 +
+				(WaterCleanSpectrum::Enabled() && WaterCleanShore::Enabled());
+			TextureClass *warm = m_reservoirWork->heading;
+			if (warm->Get_Width() == stride * m_modernHeightSide && warm->Get_Height() == m_modernHeightSide) {
+				headingTexture = warm;
+				m_reservoirWork->heading = nullptr;
+			}
+		}
+		if (!headingTexture) headingTexture = uploadModernWaterHeading(heading.texels, m_modernHeightWidth,
 			m_modernHeightHeight, m_modernHeightSide, WaterLocalWaveField::TexelsPerCell,
 			m_modernOneMediumWind ? &m_modernMediumDepth : NULL, modernWaterMediumApplies(level),
-			m_modernShared ? &m_modernSharedField : NULL);
+			m_modernShared ? &m_modernSharedField : NULL,
+			cleanMain && m_reservoirWork ? &m_reservoirWork->spareHeading : nullptr);
 		const Bool uploaded = headingTexture != NULL;
 		if (uploaded) {
 			REF_PTR_RELEASE(cached.heading);
@@ -3388,24 +3655,13 @@ void WaterRenderObjClass::prepareModernWaterMapAwareHeading(ModernOpticalTexture
 			cached.localStep = heading.localStep;
 			// Enable the quieter surface in enclosed regions and across a visual
 			// underpass without changing the original optical/material texture.
-			cached.waveSupport = field.exposure;
+			if (ready) cached.waveSupport = std::move(ready->support);
+			else WaterReservoir::WaveSupport(field, m_modernHeightWidth, m_modernHeightHeight, cached.waveSupport);
 			cached.localEnvelope.resize(field.wet.size());
 			for (size_t i = 0; i < field.wet.size(); ++i)
 				cached.localEnvelope[i] = heading.texels[WaterLocalWaveField::TexelsPerCell * i + 4];
 			cached.localMask = WaterOpenSeaSplit::Mask(cached.localEnvelope,
 				m_modernHeightWidth, m_modernHeightHeight);
-			for (Int y = 0; y < m_modernHeightHeight; ++y)
-				for (Int x = 0; x < m_modernHeightWidth; ++x) {
-					const int i = y * m_modernHeightWidth + x;
-					if (field.wet[i])
-						cached.waveSupport[i] = 255;
-					else
-						for (Int yy = max(0, y - 1); yy <= min(m_modernHeightHeight - 1, y + 1); ++yy)
-							for (Int xx = max(0, x - 1); xx <= min(m_modernHeightWidth - 1, x + 1); ++xx)
-								if (field.wet[yy * m_modernHeightWidth + xx]
-									&& !field.exposure[yy * m_modernHeightWidth + xx])
-									cached.waveSupport[i] = 255;
-				}
 		}
 		if (diagnostics.enabled) {
 			size_t seaCells = 0, localCells = 0, crossingCells = 0;
@@ -3435,7 +3691,7 @@ void WaterRenderObjClass::prepareModernWaterMapAwareHeading(ModernOpticalTexture
 }
 #endif
 
-TextureClass *WaterRenderObjClass::modernWaterOpticalTexture(Real level)
+TextureClass *WaterRenderObjClass::modernWaterOpticalTexture(Real level, WaterReservoir::Level *ready)
 {
 #if ZH_MODERN_WATER
 	if (!m_modernOpticalPolygonsValid) return NULL;
@@ -3466,6 +3722,13 @@ TextureClass *WaterRenderObjClass::modernWaterOpticalTexture(Real level)
 			ModernOpticalTexture winner = {0, NULL};
 			for (Real candidate : levels) {
 				ModernOpticalTexture context = {candidate, NULL};
+				if (ready) {
+					context.shoreContext = std::move(ready->optical);
+					m_modernWaveSourcePresent = ready->source;
+					if (ready->source) m_modernWaveSourceLevel = candidate;
+					m_modernOpticalTextures.push_back(std::move(context));
+					continue;
+				}
 				if (!WaterOpticalContext::Build(m_modernHeights.empty() ? NULL : m_modernHeights.data(),
 					m_modernHeightWidth, m_modernHeightHeight, m_modernHeightBorder, MAP_XY_FACTOR, MAP_HEIGHT_SCALE,
 					candidate, m_modernOpticalPolygons, context.shoreContext)) {
@@ -3501,14 +3764,15 @@ TextureClass *WaterRenderObjClass::modernWaterOpticalTexture(Real level)
 			if (m_modernOneMediumWind && m_modernWaveSourcePresent)
 				for (const auto &context : m_modernOpticalTextures) if (context.level == m_modernWaveSourceLevel) {
 					const auto &field = context.shoreContext;
-					if (prepareModernWaterMedium(field, context.level)) {
+					if (prepareModernWaterMedium(field, context.level, ready)) {
                         if(m_modernClean) {
-                            WaterCleanShore::Build(m_modernMediumDepth,field.wet.data(),MAP_XY_FACTOR);
+                            if (!ready) WaterCleanShore::Build(m_modernMediumDepth,field.wet.data(),MAP_XY_FACTOR);
                             WaterCleanPrecompute::BuildDepth(m_modernMediumDepth,m_modernHeightSide,m_modernCleanDepth);
                             // The original solve selects prevailing from near-shore exposure,
                             // including BaseHeading on symmetric/open maps. No D override.
                             WaterWaveHeading::Field sea;
-                            if(WaterWaveHeading::Build(field.wet.data(),field.exposure.data(),
+                            if (ready) sea.prevailing = ready->prevailing;
+                            if(ready || WaterWaveHeading::Build(field.wet.data(),field.exposure.data(),
                                 m_modernHeightWidth,m_modernHeightHeight,m_modernHeightBorder,MAP_XY_FACTOR,sea,nullptr,nullptr,field.links.data()))
                                 WaterTuning::SetMapDirection(atan2(sea.prevailing.y,sea.prevailing.x)*180/WaterFftSpectrum::Pi,1,true);
                         }
@@ -3611,7 +3875,7 @@ TextureClass *WaterRenderObjClass::modernWaterOpticalTexture(Real level)
 		if (!m_waterMovement.Current() && !m_modernWindRequested && !((m_modernShared || m_modernClean) && modernWaterMediumApplies(level)))
 			prepareModernWaterCompatibilityHeading(cached, level, diagnostics);
 		else
-			prepareModernWaterMapAwareHeading(cached, level, diagnostics);
+			prepareModernWaterMapAwareHeading(cached, level, diagnostics, ready);
 	}
 #endif
 	const char *waveCageOption=getenv("ZH_WATER_WAVE_CAGES");
@@ -3621,8 +3885,10 @@ TextureClass *WaterRenderObjClass::modernWaterOpticalTexture(Real level)
 #if ZH_VULKAN_WATER
 		if (!cached.waveSupport.empty())
 			waveSupport = cached.waveSupport.data();
+		if (ready && cached.heading)
+			cage = std::move(ready->cage);
 #endif
-		if (WaterWaveCage::Build(m_modernHeights.data(), m_modernHeightWidth, m_modernHeightHeight,
+		if (!cage.texels.empty() || WaterWaveCage::Build(m_modernHeights.data(), m_modernHeightWidth, m_modernHeightHeight,
 			m_modernHeightBorder, MAP_XY_FACTOR, MAP_HEIGHT_SCALE, level, field, cage, waveSupport)) {
 			TextureClass *cageTexture=NEW_REF(TextureClass,(m_modernHeightSide,m_modernHeightSide,WW3D_FORMAT_A8R8G8B8,
 				m_modernFordsReady ? MIP_LEVELS_2 : MIP_LEVELS_1));
@@ -4711,6 +4977,7 @@ void WaterRenderObjClass::updateMapOverrides(void)
 void WaterRenderObjClass::reset( void )
 {
 #if ZH_VULKAN_WATER
+	m_reservoirWork.reset();
 	m_damField.reset();
 	m_mappedFlood=FALSE;
 	m_riverWakes.Clear();
@@ -5820,6 +6087,11 @@ void WaterRenderObjClass::Render(RenderInfoClass & rinfo)
 		for (size_t i=0;i<m_modernOpticalPolygons.size();++i) if (!m_modernOpticalPolygons[i].points.empty())
 			modernWaterOpticalTexture(m_modernOpticalPolygons[i].points[0].z);
 		updateModernWaterShore(); // same time is a no-op; also initializes before a first draw without a client update
+#if ZH_VULKAN_WATER
+		if (m_reservoirWork && m_modernClean && TheGlobalData && TheGlobalData->m_loadScreenRender &&
+			!LogicThread::isInsideWindow() && W3DDisplay::isRenderPreloadingEnabled())
+			m_reservoirWork->preloadHeading(m_modernHeightSide);
+#endif
 		// Rivers retain their old camera-height detail. Ocean interiors use a visible projected
 		// lattice and constrain boundary samples to these same morphed edge polylines.
 		const Int baseCells=WaterSurfaceModel::CellsForPatches(modernPatches);
