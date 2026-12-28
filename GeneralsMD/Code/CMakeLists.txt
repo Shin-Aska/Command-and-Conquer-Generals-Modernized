@@ -2847,7 +2847,7 @@ target_include_directories(test_optional_render_allocation PRIVATE ${CMAKE_CURRE
 find_package(Threads REQUIRED)
 target_link_libraries(test_water_shore_work PRIVATE Threads::Threads)
 
-foreach(name test_projected_shadow_gpu test_w3d_model_lod)
+foreach(name test_projected_shadow_gpu test_shadow_volume_proxy test_shadow_volume_adjacency test_w3d_model_lod)
   add_lib_test(${name})
   target_include_directories(${name} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/GameEngineDevice/Include)
 endforeach()

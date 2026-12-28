@@ -69,7 +69,7 @@ static void logShadowBudgetOnce(const char *poolName, const Int poolLimit)
 		if (reportedPools[i] == NULL)
 		{
 			reportedPools[i] = poolName;
-			DEBUG_LOG(("SHADOWBUDGET: out of %s at %d - shadows past this point are not drawn\n",
+			DEBUG_LOG(("SHADOWBUDGET: out of %s at %d - streaming subsequent shadow volumes\n",
 				poolName, poolLimit));
 			return;
 		}
@@ -286,9 +286,6 @@ W3DBufferManager::W3DVertexBufferSlot * W3DBufferManager::allocateSlotStorage(VB
 
 	W3DVertexBuffer *pVB;
 	W3DVertexBufferSlot *vbSlot;
-//	Int sizeIndex = (size >> MIN_SLOT_SIZE_SHIFT)-1;
-
-	DEBUG_ASSERTCRASH(m_numEmptySlotsAllocated < MAX_NUMBER_SLOTS, ("Nore more VB Slots"));
 
 	pVB=m_W3DVertexBuffers[fvfType];
 	while (pVB)
@@ -319,13 +316,7 @@ W3DBufferManager::W3DVertexBufferSlot * W3DBufferManager::allocateSlotStorage(VB
 
 	pVB=m_W3DVertexBuffers[fvfType];	//save old list head
 
-	//Didn't find any vertex buffers with room, create a new one
-	DEBUG_ASSERTCRASH(m_numEmptyVertexBuffersAllocated < MAX_VERTEX_BUFFERS_CREATED, ("Reached Max Static VB Shadow Geometry"));
-
-	// The slot array is written a few lines down without being tested here, and the only thing that
-	// ever tested it is the DEBUG_ASSERTCRASH at the top of this function, which a Release build does
-	// not compile.  Run the slots out while buffers are still free and that write lands past the end
-	// of m_W3DVertexBufferEmptySlots, in the middle of this object's other members.
+	// A full pool is recoverable. The shadow renderer will stream this volume.
 	if (m_numEmptyVertexBuffersAllocated < MAX_VERTEX_BUFFERS_CREATED &&
 			m_numEmptySlotsAllocated < MAX_NUMBER_SLOTS)
 	{
@@ -334,6 +325,7 @@ W3DBufferManager::W3DVertexBufferSlot * W3DBufferManager::allocateSlotStorage(VB
 		m_numEmptyVertexBuffersAllocated++;
 		
 		pVB=m_W3DVertexBuffers[fvfType];	//get new list head
+		pVB->m_renderTaskList = nullptr;
 
 		Int vbSize=__max(DEFAULT_VERTEX_BUFFER_SIZE,size);
 
@@ -352,10 +344,6 @@ W3DBufferManager::W3DVertexBufferSlot * W3DBufferManager::allocateSlotStorage(VB
 		return vbSlot;
 	}
 
-	// Every cap in this file is guarded by a DEBUG_ASSERTCRASH, which is nothing in a Release build:
-	// the allocation returns NULL and the shadow that asked for it is simply not drawn, with nothing
-	// said.  That is how the tree batch used to lose whole stands of trees.  Say it once per run so
-	// a "shadows go missing in big battles" report has a line to grep for.
 	logShadowBudgetOnce("static vertex buffers", MAX_VERTEX_BUFFERS_CREATED);
 	return NULL;
 }
@@ -416,9 +404,6 @@ W3DBufferManager::W3DIndexBufferSlot * W3DBufferManager::allocateSlotStorage(Int
 
 	W3DIndexBuffer *pIB;
 	W3DIndexBufferSlot *ibSlot;
-//	Int sizeIndex = (size >> MIN_SLOT_SIZE_SHIFT)-1;
-
-	DEBUG_ASSERTCRASH(m_numEmptyIndexSlotsAllocated < MAX_NUMBER_SLOTS, ("Nore more IB Slots"));
 
 	pIB=m_W3DIndexBuffers;
 	while (pIB)
@@ -449,10 +434,7 @@ W3DBufferManager::W3DIndexBufferSlot * W3DBufferManager::allocateSlotStorage(Int
 
 	pIB=m_W3DIndexBuffers;	//save old list head
 
-	//Didn't find any index buffers with room, create a new one
-	DEBUG_ASSERTCRASH(m_numEmptyIndexBuffersAllocated < MAX_INDEX_BUFFERS_CREATED, ("Reached Max Static IB Shadow Geometry"));
-
-	// Same unchecked slot write as the vertex buffer path above.
+	// The caller can release its vertex slot and stream both buffers.
 	if (m_numEmptyIndexBuffersAllocated < MAX_INDEX_BUFFERS_CREATED &&
 			m_numEmptyIndexSlotsAllocated < MAX_NUMBER_SLOTS)
 	{
