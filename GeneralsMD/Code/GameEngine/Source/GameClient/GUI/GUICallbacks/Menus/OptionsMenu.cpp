@@ -321,6 +321,7 @@ static Bool optionsMoreShown[OPTIONS_PAGE_COUNT] = { FALSE };
 // Capability and match locks are distinct from dependencies on another pending setting.
 static std::set<GameWindow *> lockedOptionsControls;
 static std::vector<Int> pendingModernValues;
+static Bool pendingModernUltra = FALSE;
 static Bool optionsLocksBuilt = FALSE;
 static Bool firewallTested = FALSE;
 static Bool pendingFirewallRefresh = FALSE;
@@ -1318,6 +1319,7 @@ static void fillCatalogWidgets( void )
 	const Color entryColor = GameMakeColor( 255, 255, 255, 255 );
 
 	pendingModernValues.clear();
+	pendingModernUltra = FALSE;
 	const Bool waterSettingsSupported = modernWaterSettingsSupported();
 
 	for( Int i = 0; i < TheOptionCatalogCount; ++i )
@@ -2942,6 +2944,7 @@ static void updateResolutionSampling()
 	* (graphicsQualityDrivenWidget) keeps what it shows, and so Accept leaves its setting alone. */
 static void showGraphicsQualityStep( Int step )
 {
+	pendingModernUltra = FALSE;
 	ignoreSelected = TRUE;
 	// The slider and the preset list must agree, including a drag to the far right.
 	step = min( step, maxGraphicsQualityStep(GadgetCheckBoxIsChecked(classicGraphicsCheckBox())) );
@@ -2986,7 +2989,14 @@ static void showDetailPreset( Int index )
 static void showClassicGraphicsChoice( void )
 {
 	const Bool classic = GadgetCheckBoxIsChecked( classicGraphicsCheckBox() );
-	if( classic ) pendingModernValues.assign( TheOptionCatalogCount, -1 );
+	if( classic )
+	{
+		// Classic temporarily caps the slider and labels Ultra as Custom.
+		Int selected = CUSTOMDETAIL;
+		GadgetComboBoxGetSelectedPos( comboBoxDetail, &selected );
+		pendingModernUltra = selected == ULTRADETAIL;
+		pendingModernValues.assign( TheOptionCatalogCount, -1 );
+	}
 	Bool restored = FALSE;
 	ignoreSelected = TRUE;
 	updateGraphicsQualityLimits();
@@ -3031,15 +3041,22 @@ static void showClassicGraphicsChoice( void )
 			if( control ) setGraphicsQualityControl( control, graphicsQualityValue(quality, step, sampling) );
 		}
 	}
-	ignoreSelected = FALSE;
-	if( index >= ULTRADETAIL && index < CUSTOMDETAIL &&
+	// Restore the label and slider only. Reapplying the preset would discard
+	// edits to shared controls made while Classic was selected.
+	if( !classic && pendingModernUltra && index == CUSTOMDETAIL &&
+		graphicsQualityStepShown(TheGraphicsQualityAnchors[STATIC_GAME_LOD_ULTRA]) )
+	{
+		index = ULTRADETAIL;
+		GadgetComboBoxSetSelectedPos( comboBoxDetail, index );
+		GadgetSliderSetPosition( graphicsQualitySlider(), TheGraphicsQualityAnchors[STATIC_GAME_LOD_ULTRA] );
+	}
+	else if( index >= ULTRADETAIL && index < CUSTOMDETAIL &&
 		!graphicsQualityStepShown(TheGraphicsQualityAnchors[detailLevel(index)]) )
 	{
-		ignoreSelected = TRUE;
 		index = CUSTOMDETAIL;
 		GadgetComboBoxSetSelectedPos( comboBoxDetail, index );
-		ignoreSelected = FALSE;
 	}
+	ignoreSelected = FALSE;
 	trackResolutionPreset(index);
 	updateDetailNote();
 	updateSliderReadouts();
@@ -3064,6 +3081,7 @@ static void showClassicDefaults( void )
 	const Bool detailLocked = !comboBoxDetail->winGetEnabled();
 	Bool editedPreset = FALSE;
 	pendingModernValues.clear();
+	pendingModernUltra = FALSE;
 	if( !detailLocked )
 	{
 		resolutionPresetStep = -1;
@@ -3142,6 +3160,7 @@ static void updateDetailNote( void )
 	* report that the player changed a setting belonging to the current preset. */
 static void markDetailCustom( void )
 {
+	pendingModernUltra = FALSE;
 	resolutionPresetStep = -1;
 	Int index = CUSTOMDETAIL;
 	GadgetComboBoxGetSelectedPos( comboBoxDetail, &index );
@@ -4005,6 +4024,7 @@ WindowMsgHandledType OptionsMenuSystem( GameWindow *window, UnsignedInt msg,
 
 				if (controlID == comboBoxDetailID)
 				{
+					pendingModernUltra = FALSE;
 					Int index = CUSTOMDETAIL;
 					GadgetComboBoxGetSelectedPos( comboBoxDetail, &index );
 					showDetailPreset( index );
