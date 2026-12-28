@@ -9811,6 +9811,56 @@ TEST(terrainlogic_finds_a_waypoint_by_name_and_by_id)
 	CHECK( tl.getWaypointByID( 1 ) == NULL );
 }
 
+TEST(terrainlogic_water_lookup_preserves_order_and_reads_current_elevations)
+{
+	PolygonTrigger::deleteTriggers();
+	TestTerrainLogic terrain;
+	auto square = [](Int origin, Int level, Bool water) {
+		auto *area = newInstance(PolygonTrigger)(4);
+		area->setWaterArea(water);
+		for (const ICoord3D &p : {ICoord3D{origin, -17, level}, ICoord3D{origin+420, -17, level},
+			ICoord3D{origin+420, 315, level}, ICoord3D{origin, 315, level}})
+			area->addPoint(p);
+		PolygonTrigger::addPolygonTrigger(area);
+		return area;
+	};
+	auto *first = square(-100, 8, TRUE);
+	auto *second = square(40, 8, TRUE);
+	square(-100, 12, FALSE);
+	// The list is newest first. The last matching area wins at equal height.
+	CHECK(terrain.getWaterHandle(100, 100) == first->getWaterHandle());
+	CHECK(terrain.getWaterHandle(-10, 100) == first->getWaterHandle());
+	CHECK(terrain.getWaterHandle(450, 100) == second->getWaterHandle());
+	CHECK(terrain.getWaterHandle(810, 100) == nullptr);
+	for (Int i=0; i<second->getNumPoints(); ++i) {
+		ICoord3D p = *second->getPoint(i);
+		p.z = 9;
+		second->setPoint(p, i);
+	}
+	CHECK(terrain.getWaterHandle(100, 100) == second->getWaterHandle());
+	for (Int i=0; i<second->getNumPoints(); ++i) {
+		ICoord3D p = *second->getPoint(i);
+		p.x += 700;
+		second->setPoint(p, i);
+	}
+	CHECK(terrain.getWaterHandle(100, 100) == first->getWaterHandle());
+	CHECK(terrain.getWaterHandle(810, 100) == second->getWaterHandle());
+	// The job path still walks the full list. Compare points across the
+	// cell boundaries and either side of the integer coordinate rounding.
+	struct Sample { TerrainLogic *terrain; Real x, y; const WaterHandle *answer; };
+	for (Real x : {-100.6f, -100.4f, 0.f, 156.f, 320.f, 320.6f, 512.f, 740.f, 810.f, 1161.f})
+		for (Real y : {-18.f, -16.f, 239.f, 315.f, 316.f}) {
+			Sample sample{&terrain, x, y, nullptr};
+			JobSystem::parallel_for(1, 1, [](Int, void *context) {
+				auto &s = *static_cast<Sample *>(context);
+				s.answer = s.terrain->getWaterHandle(s.x, s.y);
+			}, &sample);
+			CHECK(terrain.getWaterHandle(x, y) == sample.answer);
+		}
+	PolygonTrigger::deleteTriggers();
+	CHECK(terrain.getWaterHandle(100, 100) == nullptr);
+}
+
 TEST(terrainlogic_finds_a_trigger_area_by_name_and_notices_edits)
 {
 	PolygonTrigger::deleteTriggers();

@@ -6388,42 +6388,50 @@ void Pathfinder::internal_classifyObjectFootprint( Object *obj, Bool insert )
  * Classify the given map cell as WATER, CLIFF, etc.
  * Note that this does NOT classify cells as OBSTACLES. 
  * OBSTACLE cells are classified only via objects.
- * @todo optimize this - lots of redundant computation
  */
-void Pathfinder::classifyMapCell( Int i, Int j , PathfindCell *cell)
+static void classifyTerrainCell( Int i, Int j, PathfindCell *cell, Bool water )
 {
-	Coord3D topLeftCorner, bottomRightCorner;
-
-
-	Bool hasObstacle =  (cell->getType() == PathfindCell::CELL_OBSTACLE) ;
-
-	topLeftCorner.y = (Real)j * PATHFIND_CELL_SIZE_F;
-	bottomRightCorner.y = topLeftCorner.y + PATHFIND_CELL_SIZE_F;
-
-	topLeftCorner.x = (Real)i * PATHFIND_CELL_SIZE_F;
-	bottomRightCorner.x = topLeftCorner.x + PATHFIND_CELL_SIZE_F;
-
 	cell->setPinched(false);
-
-	PathfindCell::CellType type = PathfindCell::CELL_CLEAR;
-	if (TheTerrainLogic->isCliffCell(topLeftCorner.x, topLeftCorner.y))
-	{
-		type = PathfindCell::CELL_CLIFF;
+	if (cell->getType() != PathfindCell::CELL_OBSTACLE) {
+		if (water)
+			cell->setType(PathfindCell::CELL_WATER);
+		else if (TheTerrainLogic->isCliffCell(i * PATHFIND_CELL_SIZE_F, j * PATHFIND_CELL_SIZE_F))
+			cell->setType(PathfindCell::CELL_CLIFF);
+		else
+			cell->setType(PathfindCell::CELL_CLEAR);
 	}
-
-	//
-	// If any corners are underwater, this is a water cell
-	//
-	if (TheTerrainLogic->isUnderwater( topLeftCorner.x, topLeftCorner.y ) ) type = PathfindCell::CELL_WATER;
-	if (TheTerrainLogic->isUnderwater( topLeftCorner.x, bottomRightCorner.y) ) type = PathfindCell::CELL_WATER;
-	if (TheTerrainLogic->isUnderwater( bottomRightCorner.x, bottomRightCorner.y ) ) type = PathfindCell::CELL_WATER;
-	if (TheTerrainLogic->isUnderwater( bottomRightCorner.x, topLeftCorner.y ) ) type = PathfindCell::CELL_WATER;
-
-	if (hasObstacle) {
-		type =  PathfindCell::CELL_OBSTACLE;
-	}
-	cell->setType( type );
 	cell->releaseInfo();
+}
+
+void Pathfinder::classifyMapCell( Int i, Int j, PathfindCell *cell )
+{
+	const Real x = i * PATHFIND_CELL_SIZE_F, y = j * PATHFIND_CELL_SIZE_F;
+	const Real right = x + PATHFIND_CELL_SIZE_F, bottom = y + PATHFIND_CELL_SIZE_F;
+	classifyTerrainCell(i, j, cell, TheTerrainLogic->isUnderwater(x, y) || TheTerrainLogic->isUnderwater(x, bottom)
+		|| TheTerrainLogic->isUnderwater(right, bottom) || TheTerrainLogic->isUnderwater(right, y));
+}
+
+// A scripted water change can remap the entire battlefield twice in the
+// same tick. Share each corner only within one pass, in the original cell
+// order. The next change must see the new water, obstacles and terrain.
+void Pathfinder::classifyMapCells( PathfindCell **map, const IRegion2D &bounds )
+{
+	if (bounds.lo.x > bounds.hi.x || bounds.lo.y > bounds.hi.y) return;
+	const Int width = bounds.hi.x - bounds.lo.x + 1;
+	std::vector<UnsignedByte> top(width + 1), bottom(width + 1);
+	auto sample = [&](std::vector<UnsignedByte> &row, Int y) {
+		for (Int x = 0; x <= width; ++x)
+			row[x] = TheTerrainLogic->isUnderwater((bounds.lo.x + x) * PATHFIND_CELL_SIZE_F, y * PATHFIND_CELL_SIZE_F);
+	};
+	sample(top, bounds.lo.y);
+	for (Int j = bounds.lo.y; j <= bounds.hi.y; ++j) {
+		sample(bottom, j + 1);
+		for (Int x = 0; x < width; ++x) {
+			const Int i = bounds.lo.x + x;
+			classifyTerrainCell(i, j, &map[i][j], top[x] || top[x+1] || bottom[x] || bottom[x+1]);
+		}
+		top.swap(bottom);
+	}
 }
 
 /**
@@ -6498,14 +6506,7 @@ void Pathfinder::classifyMap(void)
 	dropSuspendedSearch();		// cell->reset() below takes the infos out from under its lists
 
 	Int i, j;
-	// for now, sample cell corners and classify cell accordingly
-	for( j=m_extent.lo.y; j<=m_extent.hi.y; j++ )
-	{
-		for( i=m_extent.lo.x; i<=m_extent.hi.x; i++ )
-		{
-			classifyMapCell( i, j, &m_map[i][j]);
-		}
-	}
+	classifyMapCells(m_map, m_extent);
 #if 1
 	// Expand all cliff cells one step (mark pinched)
 	for( j=m_extent.lo.y; j<=m_extent.hi.y; j++ )

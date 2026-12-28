@@ -34,6 +34,8 @@
 
 #include "Common/DataChunk.h"
 #include "Common/GameState.h"
+#include "Common/JobSystem.h"
+#include "Common/LogicThread.h"
 #include "Common/MapObject.h"
 #include "Common/Radar.h"
 #include "Common/ThingFactory.h"
@@ -2267,30 +2269,24 @@ const WaterHandle* TerrainLogic::getWaterHandle( Real x, Real y )
 	iLoc.y = REAL_TO_INT_FLOOR( y + 0.5f );
 	iLoc.z = 0;
 
-	// Look for water areas in the polygon triggers
-	for( PolygonTrigger *pTrig = PolygonTrigger::getFirstPolygonTrigger(); 
-			 pTrig; 
-			 pTrig = pTrig->getNext() ) 
-	{
-
-		if( !pTrig->isWaterArea() ) 
-			continue;
-
-		// See if point is in a water area
-		if( pTrig->pointInTrigger( iLoc ) ) 
-		{
-
-			if( pTrig->getPoint( 0 )->z >= waterZ )
-			{
-
-				waterZ = pTrig->getPoint( 0 )->z;
-				waterHandle = pTrig->getWaterHandle();
-
-			}  // end if
-
-		}  // end if
-
-	}  // end for
+	// A water change queries every pathfinding corner. The trigger index
+	// preserves list order, including which area wins a tie. Always read the
+	// live elevation, since a Z change leaves the indexed bounds unchanged.
+	auto consider = [&](const PolygonTrigger *area) {
+		if (area->isWaterArea() && area->pointInTrigger(iLoc) && area->getPoint(0)->z >= waterZ) {
+			waterZ = area->getPoint(0)->z;
+			waterHandle = area->getWaterHandle();
+		}
+	};
+	// The lazy index belongs to logic. A worker or overlapping render must
+	// never rebuild it beside another reader.
+	if (LogicThread::isInsideWindow() || JobSystem::isInsideJob()) {
+		for (auto *area = PolygonTrigger::getFirstPolygonTrigger(); area; area = area->getNext())
+			consider(area);
+	} else {
+		for (const auto *area : PolygonTrigger::triggersNear(iLoc))
+			consider(area);
+	}
 
 	/**@todo: Remove this after we have all water types included
 		in water triggers.  For now do special check for water grid mesh. */

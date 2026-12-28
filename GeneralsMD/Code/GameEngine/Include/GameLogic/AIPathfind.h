@@ -1307,6 +1307,7 @@ public:
 	void updateLayer(Object *obj, PathfindLayerEnum layer); ///< Updates object's layer.
 
 	static void classifyMapCell( Int x, Int y, PathfindCell *cell);					///< Classify the given map cell
+	static void classifyMapCells( PathfindCell **map, const IRegion2D &bounds );
 	Int clearCellForDiameter( Bool crusher, Int cellX, Int cellY, PathfindLayerEnum layer, Int pathDiameter );		///< Return true if given position is a valid movement location
 	/// forGoal: the footprint a unit reserves where it stops (a soldier of an all-infantry order: his own cell), not the body it moves with
 	void getRadiusAndCenter(const Object *obj, Int &iRadius, Bool &center, Bool forGoal = FALSE);

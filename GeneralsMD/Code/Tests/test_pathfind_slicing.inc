@@ -53,6 +53,37 @@ struct ZoneTestMap
 	void setType( Int i, Int j, PathfindCell::CellType t ) { columns[ i ][ j ].setType( t ); }
 };
 
+TEST(pathfind_water_remap_samples_each_corner_once_per_change)
+{
+	struct WaterTerrain : TerrainLogic {
+		Int reads = 0, step = 0;
+		Bool isUnderwater(Real x, Real y, Real *, Real *) override {
+			++reads;
+			return (Int(x / PATHFIND_CELL_SIZE_F) * 7 + Int(y / PATHFIND_CELL_SIZE_F) * 3 + step) % 13 == 0;
+		}
+		Bool isCliffCell(Real x, Real y) const override { return Int(x + y) % 30 == 0; }
+	} terrain;
+	TerrainLogic *saved = TheTerrainLogic;
+	TheTerrainLogic = &terrain;
+	ZoneTestMap bulk(77), single(77);
+	IRegion2D area = bulk.bounds;
+	area.lo.x = 3;
+	area.lo.y = 5;
+	for (terrain.step = 0; terrain.step < 3; ++terrain.step) {
+		terrain.reads = 0;
+		Pathfinder::classifyMapCells(bulk.columns, area);
+		CHECK_EQ(terrain.reads, (area.hi.x - area.lo.x + 2) * (area.hi.y - area.lo.y + 2));
+		for (Int x = 0; x < ZoneTestMap::W; ++x)
+			for (Int y = 0; y < ZoneTestMap::H; ++y) {
+				if (x >= area.lo.x && y >= area.lo.y)
+					Pathfinder::classifyMapCell(x, y, &single.columns[x][y]);
+				CHECK_EQ(bulk.columns[x][y].getType(), single.columns[x][y].getType());
+				CHECK_EQ(bulk.columns[x][y].getPinched(), single.columns[x][y].getPinched());
+			}
+	}
+	TheTerrainLogic = saved;
+}
+
 /* Everything a query can ask the zone manager about every cell, folded into one number. */
 static UnsignedInt zoneAnswersHash( const PathfindZoneManager &zm, ZoneTestMap &m )
 {
