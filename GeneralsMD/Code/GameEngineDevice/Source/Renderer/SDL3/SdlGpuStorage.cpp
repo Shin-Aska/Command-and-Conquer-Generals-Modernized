@@ -53,10 +53,14 @@ void SdlGpuStorage::FinishSubmitted()
 {
     for (const Submission &submission : Pending) {
         SDL_WaitForGPUFences(Device,true,&submission.Fence,1);
-        if (submission.Transfer) SDL_ReleaseGPUTransferBuffer(Device,submission.Transfer);
+        if (submission.Staging.Transfer) SDL_ReleaseGPUTransferBuffer(Device,submission.Staging.Transfer);
         SDL_ReleaseGPUFence(Device,submission.Fence);
     }
     Pending.clear();
+    for (Upload &idle : Available) {
+        if (idle.Transfer) SDL_ReleaseGPUTransferBuffer(Device,idle.Transfer);
+        idle={};
+    }
 }
 bool SdlGpuStorage::Close(std::string &error)
 {
@@ -99,11 +103,36 @@ void SdlGpuStorage::Collect()
     size_t kept=0;
     for (const Submission &submission : Pending) {
         if (SDL_QueryGPUFence(Device,submission.Fence)) {
-            if (submission.Transfer) SDL_ReleaseGPUTransferBuffer(Device,submission.Transfer);
+            if (submission.Staging.Transfer) RetireUpload(submission.Staging);
             SDL_ReleaseGPUFence(Device,submission.Fence);
         } else Pending[kept++]=submission;
     }
     Pending.resize(kept);
+}
+SdlGpuStorage::Upload SdlGpuStorage::AcquireUpload(uint32_t bytes)
+{
+    // Take the smallest completed upload that fits, leaving larger ones for
+    // particle system updates. Never wait for or cycle an outstanding copy.
+    Upload *best=nullptr;
+    for (Upload &idle : Available)
+        if (idle.Capacity>=bytes && (!best || idle.Capacity<best->Capacity)) best=&idle;
+    if (best) return std::exchange(*best,Upload{});
+    SDL_GPUTransferBufferCreateInfo info={};
+    info.usage=SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD;
+    info.size=bytes;
+    return {Allocate.Transfer(Device,&info),bytes};
+}
+void SdlGpuStorage::RetireUpload(Upload upload)
+{
+    // Called only after the upload fence has signalled. The fixed array also
+    // keeps retirement allocation-free when the renderer is low on memory.
+    if (upload.Capacity<=MaxCachedBytes) {
+        Upload *smallest=&Available[0];
+        for (Upload &idle : Available)
+            if (idle.Capacity<smallest->Capacity) smallest=&idle;
+        if (upload.Capacity>smallest->Capacity) std::swap(*smallest,upload);
+    }
+    if (upload.Transfer) SDL_ReleaseGPUTransferBuffer(Device,upload.Transfer);
 }
 bool SdlGpuStorage::Create(uint32_t size, SDL_GPUBufferUsageFlags usage, Buffer &buffer, std::string &error)
 {
@@ -136,8 +165,9 @@ bool SdlGpuStorage::Replace(Buffer &buffer, uint32_t size, SDL_GPUBufferUsageFla
     slot={native,size,usage,slot.Generation+1};
     buffer.Generation=slot.Generation; buffer.Size=size; return true;
 }
-bool SdlGpuStorage::Submit(SDL_GPUCommandBuffer *commands, SDL_GPUTransferBuffer *transfer, std::string &error)
+bool SdlGpuStorage::Submit(SDL_GPUCommandBuffer *commands, Upload upload, std::string &error)
 {
+    SDL_GPUTransferBuffer *transfer=upload.Transfer;
     // Reserve before submission: after a successful submit the retirement record
     // must not allocate and fail while the GPU still refers to staging.
     try { Pending.reserve(Pending.size()+1); }
@@ -157,7 +187,7 @@ bool SdlGpuStorage::Submit(SDL_GPUCommandBuffer *commands, SDL_GPUTransferBuffer
         if (transfer) SDL_ReleaseGPUTransferBuffer(Device,transfer);
         return fail(error,SDL_GetError());
     }
-    Pending.push_back({fence,transfer}); return true;
+    Pending.push_back({fence,upload}); return true;
 }
 bool SdlGpuStorage::Write(const Buffer &buffer, const SdlStorageUpdate *updates, size_t count, std::string &error)
 {
@@ -169,8 +199,8 @@ bool SdlGpuStorage::Write(const Buffer &buffer, const SdlStorageUpdate *updates,
     if (owned.empty()) return true;
     uint64_t total=0; for (const auto &update : owned) total+=update.Data.size();
     if (total>UINT32_MAX) return fail(error,"storage staging size overflow");
-    SDL_GPUTransferBufferCreateInfo info={}; info.usage=SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD; info.size=uint32_t(total);
-    SDL_GPUTransferBuffer *staging=Allocate.Transfer(Device,&info);
+    const Upload sourceUpload=AcquireUpload(uint32_t(total));
+    SDL_GPUTransferBuffer *staging=sourceUpload.Transfer;
     if (!staging) return fail(error,SDL_GetError());
     uint8_t *mapped=static_cast<uint8_t *>(Allocate.Map(Device,staging,false));
     if (!mapped) { SDL_ReleaseGPUTransferBuffer(Device,staging); return fail(error,SDL_GetError()); }
@@ -190,7 +220,7 @@ bool SdlGpuStorage::Write(const Buffer &buffer, const SdlStorageUpdate *updates,
         offset+=uint32_t(update.Data.size());
     }
     SDL_EndGPUCopyPass(copy);
-    return Submit(commands,staging,error);
+    return Submit(commands,sourceUpload,error);
 }
 bool SdlGpuStorage::Dispatch(SDL_GPUComputePipeline *pipeline, const SDL3_StorageLayout &layout,
     const std::vector<Buffer> &readOnly, const std::vector<Buffer> &readWrite,
@@ -238,7 +268,7 @@ bool SdlGpuStorage::Dispatch(SDL_GPUComputePipeline *pipeline, const SDL3_Storag
     if (!samplers.empty()) SDL_BindGPUComputeSamplers(pass,0,samplers.data(),samplers.size());
     if (!readers.empty()) SDL_BindGPUComputeStorageBuffers(pass,0,readers.data(),readers.size());
     SDL_DispatchGPUCompute(pass,x,y,z); SDL_EndGPUComputePass(pass);
-    return Submit(commands,nullptr,error);
+    return Submit(commands,{},error);
 }
 bool SdlGpuStorage::Read(const Buffer &buffer, std::vector<uint8_t> &bytes, std::string &error)
 {

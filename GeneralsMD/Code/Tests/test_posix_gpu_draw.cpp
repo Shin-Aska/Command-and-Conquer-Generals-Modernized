@@ -40,6 +40,7 @@
 #include "SdlGpuFrame.h"
 #include "SdlSceneContext.h"
 #include "SdlResourceMirror.h"
+#include "../GameEngineDevice/Include/W3DDevice/GameClient/ProjectedShadowGpu.h"
 #include "Platform/SunShadow.h"
 #include "Platform/SunSmoke.h"
 #include "Platform/RenderLighting.h"
@@ -2497,6 +2498,28 @@ static void check_render_warmup(PosixDevice9 *device)
 		cold.Programs, cold.Pipelines, cold.Milliseconds);
 }
 
+static void check_projected_shadow_revisions(PosixDevice9 *device)
+{
+    using namespace ProjectedShadowGpu;
+    if (!Supported(device)) return; // CPU fallback on non-Vulkan devices.
+    float heights[25] = {};
+    unsigned flips[4] = {};
+    const int terrain = 1, map = 2;
+    CHECK(InstallTerrain(device, &terrain, &map, 7, 2, 2, heights, flips));
+    CHECK(TerrainReady(device, &terrain, &map, 7, 2, 2));
+    InvalidateTerrain(device);
+    CHECK(!TerrainReady(device, &terrain, &map, 7, 2, 2));
+    heights[2] = 1.0f;
+    flips[0] = 1;
+    CHECK(InstallTerrain(device, &terrain, &map, 8, 2, 2, heights, flips));
+    CHECK(!TerrainReady(device, &terrain, &map, 7, 2, 2));
+    CHECK(TerrainReady(device, &terrain, &map, 8, 2, 2));
+    CHECK(InstallTerrain(device, &terrain, &map, 9, 3, 3, heights, flips));
+    CHECK(TerrainReady(device, &terrain, &map, 9, 3, 3));
+    CHECK(!TerrainReady(device, &terrain, &map, 8, 2, 2));
+    InvalidateTerrain(device);
+}
+
 int main()
 {
 	// The ocean checks here count the previous Modern water's headed cascade updates. Clean FFT water is now
@@ -2536,6 +2559,7 @@ int main()
 		return failures != 0 ? 1 : 77;
 	}
 	check_render_warmup(device);
+	check_projected_shadow_revisions(device);
 	CHECK(RenderEffects::WorldEffectsAvailable(device));
 	check_half_pixel_and_winding(device);
 	check_scene_multisampling(device);

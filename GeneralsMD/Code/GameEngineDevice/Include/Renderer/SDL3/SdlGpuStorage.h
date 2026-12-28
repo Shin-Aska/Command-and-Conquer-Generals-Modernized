@@ -64,14 +64,20 @@ public:
     unsigned PendingSubmissions() const { return Pending.size(); }
 private:
     struct Slot { SDL_GPUBuffer *Native; uint32_t Size; SDL_GPUBufferUsageFlags Usage; uint64_t Generation; };
-    struct Submission { SDL_GPUFence *Fence; SDL_GPUTransferBuffer *Transfer; };
+    struct Upload { SDL_GPUTransferBuffer *Transfer; uint32_t Capacity; };
+    struct Submission { SDL_GPUFence *Fence; Upload Staging; };
     SDL_GPUDevice *Device;
     FlushReaders Flush;
     RetireBuffer Retire;
     SdlStorageAllocator Allocate;
     std::vector<Slot> Buffers;
     std::vector<Submission> Pending;
+    // Retain at most 1 MiB per owner, separate from uploads still in flight.
+    static constexpr uint32_t MaxCachedBytes = 128 * 1024;
+    Upload Available[8] = {};
+    Upload AcquireUpload(uint32_t bytes);
+    void RetireUpload(Upload upload);
     void FinishSubmitted();
     bool BeforeWrite(std::string &error);
-    bool Submit(SDL_GPUCommandBuffer *commands, SDL_GPUTransferBuffer *transfer, std::string &error);
+    bool Submit(SDL_GPUCommandBuffer *commands, Upload upload, std::string &error);
 };

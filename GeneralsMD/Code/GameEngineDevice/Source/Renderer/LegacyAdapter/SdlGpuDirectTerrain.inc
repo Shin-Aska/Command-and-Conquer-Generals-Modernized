@@ -110,6 +110,10 @@ static bool Install(SdlGpuFrame *frame, const void *terrain, const void *map,
     std::string error;
     const auto usage = SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_READ;
     const auto resize = [&](SdlGpuStorage::Buffer &buffer, unsigned bytes) {
+        // A foundation edit can change samples on a fixed grid.
+        // All previous readers were submitted above. Write both fields in
+        // queue order and publish the new revision only after both succeed.
+        if (buffer.Size == bytes && state.Storage->Native(buffer)) return true;
         return buffer.Owner ? state.Storage->Replace(buffer, bytes, usage, error)
             : state.Storage->Create(bytes, usage, buffer, error);
     };
