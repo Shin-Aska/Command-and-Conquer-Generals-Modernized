@@ -183,7 +183,7 @@ void PosixDevice9::Capture_Draw(const DrawCall &call, const std::string &signatu
 		PosixIndexBuffer9 *index_buffer = static_cast<PosixIndexBuffer9 *>(Indices);
 		const unsigned int index_size = index_buffer->format() == D3DFMT_INDEX32 ? 4 : 2;
 		const PosixBufferStorage &storage = index_buffer->storage();
-		if ((size_t)(call.StartIndex + reads) * index_size > storage.length()) {
+		if ((uint64_t(call.StartIndex) + reads) * index_size > storage.length()) {
 			skip(state, signature, "indices past their buffer");
 			return;
 		}
@@ -205,8 +205,8 @@ void PosixDevice9::Capture_Draw(const DrawCall &call, const std::string &signatu
 			lowest = vertex < lowest ? vertex : lowest;
 			highest = vertex > highest ? vertex : highest;
 		}
-		if (lowest < 0) {
-			skip(state, signature, "a negative vertex index");
+		if (lowest < 0 || !stride || uint64_t(highest) >= vertex_limit / stride) {
+			skip(state, signature, "vertex index out of range");
 			return;
 		}
 		first = (uint32_t)lowest;

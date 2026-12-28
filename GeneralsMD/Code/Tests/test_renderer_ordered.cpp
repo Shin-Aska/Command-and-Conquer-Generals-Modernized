@@ -70,6 +70,8 @@ static bool CanOrdered(SdlGpuFrame *frame,unsigned mode){const Sint64 locations=
     return RigidOrderedRanges::Batch() && mode!=26 && locations>=0 && RigidOrderedShader::SupportsInput(4,uint64_t(locations));}
 static bool OptionalEligible(unsigned m){return EnvMode(m)?RigidOrderedRanges::StaticEnvironment():AlphaMode(m)?m==19 && RigidOrderedRanges::StandardAlpha():true;}
 struct Fixture {
+    static constexpr unsigned High = 65536;
+    IDirect3DVertexBuffer9 *HighVertices = nullptr;
     bool Borrowed=false,ViaWrapper=false;DX8VertexBufferClass *WrapperVertices=nullptr;DX8IndexBufferClass *WrapperIndices=nullptr;
     IDirect3D9 *Api=nullptr;PosixDevice9 *Device=nullptr;SdlGpuFrame *Frame=nullptr;
     IDirect3DVertexBuffer9 *Vertices=nullptr,*DynamicVertices=nullptr,*WideVertices=nullptr;IDirect3DIndexBuffer9 *Indices=nullptr,*Indices32=nullptr;IDirect3DTexture9 *Texture=nullptr;
@@ -79,6 +81,7 @@ struct Fixture {
             if(Vertices)Vertices->Release();
             if(DynamicVertices)DynamicVertices->Release();
             if(WideVertices)WideVertices->Release();
+            if(HighVertices)HighVertices->Release();
             if(Indices)Indices->Release();
             if(Indices32)Indices32->Release();
             if(Texture)Texture->Release();
@@ -122,10 +125,29 @@ struct Fixture {
         CHECK(Indices && Indices->Lock(0,0,&data,0)==D3D_OK);
         if(data)std::memcpy(data,indices,sizeof(indices));
         CHECK(Indices->Unlock()==D3D_OK);
-        CHECK(Device->CreateIndexBuffer(48,0,D3DFMT_INDEX32,D3DPOOL_MANAGED,&Indices32,nullptr)==D3D_OK);
-        const unsigned indices32[]={0,1,2,2,1,3,4,5,6,6,5,7};data=nullptr;
+        // Mode 15 exercises ordinary, ordered and indirect draws at offsets past
+        // the 16-bit boundary. The shadow setup still uses the first four vertices.
+        constexpr unsigned vertexBytes = (High + 8) * sizeof(Vertex);
+        constexpr unsigned indexBytes = (High + 12) * sizeof(uint32_t);
+        CHECK(Device->CreateVertexBuffer(vertexBytes,0,D3DFVF_XYZ|D3DFVF_NORMAL|D3DFVF_DIFFUSE|D3DFVF_TEX1,
+            D3DPOOL_MANAGED,&HighVertices,nullptr)==D3D_OK);
+        data=nullptr;
+        CHECK(HighVertices->Lock(0,0,&data,0)==D3D_OK);
+        if(data){
+            std::memset(data,0,vertexBytes);
+            std::memcpy(data,vertices,4*sizeof(Vertex));
+            std::memcpy(static_cast<Vertex *>(data)+High,vertices,sizeof(vertices));
+        }
+        CHECK(HighVertices->Unlock()==D3D_OK);
+        CHECK(Device->CreateIndexBuffer(indexBytes,0,D3DFMT_INDEX32,D3DPOOL_MANAGED,&Indices32,nullptr)==D3D_OK);
+        data=nullptr;
         CHECK(Indices32->Lock(0,0,&data,0)==D3D_OK);
-        if(data)std::memcpy(data,indices32,sizeof(indices32));
+        if(data){
+            std::memset(data,0,indexBytes);
+            auto *out=static_cast<uint32_t *>(data);
+            for(unsigned i=0;i<6;++i)out[i]=indices[i];
+            for(unsigned i=0;i<12;++i)out[High+i]=High+indices[i];
+        }
         CHECK(Indices32->Unlock()==D3D_OK);
         CHECK(Device->CreateTexture(2,2,1,0,D3DFMT_A8R8G8B8,D3DPOOL_MANAGED,&Texture,nullptr)==D3D_OK);
         D3DLOCKED_RECT lock={};
@@ -154,7 +176,7 @@ struct Fixture {
         if(ViaWrapper){DX8Wrapper::Apply_Render_State_Changes();
             DX8Wrapper::Flush_Deferred_D3D9_State();}
         CHECK(Device->SetFVF(D3DFVF_XYZ|D3DFVF_NORMAL|D3DFVF_DIFFUSE|(mode==26?D3DFVF_TEX2:D3DFVF_TEX1))==D3D_OK);
-        CHECK(Device->SetStreamSource(0,mode==7?DynamicVertices:mode==26?WideVertices:Vertices,0,mode==26?sizeof(Vertex)+8:sizeof(Vertex))==D3D_OK);
+        CHECK(Device->SetStreamSource(0,mode==7?DynamicVertices:mode==26?WideVertices:mode==15?HighVertices:Vertices,0,mode==26?sizeof(Vertex)+8:sizeof(Vertex))==D3D_OK);
         CHECK(Device->SetIndices(mode==15?Indices32:Indices)==D3D_OK);
         CHECK(Device->SetTexture(0,Texture)==D3D_OK);
         CHECK(Device->SetTexture(1,nullptr)==D3D_OK);
@@ -301,6 +323,11 @@ struct Fixture {
         Range ranges[24];
         D3DMATRIX worlds[24];
         for(unsigned n=0;n<24;++n){unsigned kind=mode==16?n%3:n%6==0 || n%6==1 || n%6==3?0:n%6==2?1:2;ranges[n]=kind==0?Range{0,0,6,0,4}:kind==1?Range{0,6,6,4,4}:Range{4,0,6,0,4};
+            if(mode==15){
+                ranges[n].FirstIndex+=High;
+                if(kind==0)ranges[n].VertexCount+=High;
+                else ranges[n].MinVertex+=High;
+            }
             auto &w=worlds[n];w={};
             float angle=.05f*float(n%5),c=std::cos(angle),s=std::sin(angle);w._11=c*.7f;w._12=s*.7f;w._21=-s*.9f;w._22=c*.9f;w._33=w._44=1;w._41=(int(n%6)-2.5f)*1.3f;w._42=(int(n/6)-1.5f)*1.3f;w._43=6+.02f*n;
             if(mode==5 || mode==16){w={};w._11=w._22=w._33=w._44=1;w._43=mode==16?6.0f:6.0f+(int(n%3)-1)*.0000003f;}

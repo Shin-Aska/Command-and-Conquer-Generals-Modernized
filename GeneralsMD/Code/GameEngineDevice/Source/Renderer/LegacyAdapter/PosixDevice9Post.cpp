@@ -1168,14 +1168,14 @@ bool PosixDevice9::Validate_Ordered_Rigid(const RigidOrderedRanges::Shared &shar
         || shared.IndexSize != (indices->format() == D3DFMT_INDEX32 ? 4u : 2u)) {
         return false;
     }
-    if (range.BaseVertex < 0 || !range.VertexCount || range.VertexCount > 65535
-        || range.MinVertex > 65535 || range.FirstIndex > 65535 || !range.IndexCount
-        || range.IndexCount % 3 || range.IndexCount / 3 > 65535) {
+    if (range.BaseVertex < 0 || !range.VertexCount || !range.IndexCount || range.IndexCount % 3) {
         return false;
     }
+    // Index width limits each stored vertex reference, not the number or offset of indices.
     if (uint64_t(range.FirstIndex) + range.IndexCount > shared.IndexBytes / shared.IndexSize
-        || uint64_t(shared.StreamOffset)
-            + (uint64_t(range.BaseVertex) + range.MinVertex + range.VertexCount) * shared.Stride > shared.VertexBytes) {
+        || shared.StreamOffset > shared.VertexBytes
+        || uint64_t(range.BaseVertex) + range.MinVertex + range.VertexCount
+            > (shared.VertexBytes - shared.StreamOffset) / shared.Stride) {
         return false;
     }
     const uint8_t *data = indices->storage().bytes() + uint64_t(range.FirstIndex) * shared.IndexSize;

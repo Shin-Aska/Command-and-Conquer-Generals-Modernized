@@ -762,11 +762,11 @@ static unsigned vertices_of(D3DPRIMITIVETYPE type, unsigned count)
 {
 	switch (type) {
 		case D3DPT_POINTLIST:		return count;
-		case D3DPT_LINELIST:		return count * 2;
+		case D3DPT_LINELIST:		return count <= UINT32_MAX / 2 ? count * 2 : 0;
 		case D3DPT_LINESTRIP:		return count + 1;
-		case D3DPT_TRIANGLELIST:	return count * 3;
+		case D3DPT_TRIANGLELIST:	return count <= UINT32_MAX / 3 ? count * 3 : 0;
 		case D3DPT_TRIANGLESTRIP:	return count + 2;
-		case D3DPT_TRIANGLEFAN:		return count + 2;
+		case D3DPT_TRIANGLEFAN:		return count <= UINT32_MAX / (3 * sizeof(uint32_t)) ? count + 2 : 0;
 		default:					return 0;
 	}
 }
@@ -1162,7 +1162,8 @@ RenderResult PosixDevice9::Gpu_Draw(const DrawCall &call, bool allowTerrainRelie
 	} phases(Sdl_Creation_Log_Asked());
 
 	const unsigned int reads = vertices_of(call.Type, call.PrimitiveCount);
-	if (reads == 0 && call.PrimitiveCount != 0) {
+	if (reads < call.PrimitiveCount
+		|| (call.Indexed && uint64_t(call.MinVertex) + call.VertexCount > UINT32_MAX)) {
 		if (SunActive) SunFailed = true;
 		return D3DERR_INVALIDCALL;
 	}

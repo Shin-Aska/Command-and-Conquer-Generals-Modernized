@@ -5,11 +5,18 @@
 #include <iostream>
 #include <cstdlib>
 #include <new>
+#include <vector>
 static size_t allocations = 0;
 static bool refuseEngineAllocation = false;
 void *operator new(size_t size) { ++allocations; if(refuseEngineAllocation){refuseEngineAllocation=false;throw ERROR_OUT_OF_MEMORY;} if (void *p = std::malloc(size ? size : 1)) return p; throw std::bad_alloc(); }
+// OptionalAllocation uses the nothrow overload. The MinGW runtime DLL's copy
+// can bypass the test executable's custom operator new and its failure probe.
+void *operator new(size_t size, const std::nothrow_t &) noexcept {
+    try { return ::operator new(size); } catch (...) { return nullptr; }
+}
 void operator delete(void *p) noexcept { std::free(p); }
 void operator delete(void *p, size_t) noexcept { std::free(p); }
+void operator delete(void *p, const std::nothrow_t &) noexcept { std::free(p); }
 // Checks stay active in the normal Release test build.
 #define CHECK(condition) do { \
     if (!(condition)) { \
@@ -46,6 +53,24 @@ int main() {
         CHECK(ProveFast(&a,1,&b,1,&path)==Proven && path==SortedIndexSuperset);
         b=a; b.Count=a.Count=65536*3+3; b.IndexBytes=a.IndexBytes=uint64_t(a.Count)*2;
         CHECK(ProveFast(&a,1,&b,1,&path)==Bound); // budgets before memcmp or any index read
+    }
+
+    {
+        // A later material pass can point at the same triangle above 16 bits.
+        // Equal low bits on a different vertex must never discard a shadow.
+        constexpr unsigned first = 65538;
+        std::vector<uint32_t> stream(first + 6);
+        for (unsigned i = 0; i < 6; ++i) stream[first + i] = 65536 + i % 3;
+        View a{stream.data(), (65536u + 3) * 12, 12, reinterpret_cast<const uint8_t *>(stream.data()),
+            stream.size() * sizeof(uint32_t), 4, first, 3, 1, 4, false};
+        View b = a;
+        b.Start += 3;
+        unsigned path;
+        CHECK(ProveFast(&a, 1, &b, 1, &path, true) == Proven && path == IdenticalIndexStream);
+        stream[b.Start] = 0;
+        CHECK(ProveFast(&a, 1, &b, 1, &path) == Geometry && path == SortedIndexSuperset);
+        stream[a.Start] = stream[b.Start] = 65539;
+        CHECK(ProveFast(&a, 1, &b, 1) == Format);
     }
 
     // Two primary triangles and their per-pass copies share the physical VB;

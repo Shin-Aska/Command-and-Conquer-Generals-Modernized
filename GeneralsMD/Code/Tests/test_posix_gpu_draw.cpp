@@ -560,6 +560,47 @@ static void check_min_vertex(PosixDevice9 *device)
 	indices->Release();
 }
 
+// The only visible triangles come after 65,536 degenerate ones. Truncating either
+// the draw range or the vertex references loses the green quad on readback.
+static void check_wide_model_ranges(PosixDevice9 *device)
+{
+	constexpr unsigned high = 65536, triangles = high + 2, first = high + 3;
+	constexpr unsigned vertexBytes = (high + 6) * sizeof(ScreenVertex);
+	constexpr unsigned indexBytes = (first + triangles * 3) * sizeof(uint32_t);
+	for (bool dynamic : {false, true}) {
+		const auto pool = dynamic ? D3DPOOL_DEFAULT : D3DPOOL_MANAGED;
+		const unsigned usage = D3DUSAGE_WRITEONLY | (dynamic ? D3DUSAGE_DYNAMIC : 0);
+		IDirect3DVertexBuffer9 *vertices = nullptr;
+		IDirect3DIndexBuffer9 *indices = nullptr;
+		CHECK(device->CreateVertexBuffer(vertexBytes, usage, SCREEN_FVF, pool, &vertices, nullptr) == D3D_OK);
+		CHECK(device->CreateIndexBuffer(indexBytes, usage, D3DFMT_INDEX32, pool, &indices, nullptr) == D3D_OK);
+		void *data = nullptr;
+		CHECK(vertices->Lock(0, 0, &data, dynamic ? D3DLOCK_DISCARD : 0) == D3D_OK);
+		memset(data, 0, vertexBytes);
+		quad(static_cast<ScreenVertex *>(data), 0, 0, 32, 32, 0.5f, RED);
+		quad(static_cast<ScreenVertex *>(data) + high, 8, 8, 24, 24, 0.5f, GREEN);
+		CHECK(vertices->Unlock() == D3D_OK);
+		CHECK(indices->Lock(0, 0, &data, dynamic ? D3DLOCK_DISCARD : 0) == D3D_OK);
+		memset(data, 0, indexBytes);
+		auto *tail = static_cast<uint32_t *>(data) + first + high * 3;
+		for (unsigned i = 0; i < 6; ++i) tail[i] = high + i;
+		CHECK(indices->Unlock() == D3D_OK);
+		begin(device, BLUE);
+		device->SetStreamSource(0, vertices, 0, sizeof(ScreenVertex));
+		device->SetIndices(indices);
+		CHECK(device->DrawIndexedPrimitive(D3DPT_TRIANGLELIST, 0, 0, high + 6, first, triangles) == D3D_OK);
+		CHECK(device->DrawIndexedPrimitive(D3DPT_TRIANGLELIST, 0, 0, high + 6, first, UINT32_MAX / 3 + 2) == D3DERR_INVALIDCALL);
+		CHECK(device->DrawIndexedPrimitive(D3DPT_TRIANGLELIST, 0, high, UINT32_MAX, first, 2) == D3DERR_INVALIDCALL);
+		read_back(device);
+		CHECK_PIXEL(16, 16, GREEN);
+		CHECK_PIXEL(2, 2, BLUE);
+		device->SetStreamSource(0, nullptr, 0, 0);
+		device->SetIndices(nullptr);
+		vertices->Release();
+		indices->Release();
+	}
+}
+
 static void check_clears_and_depth(PosixDevice9 *device)
 {
 	// A clear between draws hides the first.
@@ -2568,6 +2609,7 @@ int main()
 	check_textures(device);
 	check_fans_and_buffers(device);
 	check_min_vertex(device);
+	check_wide_model_ranges(device);
 	check_clears_and_depth(device);
 	check_render_targets(device);
 	check_dirty_mips(device);
