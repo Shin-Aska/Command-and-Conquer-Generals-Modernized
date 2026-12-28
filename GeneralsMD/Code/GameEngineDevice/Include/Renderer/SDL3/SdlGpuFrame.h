@@ -521,6 +521,7 @@ public:
 
 private:
 	SDL_GPUTexture *CleanWaterTextures[2]={nullptr,nullptr};
+	int CleanWaterWidth[2]={}, CleanWaterHeight[2]={};
 	SDL_GPUSampler *CleanWaterSamplers[2]={nullptr,nullptr};
 	uint64_t CleanWaterRevisions[2]={0,0},CleanWaterFailed[2]={0,0},CleanWaterUploads[2]={0,0};
 	struct PathResources;

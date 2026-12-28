@@ -985,6 +985,20 @@ void main(uint3 group : SV_GroupID, uint thread : SV_GroupIndex) {
 )HLSL";
 }
 
+// Replacing the shoreline clears the automatic heading before publishing the
+// new one. Both steps can advance the revision even when the same wind wins.
+// Compare the inputs to CleanInitialSpectrum at the next draw boundary. The
+// resolution is already part of the owning OceanResources.
+static auto cleanSpectrumInputs()
+{
+	const auto &p = WaterCleanSpectrum::Settings();
+	const auto &v = WaterTuning::Configured();
+	return std::array{p.windSpeed, p.fetch, p.swell, p.sea2Share, p.sea2Angle,
+		p.sea2Wavelength, p.sea2Spread, p.spread, double(WaterCleanSpectrum::SpectrumSplit()),
+		v[WaterTuning::HeightLong], v[WaterTuning::HeightMedium], v[WaterTuning::HeightFine],
+		WaterTuning::WindAngle(v)};
+}
+
 // Private native float targets bypass the legacy BGRA texture mirror. The field is independent of
 // window dimensions: resizing scene targets keeps both its seed and paused frame unchanged.
 struct SdlGpuFrame::OceanResources
@@ -998,6 +1012,7 @@ struct SdlGpuFrame::OceanResources
 	SDL_GPUSampler *Point=NULL,*Linear=NULL;
 	bool ArrayOutput = false, HeadedOutput = false;
 	unsigned TuningRevision=0;
+	decltype(cleanSpectrumInputs()) SpectrumInputs{};
 
 	SDL_GPUTexture *Map(unsigned index) const { return ArrayOutput?Array:Maps[index]; }
 
@@ -1327,6 +1342,7 @@ bool SdlGpuFrame::Upload_Ocean_Spectrum(bool cycle)
 	SDL_ReleaseGPUTransferBuffer(GpuDevice,transfer);
 	if(!submitted) return false;
 	Ocean->TuningRevision=WaterTuning::SpectrumRevision();
+	if (WaterCleanSpectrum::Enabled()) Ocean->SpectrumInputs = cleanSpectrumInputs();
 	WaterVesselBuoyancy::RenderSwell().Prepare(Resolution,initial);
 	return true;
 }
@@ -1352,11 +1368,15 @@ bool SdlGpuFrame::Prepare_Ocean(float time, unsigned resolution, unsigned cascad
 	const bool rebuild=!Ocean || (boundary && Ocean->Configuration.resolution!=requested.resolution
 		&& OceanFailedResolution!=requested.resolution);
 	if(OceanFailed && !Ocean && OceanFailedResolution==requested.resolution) return false;
-    if(WaterCleanSpectrum::Enabled() && boundary && !rebuild && Ocean->TuningRevision!=WaterTuning::SpectrumRevision()) {
-        if((!Commands.empty() || !Uploads.empty()) && !Flush())return false;
-        if(!Upload_Ocean_Spectrum(true))return false; // Keep the accepted resources and retry next frame.
-        OceanReady=false;OceanReadyCascades=0;++OceanGeneration;
-    }
+	if (WaterCleanSpectrum::Enabled() && boundary && !rebuild && Ocean->TuningRevision!=WaterTuning::SpectrumRevision()) {
+		if (Ocean->SpectrumInputs == cleanSpectrumInputs()) {
+			Ocean->TuningRevision = WaterTuning::SpectrumRevision();
+		} else {
+			if ((!Commands.empty() || !Uploads.empty()) && !Flush()) return false;
+			if (!Upload_Ocean_Spectrum(true)) return false; // Keep the accepted resources and retry next frame.
+			OceanReady=false; OceanReadyCascades=0; ++OceanGeneration;
+		}
+	}
 	if (!rebuild && OceanReady &&time == OceanTime && (OceanReadyCascades &cascades) == cascades)
 		return true;
 	const bool completion = !rebuild && OceanReady &&time == OceanTime;
@@ -3073,6 +3093,7 @@ void SdlGpuFrame::Clear_Clean_Water()
     for(unsigned i=0;i<2;++i) {
         if(CleanWaterTextures[i])Release_After_Batch(CleanWaterTextures[i],nullptr);
         CleanWaterTextures[i]=nullptr;CleanWaterRevisions[i]=CleanWaterFailed[i]=0;
+        CleanWaterWidth[i]=CleanWaterHeight[i]=0;
     }
 }
 
@@ -3088,7 +3109,8 @@ bool SdlGpuFrame::Prepare_Clean_Water(const WaterCleanPrecompute::Image &depth,c
     if(Batch_Is_Full() && !Flush())return false;
     SDL_GPUTexture *next[2]={nullptr,nullptr};
     auto fail=[&]() {
-        for(auto *texture:next)if(texture)SDL_ReleaseGPUTexture(GpuDevice,texture);
+        for(unsigned i=0;i<2;++i)
+            if(next[i] && next[i]!=CleanWaterTextures[i])SDL_ReleaseGPUTexture(GpuDevice,next[i]);
         CleanWaterFailed[0]=depth.revision;CleanWaterFailed[1]=rotation.revision;return false;
     };
     const SDL_GPUTextureUsageFlags usage=SDL_GPU_TEXTUREUSAGE_SAMPLER;
@@ -3106,6 +3128,19 @@ bool SdlGpuFrame::Prepare_Clean_Water(const WaterCleanPrecompute::Image &depth,c
             if(!CleanWaterSamplers[i])return fail();
         }
         if(CleanWaterRevisions[i]==image.revision && CleanWaterTextures[i])continue;
+        // All uploads precede all draws in a batch. SDL can cycle a complete
+        // rewrite for submitted work, but a recorded reader still needs the
+        // old handle until this batch is submitted.
+        auto *current=CleanWaterTextures[i];
+        if(current && CleanWaterWidth[i]==image.width && CleanWaterHeight[i]==image.height &&
+           std::none_of(Draws.begin(),Draws.end(),[current](const SdlRecordedDraw &draw) {
+               for(unsigned s=0;s<draw.SamplerCount;++s)if(draw.Textures[s]==current)return true;
+               for(unsigned s=0;s<draw.VertexSamplerCount;++s)if(draw.VertexTextures[s]==current)return true;
+               return false;
+           })) {
+            next[i]=current;
+            continue;
+        }
         SDL_GPUTextureCreateInfo info={};info.type=SDL_GPU_TEXTURETYPE_2D;
         info.format=SDL_GPU_TEXTUREFORMAT_R32G32B32A32_FLOAT;info.usage=usage;
         info.width=image.width;info.height=image.height;info.layer_count_or_depth=1;info.num_levels=1;
@@ -3119,11 +3154,13 @@ bool SdlGpuFrame::Prepare_Clean_Water(const WaterCleanPrecompute::Image &depth,c
     for(unsigned i=0;i<2;++i)if(next[i]) {
         const auto &image=*images[i];const size_t size=image.pixels.size()*sizeof(WaterCleanPrecompute::Pixel);
         memcpy(bytes,image.pixels.data(),size);
-        Queue_Texture_Upload(next[i],0,image.width,image.height,offset);
+        // Only an existing image can have earlier submitted readers.
+        Queue_Texture_Upload(next[i],0,image.width,image.height,offset,next[i]==CleanWaterTextures[i]);
         bytes+=size;offset+=uint32_t(size);
     }
     for(unsigned i=0;i<2;++i)if(next[i]) {
-        if(CleanWaterTextures[i])Release_After_Batch(CleanWaterTextures[i],nullptr);
+        if(CleanWaterTextures[i] && CleanWaterTextures[i]!=next[i])Release_After_Batch(CleanWaterTextures[i],nullptr);
+        CleanWaterWidth[i]=images[i]->width;CleanWaterHeight[i]=images[i]->height;
         CleanWaterTextures[i]=next[i];CleanWaterRevisions[i]=images[i]->revision;++CleanWaterUploads[i];
     }
     CleanWaterFailed[0]=CleanWaterFailed[1]=0;return true;

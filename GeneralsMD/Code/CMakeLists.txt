@@ -1601,6 +1601,16 @@ if(ZH_GAME_RENDERER STREQUAL "SDL_GPU")
   target_link_libraries(sdl_gpu_frame_selfcheck PRIVATE posixd3d9 SDL3::SDL3-static)
   add_test(NAME sdl_gpu_frame_selfcheck COMMAND sdl_gpu_frame_selfcheck)
 
+  if(ZH_SDL_GPU_DRIVER STREQUAL "vulkan")
+    # Exercise the clean ocean across heading resets and live edits in its own process.
+    add_test(NAME sdl_water_reservoir_fft COMMAND sdl_gpu_frame_selfcheck --water-fft-only)
+    set_tests_properties(sdl_water_reservoir_fft PROPERTIES SKIP_RETURN_CODE 77
+      ENVIRONMENT "ZH_WATER_CLEAN=1;ZH_WATER_TUNING=1;ZH_WATER_CLEAN_TRAVEL_MODE=auto")
+    if(ZH_PLATFORM_LINUX)
+      set_property(TEST sdl_water_reservoir_fft APPEND PROPERTY ENVIRONMENT "SDL_VIDEO_DRIVER=offscreen")
+    endif()
+  endif()
+
   if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     add_test(NAME sdl_water_compute_fft COMMAND ${CMAKE_COMMAND} -E env --unset=ZH_WATER_COMPUTE_FFT
       $<TARGET_FILE:sdl_gpu_frame_selfcheck> --water-compute-fft)
