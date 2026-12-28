@@ -59,13 +59,14 @@ class AABoxClass;
 class OBBoxClass;
 class SphereClass;
 class ChunkLoadClass;
+struct W3dMeshHeader3Struct;
 class AABTreeClass;
 class HTreeClass;
 class RenderInfoClass;
 
-// Define which kind of index vector to use (16- or 32 bit)
-typedef Vector3i16 TriIndex;
-//typedef Vector3i TriIndex;
+// W3dTriStruct stores three 32-bit vertex references. Keep them intact until
+// the renderer chooses a buffer format, including for collision and shadows.
+typedef Vector3i TriIndex;
 
 /*
 ** The following two defines control two space-saving optimizations.  In Renegade I've found
@@ -217,6 +218,7 @@ protected:
 	void							Generate_Culling_Tree(void);
 
 	// W3D chunk reading	
+	static bool					read_mesh_header(ChunkLoadClass & cload, W3dMeshHeader3Struct & header);
 	WW3DErrorType				read_chunks(ChunkLoadClass & cload);
 	WW3DErrorType				read_vertices(ChunkLoadClass & cload);
 	WW3DErrorType				read_vertex_normals(ChunkLoadClass & cload);

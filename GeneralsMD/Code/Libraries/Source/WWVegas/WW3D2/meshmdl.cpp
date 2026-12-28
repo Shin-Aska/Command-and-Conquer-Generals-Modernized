@@ -439,8 +439,8 @@ template <> inline unsigned int HashTemplateKeyClass<TriangleSide>::Get_Hash_Val
 
 struct SideIndexInfo
 {
-	unsigned short vidx1;
-	unsigned short vidx2;
+	unsigned vidx1;
+	unsigned vidx2;
 	unsigned polygon_index;
 	SideIndexInfo() {}
 	SideIndexInfo(int i) { WWASSERT(0); }

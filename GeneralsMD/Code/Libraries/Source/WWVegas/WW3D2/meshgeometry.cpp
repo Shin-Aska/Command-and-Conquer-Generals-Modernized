@@ -1560,6 +1560,27 @@ void MeshGeometryClass::Generate_Culling_Tree(void)
 }
 
 
+bool MeshGeometryClass::read_mesh_header(ChunkLoadClass & cload, W3dMeshHeader3Struct & header)
+{
+	if (!cload.Open_Chunk()) {
+		return false;
+	}
+	const bool valid = cload.Cur_Chunk_ID() == W3D_CHUNK_MESH_HEADER3
+		&& cload.Read(&header, sizeof(header)) == sizeof(header);
+	cload.Close_Chunk();
+
+	// Bound allocations before converting W3D counts to int. Even with six gap
+	// faces per original and four passes, the index buffer's byte size must fit.
+	constexpr uint32 maxCount = 4u * 1024u * 1024u;
+	if (!valid || header.NumTris > maxCount || header.NumVertices > maxCount
+			|| (header.NumTris == 0) != (header.NumVertices == 0)) {
+		return false;
+	}
+	const size_t geometryBytes = header.NumTris * sizeof(W3dTriStruct)
+		+ header.NumVertices * sizeof(W3dVectorStruct);
+	return !cload.Cur_Chunk_Depth() || geometryBytes <= cload.Cur_Chunk_Length();
+}
+
 /***********************************************************************************************
  * MeshGeometryClass::Load_W3D -- Load a mesh from a w3d file                                  *
  *                                                                                             *
@@ -1583,21 +1604,10 @@ WW3DErrorType MeshGeometryClass::Load_W3D(ChunkLoadClass & cload)
 	** chunk handling functions.  
 	*/
 
-	/*
-	**	Open the first chunk, it should be the mesh header
-	*/
-	cload.Open_Chunk();
-	
-	if (cload.Cur_Chunk_ID() != W3D_CHUNK_MESH_HEADER3) {
-		WWDEBUG_SAY(("Old format mesh mesh, no longer supported.\n"));
-		goto Error;
-	}
-	
 	W3dMeshHeader3Struct header;
-	if (cload.Read(&header,sizeof(W3dMeshHeader3Struct)) != sizeof(W3dMeshHeader3Struct)) {
-		goto Error;
+	if (!read_mesh_header(cload,header)) {
+		return WW3D_ERROR_LOAD_FAILED;
 	}
-	cload.Close_Chunk();
 
 	/*
 	** Process the header
@@ -1664,7 +1674,10 @@ WW3DErrorType MeshGeometryClass::Load_W3D(ChunkLoadClass & cload)
 		Set_Flag(CAST_SHADOW,true);
 	}
 
-	read_chunks(cload);
+	if (read_chunks(cload) != WW3D_ERROR_OK) {
+		return WW3D_ERROR_LOAD_FAILED;
+	}
+	if (Get_Flag(SKIN) && !get_bone_links(false)) Set_Flag(SKIN,false);
 
 	/*
 	** If this is a pre-3.0 mesh and it has vertex influences,
@@ -1690,10 +1703,6 @@ WW3DErrorType MeshGeometryClass::Load_W3D(ChunkLoadClass & cload)
 	}
 
 	return WW3D_ERROR_OK;
-
-Error:
-
-	return WW3D_ERROR_LOAD_FAILED;
 }
 
 
@@ -1787,6 +1796,7 @@ WW3DErrorType MeshGeometryClass::read_chunks(ChunkLoadClass & cload)
  *=============================================================================================*/
 WW3DErrorType MeshGeometryClass::read_vertices(ChunkLoadClass & cload)
 {
+	if (!VertexCount) return WW3D_ERROR_OK;
 	W3dVectorStruct vert;
 	Vector3 * loc = Vertex->Get_Array();
 	assert(loc);
@@ -1850,6 +1860,7 @@ WW3DErrorType MeshGeometryClass::read_vertex_normals(ChunkLoadClass & cload)
  *=============================================================================================*/
 WW3DErrorType MeshGeometryClass::read_triangles(ChunkLoadClass & cload)
 {
+	if (!PolyCount) return WW3D_ERROR_OK;
 	W3dTriStruct tri;
 
 	// cache pointers to various arrays in the surrender mesh
@@ -1865,10 +1876,13 @@ WW3DErrorType MeshGeometryClass::read_triangles(ChunkLoadClass & cload)
 			return WW3D_ERROR_LOAD_FAILED;
 		}
 
-		// set the vertex indices
-		vi[i].I = tri.Vindex[0];
-		vi[i].J = tri.Vindex[1];
-		vi[i].K = tri.Vindex[2];
+		// Validate before narrowing to the signed CPU representation. Collision,
+		// normal generation and rendering all dereference these indices directly.
+		const uint32 count = static_cast<uint32>(VertexCount);
+		if (tri.Vindex[0] >= count || tri.Vindex[1] >= count || tri.Vindex[2] >= count) {
+			return WW3D_ERROR_LOAD_FAILED;
+		}
+		vi[i] = TriIndex(tri.Vindex[0], tri.Vindex[1], tri.Vindex[2]);
 
 		// set the normal
 		peq[i].X = tri.Normal.X;

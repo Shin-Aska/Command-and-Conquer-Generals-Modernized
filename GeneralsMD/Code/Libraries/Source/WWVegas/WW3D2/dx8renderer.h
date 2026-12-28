@@ -315,7 +315,8 @@ private:
 	void Reset();
  	void clearVisibleSkinList();
 
-	unsigned int								VisibleVertexCount;
+	size_t										VisibleVertexCount;
+	unsigned									LargestVisibleSkin;
 	MeshClass *									VisibleSkinHead;
 	MeshClass *									VisibleSkinTail;
 

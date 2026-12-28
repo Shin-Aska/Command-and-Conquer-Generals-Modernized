@@ -79,6 +79,7 @@
 #include "htree.h"
 
 #include <algorithm>
+#include <array>
 #include <memory>
 #include <tuple>
 #include <cstdlib>
@@ -139,7 +140,8 @@ public:
 typedef MultiListClass<PolyRemover>			PolyRemoverList;
 typedef MultiListIterator<PolyRemover>		PolyRemoverListIterator;
 
-#define VERTEX_BUFFER_OVERFLOW	0xffff		//'Generals' flag to signal when a mesh didn't fit in streaming vertex buffer.
+// A deferred skin has no base vertex in this batch. 65535 is a valid offset.
+static const int VERTEX_BUFFER_OVERFLOW = -1;
 
 /**
 ** PolyRenderTaskClass
@@ -966,16 +968,15 @@ class Vertex_Split_Table
 	MeshModelClass* mmc;
 	bool npatch_enable;
 	unsigned polygon_count;
-	TriIndex* polygon_array;
-
-	bool allocated_polygon_array;
+	const TriIndex* polygon_array;
+	std::unique_ptr<TriIndex[]> combined_polygons;
 
 public:
 	Vertex_Split_Table(MeshModelClass* mmc_)
 		:
 		mmc(mmc_),
 		npatch_enable(false),
-		allocated_polygon_array(false)
+		polygon_array(mmc_->Get_Polygon_Array())
 	{
 		if (DX8Wrapper::Get_Current_Caps()->Support_NPatches() && mmc->Needs_Vertex_Normals()) {
 			if (mmc->Get_Flag(MeshGeometryClass::ALLOW_NPATCHES)) {
@@ -985,31 +986,13 @@ public:
 
 		const GapFillerClass* gap_filler=mmc->Get_Gap_Filler();
 		polygon_count=mmc->Get_Polygon_Count();
-		if (gap_filler) polygon_count+=gap_filler->Get_Polygon_Count();
-//		if (mmc->Get_Gap_Filler_Polygon_Count()) {
-			allocated_polygon_array=true;
-			polygon_array=W3DNEWARRAY TriIndex[polygon_count];
-			memcpy(
-				polygon_array,
-				mmc->Get_Polygon_Array(),
-				mmc->Get_Polygon_Count()*sizeof(TriIndex));
-			if (gap_filler) {
-				memcpy(
-					polygon_array+mmc->Get_Polygon_Count(),
-					gap_filler->Get_Polygon_Array(),
-					gap_filler->Get_Polygon_Count()*sizeof(TriIndex));
-			}
-//		}
-//		else {
-//			polygon_array=const_cast<TriIndex*>(mmc->Get_Polygon_Array());
-//		}
-
-	}
-
-	~Vertex_Split_Table()
-	{
-		if (allocated_polygon_array) {
-			delete[] polygon_array;
+		if (gap_filler && gap_filler->Get_Polygon_Count()) {
+			polygon_count+=gap_filler->Get_Polygon_Count();
+			combined_polygons.reset(W3DNEWARRAY TriIndex[polygon_count]);
+			std::copy_n(polygon_array,mmc->Get_Polygon_Count(),combined_polygons.get());
+			std::copy_n(gap_filler->Get_Polygon_Array(),gap_filler->Get_Polygon_Count(),
+				combined_polygons.get()+mmc->Get_Polygon_Count());
+			polygon_array=combined_polygons.get();
 		}
 	}
 
@@ -1101,9 +1084,9 @@ public:
 		return mmc;
 	}
 
-	unsigned short* Get_Polygon_Array(unsigned pass)
+	const TriIndex* Get_Polygon_Array() const
 	{
-		return (unsigned short*)polygon_array;
+		return polygon_array;
 	}
 };
 
@@ -1278,79 +1261,57 @@ void DX8FVFCategoryContainer::Insert_To_Texture_Category(
 	}
 }
 
-const unsigned MAX_ADDED_TYPE_COUNT=64;
-struct Textures_Material_And_Shader_Booking_Struct
-{
-	TextureClass* added_textures[MeshMatDescClass::MAX_TEX_STAGES][MAX_ADDED_TYPE_COUNT];
-	VertexMaterialClass* added_materials[MAX_ADDED_TYPE_COUNT];
-	ShaderClass added_shaders[MAX_ADDED_TYPE_COUNT];
-	unsigned added_type_count;
-
-	Textures_Material_And_Shader_Booking_Struct() : added_type_count(0) {}
-
-	bool Add_Textures_Material_And_Shader(TextureClass** texs, VertexMaterialClass* mat, ShaderClass shd)
-	{
-		for (unsigned a=0;a<added_type_count;++a) {
-			// Compare textures
-			bool all_textures_same = true;
-			for (unsigned int stage = 0; stage < MeshMatDescClass::MAX_TEX_STAGES; stage++) {
-				all_textures_same = all_textures_same && (texs[stage] == added_textures[stage][a]);
-			}
-			if (all_textures_same && Equal_Material(mat,added_materials[a]) && shd==added_shaders[a]) {
-				return false;
-			}
-		}
-		WWASSERT(added_type_count<MAX_ADDED_TYPE_COUNT);
-		for (unsigned int stage = 0; stage < MeshMatDescClass::MAX_TEX_STAGES; stage++) {
-			added_textures[stage][added_type_count]=texs[stage];
-		}
-		added_materials[added_type_count]=mat;
-		added_shaders[added_type_count]=shd;
-		added_type_count++;
-		return true;
-	}
-};
-
 void DX8FVFCategoryContainer::Generate_Texture_Categories(Vertex_Split_Table& split_table,unsigned vertex_offset)
 {
 	int polygon_count=split_table.Get_Polygon_Count();
-	int index_count=polygon_count*3*split_table.Get_Pass_Count(); 
+	const unsigned index_count=polygon_count*3u*split_table.Get_Pass_Count();
 
 	/*
 	** If we don't have an index buffer yet, allocate one.  Make it hold at least 12000 entries,
 	** more if the mesh requires it.  
 	*/
 	if (!index_buffer) {
-		int ib_size=12000;  
-		if (ib_size<index_count) ib_size=index_count;
+		// The number of entries and the width of each vertex reference are independent.
+		// A dense mesh can have hundreds of thousands of indices into a small vertex buffer.
+		const unsigned ib_size=std::max(12000u,index_count);
+		const bool wide=vertex_offset+split_table.Get_Vertex_Count()>65535u;
 		if (sorting) {
-			index_buffer=NEW_REF(SortingIndexBufferClass,(ib_size));
+			index_buffer=NEW_REF(SortingIndexBufferClass,(ib_size,wide));
 		}
 		else {
 			index_buffer=NEW_REF(DX8IndexBufferClass,(
 				ib_size,
-				(DX8Wrapper::Get_Current_Caps()->Support_NPatches() && WW3D::Get_NPatches_Level()>1) ? DX8IndexBufferClass::USAGE_NPATCHES : DX8IndexBufferClass::USAGE_DEFAULT));
+				(DX8Wrapper::Get_Current_Caps()->Support_NPatches() && WW3D::Get_NPatches_Level()>1) ? DX8IndexBufferClass::USAGE_NPATCHES : DX8IndexBufferClass::USAGE_DEFAULT,wide));
 		}
 	}
 
+	// Match Equal_Material and keep first-use ordering, including on models with
+	// more than 64 texture/material combinations. Uniform passes need no search.
+	using Textures = std::array<TextureClass *,MeshMatDescClass::MAX_TEX_STAGES>;
+	using Category = std::tuple<Textures, unsigned long, unsigned>;
+	std::vector<Category> seen;
+	const auto *model=split_table.Get_Mesh_Model_Class();
 	for (unsigned pass=0;pass<split_table.Get_Pass_Count();++pass) {
-		Textures_Material_And_Shader_Booking_Struct textures_material_and_shader_booking;
-
+		seen.clear();
+		bool varied=model->Has_Material_Array(pass) || model->Has_Shader_Array(pass);
+		for (int stage=0;stage<MeshMatDescClass::MAX_TEX_STAGES;++stage)
+			varied=varied || model->Has_Texture_Array(pass,stage);
 		unsigned old_used_indices=used_indices;
 
 		for (int i=0;i<polygon_count;++i) {
-			TextureClass* textures[MeshMatDescClass::MAX_TEX_STAGES];
-			// disabled this assert as MAX_TEXTURE_STAGES is now 8, but legacy MeshMat::MAX_TEX_STAGES is still 2
-	//		WWASSERT(MAX_TEXTURE_STAGES==MeshMatDescClass::MAX_TEX_STAGES);
-			for (int stage=0;stage<MeshMatDescClass::MAX_TEX_STAGES;stage++) 
-			{
+			Textures textures;
+			for (int stage=0;stage<MeshMatDescClass::MAX_TEX_STAGES;stage++) {
 				textures[stage]=split_table.Peek_Texture(i,pass,stage);
 			}
 			VertexMaterialClass* mat=split_table.Peek_Material(i,pass);
 			ShaderClass shader=split_table.Peek_Shader(i,pass);
-			if (!textures_material_and_shader_booking.Add_Textures_Material_And_Shader(textures,mat,shader)) continue;
-
-			Insert_To_Texture_Category(split_table,textures,mat,shader,pass,vertex_offset);
+			if (varied) {
+				const Category key(textures,mat ? mat->Get_CRC() : 0,shader.Get_Bits());
+				if (std::find(seen.begin(),seen.end(),key)!=seen.end()) continue;
+				seen.push_back(key);
+			}
+			Insert_To_Texture_Category(split_table,textures.data(),mat,shader,pass,vertex_offset);
+			if (!varied) break;
 		}
 
 		int new_inds=used_indices-old_used_indices;
@@ -1364,6 +1325,7 @@ DX8SkinFVFCategoryContainer::DX8SkinFVFCategoryContainer(bool sorting)
 	:
 	DX8FVFCategoryContainer(DX8_FVF_XYZNUV1,sorting),
 	VisibleVertexCount(0),
+	LargestVisibleSkin(0),
 	VisibleSkinHead(NULL),
 	VisibleSkinTail(NULL)
 {
@@ -1492,20 +1454,10 @@ void DX8SkinFVFCategoryContainer::Render(void)
 	DX8Wrapper::Set_Vertex_Buffer(NULL);	// Free up the reference to the current vertex buffer
 														// (in case it is the dynamic, which may have to be resized)
 
-	//'Generals' customization to allow more than 65535 vertices
-	unsigned int maxVertexCount=VisibleVertexCount;
-	if (maxVertexCount > 65535)
-	{	//clamp vertex count to maximum size that can be indexed by 16-bit index
-		maxVertexCount = 65535;
-	}
-
-	DynamicVBAccessClass vb(
-		sorting ? BUFFER_TYPE_DYNAMIC_SORTING : BUFFER_TYPE_DYNAMIC_DX8,
-		dynamic_fvf_type,
-		maxVertexCount);
-	SNAPSHOT_SAY(("DynamicVBAccess - %s - %d vertices\n",sorting ? "sorting" : "non-sorting",VisibleVertexCount));
-
-	unsigned int renderedVertexCount=0;
+	// Always fit at least one whole skin, even when it needs a dedicated wide buffer.
+	const unsigned maxVertexCount=std::max(LargestVisibleSkin,
+		(unsigned)std::min<size_t>(VisibleVertexCount,65535));
+	size_t renderedVertexCount=0;
 
 	// Every mesh deforms into its own slice of the scratch buffers, so the fill can run on the job
 	// pool; sized here because a job must not allocate.
@@ -1516,6 +1468,9 @@ void DX8SkinFVFCategoryContainer::Render(void)
 	MeshClass * remainingMesh = VisibleSkinHead;
 	while (renderedVertexCount < VisibleVertexCount)
 	{	mesh = remainingMesh;
+		// A deferred sorting pass may still own the previous batch.
+		DynamicVBAccessClass vb(sorting ? BUFFER_TYPE_DYNAMIC_SORTING : BUFFER_TYPE_DYNAMIC_DX8,
+			dynamic_fvf_type,maxVertexCount);
 		{	DynamicVBAccessClass::WriteLockClass l(&vb);
 			VertexFormatXYZNDUV2 * dest_verts = l.Get_Formatted_Vertex_Array();
 			unsigned vertex_offset=0;
@@ -1592,6 +1547,7 @@ void DX8SkinFVFCategoryContainer::Render(void)
 bool DX8SkinFVFCategoryContainer::Check_If_Mesh_Fits(MeshModelClass* mmc)
 {
 	if (!index_buffer) return true;	// No IB created - mesh will fit as a new ib will be created when inserting
+	if (!index_buffer->Is_Wide() && mmc->Get_Vertex_Count()>65535) return false;
 	int required_polygons=mmc->Get_Polygon_Count();
 	if (mmc->Get_Gap_Filler()) {
 		required_polygons+=mmc->Get_Gap_Filler()->Get_Polygon_Count();
@@ -1614,6 +1570,7 @@ void DX8SkinFVFCategoryContainer::clearVisibleSkinList()
 	VisibleSkinHead = NULL;
 	VisibleSkinTail = NULL;
 	VisibleVertexCount = 0;
+	LargestVisibleSkin = 0;
 }
 void DX8SkinFVFCategoryContainer::Add_Visible_Skin(MeshClass * mesh) 
 {
@@ -1626,7 +1583,9 @@ void DX8SkinFVFCategoryContainer::Add_Visible_Skin(MeshClass * mesh)
 		VisibleSkinTail = mesh;
 	mesh->Set_Next_Visible_Skin(VisibleSkinHead);
 	VisibleSkinHead = mesh;
-	VisibleVertexCount += mesh->Peek_Model()->Get_Vertex_Count();
+	const unsigned count = mesh->Peek_Model()->Get_Vertex_Count();
+	VisibleVertexCount += count;
+	LargestVisibleSkin = std::max(LargestVisibleSkin,count);
 }
 
 
@@ -1695,12 +1654,12 @@ unsigned DX8TextureCategoryClass::Add_Mesh(
 #ifndef ENABLE_STRIPING
 		bool stripify=false;
 #else
-		bool stripify=true;
+		bool stripify=!index_buffer->Is_Wide() && index_count<=65535;
 		if (index_buffer->Type()==BUFFER_TYPE_SORTING || index_buffer->Type()==BUFFER_TYPE_DYNAMIC_SORTING) {
 			stripify=false;
 		}
-#endif;
-		const TriIndex* src_indices=(const TriIndex*)split_table.Get_Polygon_Array(pass);//mmc->Get_Polygon_Array();
+#endif
+		const TriIndex* src_indices=split_table.Get_Polygon_Array();
 
 		if (stripify) {
 			int* triangles=W3DNEWARRAY int[index_count];
@@ -1782,10 +1741,10 @@ unsigned DX8TextureCategoryClass::Add_Mesh(
 			PolygonRendererList.Add_Tail(p_renderer);
 
 			IndexBufferClass::AppendLockClass l(index_buffer,index_offset,index_count);
-			unsigned short* dst_indices=l.Get_Index_Array();
-
-			unsigned short vmin=0xffff;
-			unsigned short vmax=0;
+			unsigned *wide=index_buffer->Is_Wide() ? l.Get_Index_Array32() : NULL;
+			unsigned short *narrow=index_buffer->Is_Wide() ? NULL : l.Get_Index_Array();
+			unsigned vmin=~0u;
+			unsigned vmax=0;
 
 			/*
 			** Iterate over the polys for this pass, adding each one that matches this texture+material+shader
@@ -1799,25 +1758,16 @@ unsigned DX8TextureCategoryClass::Add_Mesh(
 				ShaderClass shd=split_table.Peek_Shader(i,pass);
 
 				if (all_textures_same && Equal_Material(mat,material) && shd==shader) {
-					unsigned short idx;
-
-					idx=(unsigned short)(src_indices[i][0]+vertex_offset);
-					vmin=MIN(vmin,idx);
-					vmax=MAX(vmax,idx);
-					*dst_indices++=idx;
-//					WWDEBUG_SAY(("%d, ",idx));
-
-					idx=(unsigned short)(src_indices[i][1]+vertex_offset);
-					vmin=MIN(vmin,idx);
-					vmax=MAX(vmax,idx);
-					*dst_indices++=idx;
-//					WWDEBUG_SAY(("%d, ",idx));
-
-					idx=(unsigned short)(src_indices[i][2]+vertex_offset);
-					vmin=MIN(vmin,idx);
-					vmax=MAX(vmax,idx);
-					*dst_indices++=idx;
-//					WWDEBUG_SAY(("%d\n",idx));
+					for (int corner=0;corner<3;++corner) {
+						const unsigned idx=src_indices[i][corner]+vertex_offset;
+						vmin=std::min(vmin,idx);
+						vmax=std::max(vmax,idx);
+						if (wide) *wide++=idx;
+						else {
+							WWASSERT(idx<=65535);
+							*narrow++=(unsigned short)idx;
+						}
+					}
 				}
 			}
 
@@ -2385,6 +2335,9 @@ void DX8MeshRendererClass::Unregister_Mesh_Type(MeshModelClass* mmc)
 
 void DX8MeshRendererClass::Register_Mesh_Type(MeshModelClass* mmc)
 {
+	// A failed large GPU allocation can ask to invalidate the cache while the
+	// new container is still being filled. Keep it alive until the next flush.
+	FlushWindowClass window(false);
 	WWMEMLOG(MEM_GEOMETRY);
 #ifdef ENABLE_CATEGORY_LOG
 	WWDEBUG_SAY(("Registering mesh: %s (%d polys, %d verts + %d gap polygons)\n",mmc->Get_Name(),mmc->Get_Polygon_Count(),mmc->Get_Vertex_Count(),mmc->Get_Gap_Filler_Polygon_Count()));
@@ -2732,11 +2685,9 @@ static int Describe_Shadow_Caster_Piece(DX8PolygonRendererClass * renderer, bool
 		}
 	}
 
-	record.StartIndex = (unsigned short)renderer->Get_Index_Offset();
+	record.StartIndex = renderer->Get_Index_Offset();
 	record.Strip = renderer->Is_Strip();
-	record.IndexCount = record.Strip
-		? (unsigned)(unsigned short)(renderer->Get_Index_Count() - 2) + 2
-		: (unsigned)(unsigned short)(renderer->Get_Index_Count() / 3) * 3;
+	record.IndexCount = renderer->Get_Index_Count();
 	// ShaderClass::Apply's cull and depth test; which way the cull faces is read when the run is made.
 	record.Culled = shader.Get_Cull_Mode() != 0;
 	record.DepthFunction = (unsigned long)(int(shader.Get_Depth_Compare()) + 1);

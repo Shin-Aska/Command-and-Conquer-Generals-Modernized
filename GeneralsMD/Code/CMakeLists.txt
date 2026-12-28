@@ -1719,6 +1719,16 @@ if(ZH_GAME_RENDERER STREQUAL "SDL_GPU")
   add_test(NAME test_renderer_lighting_gpu COMMAND test_renderer_lighting --gpu)
   set_tests_properties(test_renderer_lighting_gpu PROPERTIES SKIP_RETURN_CODE 77 RUN_SERIAL TRUE)
 
+  add_executable(test_large_mesh_loader ${CMAKE_CURRENT_SOURCE_DIR}/Tests/test_large_mesh_loader.cpp)
+  set_target_properties(test_large_mesh_loader PROPERTIES CXX_STANDARD 17)
+  target_include_directories(test_large_mesh_loader PRIVATE ${ZH_LEGACY_RENDER_DIR})
+  target_link_libraries(test_large_mesh_loader PRIVATE w3ddevice ww3d2
+    $<$<BOOL:${ZH_PLATFORM_POSIX}>:posixdevice> gameengine SDL3::SDL3-static test_harness)
+  if(MINGW)
+    target_link_options(test_large_mesh_loader PRIVATE -static-libstdc++)
+  endif()
+  add_test(NAME test_large_mesh_loader COMMAND test_large_mesh_loader)
+
   if(ZH_PLATFORM_LINUX)
     add_executable(test_renderer_ordered ${CMAKE_CURRENT_SOURCE_DIR}/Tests/test_renderer_ordered.cpp)
     set_target_properties(test_renderer_ordered PROPERTIES CXX_STANDARD 17)
