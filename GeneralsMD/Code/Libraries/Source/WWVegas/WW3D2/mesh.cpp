@@ -931,7 +931,10 @@ void MeshClass::Render_Material_Pass(MaterialPassClass * pass,IndexBufferClass *
 		//MW: Need uninstall custom materials in case they leave D3D in unknown state
 		pass->UnInstall_Materials();
 
-	} else if ((pass->Get_Cull_Volume() != NULL) && (MaterialPassClass::Is_Per_Polygon_Culling_Enabled())) {
+	} else if (pass->Get_Cull_Volume() && MaterialPassClass::Is_Per_Polygon_Culling_Enabled()
+			&& Model->Get_Vertex_Count() <= 65535 && Model->Get_Polygon_Count() <= 65535 / 3) {
+		// The temporary per-polygon culling buffer uses 16-bit counts and indices.
+		// Larger meshes draw the complete pass with their registered geometry below.
 		
 		/*
 		** Generate the APT 

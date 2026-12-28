@@ -145,7 +145,7 @@ public:
 
 protected:
 
-	int														Process_Material_Run(int start_index);
+	int														Process_Material_Run(int start_index, int end_index);
 
 	/*
 	** Connectivity
@@ -172,10 +172,10 @@ protected:
 	struct DecalStruct
 	{	
 		uint32	DecalID;
-		uint16	VertexStartIndex;
-		uint16	VertexCount;
-		uint16	FaceStartIndex;
-		uint16	FaceCount;
+		int	VertexStartIndex;
+		int	VertexCount;
+		int	FaceStartIndex;
+		int	FaceCount;
 	};
 	
 	SimpleDynVecClass<DecalStruct>					Decals;
@@ -210,7 +210,7 @@ public:
 
 protected:
 
-	int														Process_Material_Run(int start_index);
+	int														Process_Material_Run(int start_index, int end_index);
 
 	/*
 	** Connectivity
@@ -236,10 +236,10 @@ protected:
 	struct DecalStruct
 	{	
 		uint32	DecalID;
-		uint16	VertexStartIndex;
-		uint16	VertexCount;
-		uint16	FaceStartIndex;
-		uint16	FaceCount;
+		int	VertexStartIndex;
+		int	VertexCount;
+		int	FaceStartIndex;
+		int	FaceCount;
 	};
 	
 	SimpleDynVecClass<DecalStruct>					Decals;

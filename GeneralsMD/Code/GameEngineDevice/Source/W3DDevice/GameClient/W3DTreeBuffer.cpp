@@ -63,6 +63,8 @@ enum
 #include "W3DDevice/GameClient/FoliagePlacement.h"
 #include "W3DDevice/GameClient/W3DWater.h"
 
+#include <algorithm>
+#include <climits>
 #include <stdio.h>
 #include <string.h>
 #include <assetmgr.h>
@@ -502,8 +504,8 @@ void W3DTreeBuffer::cull(const CameraClass * camera, const CameraClass *sunCamer
 		 trees are counted first and the box only adds what the room left over holds.
 		 ponytail: one whole buffer is kept spare for what each buffer's last break wastes; an exact
 		 packing would have to fill the screen's trees first, which the fill loop does not do. */
-	Int roomVertices = 0;
-	Int roomIndices = 0;
+	long long roomVertices = 0;
+	long long roomIndices = 0;
 	if (sunCamera) {
 		m_sunCasterTrees = 0;
 		roomVertices = (MAX_BUFFERS - 1) * MAX_TREE_VERTEX;
@@ -1177,13 +1179,16 @@ void W3DTreeBuffer::loadTreesInVertexAndIndexBuffers(RefRenderObjListIterator *p
 
 
 
-			// If we happen to have too many trees, stop.
+			// A tree that cannot fit even an empty buffer must not block all following trees.
+			Int numIndex = m_treeTypes[type].m_mesh->Peek_Model()->Get_Polygon_Count();
+			if (numVertex+2 >= MAX_TREE_VERTEX || 3*numIndex+6 >= MAX_TREE_INDEX) {
+				continue;
+			}
 			if (m_curNumTreeVertices[bNdx]+numVertex+2>= MAX_TREE_VERTEX) {
 				DEBUG_LOG(("TREEBUDGET buffer %d full at %d vertices, tree %d of %d\n",
 					bNdx, m_curNumTreeVertices[bNdx], curTree, m_numTrees));
 				break;
 			}
-			Int numIndex = m_treeTypes[type].m_mesh->Peek_Model()->Get_Polygon_Count();
 			const TriIndex *pPoly = m_treeTypes[type].m_mesh->Peek_Model()->Get_Polygon_Array();
 			if (m_curNumTreeIndices[bNdx]+3*numIndex+6 >= MAX_TREE_INDEX) {
 				DEBUG_LOG(("TREEBUDGET buffer %d full at %d indices, tree %d of %d\n",
@@ -2354,9 +2359,9 @@ void W3DTreeBuffer::drawModelShadows(CameraClass *camera, Real stretchX, Real st
 	DX8Wrapper::Set_Texture(1, NULL);
 
 	for (t=0; t<m_numShadowTextures; t++) {
-		//two passes over the list: the dynamic buffers have to be asked for an exact size
+		// Keep the existing per-texture vertex budget. Dense meshes can need more
+		// than one dynamic index buffer even when their vertices fit comfortably.
 		Int numVertex = 0;
-		Int numIndex = 0;
 		for (i=0; i<m_numModelShadows; i++) {
 			if (!m_modelShadows[i].visible) {
 				continue;
@@ -2371,28 +2376,26 @@ void W3DTreeBuffer::drawModelShadows(CameraClass *camera, Real stretchX, Real st
 					continue;
 				}
 				numVertex += model->Get_Vertex_Count();
-				numIndex += 3*model->Get_Polygon_Count();
 			}
 		}
-		if (numVertex == 0 || numIndex == 0) {
+		if (numVertex == 0) {
 			continue;
 		}
 
 		//DynamicVBAccessClass hands out one format and one only, and asserts on it in a debug build;
 		//in Release a mismatch is silent and every vertex comes out of the buffer at the wrong stride
 		DynamicVBAccessClass vbAccess(BUFFER_TYPE_DYNAMIC_DX8, DX8_FVF_XYZNDUV2, numVertex);
-		DynamicIBAccessClass ibAccess(BUFFER_TYPE_DYNAMIC_DX8, numIndex);
+		MeshModelClass *parts[MAX_SHADOW_BATCH_VERTEX / 3];
+		Int partCount = 0;
+		unsigned long long remaining = 0;
 		{
 			DynamicVBAccessClass::WriteLockClass vbLock(&vbAccess);
-			DynamicIBAccessClass::WriteLockClass ibLock(&ibAccess);
 			VertexFormatXYZNDUV2 *vb = vbLock.Get_Formatted_Vertex_Array();
-			UnsignedShort *ib = ibLock.Get_Index_Array();
-			if (vb == NULL || ib == NULL) {
+			if (vb == NULL) {
 				continue;
 			}
 
 			Int curVertex = 0;
-			Int curIndex = 0;
 			for (i=0; i<m_numModelShadows; i++) {
 				if (!m_modelShadows[i].visible) {
 					continue;
@@ -2405,7 +2408,7 @@ void W3DTreeBuffer::drawModelShadows(CameraClass *camera, Real stretchX, Real st
 					MeshModelClass *model = m_modelShadows[i].mesh[k]->Peek_Model();
 					Int meshVerts = model->Get_Vertex_Count();
 					Int meshPolys = model->Get_Polygon_Count();
-					if (curVertex + meshVerts > numVertex || curIndex + 3*meshPolys > numIndex) {
+					if (meshVerts < 3 || meshPolys <= 0 || curVertex + meshVerts > numVertex) {
 						continue;
 					}
 					const Vector3 *pVert = model->Get_Vertex_Array();
@@ -2418,7 +2421,6 @@ void W3DTreeBuffer::drawModelShadows(CameraClass *camera, Real stretchX, Real st
 					Real baseZ = m_modelShadows[i].baseZ;
 
 					Int v;
-					Int startVertex = curVertex;
 					for (v=0; v<meshVerts; v++) {
 						Vector3 world;
 						Matrix3D::Transform_Vector(xform, pVert[v], &world);
@@ -2450,24 +2452,49 @@ void W3DTreeBuffer::drawModelShadows(CameraClass *camera, Real stretchX, Real st
 						vb[curVertex].v2 = 0.0f;
 						curVertex++;
 					}
-					for (v=0; v<meshPolys; v++) {
-						ib[curIndex++] = startVertex + pPoly[v].I;
-						ib[curIndex++] = startVertex + pPoly[v].J;
-						ib[curIndex++] = startVertex + pPoly[v].K;
-					}
+					parts[partCount++] = model;
+					remaining += meshPolys;
 				}
 			}
 			numVertex = curVertex;
-			numIndex = curIndex;
 		}
-		if (numIndex == 0) {
+		if (!remaining) {
 			continue;
 		}
 
 		DX8Wrapper::Set_Texture(0, m_shadowTextures[t]);
-		DX8Wrapper::Set_Index_Buffer(ibAccess, 0);
 		DX8Wrapper::Set_Vertex_Buffer(vbAccess);
-		DX8Wrapper::Draw_Triangles(0, numIndex/3, 0, numVertex);
+		Int part = 0, face = 0, startVertex = 0;
+		while (remaining) {
+			const Int triangles = (Int)(std::min)(remaining, USHRT_MAX / 3ull);
+			DynamicIBAccessClass ibAccess(BUFFER_TYPE_DYNAMIC_DX8, (UnsignedShort)(3 * triangles));
+			{
+				DynamicIBAccessClass::WriteLockClass ibLock(&ibAccess);
+				UnsignedShort *ib = ibLock.Get_Index_Array();
+				if (!ib) break;
+				Int left = triangles;
+				while (left) {
+					auto *model = parts[part];
+					const Int count = (std::min)(left, model->Get_Polygon_Count() - face);
+					const TriIndex *polys = model->Get_Polygon_Array() + face;
+					for (Int p=0; p<count; ++p) {
+						*ib++ = startVertex + polys[p].I;
+						*ib++ = startVertex + polys[p].J;
+						*ib++ = startVertex + polys[p].K;
+					}
+					left -= count;
+					face += count;
+					if (face == model->Get_Polygon_Count()) {
+						startVertex += model->Get_Vertex_Count();
+						++part;
+						face = 0;
+					}
+				}
+			}
+			DX8Wrapper::Set_Index_Buffer(ibAccess, 0);
+			DX8Wrapper::Draw_Triangles(0, triangles, 0, numVertex);
+			remaining -= triangles;
+		}
 	}
 
 	DX8Wrapper::Invalidate_Cached_Render_States();
