@@ -5926,6 +5926,8 @@ Bool W3DDisplay::preloadRenderPipelines(RenderWarmupPhase phase)
 	const bool modernWater = modern && TheGlobalData->m_waterStyle != 0 && ModernWater::Supported();
 	RenderWarmupOptions options;
 	options.Phase = phase;
+	options.ModernEffects = modern;
+	options.DirectionalLights = TheGlobalData->m_numGlobalLights;
 	options.HemiAmbient = modern && TheGlobalData->m_hemiAmbient;
 	options.TeamGlow = modern && TheGlobalData->m_teamGlow;
 	options.ShadowMap = modern && TheGlobalData->m_shadowMap;
@@ -5952,8 +5954,8 @@ Bool W3DDisplay::preloadRenderPipelines(RenderWarmupPhase phase)
 				options.ShroudHeight = shroud->getTextureHeight();
 			}
 		}
-		options.ModernEffects = modern;
 		options.Heat = modern && TheGlobalData->m_useHeatEffects;
+		options.RenderScalePercent = TheGlobalData->m_renderScale;
 		options.SunShafts = options.ShadowMap && TheGlobalData->m_sunShafts > 0;
 	}
 	auto &waterConfiguration = WaterPerformanceSettings::Applied();

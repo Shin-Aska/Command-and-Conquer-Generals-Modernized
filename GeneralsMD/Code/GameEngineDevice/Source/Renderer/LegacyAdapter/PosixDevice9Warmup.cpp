@@ -426,6 +426,62 @@ struct PipelineWarmup
         }
     }
 
+    void buildingEffects(const PipelineTarget &occluder)
+    {
+        if (!options.ModernEffects) return;
+        // Losing power can introduce the outage shader on both cutouts
+        // and solid building faces. Their light strips have two UV sets,
+        // additive blending and no shadow receiving, even on a shadowed map.
+        auto outage = pixelDescription(0, false, options.ShadowMap);
+        outage.DrawEffect = DRAW_EFFECT_OUTAGE;
+        const auto lit = vertexDescription(mesh, 1, true, 1);
+        world(lit, outage, Opaque);
+        outage.PixelPipeline.AlphaTestEnabled = true;
+        world(lit, outage, AlphaDepthWrite);
+        world(lit, pixelDescription(3, false, options.ShadowMap), Opaque);
+        const auto glow = hdrScene ? Glow : OnePlusOne;
+        const auto paint = pixelDescription(0, false, false);
+        auto lightsOut = paint;
+        lightsOut.DrawEffect = DRAW_EFFECT_OUTAGE;
+        for (unsigned lights : {1u, 2u, 3u}) {
+            const auto lamps = vertexDescription(dual, 1, true, lights);
+            world(lamps, lightsOut, glow);
+            if (lights > 1) world(lamps, paint, glow);
+        }
+
+        // The normal model list starts with a single sun and adds point
+        // lights. A map's other directional lights have different vertex
+        // programs. Occluding buildings also write a stencil bit.
+        if (options.DirectionalLights < 2 || options.DirectionalLights > 3) return;
+        auto global = vertexDescription(mesh, 1, true, options.DirectionalLights);
+        global.HemiAmbient = options.HemiAmbient;
+        for (unsigned i = 1; i < global.LightCount; ++i)
+            global.Lights[i].Type = D3DLIGHT_DIRECTIONAL;
+        auto faces = pixelDescription(0, false, options.ShadowMap);
+        auto cutout = pixelDescription(0, true, options.ShadowMap);
+        world(global, paint, glow);
+        world(global, faces, OpaqueReadOnly);
+        world(global, faces, Alpha, D3DCULL_CW, true);
+        world(global, cutout, AlphaDepthWrite);
+        auto environment = global;
+        environment.Stages[0].TextureCoordinateIndex = D3DTSS_TCI_CAMERASPACEREFLECTIONVECTOR;
+        environment.Stages[0].TextureTransformFlags = D3DTTFF_COUNT2;
+        auto occluding = [&](const VertexPipelineDescription &v, const CombinerDescription &p,
+                             MaterialBlend blend, bool ordered = false) {
+            draw(v, programs.Vertex_Program(v), programs.Pixel_Program(p), blend, D3DCULL_CW, occluder, ordered);
+        };
+        occluding(global, faces, Opaque, true);
+        occluding(global, faces, Alpha, true);
+        occluding(global, cutout, Opaque, true);
+        occluding(global, cutout, AlphaDepthWrite);
+        occluding(environment, faces, Opaque, true);
+        if (options.TeamGlow) {
+            faces.TeamGlow = true;
+            world(environment, faces, Opaque);
+            occluding(environment, faces, Opaque);
+        }
+    }
+
     void models()
     {
         // W3DScene writes the player's colour index, then marks occluding
@@ -434,6 +490,7 @@ struct PipelineWarmup
         occludee.stencilWrite = 0xff;
         auto occluder = singleSampleTarget;
         occluder.stencilWrite = 0x80;
+        buildingEffects(occluder);
         auto texture = pixelDescription(0, false, false);
         auto &stage = texture.Stages[0];
         stage.ColourOperation = stage.AlphaOperation = D3DTOP_SELECTARG1;

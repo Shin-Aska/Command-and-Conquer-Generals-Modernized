@@ -1,6 +1,7 @@
 #include "LegacyRenderDispatch.h"
 #include "Common/Errors.h"
 #include "Platform/OptionalAllocation.h"
+#include "Platform/RenderScale.h"
 #include "Platform/RigidOrderedRanges.h"
 #include "SdlLegacyPipeline.h"
 #include "PosixResources9.h"
@@ -262,8 +263,13 @@ void PosixDevice9::Prewarm_Post(const RenderWarmupOptions &options)
     if (supports_shroud(this))
         s.SceneEffects.Prewarm(*Gpu, SdlGpuFrame::Target_Colour_Format(scene), options.SunShafts && supports_shafts(this),
             options.ShroudWidth, options.ShroudHeight);
-    if (options.Heat && supports_environment(this) && supports_hdr(this))
+    if (options.Heat && supports_environment(this) && supports_hdr(this)) {
+        // During loading the active target can still be the native window.
+        // Size heat images for the next scene without switching targets here.
+        scene.Width = RenderScale::Dimension(Gpu->Width(), options.RenderScalePercent);
+        scene.Height = RenderScale::Dimension(Gpu->Height(), options.RenderScalePercent);
         s.Distortion.Prewarm_Heat(*Gpu, scene);
+    }
 }
 
 void PosixDevice9::Begin_Post(const RenderPost::Settings &settings)

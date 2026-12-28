@@ -2357,10 +2357,23 @@ static void check_render_warmup(PosixDevice9 *device)
 	restored.Rivers = false;
 	restored.TeamGlow = true;
 	restored.ModernEffects = restored.SunShafts = restored.Heat = restored.SmokeShadows = true;
+	restored.RenderScalePercent = 75;
+	const auto loadingScene = device->Get_Gpu()->Scene_Target();
+	const auto loadingGeneration = device->Get_Gpu()->Scene_Generation();
 	const auto sceneFrame = device->Get_Gpu()->Scene_Frame();
 	const auto finished = device->Warm_Up_Render_Pipelines(true, 1, 1, restored);
+	CHECK(device->Get_Gpu()->Scene_Target().Colour == loadingScene.Colour);
+	CHECK(device->Get_Gpu()->Scene_Generation() == loadingGeneration);
 	CHECK(finished.Attempts > 192 && !finished.Limited && finished.Failed == 0);
 	CHECK(finished.Pending == 0 && finished.Pipelines > queued.Pending);
+	// Changing the number of map lights adds distinct lit building and
+	// occlusion passes. They must all settle before the first visible draw.
+	auto daylight = restored;
+	daylight.DirectionalLights = 3;
+	const auto directional = device->Warm_Up_Render_Pipelines(true, 1, 1, daylight);
+	CHECK(directional.Pipelines > 0 && directional.Pending == 0 && directional.Failed == 0);
+	const auto daylightHot = device->Warm_Up_Render_Pipelines(true, 1, 1, daylight);
+	CHECK(daylightHot.Programs == 0 && daylightHot.Pipelines == 0 && daylightHot.Failed == 0);
 	// Revisit the authored river after the save removed it. Every original
 	// variant should still be cached regardless of driver or scheduler speed.
 	river.Phase = RenderWarmupPhase::FinishMapLoad;

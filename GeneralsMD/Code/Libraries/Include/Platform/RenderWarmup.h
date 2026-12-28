@@ -44,8 +44,10 @@ struct RenderWarmupOptions
     bool Mirror = false;
     bool HdrScene = false;
     bool ModernEffects = false;
+    unsigned DirectionalLights = 0;
     unsigned ShroudWidth = 0, ShroudHeight = 0;
     bool Heat = false;
+    int RenderScalePercent = 100;
     bool SunShafts = false;
     bool HemiAmbient = false;
     bool TeamGlow = false;
