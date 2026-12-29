@@ -1,5 +1,6 @@
 // Render-only weather arithmetic, independent of game state and random streams.
 #pragma once
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 
@@ -125,6 +126,25 @@ inline bool triangleHeight(const Point &a, const Point &b, const Point &c,
         normal->x*=scale; normal->y*=scale; normal->z*=scale;
     }
     return true;
+}
+// Raise only samples under this triangle. Restrict the work to its footprint
+// instead of searching every map polygon at every node of a cloud's grid.
+inline void raiseSurface(float *heights, unsigned side, float x0, float y0, float x1, float y1,
+    const Point &a, const Point &b, const Point &c)
+{
+    const double loX=(std::min)({a.x,b.x,c.x}), hiX=(std::max)({a.x,b.x,c.x});
+    const double loY=(std::min)({a.y,b.y,c.y}), hiY=(std::max)({a.y,b.y,c.y});
+    if (hiX<x0 || loX>x1 || hiY<y0 || loY>y1 || side<2 || !(x1>x0 && y1>y0)) return;
+    const unsigned last=side-1;
+    const unsigned left=unsigned((std::max)(0.,(loX-x0)*last/(x1-x0)));
+    const unsigned bottom=unsigned((std::max)(0.,(loY-y0)*last/(y1-y0)));
+    const unsigned right=unsigned((std::min)(double(last),std::ceil((hiX-x0)*last/(x1-x0))));
+    const unsigned top=unsigned((std::min)(double(last),std::ceil((hiY-y0)*last/(y1-y0))));
+    for (unsigned y=bottom;y<=top;++y) for (unsigned x=left;x<=right;++x) {
+        float &floor=heights[y*side+x], level;
+        if (triangleHeight(a,b,c,x0+(x1-x0)*x/last,y0+(y1-y0)*y/last,&level) && level>floor)
+            floor=level;
+    }
 }
 inline bool triangleOverlapsBoxAbove(const Point &a,const Point &b,const Point &c,
     double minX,double minY,double maxX,double maxY,double terrainMinimum)

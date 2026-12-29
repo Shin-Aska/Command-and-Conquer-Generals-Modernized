@@ -373,19 +373,7 @@ bool SdlRenderer::render(const HazardCloud::Camera &camera, const Model &model, 
     if (!target.Colour || !depth) { error = "shared-volume renderer needs readable scene depth"; return false; }
     if (p.frame->Batch_Is_Full() && !p.frame->Flush()) { error = "could not submit scene"; return false; }
     if (!p.texture(p.low,(target.Width + 1) / 2,(target.Height + 1) / 2,VolumeFormat,true,error)) return false;
-    Bounds bounds = model.bounds();
-    // Model bounds include the taller heat envelope; smoke needs all slices in
-    // its thin slab. Terrain extrema expand it without losing elevated support.
-    float lowZ = bounds.minZ, highZ = lowZ + 0.01f;
-    for (const auto &source : model.sources()) highZ = (std::max)(highZ,source.field.ground.z + source.field.height);
-    if (!p.terrainValues.empty()) {
-        const auto extrema = std::minmax_element(p.terrainValues.begin(),p.terrainValues.end());
-        lowZ = (std::min)(lowZ,*extrema.first);
-        float height = 0;
-        for (const auto &source : model.sources()) height = (std::max)(height,source.field.height);
-        highZ = (std::max)(highZ,*extrema.second + height);
-    }
-    bounds.minZ = lowZ; bounds.maxZ = highZ;
+    const Bounds bounds = model.volumeBounds(p.terrainValues);
     const bool domainChanged = !p.boundsValid || std::memcmp(&bounds,&p.previousBounds,sizeof(bounds)) != 0;
     if (domainChanged) {
         p.wake.setDomain(bounds.minX,bounds.minY,bounds.maxX,bounds.maxY);

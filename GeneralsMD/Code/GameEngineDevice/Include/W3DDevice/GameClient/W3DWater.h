@@ -180,6 +180,14 @@ public:
 	Bool getWeatherSurfaceHeight(Real x, Real y, Real *height, Vector3 *normal=NULL) const; ///< rendered polygon water only; no logic reads or simulation changes
 	Bool hasWeatherWaterInBox(Real minX,Real minY,Real maxX,Real maxY,Real terrainMinimum) const;
 	UnsignedInt weatherSurfaceRevision(void) const { return m_weatherSurfaceRevision; }
+	// Read-only support for ground effects, from the same render snapshot as
+	// the weather. Heights are world Z, row major, including both boundaries.
+	void raiseSurfaceGrid(Real *heights, unsigned side, Real x0, Real y0, Real x1, Real y1) const;
+	Bool hasDrawnFloodGrid() const {
+		return m_drawnMotionEnabled && m_drawnCellsX > 0 && m_drawnCellsY > 0
+			&& m_drawnMesh.size() == (size_t(m_drawnCellsX)+3)*(size_t(m_drawnCellsY)+3);
+	}
+	Real surfaceFloor(Real x, Real y, Real ground) const;
 	Bool isRenderingReflection(void) const { return m_renderingMirror; }
 	Real getWaterHeight(Real x, Real y);	///<return water height at given point - for use by WB.
 	/// The level of the sea drawn past the heightmap's edge (addSkirtSeas) at a point, INVALID_WATER_HEIGHT where none is.
@@ -653,6 +661,8 @@ protected:
 	RenderResult generateVertexBuffer( Int sizeX, Int sizeY, Int vertexSize, Bool doFill);///<Generate static vertex buffer
 
 private:
+	template<class Visit> void visitSurfaceTriangles(const Visit &visit) const;
+	Real floodFloor(Real x, Real y, Real ground) const;
 #if ZH_VULKAN_WATER
 	struct ModernWaterHeadingDiagnostics;
 	void prepareModernWaterCompatibilityHeading(ModernOpticalTexture &cached, Real level,

@@ -12,6 +12,16 @@
 
 using namespace HazardCloudPolicy;
 
+TEST(hazard_cloud_surface_follows_the_shore_but_preserves_elevated_sources)
+{
+    CHECK(followsSurface(11.f, 10.f, 37.f, 10.f));  // lingering owner on bed
+    CHECK(followsSurface(38.f, 10.f, 37.f, 10.f));  // emitter at surface
+    CHECK(!followsSurface(43.f, 10.f, 37.f, 10.f)); // elevated deck
+    CHECK(!followsSurface(80.f, 10.f, 37.f, 10.f)); // airborne
+    CHECK(followsSurface(45.f, 37.f, 37.f, 10.f));
+    CHECK(!followsSurface(47.f, 37.f, 37.f, 10.f));
+}
+
 TEST(hazard_cloud_recognizes_only_known_particle_templates)
 {
     const char *const names[][3] = {

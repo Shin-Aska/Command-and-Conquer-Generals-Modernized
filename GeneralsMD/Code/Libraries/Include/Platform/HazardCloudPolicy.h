@@ -7,6 +7,14 @@
 // an unrecognized effect remains on its existing particle path.
 namespace HazardCloudPolicy {
 
+// A water impact may move the visual centre away from the damage centre.
+// Ordinary ground emitters can also be on the bed, or just above the water.
+// A deck or airborne emitter keeps its own plane.
+inline bool followsSurface(float emitter, float terrain, float floor, float groundReach)
+{
+    return floor > terrain ? emitter <= floor + 1.f : emitter - terrain < groundReach;
+}
+
 inline bool sameName(const char *a, const char *b)
 {
     if (!a || !b) return false;

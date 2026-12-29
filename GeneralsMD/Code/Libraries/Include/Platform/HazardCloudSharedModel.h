@@ -30,6 +30,9 @@ struct Source {
     // Zero follows the ordinary cloud. Positive values are a live ground
     // fire's heat envelope. Negative suppresses heat in its residual haze.
     float groundHeat = 0;
+    // Reserve the full height of a settling cloud in the shared atlas. The
+    // density shader still receives only the current visible field.height.
+    float fullHeight = 0;
 };
 
 struct Bounds {
@@ -60,6 +63,7 @@ public:
     const Config &config() const { return settings; }
     const std::vector<Source> &sources() const { return values; }
     const Bounds &bounds() const { return domain; }
+    Bounds volumeBounds(const std::vector<float> &surface) const;
     // Invalid cell size or unrepresentable 32-bit GPU indices return an empty grid.
     Grid buildBins(float cellSize) const;
 

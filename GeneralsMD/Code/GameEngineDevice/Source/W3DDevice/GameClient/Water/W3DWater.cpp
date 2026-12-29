@@ -7491,22 +7491,14 @@ static Real wobble(Real baseV, Real offset, Bool wobble)
 
 // Match the triangles submitted by renderWater/drawRiverWater, including sloping rivers.
 // The modern render snapshot is already owned by this frame; weather never follows logic handles.
-Bool WaterRenderObjClass::getWeatherSurfaceHeight(Real x, Real y, Real *height, Vector3 *normal) const
+template<class Visit>
+void WaterRenderObjClass::visitSurfaceTriangles(const Visit &visit) const
 {
-    Bool found = FALSE;
-    Real highest = -1.0e30f;
-    Vector3 surfaceNormal(0.0f,0.0f,1.0f);
     const auto triangle = [&](const ICoord3D &a, const ICoord3D &b, const ICoord3D &c) {
         const WeatherParticleMath::Point aa={double(a.x),double(a.y),double(a.z)};
         const WeatherParticleMath::Point bb={double(b.x),double(b.y),double(b.z)};
         const WeatherParticleMath::Point cc={double(c.x),double(c.y),double(c.z)};
-        Real z;
-        WeatherParticleMath::Point triangleNormal;
-        if (!WeatherParticleMath::triangleHeight(aa,bb,cc,x,y,&z,&triangleNormal)) return;
-        if (!found || z>highest) {
-            highest=z; found=TRUE;
-            surfaceNormal.Set(Real(triangleNormal.x),Real(triangleNormal.y),Real(triangleNormal.z));
-        }
+        visit(aa,bb,cc);
     };
 #if ZH_MODERN_WATER
     for (const WaterPolygonForDraw &polygon:m_waterPolygonsForDraw) {
@@ -7531,9 +7523,65 @@ Bool WaterRenderObjClass::getWeatherSurfaceHeight(Real x, Real y, Real *height, 
                 triangle(*p->getPoint(0),*p->getPoint(i),*p->getPoint(i+1));
         }
     }
+}
+
+Bool WaterRenderObjClass::getWeatherSurfaceHeight(Real x, Real y, Real *height, Vector3 *normal) const
+{
+    Bool found = FALSE;
+    Real highest = -1.0e30f;
+    Vector3 surfaceNormal(0.0f,0.0f,1.0f);
+    visitSurfaceTriangles([&](const auto &aa, const auto &bb, const auto &cc) {
+        Real z;
+        WeatherParticleMath::Point triangleNormal;
+        if (!WeatherParticleMath::triangleHeight(aa,bb,cc,x,y,&z,&triangleNormal)) return;
+        if (!found || z>highest) {
+            highest=z; found=TRUE;
+            surfaceNormal.Set(Real(triangleNormal.x),Real(triangleNormal.y),Real(triangleNormal.z));
+        }
+    });
     if (found && height) *height=highest;
     if (found && normal) *normal=surfaceNormal;
     return found;
+}
+
+// Only the renderer's copy of the dam mesh is read here. Keep clouds on the
+// pool itself, independent of any optical displacement or particle animation.
+Real WaterRenderObjClass::floodFloor(Real x, Real y, Real ground) const
+{
+    if (!hasDrawnFloodGrid() || !(m_drawnCellSize>0) || m_drawnTransform.Get_Z_Vector().Z<.999f)
+        return ground;
+    const Vector3 origin=m_drawnTransform.Get_Translation(), axis=m_drawnTransform.Get_X_Vector();
+    const float dx=x-origin.X, dy=y-origin.Y;
+    const float gx=(dx*axis.X+dy*axis.Y)/m_drawnCellSize, gy=(dy*axis.X-dx*axis.Y)/m_drawnCellSize;
+    if (!(gx>=0 && gy>=0 && gx<=m_drawnCellsX && gy<=m_drawnCellsY)) return ground;
+    // Include the last vertex without interpolating against the padded border.
+    const int ix=(std::min)(int(gx),m_drawnCellsX-1), iy=(std::min)(int(gy),m_drawnCellsY-1);
+    const int stride=m_drawnCellsX+3;
+    const auto *cell=&m_drawnMesh[(iy+1)*stride+ix+1];
+    const float a=cell[0].height+(cell[1].height-cell[0].height)*(gx-ix);
+    const float b=cell[stride].height+(cell[stride+1].height-cell[stride].height)*(gx-ix);
+    return (std::max)(ground,origin.Z+a+(b-a)*(gy-iy));
+}
+
+Real WaterRenderObjClass::surfaceFloor(Real x, Real y, Real ground) const
+{
+    Real water;
+    if (getWeatherSurfaceHeight(x,y,&water)) ground=(std::max)(ground,water);
+    return floodFloor(x,y,ground);
+}
+
+void WaterRenderObjClass::raiseSurfaceGrid(Real *heights, unsigned side, Real x0, Real y0, Real x1, Real y1) const
+{
+    if (!heights || side<2) return;
+    visitSurfaceTriangles([&](const auto &a, const auto &b, const auto &c) {
+        WeatherParticleMath::raiseSurface(heights,side,x0,y0,x1,y1,a,b,c);
+    });
+    if (hasDrawnFloodGrid()) {
+        for (unsigned y=0;y<side;++y) for (unsigned x=0;x<side;++x) {
+            Real &z=heights[y*side+x];
+            z=floodFloor(x0+(x1-x0)*x/(side-1),y0+(y1-y0)*y/(side-1),z);
+        }
+    }
 }
 
 // Conservative land-dust admission: test the whole cache cell against the actual water

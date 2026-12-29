@@ -7124,6 +7124,38 @@ public:
         TheWritableGlobalData->m_waterReflectionDetail=1;
         WaterPerformanceSettings::Applied()=saved;
     }
+    void checkCloudFloor() {
+        WaterPolygonForDraw river;
+        river.river=TRUE;river.riverStart=0;river.owner=1;
+        river.points={{0,0,4},{10,0,4},{10,10,8},{0,10,8}};
+        m_waterPolygonsForDraw={river};
+        m_drawnMotionEnabled=FALSE;
+        CHECK_EQ(surfaceFloor(5,5,1),6.f);
+        CHECK_EQ(surfaceFloor(5,5,14),14.f);
+        CHECK_EQ(surfaceFloor(-1,5,1),1.f);
+
+        // A rotated dam grid covers the right half of the river and part
+        // of the neighbouring bank. Its border cells are padding.
+        m_drawnTransform.Make_Identity();
+        m_drawnTransform.Rotate_Z(1.f,0.f);
+        m_drawnTransform.Set_Translation(Vector3(15,0,9));
+        m_drawnCellsX=m_drawnCellsY=1;m_drawnCellSize=10;
+        m_drawnMesh.resize(16);
+        m_drawnMesh[5].height=0;m_drawnMesh[6].height=2;
+        m_drawnMesh[9].height=4;m_drawnMesh[10].height=6;
+        m_drawnMotionEnabled=TRUE;
+        const unsigned revision=weatherSurfaceRevision();
+        CHECK_EQ(surfaceFloor(10,5,1),12.f);
+        CHECK_EQ(surfaceFloor(5,10,1),15.f);
+        CHECK_EQ(surfaceFloor(16,0,1),1.f);
+        float samples[25]={};
+        samples[7]=20;
+        raiseSurfaceGrid(samples,5,0,0,20,20);
+        for (int i=0;i<25;++i)
+            CHECK_EQ(samples[i],surfaceFloor((i%5)*5,(i/5)*5,i==7 ? 20.f : 0.f));
+        CHECK_EQ(weatherSurfaceRevision(),revision);
+        CHECK_EQ(m_drawnMesh[10].height,6.f);
+    }
     void checkSyntheticSkirtPolicy() {
         WaterPolygonForDraw authored;authored.river=FALSE;authored.riverStart=0;authored.owner=1;
         authored.points={{0,0,7},{100,0,7},{100,100,7},{0,100,7}};
@@ -7255,6 +7287,15 @@ TEST(water_synthetic_skirts_preserve_authored_optical_and_detail_policy)
     TheWaterTransparency=newInstance(WaterTransparencySetting);
     {LiveWaterStyleProbe water;water.checkSyntheticSkirtPolicy();}
     ((WaterTransparencySetting*)TheWaterTransparency.getNonOverloadedPointer())->deleteInstance();
+    TheWaterTransparency=saved;
+}
+
+TEST(cloud_floor_reads_river_and_flood_snapshots_without_mutating_them)
+{
+    boot();
+    WaterTransparencySetting *saved=(WaterTransparencySetting*)TheWaterTransparency.getNonOverloadedPointer();
+    TheWaterTransparency=newInstance(WaterTransparencySetting);
+    {LiveWaterStyleProbe water;water.checkCloudFloor();}
     TheWaterTransparency=saved;
 }
 
@@ -7965,7 +8006,7 @@ public:
         m_modernWaveSourceLevel=level;
         // A selected source is insufficient when its current terrain/depth preparation fails.
         if(failPreparation)m_modernHeightWidth=1;
-        return prepareModernWaterMedium(field,level);
+        return prepareModernWaterMedium(field,level,nullptr);
     }
 	void changeStyle() { m_useModernWater=TRUE;synchronizeWaterStyle(); }
 	void changeWaterPolygons() {

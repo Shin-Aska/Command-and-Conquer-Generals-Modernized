@@ -244,6 +244,26 @@ int main(int argc,char **argv)
         "pond ring retains the horizontal water plane");
     expect(!triangleHeight(a,b,c,9,9,&height),"point outside water triangle is rejected");
     expect(!triangleHeight(a,a,c,0,0,&height),"degenerate water geometry is rejected");
+    // A cloud can straddle a bank, two overlapping water surfaces, or a
+    // triangle clipped by the edge of its sampling area. Compare every node
+    // with the point query used at the emitter, including the outermost row.
+    float floor[25]={};
+    floor[6]=50.f;
+    raiseSurface(floor,5,-2,2,10,10,c,b,a);
+    raiseSurface(floor,5,-2,2,10,10,flatA,flatB,flatC);
+    raiseSurface(floor,5,-2,2,10,10,a,a,c);
+    for (unsigned j=0;j<5;++j) for (unsigned i=0;i<5;++i) {
+        const float x=-2.f+3*i, y=2.f+2*j;
+        float expected=(i==1 && j==1) ? 50.f : 0.f;
+        if (triangleHeight(a,b,c,x,y,&height)) expected=(std::max)(expected,height);
+        if (triangleHeight(flatA,flatB,flatC,x,y,&height)) expected=(std::max)(expected,height);
+        expect(std::fabs(floor[j*5+i]-expected)<.001f,
+            "cloud samples use the highest visible surface and preserve dry land");
+    }
+    float edges[9]={};
+    raiseSurface(edges,3,0,0,10,10,flatA,flatB,flatC);
+    expect(edges[0]==12 && edges[2]==12 && edges[4]==12 && edges[6]==12 && edges[8]==0,
+        "water includes the shoreline and leaves the far corner dry");
     if (!failures) std::puts("weather particle math: all checks passed");
     return failures ? 1 : 0;
 }

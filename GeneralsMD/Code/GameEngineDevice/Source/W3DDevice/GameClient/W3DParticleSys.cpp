@@ -1847,6 +1847,47 @@ static Real fieldFade( FieldState &state, Int now )
 }
 
 namespace {
+// Use the render snapshot, independently of splash admission and wave displacement.
+float cloudFloor(float x, float y, float terrain)
+{
+	return TheWaterRenderObj ? TheWaterRenderObj->surfaceFloor(x, y, terrain) : terrain;
+}
+
+using CloudSurfaceGrid = std::array<float, HazardCloud::TerrainGridSide * HazardCloud::TerrainGridSide>;
+bool sampleCloudSurface(CloudSurfaceGrid &heights, float x0, float y0, float x1, float y1)
+{
+	constexpr unsigned side = HazardCloud::TerrainGridSide;
+	for (unsigned y = 0; y < side; ++y) for (unsigned x = 0; x < side; ++x) {
+		const float z = TheTerrainRenderObject->getDrawHeight(
+			x0 + (x1 - x0) * x / (side - 1), y0 + (y1 - y0) * y / (side - 1));
+		if (!std::isfinite(z)) return false;
+		heights[y * side + x] = z;
+	}
+	// The fringe can cross a shore even if the centre is dry.
+	if (TheWaterRenderObj) TheWaterRenderObj->raiseSurfaceGrid(heights.data(), side, x0, y0, x1, y1);
+	return true;
+}
+
+struct CloudSurfaceStamp {
+	float checked = -100;
+	unsigned revision = 0;
+	bool flood = false;
+
+	bool refresh(float now, bool changed)
+	{
+		const unsigned current = TheWaterRenderObj ? TheWaterRenderObj->weatherSurfaceRevision() : 0;
+		const bool moving = TheWaterRenderObj && TheWaterRenderObj->hasDrawnFloodGrid();
+		// Keep the regular terrain refresh rate. A moving dam grid is independent
+		// of the polygon revision, so follow it at most ten times per game second.
+		if (!changed && current == revision && moving == flood && now >= checked
+			&& now - checked < (moving ? .1f : 1.f)) return false;
+		checked = now;
+		revision = current;
+		flood = moving;
+		return true;
+	}
+};
+
 #if defined(_WIN32)
 // A busy battlefield has a fixed visual memory/draw budget. Fields which cannot
 // be admitted keep the ordinary ground effect, including unknown mod templates.
@@ -1856,10 +1897,11 @@ struct CloudLayer {
 	FieldKey key = {};
 	std::unique_ptr<HazardCloud::Layer> renderer;
 	unsigned used = 0;
-	float terrainChecked = -100;
+	CloudSurfaceStamp surface;
 	float terrainReach = -1;
 	Coord3D terrainCentre = {};
 	bool terrainValid = false;
+	bool followsTerrain = false;
 };
 std::array<CloudLayer, MaxCloudLayers> s_cloudLayers;
 #else
@@ -1867,7 +1909,7 @@ std::unique_ptr<HazardCloudShared::Renderer> s_sharedCloud;
 HazardCloudShared::Model s_sharedCloudModel;
 std::map<FieldKey, HazardCloudShared::Source> s_sharedCloudFields;
 HazardCloudShared::Bounds s_sharedCloudBounds = {};
-float s_sharedTerrainChecked = -100;
+CloudSurfaceStamp s_sharedSurface;
 bool s_sharedTerrainValid = false, s_sharedCloudReady = false, s_sharedCloudFailed = false;
 int s_sharedReportFrame = -1;
 
@@ -1915,7 +1957,7 @@ void releaseCloudLayers()
 	if (s_sharedCloud) s_sharedCloud->reset();
 	s_sharedCloudFields.clear();
 	s_sharedCloudReady = false;
-	s_sharedTerrainChecked = -100;
+	s_sharedSurface = {};
 	s_sharedTerrainValid = false;
 	s_sharedReportFrame = -1;
 #endif
@@ -1974,18 +2016,13 @@ void updateCloudBodies(unsigned now)
 bool updateCloudTerrain(CloudLayer &slot, const HazardCloud::FieldState &field, bool onGround)
 {
 	if (!onGround) { slot.renderer->setTerrain(0, nullptr); return true; }
-	constexpr unsigned side = HazardCloud::TerrainGridSide;
-	std::array<float, side * side> heights;
+	CloudSurfaceGrid heights;
 	const float reach = field.radius + field.fringe + 18.f;
-	float low = field.ground.z, high = field.ground.z;
-	for (unsigned y = 0; y < side; ++y) for (unsigned x = 0; x < side; ++x) {
-		const float dx = -reach + 2 * reach * x / (side - 1), dy = -reach + 2 * reach * y / (side - 1);
-		const float z = TheTerrainRenderObject->getHeightMapHeight(field.ground.x + dx, field.ground.y + dy, NULL);
-		if (!std::isfinite(z)) return false;
-		heights[y * side + x] = z;
-		low = (std::min)(low, z); high = (std::max)(high, z);
-	}
-	slot.renderer->setTerrain(0, high - low > .001f ? heights.data() : nullptr);
+	const float x = field.ground.x, y = field.ground.y;
+	if (!sampleCloudSurface(heights, x - reach, y - reach, x + reach, y + reach)) return false;
+	const auto range = std::minmax_element(heights.begin(), heights.end());
+	const bool flat = std::fabs(*range.first - field.ground.z) <= .001f && std::fabs(*range.second - field.ground.z) <= .001f;
+	slot.renderer->setTerrain(0, flat ? nullptr : heights.data());
 	return true;
 }
 #endif
@@ -2028,9 +2065,11 @@ bool prepareModernCloud(const FieldKey &key, FieldState &state, int now,
 	const auto buildup = HazardCloudPolicy::visualBuildup(key.palette, state.radius >= 100.f, age, lifetime);
 	field = {};
 	field.ground = state.waterImpact ? state.waterOrigin : state.centre;
-	const float ground = TheTerrainRenderObject->getDrawHeight(state.centre.x, state.centre.y);
-	onGround = !state.waterImpact && state.centre.z - ground < FIELD_ON_GROUND;
-	if (onGround) field.ground.z = ground;
+	const float x = field.ground.x, y = field.ground.y;
+	const float terrain = TheTerrainRenderObject->getDrawHeight(x, y);
+	const float floor = cloudFloor(x, y, terrain);
+	onGround = state.waterImpact || HazardCloudPolicy::followsSurface(state.centre.z, terrain, floor, FIELD_ON_GROUND);
+	if (onGround) field.ground.z = floor;
 	field.radius = state.radius;
 	field.height = FieldCloudHeight;
 	field.palette = float(key.palette);
@@ -2125,6 +2164,7 @@ void drawSharedClouds(const AABoxClass &view, const HazardCloud::Camera &camera,
 		source.sourceTravel = state.cloudTravel;
 		source.dissipation = state.cloudPeak > .0001f ? (std::max)(0.f, 1.f - source.field.density / state.cloudPeak) : 0;
 		source.terrain = onGround;
+		if (state.waterImpact) source.fullHeight = FieldCloudHeight;
 		source.born = float(state.visualBorn) / LOGICFRAMES_PER_GAME_SECOND;
 		source.expiry = float(state.cloudDieFrame >= 0 ? state.cloudDieFrame : state.particleEnd) / LOGICFRAMES_PER_GAME_SECOND;
 		source.active = state.lifeFade * state.stealth > 0 && (source.field.density > .00001f || state.radiationFire);
@@ -2158,31 +2198,28 @@ void drawSharedClouds(const AABoxClass &view, const HazardCloud::Camera &camera,
 	bounds.maxY = std::ceil(bounds.maxY / 128.f) * 128.f;
 	const bool domainChanged = bounds.minX != s_sharedCloudBounds.minX || bounds.minY != s_sharedCloudBounds.minY
 		|| bounds.maxX != s_sharedCloudBounds.maxX || bounds.maxY != s_sharedCloudBounds.maxY;
-	if (!s_sharedTerrainValid || domainChanged || seconds < s_sharedTerrainChecked || seconds - s_sharedTerrainChecked >= 1.f) {
-		constexpr unsigned side = HazardCloud::TerrainGridSide;
-		std::array<float, side * side> heights;
-		s_sharedTerrainValid = true;
-		for (unsigned y = 0; y < side && s_sharedTerrainValid; ++y) for (unsigned x = 0; x < side; ++x) {
-			const float z = TheTerrainRenderObject->getDrawHeight(
-				bounds.minX + (bounds.maxX - bounds.minX) * x / (side - 1),
-				bounds.minY + (bounds.maxY - bounds.minY) * y / (side - 1));
-			if (!std::isfinite(z)) { s_sharedTerrainValid = false; break; }
-			heights[y * side + x] = z;
-		}
-		if (s_sharedTerrainValid) s_sharedCloud->setTerrain(heights.data(), side);
-		s_sharedTerrainChecked = seconds;
+	if (s_sharedSurface.refresh(seconds, !s_sharedTerrainValid || domainChanged)) {
+		CloudSurfaceGrid heights;
+		s_sharedTerrainValid = sampleCloudSurface(heights, bounds.minX, bounds.minY, bounds.maxX, bounds.maxY);
+		if (s_sharedTerrainValid) s_sharedCloud->setTerrain(heights.data(), HazardCloud::TerrainGridSide);
 		s_sharedCloudBounds = bounds;
 	}
 	if (!s_sharedTerrainValid || !s_sharedCloudModel.setSources(sources, bounds)) return;
 	std::vector<HazardCloud::Body> bodies;
 	for (const auto &body : s_cloudBodies) {
+		bool haveFloor = false;
+		float floor = 0;
 		for (const auto &source : sources) {
 			if (!source.active) continue;
 			const auto &field = source.field;
 			const float dx = body.x - field.ground.x, dy = body.y - field.ground.y;
 			const float reach = field.radius + field.fringe + body.radius;
 			if (dx * dx + dy * dy > reach * reach) continue;
-			const float ground = source.terrain ? TheTerrainRenderObject->getDrawHeight(body.x, body.y) : field.ground.z;
+			if (source.terrain && !haveFloor) {
+				floor = cloudFloor(body.x, body.y, TheTerrainRenderObject->getDrawHeight(body.x, body.y));
+				haveFloor = true;
+			}
+			const float ground = source.terrain ? floor : field.ground.z;
 			if (std::fabs(body.z - ground) < field.height) { bodies.push_back(body); break; }
 		}
 	}
@@ -2219,12 +2256,12 @@ void drawSharedClouds(const AABoxClass &view, const HazardCloud::Camera &camera,
 			state.cloudReportFrame = now; state.cloudReportStyle = 1;
 			const auto &source = entry.second;
 			const auto &field = source.field;
-			std::fprintf(stderr, "hazard-cloud: frame=%d owner=%u palette=%d radius=%.2f fringe=%.2f age=%.2f left=%.2f density=%.3f formation=%.3f bodies=%u cache=%llu template=%s source=%s system=%u parent=%u drawable=%u x=%.2f y=%.2f z=%.2f members=%u particles=%u height=%.2f waterDepth=%.2f\n",
+			std::fprintf(stderr, "hazard-cloud: frame=%d owner=%u palette=%d radius=%.2f fringe=%.2f age=%.2f left=%.2f density=%.3f formation=%.3f bodies=%u cache=%llu template=%s source=%s system=%u parent=%u drawable=%u x=%.2f y=%.2f z=%.2f members=%u particles=%u height=%.2f waterDepth=%.2f floorZ=%.2f\n",
 				now, unsigned(state.object), entry.first.palette, field.radius, field.fringe, source.sourceAge,
 				(std::max)(0.f, source.expiry - seconds), field.density, field.formation, unsigned(bodies.size()),
 				static_cast<unsigned long long>(stats.volumeBytes), entry.first.tmpl->getName().str(),
 				state.attachedSource ? "attached" : "ground", unsigned(state.sourceSystem), unsigned(state.sourceParent),
-				unsigned(state.sourceDrawable), state.centre.x, state.centre.y, state.centre.z, state.sourceMembers, state.sourceParticles, field.height, state.waterDepth);
+				unsigned(state.sourceDrawable), state.centre.x, state.centre.y, state.centre.z, state.sourceMembers, state.sourceParticles, field.height, state.waterDepth, field.ground.z);
 		}
 	}
 }
@@ -2297,12 +2334,11 @@ bool drawModernCloud(const FieldKey &key, FieldState &state, float fade, float s
 		const float reach = field.radius + field.fringe + 24.f;
 		slot->renderer->setFlowDomain(field.ground.x - reach, field.ground.y - reach, field.ground.x + reach, field.ground.y + reach);
 	}
-	if (seconds < slot->terrainChecked || seconds - slot->terrainChecked >= 1.f
-		|| moved || resized) {
+	if (slot->surface.refresh(seconds, moved || resized || !slot->terrainValid || slot->followsTerrain != onGround)) {
 		slot->terrainValid = updateCloudTerrain(*slot, field, onGround);
-		slot->terrainChecked = seconds;
 		slot->terrainReach = field.radius + field.fringe;
 		slot->terrainCentre = field.ground;
+		slot->followsTerrain = onGround;
 	}
 	if (!slot->terrainValid) { s_cloudFallback = "terrain"; return false; }
 	std::array<HazardCloud::Body, 32> bodies;
@@ -2310,8 +2346,10 @@ bool drawModernCloud(const FieldKey &key, FieldState &state, float fade, float s
 	for (const auto &body : s_cloudBodies) {
 		const float dx = body.x - field.ground.x, dy = body.y - field.ground.y;
 		const float reach = field.radius + field.fringe + body.radius;
-		const float localGround = onGround ? TheTerrainRenderObject->getHeightMapHeight(body.x, body.y, NULL) : field.ground.z;
-		if (dx * dx + dy * dy <= reach * reach && std::fabs(body.z - localGround) < field.height)
+		if (dx * dx + dy * dy > reach * reach) continue;
+		const float localGround = onGround ? cloudFloor(body.x, body.y,
+			TheTerrainRenderObject->getDrawHeight(body.x, body.y)) : field.ground.z;
+		if (std::fabs(body.z - localGround) < field.height)
 			if (count < bodies.size()) bodies[count++] = body;
 	}
 	slot->renderer->setBodies(bodies.data(), count);
@@ -2324,11 +2362,11 @@ bool drawModernCloud(const FieldKey &key, FieldState &state, float fade, float s
 		|| now - state.cloudReportFrame >= (state.particleSource ? 6 : LOGICFRAMES_PER_SECOND) || state.cloudReportStyle != 1)) {
 		state.cloudReportFrame = now; state.cloudReportStyle = 1;
 		static unsigned lines = 0;
-		if (lines++ < 256 || state.particleSource) std::fprintf(stderr, "hazard-cloud: frame=%d owner=%u palette=%d radius=%.2f fringe=%.2f age=%.2f left=%.2f density=%.3f formation=%.3f bodies=%u cache=%llu template=%s source=%s system=%u parent=%u drawable=%u x=%.2f y=%.2f z=%.2f members=%u particles=%u height=%.2f waterDepth=%.2f\n",
+		if (lines++ < 256 || state.particleSource) std::fprintf(stderr, "hazard-cloud: frame=%d owner=%u palette=%d radius=%.2f fringe=%.2f age=%.2f left=%.2f density=%.3f formation=%.3f bodies=%u cache=%llu template=%s source=%s system=%u parent=%u drawable=%u x=%.2f y=%.2f z=%.2f members=%u particles=%u height=%.2f waterDepth=%.2f floorZ=%.2f\n",
 			now, unsigned(state.object), key.palette, field.radius, field.fringe, age, left, field.density, field.formation, count,
 			static_cast<unsigned long long>(slot->renderer->estimatedCacheBytes()), key.tmpl->getName().str(),
 			state.attachedSource ? "attached" : "ground", unsigned(state.sourceSystem), unsigned(state.sourceParent),
-			unsigned(state.sourceDrawable), state.centre.x, state.centre.y, state.centre.z, state.sourceMembers, state.sourceParticles, field.height, state.waterDepth);
+			unsigned(state.sourceDrawable), state.centre.x, state.centre.y, state.centre.z, state.sourceMembers, state.sourceParticles, field.height, state.waterDepth, field.ground.z);
 	}
 	return true;
 #endif

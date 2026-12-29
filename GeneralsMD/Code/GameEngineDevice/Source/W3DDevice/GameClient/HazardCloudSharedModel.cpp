@@ -125,6 +125,7 @@ bool Model::setSources(const std::vector<Source> &sources, const Bounds &bounds)
             || field.release < 0 || field.release > 1 || source.sourceAge < 0 || source.sourceTravel < 0
             || source.dissipation < 0 || source.dissipation > 1 || source.expiry < source.born
             || source.groundHeat < -1 || source.groundHeat > 1
+            || source.fullHeight < 0 || !std::isfinite(field.ground.z + source.fullHeight)
             || (source.groundHeat != 0 && field.palette != 1))
             return false;
     }
@@ -133,6 +134,32 @@ bool Model::setSources(const std::vector<Source> &sources, const Bounds &bounds)
     domain = bounds;
     launched = false;
     return true;
+}
+
+Bounds Model::volumeBounds(const std::vector<float> &surface) const
+{
+    // The model includes heat above the smoke. Use the smoke envelope here
+    // so a neighbouring plume settling cannot slide slices through older mist.
+    Bounds box = domain;
+    if (values.empty()) return box;
+    box.minZ = (std::numeric_limits<float>::max)();
+    box.maxZ = (std::numeric_limits<float>::lowest)();
+    float surfaceHeight = 0;
+    for (const auto &source : values) {
+        const float height = (std::max)(source.field.height, source.fullHeight);
+        if (source.terrain && !surface.empty()) {
+            surfaceHeight = (std::max)(surfaceHeight, height);
+        } else {
+            box.minZ = (std::min)(box.minZ, source.field.ground.z);
+            box.maxZ = (std::max)(box.maxZ, source.field.ground.z + height);
+        }
+    }
+    if (surfaceHeight > 0) {
+        const auto range = std::minmax_element(surface.begin(), surface.end());
+        box.minZ = (std::min)(box.minZ, *range.first);
+        box.maxZ = (std::max)(box.maxZ, *range.second + surfaceHeight);
+    }
+    return box;
 }
 
 void Model::launch(float absoluteSeconds)
