@@ -4461,9 +4461,8 @@ void Drawable::drawAltitudeLine( void )
 	if( obj == NULL || obj->isEffectivelyDead() )
 		return;
 
-	// The shell map and a mission's cutscene have no interface up.  Asked of the script and not of
-	// getInputEnabled, which setGamePaused also turns off: a paused match keeps its lines.
-	if( TheGameLogic->isInShellGame() || TheScriptEngine->isInputHeldByScript() )
+	// A mission cutscene hides the lines. A paused match keeps them.
+	if( TheScriptEngine->isInputHeldByScript() )
 		return;
 
 	// The height over terrain says nothing on a carrier's deck, which stands far above the sea bed.  The
@@ -4609,6 +4608,11 @@ void Drawable::drawIconUI( void )
 	// A unit the logic hides from this player shows nothing over it, though its body may still be
 	// fading out on Direct3D 11: the bar would outlive the body and say where it went.
 	if( m_stealthLook == STEALTHLOOK_INVISIBLE )
+		return;
+
+	// The original menu's ShellMap1 leaves unit icons enabled. Keep the whole
+	// overlay off menu backgrounds without changing the mission's icon setting.
+	if( TheGameLogic->isInShellGame() )
 		return;
 
 	if( TheGameLogic->getDrawIconUI() && (TheScriptEngine->getFade()==ScriptEngine::FADE_NONE) )
