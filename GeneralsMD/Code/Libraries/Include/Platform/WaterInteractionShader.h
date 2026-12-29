@@ -223,7 +223,7 @@ float2 pressureBed(float2 delta,float reach,float gain,float t,float noise) {
 // A transient disturbance belongs on the actual refracted bed. The surface
 // loop sees a different point on the view ray. Reuse its bounded packet and
 // the bed's own gravel samples, without a second texture or a simulation.
-float3 waterBedReaction(float3 scene,float2 p,float level,float depth,float terrain,float grain) {
+float3 waterBedReaction(float3 scene,float2 p,float level,float depth,float terrain,float grain,float fieldShoreFade) {
     float visibility=terrain*smoothstep(0.05,0.9,depth)*(1.0-smoothstep(3.0,36.0,depth));
     float4 bounds=AircraftRippleHeader[0];
     [branch] if(bounds.y<=0.0 || visibility<=0.0 || any(abs(p-bounds.zw)>bounds.y)) return scene;
@@ -258,11 +258,11 @@ float3 waterBedReaction(float3 scene,float2 p,float level,float depth,float terr
     float value=dot(scene,float3(0.2126,0.7152,0.0722));
     float3 bed=scene*(1.0-0.70*saturate(sediment.x));
     bed+=value*float3(0.98,0.80,0.50)*saturate(sediment.y)*(0.4+grain);
-    bed=lerp(bed,bed*(0.24+2.05*stain.rgb),saturate(stain.a)*(0.56+0.32*grain));
+    bed=lerp(bed,bed*(0.24+2.05*stain.rgb),saturate(stain.a)*(0.56+0.32*grain)*fieldShoreFade);
     return lerp(scene,bed,visibility);
 }
 void waterReaction(inout SurfaceReaction r,float2 p,float2 delta,float radius,float2 crestShape,
-                   float age,float life,float strength,float kind,float wet,float footprint)
+                   float age,float life,float strength,float kind,float wet,float footprint,float fieldShoreFade)
 {
     float d2=dot(delta,delta);
     if(wet<=0.0 || d2>=radius*radius) return;
@@ -322,7 +322,7 @@ void waterReaction(inout SurfaceReaction r,float2 p,float2 delta,float radius,fl
     } else {
         // Tints end with the actual field. No permanent water texture.
         float3 tint=fieldTint(kind);
-        float opacity=mask*(0.36+0.52*patch)*(kind>7.5 ? 0.63 : 1.0);
+        float opacity=mask*(0.36+0.52*patch)*(kind>7.5 ? 0.63 : 1.0)*fieldShoreFade;
         if(opacity>r.stain.a) r.stain=float4(tint,opacity);
         mask*=kind>7.5 ? 0.30 : 0.55;
     }

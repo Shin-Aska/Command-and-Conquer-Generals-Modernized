@@ -1504,6 +1504,9 @@ float4 main(Input input) : SV_Target
     // Reject the common empty packet and pixels outside its union before visiting events.
     float2 aircraftSlope=0;
     SurfaceReaction reaction=(SurfaceReaction)0;
+    // Fade contamination across two terrain cells. Share the waterline
+    // between the surface and the refracted bed, even on a steep bank.
+    float fieldShoreFade=smoothstep(0.0,20.0,rotorBankDistance);
     float2 reflectedRotorSlope=0;
     AircraftCrests hoverCrests=(AircraftCrests)0;
     float hoverFftActivity=0.0;
@@ -1543,7 +1546,7 @@ float4 main(Input input) : SV_Target
                     continue;
                 }
                 // Pressure waves steepen in the shallows before dying out
-                // on the bank. Heat and field opacity keep their old fade.
+                // on the bank. Colour has its own shoreline fade.
                 if(c.x==3.0) wet*=1.0+0.38*(1.0-smoothstep(3.0,14.0,waterDepth));
                 bool paired=c.x==3.0 && c.w>0.0;
                 // Test each centre independently. The second wave may be the
@@ -1557,7 +1560,7 @@ float4 main(Input input) : SV_Target
                     float gain=paired ? (second ? c.w : c.z) : b.z;
                     float2 profile=paired ? pressureProfile(reach,age) : b.xy;
                     waterReaction(reaction,world.xy,offset,reach,profile,age,paired ? 1.0 : c.y,
-                                  gain,c.x,wet,footprint);
+                                  gain,c.x,wet,footprint,fieldShoreFade);
                 }
                 continue;
             }
@@ -2110,7 +2113,7 @@ float4 main(Input input) : SV_Target
 )HLSL";
     if(aircraftRipples) hlsl+=R"HLSL(
     scene=waterBedReaction(scene,bottom.xy,baseLevel,baseLevel-bottom.z,terrainMask,
-                           saturate(0.60*material.b+0.40*broadMaterial.a));
+                           saturate(0.60*material.b+0.40*broadMaterial.a),fieldShoreFade);
 )HLSL";
     if (river) hlsl+=R"HLSL(    // Caustics use the same scrolling bank coordinates on every river.
     // Estimate the pixel footprint before distorting the light. Refraction
