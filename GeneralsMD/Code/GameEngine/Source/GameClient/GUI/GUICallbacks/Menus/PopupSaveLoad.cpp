@@ -687,11 +687,8 @@ void SaveLoadMenuFullScreenInit( WindowLayout *layout, void *userData )
 	buttonDeleteConfirm		 = NAMEKEY( "SaveLoad.wnd:ButtonDeleteConfirm" );
 	buttonDeleteCancel		 = NAMEKEY( "SaveLoad.wnd:ButtonDeleteCancel" );
 
-	//set keyboard focus to main parent and set modal
 	NameKeyType parentID = TheNameKeyGenerator->nameToKey("SaveLoad.wnd:SaveLoadMenu");
 	parent = TheWindowManager->winGetWindowFromId( NULL, parentID );
-	TheWindowManager->winSetFocus( parent );
-//	TheWindowManager->winSetModal( parent );
 
 	// enable the menu action buttons
 	buttonFrame = TheWindowManager->winGetWindowFromId( parent, NAMEKEY( "SaveLoad.wnd:MenuButtonFrame" ) );
@@ -768,6 +765,8 @@ void SaveLoadMenuUpdate( WindowLayout *layout, void *userData )
 		{
 			TheTransitionHandler->remove("MainMenuDefaultMenuLogoFade");
 			TheTransitionHandler->setGroup("SaveLoadMenuFade");
+			// Both setup and the fade hide the panel, which clears keyboard focus.
+			TheWindowManager->winSetFocus( parent );
 			initialGadgetDelay = 2;
 			justEntered = FALSE;
 		}
