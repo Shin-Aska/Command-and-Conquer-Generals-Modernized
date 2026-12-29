@@ -2104,6 +2104,10 @@ Bool CampaignMovie::waitForFrame()
 			return TRUE;
 		sleepMilliseconds(1);
 	}
+	// Escape belongs to the movie even if it ends partway through the hold.
+	// The score screen treats an Escape release as a click on OK.
+	if (m_hold.isDown() && TheKeyboard)
+		TheKeyboard->consumeKeyUntilRelease(KEY_ESC);
 	if (m_interrupted && m_speech)
 		m_speech->cancel(*TheAudio);
 	m_hint->winHide(TRUE);

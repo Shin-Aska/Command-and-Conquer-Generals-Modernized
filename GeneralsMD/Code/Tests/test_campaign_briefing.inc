@@ -79,6 +79,42 @@ TEST(campaign_movie_requires_one_continuous_escape_hold)
 	CHECK(hold.complete(744));
 }
 
+TEST(campaign_movie_escape_repeats_and_release_do_not_reach_the_next_screen)
+{
+	CHECK(bootOnce());
+	CameraInputFixture input;
+	Keyboard &keyboard = input.keyboard;
+	MessageStream stream;
+	LatchRestore<MessageStream *> messages(TheMessageStream, &stream);
+	KeyboardIO *keys = keyboard.getFirstKey();
+	keyboard.consumeKeyUntilRelease(KEY_ESC);
+	keys[0] = {KEY_ESC, 0, KEY_STATE_DOWN | KEY_STATE_AUTOREPEAT, 0};
+	keys[1] = {};
+	keyboard.createStreamMessages();
+	CHECK(stream.getFirstMessage() == NULL);
+
+	// A separate key and a fresh Escape tap in the release frame still work.
+	keys[0] = {KEY_A, 0, KEY_STATE_DOWN, 0};
+	keys[1] = {KEY_ESC, 0, KEY_STATE_UP, 0};
+	keys[2] = {KEY_ESC, 0, KEY_STATE_DOWN, 0};
+	keys[3] = {KEY_ESC, 0, KEY_STATE_UP, 0};
+	keys[4] = {};
+	keyboard.createStreamMessages();
+	GameMessage *first = stream.getFirstMessage();
+	CHECK(first && first->getArgument(0)->integer == KEY_A);
+	GameMessage *down = first ? first->next() : NULL;
+	CHECK(down && down->getType() == GameMessage::MSG_RAW_KEY_DOWN && down->getArgument(0)->integer == KEY_ESC);
+	GameMessage *up = down ? down->next() : NULL;
+	CHECK(up && up->getType() == GameMessage::MSG_RAW_KEY_UP && up->next() == NULL);
+
+	// A focus change can send the old release to a different window.
+	keyboard.consumeKeyUntilRelease(KEY_ESC);
+	keys[0] = {KEY_ESC, 0, KEY_STATE_DOWN, 0};
+	keys[1] = {};
+	keyboard.createStreamMessages();
+	CHECK(up && up->next() && up->next()->getType() == GameMessage::MSG_RAW_KEY_DOWN);
+}
+
 TEST(campaign_loading_briefing_continues_during_background_mute)
 {
 	CHECK(bootOnce());
