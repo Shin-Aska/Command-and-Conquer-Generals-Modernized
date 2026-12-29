@@ -29,11 +29,21 @@ struct RenderWarmupStats
 enum class RenderWarmupPhase
 {
     Bounded,
+    CollectShaders, // Options collects sources without creating shaders or pipelines.
+    PrepareMaps, PollMaps, CancelMaps, // Compile Missing, independent of the current scene.
     BeginMapLoad,
     FinishMapLoad,
 #ifdef __linux__
     RefreshMapView, // Keep the GPU active during the fade.
 #endif
+};
+
+// Union of the registered maps' surface requirements. The renderer expands
+// these into shared material variants, never one set of pipelines per map.
+struct MapPipelineBatch
+{
+    bool Lakes = false, Rivers = false, FloodGrid = false;
+    RenderWarmupStats Stats;
 };
 
 struct RenderWarmupOptions
@@ -74,8 +84,10 @@ struct RenderWarmupOptions
 inline RenderWarmupStats Preload_Render_Pipelines(bool, const RenderWarmupOptions & = {}) { return {}; }
 #else
 RenderWarmupStats Preload_Render_Pipelines(bool modernWater, const RenderWarmupOptions &options = {});
+void Collect_Render_Effect_Shaders();
 struct IDirect3DDevice9;
 class IDirect3DBaseTexture9;
+unsigned Prewarm_Map_Effects(IDirect3DDevice9 *device, bool particles, bool hdr);
 bool Preload_Render_Image(IDirect3DDevice9 *device, IDirect3DBaseTexture9 *texture);
 bool Finish_Render_Warmup_Frame(IDirect3DDevice9 *device);
 #endif

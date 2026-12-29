@@ -209,7 +209,10 @@ static void gpu() {
     struct ReleaseBeforeFrame {~ReleaseBeforeFrame(){SdlGpuParticles::ReleaseDevice();}} releaseBeforeFrame;
     std::printf("GPU: driver=%s device=%s\n",SDL_GetGPUDeviceDriver(frame->Device()),SDL_GetStringProperty(SDL_GetGPUDeviceProperties(frame->Device()),SDL_PROP_GPU_DEVICE_NAME_STRING,"unknown"));
     auto c=context(frame.get());bool fresh=false;CHECK(SdlGpuParticles::Supported(c));
+    CHECK(SdlGpuParticles::Prewarm(c));
+    CHECK(SdlGpuParticles::Stats().Capacity==0 && SdlGpuParticles::Stats().ArrayBytes==0);
     if(!require(SdlGpuParticles::Prepare(c,64,&fresh,controlled_flush),"native Prepare")) return;CHECK(fresh);
+    CHECK(SdlGpuParticles::Prewarm(c));
     require(SdlGpuParticles::Prepare(c,64,&fresh),"reuse Prepare");CHECK(!fresh);
     std::vector<ParticleGpuSpawn> births(64);std::vector<ParticleGpuSystemEntry> systems(8);std::vector<float> fades(8,1);
     const float damping[]={0,.7f,.9999f,1,1.02f};

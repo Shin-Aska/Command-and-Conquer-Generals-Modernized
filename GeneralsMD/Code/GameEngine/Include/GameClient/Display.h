@@ -44,6 +44,7 @@
 
 class View;
 enum class RenderWarmupPhase;
+struct MapPipelineBatch;
 
 struct ShroudLevel
 {
@@ -237,7 +238,7 @@ public:
 	/// Repaint the loading UI without updating world views or stepping particles.
 	virtual void drawLoadScreen() { draw(); }
 	/// A true result at BeginMapLoad keeps the screen up until the final map data is ready.
-	virtual Bool preloadRenderPipelines(RenderWarmupPhase) { return FALSE; }
+	virtual Bool preloadRenderPipelines(RenderWarmupPhase, MapPipelineBatch * = nullptr) { return FALSE; }
 
 	virtual void takeScreenShot(void) = 0;										///< saves screenshot to a file
 	virtual void toggleMovieCapture(void) = 0;							///< starts saving frames to an avi or frame sequence

@@ -166,7 +166,7 @@ public:
 	void preloadImageTexture( AsciiString texture, Bool upload = FALSE ) override;
 	void drawLoadScreen() override;
 	static Bool isRenderPreloadingEnabled();
-	Bool preloadRenderPipelines(RenderWarmupPhase phase) override;
+	Bool preloadRenderPipelines(RenderWarmupPhase phase, MapPipelineBatch *batch = nullptr) override;
 
 	/// @todo Need a scene abstraction
 	static RTS3DScene *m_3DScene;							///< our 3d scene representation

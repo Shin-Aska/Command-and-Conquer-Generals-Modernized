@@ -65,7 +65,8 @@ struct SdlProgram
 class SdlProgramCache
 {
 public:
-	explicit SdlProgramCache(SDL_GPUDevice *device);
+	enum class Mode { Device, CollectSources };
+	explicit SdlProgramCache(SDL_GPUDevice *device, Mode mode = Mode::Device);
 	~SdlProgramCache();
 
 	/// The program for the description, made the first time it is asked for.  Never null: a refusal
@@ -78,6 +79,7 @@ public:
 	const SdlProgram &Sun_Pixel_Program(const CombinerDescription &description, int engine);
 	const SdlProgram &Instanced_Sun_Program(bool vertexStage);
     const SdlProgram &Ordered_Rigid_Vertex_Program(const VertexPipelineDescription &);
+	const SdlProgram &Water_Surface_Program();
 	const SdlProgram &Shore_Pixel_Program(const CombinerDescription &description);
 	/// One of the engine's own programs (A3e), from D3's transcription (engineshader.cpp), keyed as the
 	/// Direct3D 11 backend keys it: the name, and for a pixel program the alpha test and fog written into
@@ -117,6 +119,7 @@ private:
 	ByBytes VertexByBytes, PixelByBytes, EngineVertexByBytes, EnginePixelByBytes, WaterVertexByBytes, WaterArrayVertexByBytes, CleanWaterVertexByBytes, CleanWaterArrayVertexByBytes, ShorePixelByBytes, SunPixelByBytes;
 
 	SDL_GPUDevice *Device;
+	Mode CacheMode;
 	std::map<std::string, SdlProgram> VertexPrograms;
 	std::map<std::string, SdlProgram> PixelPrograms;
 	unsigned int Built;

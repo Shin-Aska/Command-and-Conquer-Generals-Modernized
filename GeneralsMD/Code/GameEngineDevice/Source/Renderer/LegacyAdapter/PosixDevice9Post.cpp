@@ -260,6 +260,8 @@ void PosixDevice9::Prewarm_Post(const RenderWarmupOptions &options)
 #endif
     SdlTarget scene = Gpu->Scene_Target();
     if (options.HdrScene) scene.ColourFormat = SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT;
+    if (options.Phase == RenderWarmupPhase::PrepareMaps && supports_environment(this))
+        s.Atmosphere.Prewarm(*Gpu, SdlGpuFrame::Target_Colour_Format(scene));
     if (supports_shroud(this))
         s.SceneEffects.Prewarm(*Gpu, SdlGpuFrame::Target_Colour_Format(scene), options.SunShafts && supports_shafts(this),
             options.ShroudWidth, options.ShroudHeight);

@@ -336,14 +336,25 @@ bool render(IDirect3DDevice9 *base,bool SceneRenderer::*failed,Render function) 
 }
 }
 
-bool prewarmGrass(IDirect3DDevice9 *device) {
+bool prewarmGrass(IDirect3DDevice9 *device,bool forMaps,bool hdr) {
     if(!PosixRenderer_Has_Gpu(device)) return false;
     auto& d=*static_cast<PosixDevice9*>(device);
-    if(d.Vegetation) return true;
+    if(d.Vegetation && !forMaps) return true;
     try {
+        // Options can run over a live shell. Use scratch resources and the
+        // next map's attachment formats without touching its scene or marks.
+        auto target=forMaps?d.Get_Gpu()->Scene_Target():sceneTarget(d);
+        if(hdr) target.ColourFormat=SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT;
         auto scene=std::make_shared<SceneRenderer>(*d.Get_Gpu());
-        scene->prewarmGrass(d,sceneTarget(d));
-        d.Vegetation=std::move(scene);
+        scene->prewarmGrass(d,target);
+        if(forMaps && d.Get_Gpu()->Supports_Scene_Depth()) {
+            // A map can start with burning trees. Do not allocate a volume
+            // or upload noise until the first real fire is visible.
+            FireVolume fire(*d.Get_Gpu());
+            for(bool winter:{false,true})
+                for(bool blue:{false,true}) fire.preparePipelines(target,winter,blue);
+        }
+        if(!forMaps) d.Vegetation=std::move(scene);
         return true;
     } catch(const std::exception& e) {
         // A failed preview must not disable vegetation on the real view.

@@ -130,12 +130,22 @@ std::array<int32_t,4> Coverage(const Inputs &in,const Field *const *fields,unsig
     return {x0,y0,(std::max)(0,x1-x0),(std::max)(0,y1-y0)};
 }
 bool Supported(SdlGpuFrame &frame){auto *d=frame.Device();return d && SDL_GPUTextureSupportsFormat(d,SDL_GPU_TEXTUREFORMAT_R32G32_FLOAT,SDL_GPU_TEXTURETYPE_2D_ARRAY,SDL_GPU_TEXTUREUSAGE_SAMPLER) && SDL_GPUTextureSupportsFormat(d,SDL_GPU_TEXTUREFORMAT_R32_FLOAT,SDL_GPU_TEXTURETYPE_2D,SDL_GPU_TEXTUREUSAGE_SAMPLER);}
+static bool bind(SdlGpuFrame &frame,Policies policies) {
+    if(!frame.Register_Owner_Release_Hook(TryReleaseForFrame))return false;
+    if(state.Device!=frame.Device() || state.Generation!=frame.Device_Generation() || state.Frame!=&frame){if(!TryRelease())return false;state.Frame=&frame;state.Device=frame.Device();state.Generation=frame.Device_Generation();state.Owner=policies;}
+    return true;
+}
+bool Prewarm(SdlGpuFrame &frame,unsigned format) {
+    if(!Supported(frame))return true;
+    // Draw with an empty selection retires the current overlay's arrays.
+    // Prepare just the device resources here, preserving any live selection.
+    return bind(frame,{}) && programs() && pipeline(format);
+}
 bool Draw(SdlGpuFrame &frame,const Inputs &in,const Field *fields,size_t count,const Look &look,Policies policies) {
     if(count && !fields)return false;
     if(!count && (!in.Eligible || !frame.Device()))return true;
     if(!Supported(frame) || !policies.CreateTexture || !in.Eligible || in.DeviceGeneration!=frame.Device_Generation())return false;
-    if(!frame.Register_Owner_Release_Hook(TryReleaseForFrame))return false;
-    if(state.Device!=frame.Device() || state.Generation!=in.DeviceGeneration || state.Frame!=&frame){if(!TryRelease())return false;state.Frame=&frame;state.Device=frame.Device();state.Generation=in.DeviceGeneration;state.Owner=policies;}
+    if(!bind(frame,policies))return false;
     ClearBorrowed clear;
     try {
         if(!programs())return false;

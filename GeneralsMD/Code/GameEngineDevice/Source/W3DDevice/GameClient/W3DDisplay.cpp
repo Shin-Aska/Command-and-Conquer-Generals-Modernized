@@ -5930,13 +5930,20 @@ Bool W3DDisplay::isRenderPreloadingEnabled()
 //-------------------------------------------------------------------------------------------------
 /** Create common renderer programs and pipelines while the loading screen is active. */
 //-------------------------------------------------------------------------------------------------
-Bool W3DDisplay::preloadRenderPipelines(RenderWarmupPhase phase)
+Bool W3DDisplay::preloadRenderPipelines(RenderWarmupPhase phase, MapPipelineBatch *batch)
 {
-	if (!isRenderPreloadingEnabled()) return FALSE;
+	const bool collecting = phase == RenderWarmupPhase::CollectShaders;
+	if (!batch && !collecting && !isRenderPreloadingEnabled()) return FALSE;
 	const bool shellMap = TheGameLogic && TheGameLogic->isInShellGame();
 	if (phase == RenderWarmupPhase::FinishMapLoad && !shellMap && TheInGameUI)
 		static_cast<W3DInGameUI *>(TheInGameUI)->preparePlacementModels();
 #if defined(ZH_RENDERER_SDL_VULKAN)
+	if (batch && (phase == RenderWarmupPhase::PollMaps || phase == RenderWarmupPhase::CancelMaps)) {
+		RenderWarmupOptions poll;
+		poll.Phase = phase;
+		batch->Stats = Preload_Render_Pipelines(false, poll);
+		return TRUE;
+	}
 #ifdef __linux__
 	if (phase == RenderWarmupPhase::RefreshMapView) {
 		if (!TheGlobalData->m_classicGraphics) prewarmMapView(1);
@@ -5947,7 +5954,7 @@ Bool W3DDisplay::preloadRenderPipelines(RenderWarmupPhase phase)
 	const bool modernWater = modern && TheGlobalData->m_waterStyle != 0 && ModernWater::Supported();
 	RenderWarmupOptions options;
 	options.Phase = phase;
-	options.ShellMap = shellMap;
+	options.ShellMap = !batch && shellMap;
 	options.ModernEffects = modern;
 	options.DirectionalLights = TheGlobalData->m_numGlobalLights;
 	options.HemiAmbient = modern && TheGlobalData->m_hemiAmbient;
@@ -5964,6 +5971,11 @@ Bool W3DDisplay::preloadRenderPipelines(RenderWarmupPhase phase)
 	options.HdrScene = modern &&
 		DX11Post_Parse_Chain(TheGlobalData->m_direct3D11PostChain.str(), chain, count) &&
 		count && chain[0] == DX11_POST_BLOOM;
+	if (batch) {
+		options.MainLevel = options.OtherLevels = options.OpenSea = batch->Lakes;
+		options.Rivers = batch->Rivers;
+		options.FloodGrid = batch->FloodGrid;
+	}
 	if (phase == RenderWarmupPhase::FinishMapLoad) {
 		options.RefreshLoadingScreen = [] { TheGameLogic->refreshLoadScreen(); };
 		if (TheTerrainRenderObject && TheTerrainRenderObject->getMap() && !LogicThread::isInsideWindow()) {
@@ -5976,6 +5988,8 @@ Bool W3DDisplay::preloadRenderPipelines(RenderWarmupPhase phase)
 				options.ShroudHeight = shroud->getTextureHeight();
 			}
 		}
+	}
+	if (batch || phase == RenderWarmupPhase::FinishMapLoad) {
 		options.Heat = modern && TheGlobalData->m_useHeatEffects;
 		options.RenderScalePercent = TheGlobalData->m_renderScale;
 		options.SunShafts = options.ShadowMap && TheGlobalData->m_sunShafts > 0;
@@ -5984,7 +5998,7 @@ Bool W3DDisplay::preloadRenderPipelines(RenderWarmupPhase phase)
 	const auto previousWaterConfiguration = waterConfiguration;
 	if (modernWater) {
 		options.MapSurfacesKnown = true;
-		if (TheWaterRenderObj)
+		if (!batch && !collecting && TheWaterRenderObj)
 			TheWaterRenderObj->describeWaterPipelines(options);
 		options.AircraftRipples = TheGlobalData->m_aircraftSurfaceEffects;
 		WaterPerformanceSettings::Apply(TheGlobalData->m_waterReflectionEnabled, TheGlobalData->m_waterFftResolution,
@@ -5998,6 +6012,20 @@ Bool W3DDisplay::preloadRenderPipelines(RenderWarmupPhase phase)
 	}
 	const RenderWarmupStats stats = Preload_Render_Pipelines(modernWater, options);
 	waterConfiguration = previousWaterConfiguration;
+	if (batch) {
+		batch->Stats = stats;
+		if (modern)
+			batch->Stats.Failed += Prewarm_Map_Effects(DX8Wrapper::_Get_D3D_Device(),
+				TheGlobalData->getEffectiveGpuParticleCapacity() > 0, options.HdrScene);
+		if (TheGlobalData->m_interactiveVegetation && W3DGrassBuffer::available() &&
+			DX8Wrapper::Supports_Renderer_Feature(RendererFeature::InteractiveVegetation) &&
+			!veg::prewarmGrass(DX8Wrapper::_Get_D3D_Device(), true, options.HdrScene))
+			++batch->Stats.Failed;
+	}
+	if (collecting) {
+		Collect_Render_Effect_Shaders();
+		return stats.Programs != 0;
+	}
 	// The shell skips the match's particle texture and model preload. Start
 	// its shared cloud shaders while the driver builds the queued pipelines.
 	if (shellMap && phase == RenderWarmupPhase::BeginMapLoad)
@@ -6005,7 +6033,7 @@ Bool W3DDisplay::preloadRenderPipelines(RenderWarmupPhase phase)
 	if (phase == RenderWarmupPhase::FinishMapLoad)
 		prewarmMapView(modern ? 6 : 1);
 #else
-	if (phase == RenderWarmupPhase::BeginMapLoad) return FALSE;
+	if (collecting || phase == RenderWarmupPhase::BeginMapLoad) return FALSE;
 	const RenderWarmupStats stats = Preload_Render_Pipelines(!TheGlobalData->m_classicGraphics && TheGlobalData->m_waterStyle == 1);
 #endif
 	DEBUG_LOG(("RENDER PRELOAD%s: %u programs, %u pipelines, %u attempts, %u unavailable, %u pending, %.0f ms (%.0f ms waiting)%s\n",

@@ -210,6 +210,21 @@ bool hasAddresses(const uint32_t addresses[4])
 
 } // namespace
 
+bool SdlPrewarmWaterRayFilter(SDL_GPUDevice *device)
+{
+    if (!ZHR_WaterRay_Supported(device, nullptr, 0)) return true;
+    std::vector<unsigned char> spirv;
+    std::string message;
+    if (!SDL3_Compile_Ray_Query_GLSL(WaterRayTileShader, spirv, message)) return false;
+    // The compute pipeline is independent of extent. One tile exercises
+    // its real layout without a full-size ray scene or any GPU submissions.
+    const ZHR_WaterRay_Limits limits = {1, 1, 1, AllocationLimit};
+    auto *native = ZHR_WaterRay_Create(device, spirv.data(), spirv.size(), &limits);
+    if (!native) return false;
+    ZHR_WaterRay_DestroyAfterIdle(native);
+    return true;
+}
+
 bool SdlPrepareWaterRayFilter(SdlGpuFrame &owner, const SdlTarget &target,
     SDL_GPUTexture *depth, uint64_t mainViewKey, const SdlWaterPixelConstants &water, uint32_t out[4])
 {
@@ -360,6 +375,8 @@ void SdlValidateWaterRayFilter(SdlGpuFrame &owner, const SdlTarget &target, SDL_
 }
 
 #else
+
+bool SdlPrewarmWaterRayFilter(SDL_GPUDevice *) { return true; }
 
 bool SdlPrepareWaterRayFilter(SdlGpuFrame &, const SdlTarget &,
     SDL_GPUTexture *, uint64_t, const SdlWaterPixelConstants &, uint32_t[4])

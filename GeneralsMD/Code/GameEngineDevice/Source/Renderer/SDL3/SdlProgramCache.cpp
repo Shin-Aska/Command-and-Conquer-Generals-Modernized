@@ -20,9 +20,11 @@
 // The generated programs on SDL3 GPU (decision 7, phase A3c).  See SdlProgramCache.h.
 
 #include "SdlProgramCache.h"
+#include "SdlPostAtmosphere.h"
 #include "SdlWaterRayFilter.h"
 #include "SdlCreationLog.h"
 #include "sdl3shadercompile.h"
+#include "sdl3shadercache.h"
 #include "engineshader.h"
 #include "ffshader.h"
 #include "ffvertex.h"
@@ -59,8 +61,9 @@ void Sdl_Read_Slot_Lines(const std::string &hlsl, unsigned int slots, std::vecto
 	}
 }
 
-SdlProgramCache::SdlProgramCache(SDL_GPUDevice *device) :
+SdlProgramCache::SdlProgramCache(SDL_GPUDevice *device, Mode mode) :
 	Device(device),
+	CacheMode(mode),
 	Built(0),
 	Refused(0),
 	CompileMilliseconds(0.0)
@@ -89,6 +92,13 @@ const SdlProgram &SdlProgramCache::Make(std::map<std::string, SdlProgram> &cache
 	program.SamplerSlots = 0;
 	program.UniformBuffers = 0;
 	program.Uses = 1;
+	if (CacheMode == Mode::CollectSources) {
+		if (generated) {
+			ShaderCache::Register(vertex_stage ? ShaderCache::Target::Vertex : ShaderCache::Target::Fragment, hlsl);
+			++Built;
+		}
+		return program;
+	}
 	if (!generated) {
 		program.Refusal = "the generator refuses the description";
 	}
@@ -400,6 +410,14 @@ const SdlProgram &SdlProgramCache::Pixel_Program(const CombinerDescription &desc
 }
 
 // Only an explicit authored-track draw tag may select this optional variant.
+const SdlProgram &SdlProgramCache::Water_Surface_Program()
+{
+	static const std::string key = "atmosphere-water-surface";
+	auto found = PixelPrograms.find(key);
+	if (found != PixelPrograms.end()) return found->second;
+	return Make(PixelPrograms, key, true, SdlPostAtmosphere::WaterSurfaceSource, false);
+}
+
 const SdlProgram &SdlProgramCache::Shore_Pixel_Program(const CombinerDescription &description)
 {
 	if (SdlProgram *found=ShorePixelByBytes.Find(&description,sizeof(description))) {

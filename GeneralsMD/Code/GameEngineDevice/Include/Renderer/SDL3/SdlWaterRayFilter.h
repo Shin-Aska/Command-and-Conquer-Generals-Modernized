@@ -8,6 +8,7 @@ struct SdlWaterPixelConstants;
 // its original plain shader fallback. This gate never changes user settings.
 struct SDL_GPUDevice;
 bool SdlWaterRayFilterSupported(SDL_GPUDevice *device);
+bool SdlPrewarmWaterRayFilter(SDL_GPUDevice *device);
 // Call before staging/constants for this draw: first use may Flush the frame.
 // All refusals write four zero words, preserving the ordinary pure SSR path.
 bool SdlPrepareWaterRayFilter(SdlGpuFrame &,const SdlTarget &,

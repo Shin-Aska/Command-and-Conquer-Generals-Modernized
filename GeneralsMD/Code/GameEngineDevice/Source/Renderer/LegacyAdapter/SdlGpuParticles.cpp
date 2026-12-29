@@ -31,10 +31,11 @@ struct State {
     std::array<bool,GpuParticles::TEXTURE_SLICES> Asked={};Statistics Metrics;
 };
 State state;
-bool fail(const std::string &error) {
-    if(!state.Refused) std::fprintf(stderr,"GPUPARTICLES SDL: device operation refused: %s; next Prepare returns CPU fallback\n",error.c_str());
-    state.Refused=true;state.Evaluated=0;return false;
+bool fail(State &s,const std::string &error) {
+    if(!s.Refused) std::fprintf(stderr,"GPUPARTICLES SDL: device operation refused: %s; next Prepare returns CPU fallback\n",error.c_str());
+    s.Refused=true;s.Evaluated=0;return false;
 }
+bool fail(const std::string &error) { return fail(state,error); }
 bool same_device(const SdlGpuParticlesContext &context) {
     return context.Frame==state.Frame && context.Frame && context.Frame->Device()==state.Device
         && context.DeviceGeneration==state.Generation;
@@ -68,11 +69,11 @@ bool texture_upload(SDL_GPUTexture *texture,const void *data,unsigned width,unsi
     SDL_UploadToGPUTexture(pass,&source,&destination,false);SDL_EndGPUCopyPass(pass);
     return submit(commands,staging);
 }
-bool shader(ParticleGpuShader::Program program,SDL3_ShaderStage stage,SDL_GPUShader *&output) {
+bool shader(State &s,ParticleGpuShader::Program program,SDL3_ShaderStage stage,SDL_GPUShader *&output) {
     std::vector<unsigned char> spirv;std::string error;SDL3_StorageLayout layout;
-    if(!SDL3_Compile_HLSL_To_SPIRV(ParticleGpuShader::Sdl(program),stage,spirv,error)) return fail(error);
-    output=SDL3_Create_Storage_Graphics_Shader(state.Device,spirv,stage,layout,error);
-    return output || fail(error);
+    if(!SDL3_Compile_HLSL_To_SPIRV(ParticleGpuShader::Sdl(program),stage,spirv,error)) return fail(s,error);
+    output=SDL3_Create_Storage_Graphics_Shader(s.Device,spirv,stage,layout,error);
+    return output || fail(s,error);
 }
 bool soft_allowed(const SdlGpuParticlesContext &context) {
     if(context.Pass!=SdlGpuParticlesPass::MainScene || !context.SoftAllowed || !context.SoftDepth || !context.Target.Depth
@@ -87,19 +88,19 @@ bool soft_allowed(const SdlGpuParticlesContext &context) {
         && SdlGpuFrame::Target_Colour_Format(source)==SdlGpuFrame::Target_Colour_Format(context.Target)
         && state.Frame->Target_Depth_Format(source)==state.Frame->Target_Depth_Format(context.Target);
 }
-SDL_GPUGraphicsPipeline *pipeline(unsigned colour,unsigned depth,unsigned shaderType) {
-    for(const auto &pipeline:state.Pipelines) if(pipeline.Colour==colour && pipeline.Depth==depth && pipeline.Shader==shaderType) return pipeline.Native;
+SDL_GPUGraphicsPipeline *pipeline(State &s,unsigned colour,unsigned depth,unsigned shaderType) {
+    for(const auto &pipeline:s.Pipelines) if(pipeline.Colour==colour && pipeline.Depth==depth && pipeline.Shader==shaderType) return pipeline.Native;
     SDL_GPUColorTargetDescription target={};target.format=SDL_GPUTextureFormat(colour);target.blend_state.enable_blend=true;
     target.blend_state.src_color_blendfactor=target.blend_state.src_alpha_blendfactor=shaderType==1 ? SDL_GPU_BLENDFACTOR_ONE : SDL_GPU_BLENDFACTOR_SRC_ALPHA;
     target.blend_state.dst_color_blendfactor=target.blend_state.dst_alpha_blendfactor=shaderType==1 ? SDL_GPU_BLENDFACTOR_ONE : SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC_ALPHA;
     target.blend_state.color_blend_op=target.blend_state.alpha_blend_op=SDL_GPU_BLENDOP_ADD;
-    SDL_GPUGraphicsPipelineCreateInfo info={};info.vertex_shader=state.Vertex;info.fragment_shader=state.Pixel;
+    SDL_GPUGraphicsPipelineCreateInfo info={};info.vertex_shader=s.Vertex;info.fragment_shader=s.Pixel;
     info.primitive_type=SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;info.rasterizer_state.fill_mode=SDL_GPU_FILLMODE_FILL;info.rasterizer_state.cull_mode=SDL_GPU_CULLMODE_NONE;info.rasterizer_state.enable_depth_clip=true;
     info.depth_stencil_state.enable_depth_test=depth!=0;info.depth_stencil_state.enable_depth_write=false;info.depth_stencil_state.compare_op=SDL_GPU_COMPAREOP_LESS_OR_EQUAL;
     info.target_info.color_target_descriptions=&target;info.target_info.num_color_targets=1;info.target_info.has_depth_stencil_target=depth!=0;info.target_info.depth_stencil_format=SDL_GPUTextureFormat(depth);
-    SDL_GPUGraphicsPipeline *native=SDL_CreateGPUGraphicsPipeline(state.Device,&info);
-    if(!native) {fail(SDL_GetError());return nullptr;}
-    state.Pipelines.push_back({colour,depth,shaderType,native});state.Metrics.PipelineVariants=state.Pipelines.size();return native;
+    SDL_GPUGraphicsPipeline *native=SDL_CreateGPUGraphicsPipeline(s.Device,&info);
+    if(!native) {fail(s,SDL_GetError());return nullptr;}
+    s.Pipelines.push_back({colour,depth,shaderType,native});s.Metrics.PipelineVariants=s.Pipelines.size();return native;
 }
 bool clear_slices() {
     if(!submit_readers()) return fail("initial array clear reader submission failed");
@@ -111,8 +112,49 @@ bool clear_slices() {
     }
     SDL_GenerateMipmapsForGPUTexture(commands,state.Sprites);return submit(commands);
 }
-bool make_resources() {
+bool make_pipelines(State &s) {
     std::string error;std::vector<unsigned char> spirv;
+    if(!SDL3_Compile_HLSL_To_SPIRV(ParticleGpuShader::Sdl(ParticleGpuShader::Program::Evaluate),SDL3_ShaderStage::Compute,spirv,error)
+        || !(s.Compute=SDL3_Create_Storage_Compute_Pipeline(s.Device,spirv,s.ComputeLayout,error))) return fail(s,error);
+    if(s.ComputeLayout.ReadOnlyBuffers!=3 || s.ComputeLayout.ReadWriteBuffers!=1 || s.ComputeLayout.SampledTextures!=1 || s.ComputeLayout.UniformBuffers!=1
+        || s.ComputeLayout.Threads[0]!=64 || s.ComputeLayout.Threads[1]!=1 || s.ComputeLayout.Threads[2]!=1) return fail(s,"particle compute resource layout mismatch");
+    bool spawnLayout=false,systemLayout=false,outputLayout=false,fadeLayout=false;
+    for(const auto &type:s.ComputeLayout.Types) {
+        if(type.Name=="Spawn") spawnLayout=type.ArrayStride==80 && type.MemberOffsets==std::vector<unsigned>({0,12,16,28,32,36,40,44,48,52,56,60,64,68,72,76});
+        if(type.Name=="SystemEntry") systemLayout=type.ArrayStride==240 && type.MemberOffsets==std::vector<unsigned>({0,12,16,28,32,36,40,44,48,112});
+        if(type.Name=="Particle") outputLayout=type.ArrayStride==32 && type.MemberOffsets==std::vector<unsigned>({0,12,16,24,28});
+    }
+    for(const auto &binding:s.ComputeLayout.Bindings) if(binding.Kind==SDL3_StorageKind::ReadOnlyBuffer && binding.Binding==3) fadeLayout=binding.ElementStride==4;
+    if(!spawnLayout || !systemLayout || !outputLayout || !fadeLayout) return fail(s,"particle SPIR-V record ABI mismatch");
+    if(!shader(s,ParticleGpuShader::Program::DrawVertex,SDL3_ShaderStage::Vertex,s.Vertex)
+        || !shader(s,ParticleGpuShader::Program::DrawPixel,SDL3_ShaderStage::Fragment,s.Pixel)
+        || !shader(s,ParticleGpuShader::Program::BlitVertex,SDL3_ShaderStage::Vertex,s.BlitVertex)
+        || !shader(s,ParticleGpuShader::Program::BlitPixel,SDL3_ShaderStage::Fragment,s.BlitPixel)) return false;
+    SDL_GPUColorTargetDescription colour={};colour.format=SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
+    SDL_GPUGraphicsPipelineCreateInfo blit={};blit.vertex_shader=s.BlitVertex;blit.fragment_shader=s.BlitPixel;blit.primitive_type=SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
+    blit.rasterizer_state.fill_mode=SDL_GPU_FILLMODE_FILL;blit.rasterizer_state.cull_mode=SDL_GPU_CULLMODE_NONE;blit.rasterizer_state.enable_depth_clip=true;blit.target_info.color_target_descriptions=&colour;blit.target_info.num_color_targets=1;
+    s.Blit=SDL_CreateGPUGraphicsPipeline(s.Device,&blit);if(!s.Blit) return fail(s,SDL_GetError());
+    // Admission happens outside an active scene. Preflight eventual main HDR
+    // and legacy/reflection formats before the manager gives up CPU particles.
+    // An HDR-incapable device still supports the legacy route; the core cannot
+    // create/route an HDR target there. Supported HDR formats must compile now.
+    s.Pipelines.reserve(8);
+    const unsigned formats[]={SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM,SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT};
+    for(unsigned colourFormat:formats) {
+        const bool available=SDL_GPUTextureSupportsFormat(s.Device,SDL_GPUTextureFormat(colourFormat),SDL_GPU_TEXTURETYPE_2D,SDL_GPU_TEXTUREUSAGE_SAMPLER|SDL_GPU_TEXTUREUSAGE_COLOR_TARGET);
+        if(!available) {if(colourFormat==formats[0]) return fail(s,"required BGRA particle target unsupported");continue;}
+        for(unsigned depthFormat:{0u,s.Frame->Depth_Format()})
+            for(unsigned shaderType:{1u,2u}) if(!pipeline(s,colourFormat,depthFormat,shaderType)) return false;
+    }
+    return true;
+}
+void release_pipelines(State &s) {
+    for(const auto &pipeline:s.Pipelines) SDL_ReleaseGPUGraphicsPipeline(s.Device,pipeline.Native);
+    if(s.Compute) SDL_ReleaseGPUComputePipeline(s.Device,s.Compute);if(s.Blit) SDL_ReleaseGPUGraphicsPipeline(s.Device,s.Blit);
+    for(SDL_GPUShader *shader:{s.Vertex,s.Pixel,s.BlitVertex,s.BlitPixel}) if(shader) SDL_ReleaseGPUShader(s.Device,shader);
+}
+bool make_resources() {
+    std::string error;
     auto *owner=state.Frame;const auto flush=state.Flush;
     state.Storage.reset(new SdlGpuStorage(state.Device,[owner,flush] {
         return !owner->Has_Pending_Work() || (flush ? flush(owner) : owner->Flush());
@@ -122,26 +164,7 @@ bool make_resources() {
         || !state.Storage->Create(GpuParticles::SYSTEM_SLOTS*SystemStride,read,state.Systems,error)
         || !state.Storage->Create(GpuParticles::SYSTEM_SLOTS*4,read,state.Fades,error)
         || !state.Storage->Create(state.Capacity*OutputStride,SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_WRITE|SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_READ,state.Output,error)) return fail(error);
-    if(!SDL3_Compile_HLSL_To_SPIRV(ParticleGpuShader::Sdl(ParticleGpuShader::Program::Evaluate),SDL3_ShaderStage::Compute,spirv,error)
-        || !(state.Compute=SDL3_Create_Storage_Compute_Pipeline(state.Device,spirv,state.ComputeLayout,error))) return fail(error);
-    if(state.ComputeLayout.ReadOnlyBuffers!=3 || state.ComputeLayout.ReadWriteBuffers!=1 || state.ComputeLayout.SampledTextures!=1 || state.ComputeLayout.UniformBuffers!=1
-        || state.ComputeLayout.Threads[0]!=64 || state.ComputeLayout.Threads[1]!=1 || state.ComputeLayout.Threads[2]!=1) return fail("particle compute resource layout mismatch");
-    bool spawnLayout=false,systemLayout=false,outputLayout=false,fadeLayout=false;
-    for(const auto &type:state.ComputeLayout.Types) {
-        if(type.Name=="Spawn") spawnLayout=type.ArrayStride==80 && type.MemberOffsets==std::vector<unsigned>({0,12,16,28,32,36,40,44,48,52,56,60,64,68,72,76});
-        if(type.Name=="SystemEntry") systemLayout=type.ArrayStride==240 && type.MemberOffsets==std::vector<unsigned>({0,12,16,28,32,36,40,44,48,112});
-        if(type.Name=="Particle") outputLayout=type.ArrayStride==32 && type.MemberOffsets==std::vector<unsigned>({0,12,16,24,28});
-    }
-    for(const auto &binding:state.ComputeLayout.Bindings) if(binding.Kind==SDL3_StorageKind::ReadOnlyBuffer && binding.Binding==3) fadeLayout=binding.ElementStride==4;
-    if(!spawnLayout || !systemLayout || !outputLayout || !fadeLayout) return fail("particle SPIR-V record ABI mismatch");
-    if(!shader(ParticleGpuShader::Program::DrawVertex,SDL3_ShaderStage::Vertex,state.Vertex)
-        || !shader(ParticleGpuShader::Program::DrawPixel,SDL3_ShaderStage::Fragment,state.Pixel)
-        || !shader(ParticleGpuShader::Program::BlitVertex,SDL3_ShaderStage::Vertex,state.BlitVertex)
-        || !shader(ParticleGpuShader::Program::BlitPixel,SDL3_ShaderStage::Fragment,state.BlitPixel)) return false;
-    SDL_GPUColorTargetDescription colour={};colour.format=SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
-    SDL_GPUGraphicsPipelineCreateInfo blit={};blit.vertex_shader=state.BlitVertex;blit.fragment_shader=state.BlitPixel;blit.primitive_type=SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
-    blit.rasterizer_state.fill_mode=SDL_GPU_FILLMODE_FILL;blit.rasterizer_state.cull_mode=SDL_GPU_CULLMODE_NONE;blit.rasterizer_state.enable_depth_clip=true;blit.target_info.color_target_descriptions=&colour;blit.target_info.num_color_targets=1;
-    state.Blit=SDL_CreateGPUGraphicsPipeline(state.Device,&blit);if(!state.Blit) return fail(SDL_GetError());
+    if(!make_pipelines(state)) return false;
     SDL_GPUSamplerCreateInfo sampler={};sampler.min_filter=sampler.mag_filter=SDL_GPU_FILTER_LINEAR;sampler.mipmap_mode=SDL_GPU_SAMPLERMIPMAPMODE_LINEAR;
     sampler.address_mode_u=sampler.address_mode_v=sampler.address_mode_w=SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE;sampler.max_lod=1000;
     state.Linear=SDL_CreateGPUSampler(state.Device,&sampler);sampler.min_filter=sampler.mag_filter=SDL_GPU_FILTER_NEAREST;sampler.mipmap_mode=SDL_GPU_SAMPLERMIPMAPMODE_NEAREST;state.Point=SDL_CreateGPUSampler(state.Device,&sampler);
@@ -152,18 +175,6 @@ bool make_resources() {
     texture.type=SDL_GPU_TEXTURETYPE_2D;texture.format=SDL_GPU_TEXTUREFORMAT_R32_FLOAT;texture.usage=SDL_GPU_TEXTUREUSAGE_SAMPLER;texture.width=texture.height=texture.layer_count_or_depth=texture.num_levels=1;
     state.Ground=SDL_CreateGPUTexture(state.Device,&texture);const float zero=0;
     if(!state.Ground || !texture_upload(state.Ground,&zero,1,1,4)) return false;
-    // Admission happens outside an active scene. Preflight eventual main HDR
-    // and legacy/reflection formats before the manager gives up CPU particles.
-    // An HDR-incapable device still supports the legacy route; the core cannot
-    // create/route an HDR target there. Supported HDR formats must compile now.
-    state.Pipelines.reserve(8);
-    const unsigned formats[]={SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM,SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT};
-    for(unsigned colourFormat:formats) {
-        const bool available=SDL_GPUTextureSupportsFormat(state.Device,SDL_GPUTextureFormat(colourFormat),SDL_GPU_TEXTURETYPE_2D,SDL_GPU_TEXTUREUSAGE_SAMPLER|SDL_GPU_TEXTUREUSAGE_COLOR_TARGET);
-        if(!available) {if(colourFormat==formats[0]) return fail("required BGRA particle target unsupported");continue;}
-        for(unsigned depthFormat:{0u,state.Frame->Depth_Format()})
-            for(unsigned shaderType:{1u,2u}) if(!pipeline(colourFormat,depthFormat,shaderType)) return false;
-    }
     state.Metrics.BufferBytes=uint64_t(state.Capacity)*(SpawnStride+OutputStride)+uint64_t(GpuParticles::SYSTEM_SLOTS)*(SystemStride+4);
     for(unsigned size=SliceSize;size;size>>=1) state.Metrics.ArrayBytes+=uint64_t(size)*size*4*GpuParticles::TEXTURE_SLICES;
     return true;
@@ -206,6 +217,15 @@ bool Supported(const SdlGpuParticlesContext &context) {
     return device && context.DeviceGeneration && context.MirrorTexture
         && SDL_GPUTextureSupportsFormat(device,SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM,SDL_GPU_TEXTURETYPE_2D_ARRAY,SDL_GPU_TEXTUREUSAGE_SAMPLER|SDL_GPU_TEXTUREUSAGE_COLOR_TARGET)
         && SDL_GPUTextureSupportsFormat(device,SDL_GPU_TEXTUREFORMAT_R32_FLOAT,SDL_GPU_TEXTURETYPE_2D,SDL_GPU_TEXTUREUSAGE_SAMPLER);
+}
+bool Prewarm(const SdlGpuParticlesContext &context) {
+    if(!Supported(context) || (same_device(context) && state.Blit && !state.Refused)) return true;
+    // Build exactly the admission pipelines, without a spawn ring, texture
+    // array, uploads or any changes to the live shell's particle manager.
+    struct Scratch : State { ~Scratch() { release_pipelines(*this); } } scratch;
+    scratch.Frame=context.Frame;
+    scratch.Device=context.Frame->Device();
+    return make_pipelines(scratch);
 }
 bool Prepare(const SdlGpuParticlesContext &context,unsigned capacity,bool *fresh,FlushHook flush) {
     if(!fresh) return false;*fresh=false;
@@ -259,7 +279,7 @@ void Draw(const SdlGpuParticlesContext &context,unsigned shaderType,const float 
     block.SoftDepth[0]=projection[11]*projection[14];block.SoftDepth[1]=projection[11];block.SoftDepth[2]=projection[10];block.SoftDepth[3]=1.0f/12.0f;
     block.Count=state.Evaluated;block.Shader=shaderType;block.NewestFirst=shaderType==2;block.Soft=soft;block.Gain=main && shaderType==1 ? context.AdditiveGain : 1;
     const unsigned colour=SdlGpuFrame::Target_Colour_Format(context.Target),depth=context.Target.Depth ? state.Frame->Target_Depth_Format(context.Target) : 0;
-    SDL_GPUGraphicsPipeline *native=pipeline(colour,depth,shaderType);if(!native) return;
+    SDL_GPUGraphicsPipeline *native=pipeline(state,colour,depth,shaderType);if(!native) return;
     SdlRecordedDraw draw={};draw.Pipeline=native;draw.Count=state.Evaluated*6;
     memset(state.Frame->Stage(16,draw.VertexOffset),0,16);
     draw.VertexStorageCount=1;draw.VertexStorageBuffers[0]=state.Storage->Native(state.Output);
@@ -274,9 +294,7 @@ bool TryReleaseDevice() {
         if(!submit_readers()) return false;
         std::string error;if(state.Storage && !state.Storage->Close(error)) return false;
         if(state.Metrics.Dispatches || state.Metrics.Draws) std::fprintf(stderr,"GPUPARTICLES SDL: dispatches=%llu reused=%llu draws=%llu max-range=%u slice-copies=%llu writes=%llu buffer-bytes=%llu array-bytes=%llu\n",(unsigned long long)state.Metrics.Dispatches,(unsigned long long)state.Metrics.ReusedEvaluations,(unsigned long long)state.Metrics.Draws,state.Metrics.MaximumEvaluated,(unsigned long long)state.Metrics.SliceCopies,(unsigned long long)state.Metrics.Writes,(unsigned long long)state.Metrics.BufferBytes,(unsigned long long)state.Metrics.ArrayBytes);
-        for(const auto &pipeline:state.Pipelines) SDL_ReleaseGPUGraphicsPipeline(state.Device,pipeline.Native);
-        if(state.Compute) SDL_ReleaseGPUComputePipeline(state.Device,state.Compute);if(state.Blit) SDL_ReleaseGPUGraphicsPipeline(state.Device,state.Blit);
-        for(SDL_GPUShader *shader:{state.Vertex,state.Pixel,state.BlitVertex,state.BlitPixel}) if(shader) SDL_ReleaseGPUShader(state.Device,shader);
+        release_pipelines(state);
         if(state.Linear) SDL_ReleaseGPUSampler(state.Device,state.Linear);if(state.Point) SDL_ReleaseGPUSampler(state.Device,state.Point);
         if(state.Ground) SDL_ReleaseGPUTexture(state.Device,state.Ground);if(state.Sprites) SDL_ReleaseGPUTexture(state.Device,state.Sprites);
         state.Storage.reset();

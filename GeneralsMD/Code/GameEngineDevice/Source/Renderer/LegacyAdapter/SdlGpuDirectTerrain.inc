@@ -338,3 +338,12 @@ static bool Stage(SdlGpuFrame *frame, SdlRecordedDraw &draw)
 }
 
 } // namespace SdlGpuDirectTerrain
+
+bool Sdl_Prewarm_Projected_Terrain(SdlGpuFrame &frame, const VertexPipelineDescription &vertex, SdlPipelineKey key)
+{
+    if (!SdlGpuDirectTerrain::Prepare(&frame)) return false;
+    const auto *program = SdlGpuDirectTerrain::Program(vertex);
+    if (!program) return false;
+    key.VertexShader = program->Shader;
+    return SdlGpuDirectTerrain::PipelineFor(key) != nullptr;
+}

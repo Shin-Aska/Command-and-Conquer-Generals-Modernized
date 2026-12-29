@@ -1541,7 +1541,7 @@ if(ZH_GAME_RENDERER STREQUAL "SDL_GPU")
   file(GLOB POSIXD3D9_SOURCES ${ZH_LEGACY_RENDER_DIR}/*.cpp)
   # The engine scene bridges belong to w3ddevice, above this low-level adapter.
   list(FILTER POSIXD3D9_SOURCES EXCLUDE REGEX "/SdlHazardCloud[^/]*\\.cpp$")
-  list(FILTER POSIXD3D9_SOURCES EXCLUDE REGEX "/SdlReachOverlay[^/]*\\.cpp$")
+  list(FILTER POSIXD3D9_SOURCES EXCLUDE REGEX "/Sdl(ReachOverlay[^/]*|SceneShaderWarmup)\\.cpp$")
   add_library(posixd3d9 STATIC ${POSIXD3D9_SOURCES}
     ${CMAKE_CURRENT_SOURCE_DIR}/GameEngineDevice/Source/W3DDevice/GameClient/ParticleGpuShader.cpp)
   set_target_properties(posixd3d9 PROPERTIES CXX_STANDARD 17)
@@ -2109,7 +2109,8 @@ if(ZH_GAME_RENDERER STREQUAL "SDL_GPU")
   target_sources(w3ddevice PRIVATE
     ${ZH_LEGACY_RENDER_DIR}/SdlReachOverlay.cpp
     ${ZH_LEGACY_RENDER_DIR}/SdlReachOverlayShader.cpp
-    ${ZH_LEGACY_RENDER_DIR}/SdlReachOverlayAdapter.cpp)
+    ${ZH_LEGACY_RENDER_DIR}/SdlReachOverlayAdapter.cpp
+    ${ZH_LEGACY_RENDER_DIR}/SdlSceneShaderWarmup.cpp)
   set_source_files_properties(${CMAKE_CURRENT_SOURCE_DIR}/GameEngineDevice/Source/W3DDevice/GameClient/SdlGpuParticlesAdapter.cpp
     PROPERTIES INCLUDE_DIRECTORIES "${ZH_LEGACY_RENDER_DIR}")
   set_target_properties(w3ddevice PROPERTIES CXX_STANDARD 17)

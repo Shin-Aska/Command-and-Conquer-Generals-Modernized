@@ -45,7 +45,7 @@ Texture FireVolume::lightTarget(unsigned w,unsigned h) {
     return take(f,SDL_CreateGPUTexture(f.Device(),&t));
 }
 
-void FireVolume::prepare(const SdlTarget& scene,bool winter,bool blue) {
+void FireVolume::preparePipelines(const SdlTarget& scene,bool winter,bool blue) {
     require(f.Supports_Scene_Depth(),"Fire needs a readable scene depth buffer");
     if(!deposit[blue]) deposit[blue]=pipeline(scene,Deposit,shader::deposit,shader::depositPixel,false,blue);
     if(!spans) spans=pipeline(scene,Intervals,shader::intervals,shader::intervalsPixel);
@@ -53,6 +53,10 @@ void FireVolume::prepare(const SdlTarget& scene,bool winter,bool blue) {
     if(!march) march=pipeline(scene,Integrate,shader::screen,shader::integrate,winter,blue);
     auto& finish=composites[{f.Target_Colour_Format(scene),f.Target_Depth_Format(scene)}];
     if(!finish) finish=pipeline(scene,Composite,shader::screen,shader::composite);
+}
+
+void FireVolume::prepare(const SdlTarget& scene,bool winter,bool blue) {
+    preparePipelines(scene,winter,blue);
     if(volumeField) return;
     SDL_GPUSamplerCreateInfo s{};
     s.mag_filter=s.min_filter=SDL_GPU_FILTER_NEAREST;

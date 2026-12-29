@@ -17,6 +17,7 @@ struct FireView {
 class FireVolume : private Upload {
 public:
     explicit FireVolume(SdlGpuFrame& frame):Upload(frame) {}
+    void preparePipelines(const SdlTarget& target,bool winter,bool blue);
     void prepare(const SdlTarget& target,bool winter=false,bool blue=false);
     unsigned draw(const SdlTarget& scene,SDL_GPUTexture* depth,const FireView& view,
                   const std::vector<Emitter>& emitters);

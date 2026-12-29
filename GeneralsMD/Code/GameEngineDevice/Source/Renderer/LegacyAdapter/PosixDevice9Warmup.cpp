@@ -23,6 +23,7 @@
 #include "SdlResourceMirror.h"
 #include "SdlLegacyPipeline.h"
 #include "SdlProgramCache.h"
+#include "SdlPostAtmosphere.h"
 #include "ffshader.h"
 #include "ffvertex.h"
 #include "engineshader.h"
@@ -32,6 +33,9 @@
 #include "Platform/WaterCleanSpectrum.h"
 #include "Platform/WaterPerformanceSettings.h"
 #include "SdlWaterRayFilter.h"
+#if defined(ZH_SDL_GPU_VULKAN_SIDECAR)
+#include "SDL_gpu_vulkan_rayquery.h"
+#endif
 
 #include <SDL3/SDL.h>
 #include <algorithm>
@@ -40,7 +44,7 @@
 namespace {
 enum MaterialBlend {
     Opaque, Alpha, Additive, Projected, Glow, AlphaDepthWrite, OpaqueReadOnly, OnePlusOne,
-    DestinationAlpha, Multiply, GrassContact, ScreenShadow, ScreenAlpha
+    DestinationAlpha, Multiply, GrassContact, ScreenShadow, ScreenAlpha, TerrainShadow
 };
 struct PipelineTarget {
     unsigned colour, depth, writeMask;
@@ -49,6 +53,7 @@ struct PipelineTarget {
     D3DPRIMITIVETYPE primitive = D3DPT_TRIANGLELIST;
     unsigned casterStride = 0;
     bool scaledWater = false;
+    bool waterSurface = false;
 };
 
 VertexPipelineDescription vertexDescription(unsigned fvf, unsigned stages, bool lit, unsigned lights = 0)
@@ -157,6 +162,10 @@ struct PipelineWarmup
     void submit(const SdlPipelineKey &key)
     {
         ++result.Attempts;
+        if (options.Phase == RenderWarmupPhase::PrepareMaps) {
+            if (!pipelines.Queue(key, true)) ++result.Failed;
+            return;
+        }
         if (mapLoad && pipelines.Queue(key)) return;
         // A device without workers builds on the final pass, still behind the loading screen.
         if (!beginLoad && !pipelines.Pipeline(key)) ++result.Failed;
@@ -166,6 +175,10 @@ struct PipelineWarmup
               MaterialBlend blend, unsigned cull, const PipelineTarget &target,
               bool orderedRigid = false, SDL_GPUShader *coverage = nullptr)
     {
+        if (options.Phase == RenderWarmupPhase::CollectShaders) {
+            if (orderedRigid && RigidOrderedRanges::Enabled()) programs.Ordered_Rigid_Vertex_Program(v);
+            return;
+        }
         if (!vs.Shader || !ps.Shader) { ++result.Failed; return; }
         if (shadersOnly || limited()) return;
         RenderUInt32 rs[PosixDevice9::RENDER_STATE_COUNT] = {};
@@ -193,7 +206,7 @@ struct PipelineWarmup
         } else if (blend == GrassContact) {
             rs[D3DRS_SRCBLEND] = D3DBLEND_ZERO;
             rs[D3DRS_DESTBLEND] = D3DBLEND_INVSRCCOLOR;
-        } else if (blend == Projected || blend == ScreenShadow || blend == Multiply) {
+        } else if (blend == Projected || blend == TerrainShadow || blend == ScreenShadow || blend == Multiply) {
             rs[D3DRS_SRCBLEND] = blend == Multiply ? D3DBLEND_DESTCOLOR : D3DBLEND_ZERO;
             rs[D3DRS_DESTBLEND] = D3DBLEND_SRCCOLOR;
         } else if (blend == Glow || blend == Additive || blend == OnePlusOne) {
@@ -208,9 +221,18 @@ struct PipelineWarmup
             ++result.Failed;
             return;
         }
+        if (blend == TerrainShadow) {
+            if (!Sdl_Prewarm_Projected_Terrain(gpu, v, key)) ++result.Failed;
+            return;
+        }
         key.ShadowCasterStride = target.casterStride;
         auto submitDraw = [&]() {
             submit(key);
+            if (target.waterSurface) {
+                auto *pixel = programs.Water_Surface_Program().Shader;
+                if (pixel) submit(SdlPostAtmosphere::Water_Surface_Key(key, pixel));
+                else ++result.Failed;
+            }
             if (target.scaledWater) {
                 SdlPipelineKey shade, composite;
                 if (gpu.Water_Shading_Keys(key, shade, composite)) {
@@ -292,6 +314,7 @@ struct PipelineWarmup
         if (grid) target.primitive = D3DPT_TRIANGLESTRIP;
         // Any surface can enter the view after loading. Both the smaller
         // material pass and its full-size composite need their own keys.
+        target.waterSurface = options.Phase == RenderWarmupPhase::PrepareMaps && options.ModernEffects;
         target.scaledWater = mapLoad && modernWater &&
             WaterPerformanceSettings::Applied().shadingDivisor > 1;
         draw(v, vs, ps, blend, cull, target);
@@ -535,6 +558,19 @@ struct PipelineWarmup
         occluding(global, cutout, Opaque, true);
         occluding(global, cutout, AlphaDepthWrite);
         occluding(environment, faces, Opaque, true);
+        if (options.Phase == RenderWarmupPhase::PrepareMaps || options.Phase == RenderWarmupPhase::CollectShaders) {
+            // The first camera can see rigid buildings, stencil occluders,
+            // and translucent dual-UV meshes under the map's full light set.
+            const auto diffuse = pixelDescription(3, false, options.ShadowMap);
+            occluding(global, diffuse, Opaque, true);
+            world(environment, faces, Opaque, D3DCULL_CW, true);
+            world(mapLighting(dual), faces, Alpha);
+            auto texture = faces;
+            texture.Stages[0].ColourOperation = texture.Stages[0].AlphaOperation = D3DTOP_SELECTARG1;
+            texture.Stages[0].ColourArgument2 = texture.Stages[0].AlphaArgument2 = D3DTA_CURRENT;
+            world(global, texture, Opaque);
+            caster(global, paint);
+        }
         if (options.TeamGlow) {
             faces.TeamGlow = true;
             world(environment, faces, Opaque);
@@ -681,6 +717,62 @@ struct PipelineWarmup
         }
     }
 
+    // Additional material families for the manual catalog. A map may
+    // use a single terrain noise texture and projected road UVs, and a
+    // different combination of lighting and culling in the reflection.
+    void catalogMaterials()
+    {
+        if (options.ModernEffects) programs.Water_Surface_Program();
+        const auto decalVertex = vertexDescription(decal, 1, false);
+        draw(decalVertex, programs.Vertex_Program(decalVertex), programs.Pixel_Program(pixelDescription(0, false, false)),
+            TerrainShadow, D3DCULL_CW, singleSampleTarget);
+        auto terrain = vertexDescription(D3DFVF_XYZ | D3DFVF_DIFFUSE | D3DFVF_TEX2, 4, false);
+        project(terrain, 2);
+        for (unsigned lighting = 0; lighting <= (options.TerrainRelief ? 2u : 1u); ++lighting) {
+            auto surface = pixelDescription(0, false, false);
+            surface.PixelPipeline.TerrainRelight = lighting != 0;
+            surface.PixelPipeline.TerrainRelief = lighting == 2;
+            world(terrain, surface, Opaque, D3DCULL_CW, false, ENGINE_SHADER_TERRAIN_NOISE);
+            if (mapReflections && lighting < 2)
+                draw(terrain, programs.Vertex_Program(terrain),
+                    programs.Engine_Pixel_Program(ENGINE_SHADER_TERRAIN_NOISE, surface.PixelPipeline),
+                    Opaque, D3DCULL_NONE, reflectionTarget);
+            auto overlay = pixelDescription(2, false, options.ShadowMap);
+            overlay.PixelPipeline = surface.PixelPipeline;
+            for (unsigned fvf : {dual, decal}) {
+                auto road = vertexDescription(fvf, 2, false);
+                project(road, 1);
+                world(road, overlay, Alpha);
+                if (mapReflections && lighting < 2) {
+                    auto reflected = overlay;
+                    reflected.ShadowReceiving = false;
+                    draw(road, programs.Vertex_Program(road), programs.Pixel_Program(reflected),
+                        Alpha, D3DCULL_NONE, reflectionTarget);
+                }
+            }
+        }
+        world(vertexDescription(coloured, 1, false), pixelDescription(0, true, options.ShadowMap), AlphaDepthWrite, D3DCULL_NONE);
+        if (!mapReflections) return;
+        world(vertexDescription(mesh, 1, true, 1), pixelDescription(3, false, false), Opaque, D3DCULL_CW, true);
+        auto projected = vertexDescription(dual, 1, false);
+        project(projected, 0);
+        auto shadow = pixelDescription(0, false, false);
+        shadow.Stages[0].ColourOperation = shadow.Stages[0].AlphaOperation = D3DTOP_SELECTARG1;
+        shadow.Stages[0].ColourArgument2 = shadow.Stages[0].AlphaArgument2 = D3DTA_CURRENT;
+        world(projected, shadow, Projected);
+        // Two scrolling textures share the mesh's first UV channel.
+        auto scroll = pixelDescription(1, false, false);
+        scroll.Stages[1].TextureCoordinateIndex = 0;
+        scroll.Stages[1].ColourOperation = D3DTOP_ADD;
+        for (unsigned fvf : {coloured, dual}) {
+            auto v = vertexDescription(fvf, 2, true, 1);
+            v.DiffuseMaterialSource = v.AmbientMaterialSource = D3DMCS_COLOR1;
+            v.Stages[1].TextureCoordinateIndex = 0;
+            v.Stages[0].TextureTransformFlags = v.Stages[1].TextureTransformFlags = D3DTTFF_COUNT2;
+            world(v, scroll, fvf == dual ? Alpha : Opaque);
+        }
+    }
+
     void commonMaterials()
     {
         // Unlit ground and the single-texture grass path also occur in Classic.
@@ -811,6 +903,59 @@ RenderWarmupStats PosixDevice9::Warm_Up_Render_Pipelines(bool modernWater, unsig
     if (!Gpu || !Programs || !Pipelines) return {};
     if (options.Phase == RenderWarmupPhase::Bounded && (!pipelineLimit || !budgetMS)) return {};
     if (options.Phase == RenderWarmupPhase::BeginMapLoad && !Pipelines->Supports_Background_Compilation()) return {};
+    if (options.Phase == RenderWarmupPhase::PollMaps || options.Phase == RenderWarmupPhase::CancelMaps) {
+        RenderWarmupStats result;
+        result.Pending = Pipelines->Poll_Maps(options.Phase == RenderWarmupPhase::CancelMaps, result.Failed);
+        if (!result.Pending && options.Phase == RenderWarmupPhase::PollMaps) {
+#if defined(ZH_SDL_GPU_VULKAN_SIDECAR)
+            if (!GM_SDLSavePipelineCache(Gpu->Device())) ++result.Failed;
+#else
+            ++result.Failed;
+#endif
+        }
+        return result;
+    }
+    if (options.Phase == RenderWarmupPhase::CollectShaders || options.Phase == RenderWarmupPhase::PrepareMaps) {
+        const bool collecting = options.Phase == RenderWarmupPhase::CollectShaders;
+        SdlProgramCache catalog(Gpu->Device(), SdlProgramCache::Mode::CollectSources);
+        auto &programs = collecting ? catalog : *Programs;
+        const unsigned shaders = programs.Programs_Built();
+        auto all = options;
+        if (collecting) all.MainLevel = all.OtherLevels = all.Rivers = all.OpenSea = all.FloodGrid = true;
+        // Generate the sources first. The second pass uses the same recipes
+        // with the device's real shader handles and attachment formats.
+        PipelineWarmup warmup{*Gpu, programs, *Pipelines, all, modernWater, 0, 0};
+        warmup.shadersOnly = collecting;
+        for (bool additive : {false, true}) {
+            all.Additive = additive;
+            for (bool riverFft : {false, true}) {
+                all.RiverFft = riverFft;
+                warmup.waterMaterials();
+                if (!all.Rivers) break;
+            }
+            if (collecting || !modernWater) break;
+        }
+        for (unsigned lights : {1u, 2u, 3u}) {
+            all.DirectionalLights = lights;
+            warmup.models();
+            warmup.shellModels();
+        }
+        warmup.catalogMaterials();
+        warmup.terrainAndFoliage();
+        warmup.particles();
+        warmup.commonMaterials();
+        if (!collecting) {
+            if (warmup.fftWater && (all.MainLevel || all.Rivers))
+                Gpu->Prewarm_Ocean(WaterPerformanceSettings::Applied().requestedFftResolution);
+            if (warmup.rayWater && (all.MainLevel || all.Rivers) && !SdlPrewarmWaterRayFilter(Gpu->Device()))
+                ++warmup.result.Failed;
+            Prewarm_Post(options);
+        }
+        warmup.result.Programs = programs.Programs_Built() - shaders;
+        if (!collecting) warmup.result.Pending = Pipelines->Map_Request_Count();
+        warmup.result.Milliseconds = double(SDL_GetTicksNS() - warmup.budgetStart) / 1.0e6;
+        return warmup.result;
+    }
     if (options.MapSurfacesKnown) WaterBaselineRipples = options.AircraftRipples;
     if (pipelineLimit > 192) pipelineLimit = 192;
     if (budgetMS > 3000) budgetMS = 3000;

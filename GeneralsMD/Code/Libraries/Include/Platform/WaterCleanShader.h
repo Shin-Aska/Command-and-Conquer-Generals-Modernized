@@ -270,7 +270,19 @@ float3 fftCleanDisplacement(float2 p,float4 depth) {
     return source+ContextSource(cleanMain);
 }
 inline std::string PixelSource(WaterFftSpectrum::Configuration configuration,bool cleanMain=false) {
-    const auto rms=WaterFftSpectrum::SpectrumHeightRms(WaterFftSpectrum::InitialSpectrum(configuration));
+    // The wave heights are identical across material variants. Keep the three
+    // constants, not a full FFT grid, until the map direction or tuning changes.
+    struct Heights {
+        unsigned revision = ~0u, resolution = 0;
+        std::array<double, WaterFftSpectrum::Cascades> rms{};
+    };
+    static thread_local Heights heights;
+    if (heights.resolution != configuration.resolution || heights.revision != WaterTuning::SpectrumRevision()) {
+        heights.rms = WaterFftSpectrum::SpectrumHeightRms(WaterFftSpectrum::InitialSpectrum(configuration));
+        heights.resolution = configuration.resolution;
+        heights.revision = WaterTuning::SpectrumRevision();
+    }
+    const auto &rms = heights.rms;
     const auto &look=WaterCleanSpectrum::Appearance();char constants[512];
     std::snprintf(constants,sizeof(constants),
         "// A/B experiment only: actual seeded band RMS, in game units.\n"
