@@ -211,11 +211,15 @@ inline bool Build(const Point corners[4],const Projection &projection,Resolution
     }
     double area=0;for (int i=0,j=footprint.count-1;i<footprint.count;j=i++) area+=footprint.points[j].x*footprint.points[i].y-footprint.points[i].x*footprint.points[j].y;
     if (std::abs(area)<1e-14) return true;
-    if (area<0) { std::reverse(footprint.points,footprint.points+footprint.count);area=-area; }
+    if (area<0) std::reverse(footprint.points,footprint.points+footprint.count);
     Plane boundary[20];
+    int boundaryCount=0;
     for (int i=0,j=footprint.count-1;i<footprint.count;j=i++) {
-        const Point a=footprint.points[j],b=footprint.points[i]; const double orientation=area>0?1:-1;
-        boundary[i]={orientation*(a.y-b.y),orientation*(b.x-a.x),orientation*(a.x*b.y-b.x*a.y)};
+        const Point a=footprint.points[j],b=footprint.points[i];
+        // Triangular patches repeat a corner. Its zero plane would classify every
+        // interior cell as clipped and build a centre fan with extra wave samples.
+        if (a.x==b.x && a.y==b.y) continue;
+        boundary[boundaryCount++]={a.y-b.y,b.x-a.x,a.x*b.y-b.x*a.y};
     }
     mesh.vertices.reserve(VertexBound(resolution.columns,resolution.rows,knots.size()));
     mesh.indices.reserve(size_t(resolution.columns)*resolution.rows*6+18u*(resolution.columns+resolution.rows+4)+knots.size()*6);
@@ -266,7 +270,7 @@ inline bool Build(const Point corners[4],const Projection &projection,Resolution
         const double left=limit*(2.0*column/resolution.columns-1),right=limit*(2.0*(column+1)/resolution.columns-1);
         const double bottom=limit*(2.0*row/resolution.rows-1),top=limit*(2.0*(row+1)/resolution.rows-1);
         const Point centre={(left+right)*0.5,(bottom+top)*0.5}; bool outside=false,inside=true;
-        for (int edge=0;edge<footprint.count;++edge) {
+        for (int edge=0;edge<boundaryCount;++edge) {
             const Plane &p=boundary[edge];const double distance=Distance(p,centre);
             const double extent=std::abs(p.a)*(right-left)*0.5+std::abs(p.b)*(top-bottom)*0.5;
             if (distance+extent<-1e-14) { outside=true;break; }

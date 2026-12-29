@@ -959,6 +959,25 @@ TEST(water_projected_concave_fan_covers_the_wet_side_of_the_bend_once)
 	CHECK(ConcaveCorner(convex)<0 && ConcaveCorner(crossed)<0 && ConcaveCorner(straight)<0);
 }
 
+TEST(water_projected_triangle_keeps_centre_fans_at_the_perimeter)
+{
+	using namespace WaterProjectedMesh;
+	const auto projection=testWaterProjection();
+	const Resolution resolution={192,128};
+	// Split bends repeat the closing corner. Odd polygon fans repeat the first one.
+	Point triangle[4]={{-91,-83},{89,-83},{-91,95},{-91,-83}};
+	for (int i=0;i<4;++i) {
+		Mesh mesh;
+		CHECK(Build(triangle,projection,resolution,mesh));
+		CHECK(std::abs(projectedMeshArea(mesh,projection)-1.602)<1.e-9);
+		// A convex boundary crosses each grid line at most twice.
+		const size_t perimeter=2u*(resolution.columns+resolution.rows);
+		CHECK(mesh.transitions.size()<=perimeter);
+		CHECK(mesh.indices.size()/3<=2*mesh.cells+2*perimeter);
+		std::rotate(triangle,triangle+1,triangle+4);
+	}
+}
+
 TEST(water_projected_lattice_limits_close_views_without_increasing_the_patch_budget)
 {
 	using namespace WaterProjectedMesh;
