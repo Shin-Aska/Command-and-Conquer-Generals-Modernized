@@ -50,6 +50,7 @@
 #include "Common/GameCommon.h"
 #include "Common/GameMemory.h"
 #include "Common/GlobalData.h"
+#include "Common/JobSystem.h"
 #include "Common/NameKeyGenerator.h"
 #include "GameLogic/WaterGridMotion.h"
 #include "Platform/WaterFoamParticlePolicy.h"
@@ -2879,6 +2880,37 @@ TEST(water_foam_atlas_world_mapping_levels_and_inputs_are_bounded)
 	History stationary;
 	for(int i=0;i<=120;++i) {stationary.Advance(i*.25);stationary.Observe(1,foamTestHull(0,0,0,0),i*.25);}
 	CHECK(stationary.SegmentCount()==0);
+}
+
+TEST(water_foam_parallel_rows_match_serial_for_overlapping_wakes)
+{
+	using namespace WaterFoamHistory;
+	History history;
+	// Cross the last partial set of rows and include uncommitted tails.
+	for(int i=0;i<=41;++i) {
+		const double time=i*.125;
+		history.Advance(time);
+		for(unsigned id=0;id<5;++id)
+			history.Observe(id,foamTestHull(float(16*time),float(id*4),16,0,float(.1*time)),time);
+	}
+	const Mapping map={-24,-12,128,32,257,73};
+	std::vector<std::uint32_t> pixels,direction,expected,expectedDirection;
+	CHECK(history.BuildAtlas(map,7,expected,&expectedDirection));
+	CHECK(std::any_of(expected.end()-map.widthPixels,expected.end(),[](auto p){return p!=0;}));
+	JobSystem::init(3);
+	const auto allocations=JobSystem::workerAllocationCount();
+	static int jobs;
+	jobs=0;
+	auto dispatch=[](int count,int grain,Job job,void *context) {
+		jobs+=count;
+		JobSystem::parallel_for(count,grain,job,context);
+	};
+	CHECK(history.BuildAtlas(map,7,pixels,&direction,dispatch));
+	CHECK(jobs>1 && pixels==expected && direction==expectedDirection);
+	CHECK(history.BuildAtlas(map,7,pixels,nullptr,dispatch));
+	CHECK(pixels==expected);
+	CHECK(JobSystem::workerAllocationCount()==allocations);
+	JobSystem::shutdown();
 }
 
 TEST(water_foam_history_capacity_is_bounded_under_many_vessels)

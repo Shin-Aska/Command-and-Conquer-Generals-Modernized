@@ -2407,7 +2407,8 @@ void WaterRenderObjClass::bindModernWaterFoam(Real level, Bool river)
 				profile.Mark(profile.diagnostic);
 				std::vector<std::uint32_t> pixels, direction;
 				Bool atlas = TRUE;
-				if (vessel) atlas = m_modernFoamHistory.BuildAtlas(map, level, pixels, &direction);
+				if (vessel) atlas = m_modernFoamHistory.BuildAtlas(map, level, pixels, &direction,
+					JobSystem::workerCount() > 0 ? &JobSystem::parallel_for : nullptr);
 				else {
 					pixels.assign(size_t(map.widthPixels) * map.heightPixels, 0);
 					direction.assign(pixels.size(), 0);
