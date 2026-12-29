@@ -110,6 +110,8 @@ struct SurfaceCache {
     uint64_t source=0;
     uint64_t revision=0,directoryVersion=0,ashVersion=0,wiltVersion=0;
     unsigned wiltRow=0;
+    std::array<unsigned,2> bendRows{};
+    std::array<uint64_t,2> bendVersions{};
     std::array<uint64_t,Surface::MaxPages> versions{};
     struct Rect {
         unsigned x,y,w,h,stride;

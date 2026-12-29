@@ -2681,15 +2681,20 @@ void BaseHeightMapRenderObjClass::updateStructureFootprints()
 {
 	const Bool grass = m_grassBuffer->drawable();
 	if ((!grass && m_unseenConstruction.empty()) || !TheGameClient) return;
+#if defined(ZH_RENDERER_SDL_GPU)
+	const bool units = grass && m_grassBuffer->takingUnits();
+	const bool infantry = units && m_grassBuffer->takingInfantry();
+#endif
 
 	for (Drawable *draw = TheGameClient->firstDrawable(); draw; draw = draw->getNextDrawable()) {
 		const Drawable::ObjectForDraw &state = draw->getObjectForDraw();
 		if (!state.hasObject) continue;
 #if defined(ZH_RENDERER_SDL_GPU)
-		if (grass && m_grassBuffer->takingVehicles() && draw->isKindOf(KINDOF_VEHICLE)
+		if (units
+			&& (draw->isKindOf(KINDOF_VEHICLE) || (infantry && draw->isKindOf(KINDOF_INFANTRY)))
 			&& !draw->isDrawableEffectivelyHidden() && draw->getStealthLook()!=STEALTHLOOK_INVISIBLE
 			&& !draw->getFullyObscuredByShroud() && draw->getShroudForDraw()==OBJECTSHROUD_CLEAR) {
-			if (const Object *vehicle = draw->getObject()) m_grassBuffer->visibleVehicle(*vehicle);
+			m_grassBuffer->visibleUnit(*draw);
 		}
 #endif
 		if (!draw->isKindOf(KINDOF_STRUCTURE)) continue;

@@ -15,6 +15,15 @@ struct Clock {
     int ticks(int frames) const { return int((frames*int64_t(units)+scale-1)/scale); }
     float age(int ticks) const { return float(ticks*scale)/units; }
     int frame(int tick) const { return int(tick*scale/units); }
+    static constexpr int BendInterval=30/UnitBends::Rate;
+    int bendFrame(int tick) const {return frame(tick)/BendInterval;}
+    // Interpolate between actual sample ticks, including non-integral
+    // tick rates where consecutive intervals differ by one tick.
+    float bendMix(int tick,float fraction) const {
+        const int base=bendFrame(tick)*BendInterval;
+        const int first=ticks(base),next=ticks(base+BendInterval);
+        return std::clamp((tick-first+fraction)/float(next-first),0.f,1.f);
+    }
 private:
     static constexpr int64_t scale=30*30;
     int units;

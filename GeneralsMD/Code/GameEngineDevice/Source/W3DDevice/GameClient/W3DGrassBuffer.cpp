@@ -39,10 +39,14 @@
 #include "Common/Geometry.h"
 #include "Common/GlobalData.h"
 #if defined(ZH_RENDERER_SDL_GPU)
+#include "Common/GameEngine.h"
 #include "Common/GameLOD.h"
 #include "Common/OptionsCatalog.h"
+#include "GameClient/Drawable.h"
 #include "GameClient/TerrainVisual.h"
 #include "GameClient/WaterInteractions.h"
+#include "GameLogic/Module/PhysicsUpdate.h"
+#include "W3DDevice/GameClient/W3DSmoothMotion.h"
 #include "Vegetation/CoverRules.h"
 #include "Vegetation/VegetationCover.h"
 #endif
@@ -1014,7 +1018,7 @@ void W3DGrassBuffer::resetInteractiveGrass()
 	veg::releaseScene(DX8Wrapper::_Get_D3D_Device());
 	m_field.reset();
 	m_propAshVersion = 0;
-	m_takeVehicles = m_instanced = m_instanceFailed = false;
+	m_takeUnits = m_instanced = m_instanceFailed = false;
 	m_coverCells.clear();
 	m_coverChunks.clear();
 	m_denseCover.clear();
@@ -1081,8 +1085,9 @@ void W3DGrassBuffer::prepareCover(WorldHeightMap *map)
 				auto &chunk=m_coverChunks[key];
 				chunk.roots.push_back({pos,size*(m_lush && model!=Fern?1.14f:1.f),0,unsigned(n),
 					yaw|(tint<<8),coverShape(model)});
-				if (!m_lush || model==Fern) return;
 				auto &root=m_coverCells[n];
+				root.foliage=true;
+				if (!m_lush || model==Fern) return;
 				root.u=uint8_t(t.fx*255+.5f);
 				root.v=uint8_t(t.fy*255+.5f);
 				root.radius=uint8_t(size*255/MAP_XY_FACTOR+.5f);
@@ -1138,7 +1143,7 @@ static void addWeaponCrater(BaseHeightMapRenderObjClass *terrain, const WeaponMa
 
 void W3DGrassBuffer::beginInteractions(std::unique_ptr<veg::Motion> &resume)
 {
-	m_takeVehicles = false;
+	m_takeUnits = false;
 	if (!interactiveGrassWanted() || !drawable() || m_cells.empty() ||
 		!TheGameLogic || !TheTerrainLogic || !TheTerrainVisual) {
 		if (m_field) resetInteractiveGrass();
@@ -1191,7 +1196,13 @@ void W3DGrassBuffer::beginInteractions(std::unique_ptr<veg::Motion> &resume)
 		m_lush=lush;
 		prepareCover(m_terrain->getMap());
 	}
-	m_takeVehicles = m_field->advance(TheGameLogic->getFrame(), viewer, LOGICFRAMES_PER_GAME_SECOND_REAL);
+	m_takeUnits = m_field->advance(TheGameLogic->getFrame(), viewer, LOGICFRAMES_PER_GAME_SECOND_REAL);
+	// Capture the blend once per picture, before logic can run alongside
+	// rendering. Repeated draws and paused views keep the same pose.
+	if (!m_pauseForDraw) {
+		const Real fraction = TheSmoothMotionActive ? TheSmoothMotionAlpha : GameEngine_logicTickFraction();
+		m_sceneGrass.bendMix = m_field->clock.bendMix(m_field->tick,fraction);
+	}
 }
 
 bool W3DGrassBuffer::fireGround(float x,float y,float radius) const
@@ -1216,17 +1227,44 @@ bool W3DGrassBuffer::snowy(float x, float y) const
 	return (m_cells[cell*CELL_BYTES+BYTE_KIND] & KIND_BARE_MASK) == BARE_SNOW;
 }
 
-void W3DGrassBuffer::visibleVehicle(const Object &vehicle)
+void W3DGrassBuffer::visibleUnit(Drawable &draw)
 {
-	if (vehicle.isEffectivelyDead() || vehicle.isAirborneTarget() ||
-			vehicle.getContainedBy() || vehicle.isKindOf(KINDOF_AIRCRAFT)) return;
-	const Coord3D &pos = *vehicle.getPosition();
+	const Object *unit=draw.getObject();
+	if (!unit) return;
+	const bool vehicle=draw.isKindOf(KINDOF_VEHICLE);
+	const uint32_t id=uint32_t(unit->getID());
+	auto &surface=m_field->surface;
+	// Skip extra movers before probing terrain. Existing tire tracks have
+	// their own budget and continue outside the camera's view.
+	const PhysicsBehavior *physics=!m_instanceFailed && surface.bends.accepts(id) ? unit->getPhysics() : nullptr;
+	const Coord3D *v=physics ? physics->getVelocity() : nullptr;
+	const bool moving=v && veg::UnitBends::moving(v->x,v->y) && draw.isVisible();
+	if (!vehicle && !moving) return;
+	if (unit->isEffectivelyDead() || unit->isAirborneTarget() ||
+			unit->getContainedBy() || unit->isKindOf(KINDOF_AIRCRAFT)) return;
+	const Coord3D &pos=*unit->getPosition();
+	if (!surface.contains(pos.x,pos.y)) return;
 	if (TheTerrainLogic->isUnderwater(pos.x,pos.y) ||
 			fabsf(pos.z-TheTerrainLogic->getGroundHeight(pos.x,pos.y))>3.f) return;
-	const GeometryInfo &geometry = vehicle.getGeometryInfo();
-	const Real halfWidth = geometry.getGeomType()==GEOMETRY_BOX ?
-		geometry.getMinorRadius() : geometry.getMajorRadius();
-	m_field->vehicle((uint32_t)vehicle.getID(), {pos.x,pos.y,pos.z}, halfWidth, snowy(pos.x,pos.y));
+	const veg::Vec at{pos.x,pos.y,pos.z};
+	Real halfWidth=0;
+	if (vehicle) {
+		const GeometryInfo &geometry=unit->getGeometryInfo();
+		halfWidth=geometry.getGeomType()==GEOMETRY_BOX ? geometry.getMinorRadius() : geometry.getMajorRadius();
+		m_field->vehicle(id,at,halfWidth,snowy(pos.x,pos.y));
+	}
+	if (!moving) return;
+	// A road or bare patch only needs a slot near planted cells, including
+	// fern and shrub sites with no grass beneath them.
+	const float reach=veg::UnitBends::reach(halfWidth);
+	for (Int j=max(0,surface.cell(pos.y-reach)); j<=min(m_height-2,surface.cell(pos.y+reach)); ++j)
+	for (Int i=max(0,surface.cell(pos.x-reach)); i<=min(m_width-2,surface.cell(pos.x+reach)); ++i) {
+		const Int n=j*m_width+i;
+		const auto &cover=m_coverCells[n];
+		if (!m_openGround[n] || (!(m_cells[n*CELL_BYTES+BYTE_KIND]&KIND_BLADES) && !cover.extra && !cover.foliage)) continue;
+		surface.bends.move(id,at,{v->x,v->y,0},halfWidth);
+		return;
+	}
 }
 
 void W3DGrassBuffer::blast(const Coord3D &at, Real radius)

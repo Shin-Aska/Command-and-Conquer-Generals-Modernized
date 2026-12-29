@@ -22,9 +22,9 @@ struct Uniform {
     float clip[16];
     Float4 params,detail;
     float wind[fp::SWAY_TYPES+1][4];
-    Float4 marks,fog,sun;
+    Float4 marks,fog,sun,bends[2],bendSizes;
 };
-static_assert(sizeof(Uniform)==20*16);
+static_assert(sizeof(Uniform)==23*16);
 static_assert(sizeof(MarkVertex)==16 && MaxRadiationZones==8);
 
 
@@ -185,8 +185,19 @@ public:
         u.fog={data.shroud[0],data.shroud[1],data.shroud[2],data.shroud[3]};
         u.sun={data.sun[0],data.sun[1],data.sun[2],0};
         u.detail.y=float(surface.width);
-        const auto pixels=mask.prepare(f,surface,u.marks,ground || !surface.wilt.empty());
+        const auto& bends=surface.bends;
+        const auto pixels=mask.prepare(f,surface,u.marks,ground || !surface.wilt.empty() || bends.active());
         if(mask.active && !surface.wilt.empty()) u.sun.w=float(mask.wiltRow);
+        if(mask.active && bends.active()) {
+            u.detail.z=data.bendMix;
+            for(unsigned i=0;i<2;++i) {
+                const auto& map=bends.maps[i];
+                if(!map.pixels.empty())
+                    u.bends[i==bends.current?1:0]={map.x,map.y,1.f/map.step,float(mask.bendRows[i])};
+            }
+            u.bendSizes={float(bends.prior().width),float(bends.prior().height),
+                         float(bends.latest().width),float(bends.latest().height)};
+        }
         values.clear();blocks.clear();draws.clear();
         auto append=[&](SdlRecordedDraw draw) {
             values.push_back(u);
@@ -245,6 +256,7 @@ public:
                     draw.Textures[0]=sample(device,data.tufts);draw.Samplers[0]=sampler.get();
                 }
                 u.detail.x=float(stream.base(shape));
+                u.detail.w=shape==artwork::coverShape(artwork::Fern)?1.f:0.f;
                 append(draw);
             }
         }
@@ -267,11 +279,11 @@ public:
         ++grassFrames;
         if(report() && (grassFrames<=3 || grassFrames%30==0))
             std::fprintf(stderr,"Vegetation: tick=%d blades=%u tufts=%u upload=%u pages=%u mask=%u draws=%zu storage=%u"
-                " tracks=%u scorches=%u blasts=%u toppled=%u singed=%u structures=%u rejected=%u shrubs=%u span=%.1f ash=%zu wilt=%d\n",
+                " tracks=%u scorches=%u blasts=%u toppled=%u singed=%u structures=%u rejected=%u shrubs=%u span=%.1f ash=%zu wilt=%d bends=%u mix=%.3f\n",
                 data.tick,stream.size()-stream.count(0)-bushes,stream.count(0),update.instanceBytes,
                 surface.occupied,pixels,draws.size(),capacity*unsigned(sizeof(Plant)),
                 data.tracks,data.scorches,data.blasts,data.toppled,data.singed,data.structures,surface.rejected,bushes,data.span,
-                surface.ash.size(),!surface.wilt.empty());
+                surface.ash.size(),!surface.wilt.empty(),bends.active(),data.bendMix);
         return true;
     }
 

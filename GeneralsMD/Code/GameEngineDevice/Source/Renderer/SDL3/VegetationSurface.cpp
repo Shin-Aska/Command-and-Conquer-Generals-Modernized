@@ -49,6 +49,115 @@ int direction(float v) {
 }
 }
 
+void UnitBends::begin(int now) {
+    sampling=now!=frame;
+    if(!sampling) return;
+    previous=frame;
+    frame=now;
+    if(!count) return;
+    for(unsigned i=0;i<count;) {
+        if(frame-slots[i].painted>=Lifetime) slots[i]=slots[--count];
+        else ++i;
+    }
+    // The last interval blends to wind before the owner releases its slot.
+    strokes.erase(std::remove_if(strokes.begin(),strokes.end(),[&](const Stroke& s) {
+        return frame-s.birth>=Lifetime-1;
+    }),strokes.end());
+    if(!count || frame-previous>2) maps[current].clear();
+    current^=1;
+    maps[current].clear();
+    dirty=true;
+}
+
+bool UnitBends::accepts(uint32_t id) const {
+    if(!sampling) return false;
+    if(count<Capacity) return true;
+    for(const auto& slot:slots) if(slot.id==id) return true;
+    return false;
+}
+
+void UnitBends::move(uint32_t id,Vec at,Vec velocity,float vehicleHalfWidth) {
+    if(!sampling || !moving(velocity.x,velocity.y)) return;
+    unsigned i=0;
+    while(i<count && slots[i].id!=id) ++i;
+    if(i==Capacity) return;
+    if(i==count) slots[count++]={id,at,-1,-1};
+    auto& slot=slots[i];
+    if(slot.seen==frame) return;
+    const Vec delta=at-slot.at;
+    const float d2=length2(delta.x,delta.y);
+    // A new arrival touches only its current position. Never connect two
+    // sightings through fog, a teleport, a long frame gap or a transport.
+    const bool continuous=slot.seen>=0 && slot.seen==previous && frame-previous<=2 &&
+        d2<=24*24 && fabsf(delta.z)<=10;
+    slot.seen=frame;
+    const float radius=reach(vehicleHalfWidth);
+    // Accumulate small movements, keeping adjacent strokes overlapped.
+    const float spacing=std::min(3.5f,radius*.3f);
+    if(continuous && d2<spacing*spacing) return;
+    const Vec path=continuous ? delta : velocity;
+    const float length=sqrtf(length2(path.x,path.y));
+    const Vec along{path.x/length,path.y/length,0};
+    strokes.push_back({continuous?(slot.at+at)*.5f:at,along,continuous?length*.5f:0,
+                       radius,frame,vehicleHalfWidth>0});
+    slot.at=at;
+    slot.painted=frame;
+    dirty=true;
+}
+
+bool UnitBends::raster() {
+    if(!dirty) return false;
+    dirty=false;
+    auto& map=maps[current];
+    if(strokes.empty()) {map.clear();return true;}
+    // Bound both upload size and vertex work, even with a very wide view.
+    // These soft bends need half the resolution of tire marks. Snap the
+    // origin to the world grid so a moving edge never drags the trail.
+    Vec lo=strokes.front().center,hi=lo;
+    for(const auto& s:strokes) {
+        const float rx=s.radius+fabsf(s.along.x)*s.halfLength;
+        const float ry=s.radius+fabsf(s.along.y)*s.halfLength;
+        lo.x=std::min(lo.x,s.center.x-rx);hi.x=std::max(hi.x,s.center.x+rx);
+        lo.y=std::min(lo.y,s.center.y-ry);hi.y=std::max(hi.y,s.center.y+ry);
+    }
+    float step=2*Surface::Step;
+    while(std::max(hi.x-lo.x,hi.y-lo.y)>(MaxSide-4)*step) step*=2;
+    map.step=step;
+    map.x=(floorf(lo.x/step)-1)*step;
+    map.y=(floorf(lo.y/step)-1)*step;
+    map.width=int(ceilf((hi.x-map.x)/step))+1;
+    map.height=int(ceilf((hi.y-map.y)/step))+1;
+    map.pixels.assign(map.width*map.height,Surface::Neutral);
+    for(const auto& s:strokes) {
+        const float fade=1.f-art::smooth(float(frame-s.birth)/(Lifetime-1));
+        const float tilt=s.vehicle?.80f:.56f;
+        const float cx=(s.center.x-map.x)/step-.5f,cy=(s.center.y-map.y)/step-.5f;
+        const float r=s.radius/step,h=s.halfLength/step;
+        const float rx=r+fabsf(s.along.x)*h,ry=r+fabsf(s.along.y)*h;
+        const float falloff=1.4f/(r*r);
+        const int left=int(ceilf(cx-rx)),right=int(cx+rx),top=int(cy+ry);
+        const float vx=s.along.x,vy=s.along.y;
+        for(int j=int(ceilf(cy-ry));j<=top;++j) {
+            auto* row=map.pixels.data()+j*map.width;
+            const float dy=j-cy;
+            for(int i=left;i<=right;++i) {
+                const float dx=i-cx;
+                const float d=std::clamp(dx*vx+dy*vy,-h,h);
+                const float dist2=length2(dx-d*vx,dy-d*vy);
+                const float weight=fade*art::smooth((r*r-dist2)*falloff);
+                const float bend=127*tilt*weight;
+                // Rank by coverage in the high byte so crossing paths
+                // stay bounded and whole rows can be vectorized.
+                const int red=int(128.5f+vx*bend),green=int(128.5f+vy*bend);
+                const int alpha=int(weight*255+.5f),blue=s.vehicle?alpha:0;
+                const Pixel p=red | (green<<8) | (blue<<16) | (Pixel(alpha)<<24);
+                row[i]=std::max(row[i],p);
+            }
+        }
+    }
+    return true;
+}
+
 int Surface::Stamp::end() const {return kind==Foundation?INT_MAX:birth+Life[kind];}
 
 Surface::Surface(int x,int y,int edge,std::vector<uint8_t> wet)
@@ -71,6 +180,7 @@ void Surface::reset() {
     pages.clear();free.clear();cacheBytes=0;occupied=rejected=sequence=0;
     ash.clear();ashVersion=++revision;
     exposure.clear();wilt.clear();wiltVersion=++revision;
+    bends={};
     if(ash.capacity()>128) std::vector<AshTile>().swap(ash);
     if(pages.capacity()>64) std::vector<Page>().swap(pages);
     directoryVersion=++revision;dirty=false;next=INT_MAX;
@@ -358,6 +468,7 @@ void Surface::setSnow(bool enabled,int now) {
 }
 
 void Surface::update(int now) {
+    if(bends.raster()) bends.maps[bends.current].version=++revision;
     if(!dirty && now<next) return;
     dirty=false;next=INT_MAX;
     for(unsigned n=0;n<pages.size();++n) {

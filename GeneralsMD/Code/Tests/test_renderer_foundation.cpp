@@ -197,13 +197,143 @@ static void check_interactive_vegetation()
     CHECK(stream.matches(copy.data(),copy.size()*sizeof(Plant)));
 }
 
+static void check_unit_bends()
+{
+    using namespace veg;
+    Battlefield field(128,128,0,{},1);
+    auto& bends=field.surface.bends;
+    auto sample=[&](float x,float y) {
+        const auto& map=bends.latest();
+        if(map.pixels.empty()) return Surface::Neutral;
+        const int i=int(floorf((x-map.x)/map.step)),j=int(floorf((y-map.y)/map.step));
+        if(i<0 || i>=map.width || j<0 || j>=map.height) return Surface::Neutral;
+        return map.pixels[j*map.width+i];
+    };
+    field.advance(0,1);
+    bends.move(3,{80,80,0},{0,0,1},0);
+    CHECK(!bends.active());
+    bends.move(3,{80,80,0},{1,0,0},0);
+    bends.move(3,{80,80,0},{-1,0,0},0); // duplicate observation
+    bends.move(7,{120,80,0},{0,-1,0},6);
+    field.finish();
+    const Pixel foot=sample(80,80),wheel=sample(120,80);
+    CHECK(bends.active()==2 && !field.surface.occupied && !field.tracks);
+    CHECK((foot>>24)==255 && (foot&255)>128 && ((foot>>8)&255)==128);
+    CHECK((wheel>>24)==255 && (wheel&255)==128 && ((wheel>>8)&255)<128);
+    CHECK(((wheel>>16)&255)==255 && ((foot>>16)&255)==0);
+    CHECK(sample(80,86)==Surface::Neutral && sample(126,80)!=Surface::Neutral);
+    Motion save;
+    field.capture(save);
+    CHECK(save.stamps.empty() && save.treads.empty());
+    const auto version=bends.latest().version;
+    CHECK(!field.advance(0,1));
+    field.finish();
+    CHECK(bends.latest().version==version && bends.prior().pixels.empty());
+
+    field.advance(1,1);
+    CHECK(!bends.samplingUnits() && !bends.accepts(3));
+    bends.move(3,{200,200,0},{1,0,0},0);
+    field.finish();
+    CHECK(bends.latest().version==version && sample(200,200)==Surface::Neutral);
+    field.advance(2,1);
+    bends.move(3,{80,92,0},{0,1,0},0);
+    field.finish();
+    CHECK(bends.prior().version==version && bends.latest().version>version);
+    CHECK(((sample(80,86)>>8)&255)>128); // sweep the whole turn
+    field.advance(4,1); // hidden
+    field.advance(6,1);
+    bends.move(3,{80,112,0},{0,1,0},0);
+    field.advance(8,1);
+    bends.move(3,{80,220,0},{0,1,0},0); // teleport
+    field.finish();
+    CHECK(sample(80,102)==Surface::Neutral && sample(80,170)==Surface::Neutral);
+    field.advance(14,1);
+    field.finish();
+    CHECK((sample(120,80)>>24)==128);
+    field.advance(30,1);
+    field.finish();
+    CHECK(sample(120,80)==Surface::Neutral && bends.active()==1);
+    field.advance(34,1);
+    field.finish();
+    field.advance(36,1);
+    field.finish();
+    CHECK(bends.active()==1 && bends.latest().pixels.empty() && !bends.prior().pixels.empty());
+    field.advance(38,1);
+    field.finish();
+    CHECK(!bends.active() && bends.latest().pixels.empty() && bends.prior().pixels.empty());
+
+    // One shared pool for both unit types. Ignore overflow, even if the
+    // next frame visits those units before the original owners.
+    field.advance(40,1);
+    for(unsigned i=0;i<1000;++i) {
+        CHECK(bends.accepts(i)==(i<30));
+        bends.move(i,{i<30?100.f:500.f,100,0},{1,0,0},i%2?6.f:0.f);
+    }
+    field.finish();
+    CHECK(bends.active()==30 && sample(500,100)==Surface::Neutral);
+    field.advance(42,1);
+    bends.move(700,{500,100,0},{1,0,0},0);
+    bends.move(0,{110,100,0},{1,0,0},0);
+    field.finish();
+    CHECK(sample(500,100)==Surface::Neutral && (sample(110,100)>>24)==255);
+    field.advance(68,1);
+    CHECK(!bends.accepts(700));
+    field.advance(70,1);
+    CHECK(bends.active()==1 && bends.accepts(700));
+    bends.move(700,{1000,1000,0},{1,0,0},0);
+    field.finish();
+    CHECK(bends.active()==2 && sample(1000,1000)!=Surface::Neutral && sample(500,100)==Surface::Neutral);
+    CHECK(bends.latest().width<=UnitBends::MaxSide && bends.latest().height<=UnitBends::MaxSide);
+    field.advance(70,2);
+    CHECK(!bends.active() && bends.latest().pixels.empty() && bends.prior().pixels.empty());
+    bends.move(1,{20,20,0},{1,0,0},0);
+    field.finish();
+    field.advance(1,2);
+    CHECK(!bends.active() && bends.latest().pixels.empty() && bends.prior().pixels.empty());
+
+    // A faster logic clock must neither repaint the same game frame nor
+    // shorten the recovery. Slow ticks can skip intermediate fade steps.
+    for(float rate:{15.f,30.f,37.f,60.f,120.f}) {
+        Battlefield scene(32,32,0,{},0);
+        auto& motion=scene.surface.bends;
+        scene.advance(0,0,rate);
+        motion.move(1,{80,80,0},{0,1,0},0);
+        scene.finish();
+        int samples=1;
+        for(int tick=1;tick<int(rate);++tick) {
+            const auto version=motion.latest().version;
+            scene.advance(tick,0,rate);
+            scene.finish();
+            const bool painted=motion.latest().version!=version;
+            CHECK(painted==motion.samplingUnits());
+            CHECK(scene.clock.bendMix(tick,0)==(painted?0.f:scene.clock.bendMix(tick-1,1)));
+            if(painted) ++samples;
+        }
+        CHECK(samples==15);
+        CHECK(motion.active()==1);
+        scene.advance(int(rate),0,rate);
+        scene.finish();
+        CHECK(!motion.active() && motion.latest().pixels.empty() && motion.prior().pixels.empty());
+    }
+}
+
 static void check_vegetation_clock()
 {
     using namespace veg;
+    CHECK(Clock().bendMix(0,.5f)==.25f && Clock().bendMix(1,.5f)==.75f);
     // Reference dates are in thirtieths of a game second. Check against
     // the integer speed ratio, including e.g. 37 Hz at 150% and long games.
     for(int hz=15;hz<=60;++hz) for(int speed:{50,100,125,150,200}) {
         const veg::Clock clock(hz*100.f/speed);
+        for(int tick=0;tick<120;++tick) {
+            CHECK(clock.bendFrame(tick)==tick*15*speed/(hz*100));
+            const float alpha=clock.bendMix(tick,.5f);
+            CHECK(alpha>0 && alpha<1);
+            if(clock.bendFrame(tick)!=clock.bendFrame(tick+1)) {
+                CHECK(clock.bendMix(tick,1)==1);
+                CHECK(clock.bendMix(tick+1,0)==0);
+            }
+        }
         for(int frame:{1,3,6,9,15,24,42,90,150,180,450,510,600,720,960}) {
             const int tick=(frame*hz*100+30*speed-1)/(30*speed);
             CHECK(clock.ticks(frame)==tick);
@@ -778,6 +908,7 @@ static void check_weapon_marks()
 static void check_cpu()
 {
     check_interactive_vegetation();
+    check_unit_bends();
     check_vegetation_clock();
     check_vegetation_motion();
     check_wall_spacing();
@@ -960,6 +1091,76 @@ static void check_vegetation_gpu(PosixDevice9 *device, SdlGpuFrame &frame)
     grass.surface=&field.surface;
     grass.batches.clear();
     CHECK(capture()==cold);
+
+    // Both motion snapshots fit between the directory and the exposure
+    // mask. Updating one must not upload its resizing neighbour again.
+    {
+        Battlefield meadow(80,80,0,{},0);
+        auto& motion=meadow.surface.bends;
+        gpu::SurfaceCache mask;
+        gpu::Float4 layout{};
+        meadow.surface.setExposure({{20,20,140,WeaponMark::Scud,255}});
+        CHECK(mask.prepare(frame,meadow.surface,layout,true)>0);
+        for(int tick=0;tick<8;++tick) {
+            meadow.advance(tick,0);
+            motion.move(1,{80.f-tick*3,80.f-tick*4,0},{-3,-4,0},4);
+            meadow.finish();
+            const auto bytes=mask.prepare(frame,meadow.surface,layout,true);
+            CHECK(bytes==(tick%2?0:motion.latest().pixels.size()*sizeof(Pixel)));
+            CHECK(mask.bendRows[0]+motion.maps[0].height<=mask.bendRows[1]);
+            CHECK(mask.bendRows[1]+motion.maps[1].height<=mask.wiltRow);
+        }
+    }
+
+    // Side view with no ground decals. Both grass LODs and foliage should
+    // blend from the wind to the unit and back at the same world root.
+    grass.marks=nullptr;
+    grass.clip[0]=.18f; grass.clip[3]=-3.6f;
+    grass.clip[5]=0; grass.clip[6]=.36f; grass.clip[7]=-.85f;
+    Plant fern{{20,20,0},5,0xffffffffu,0,13,artwork::coverShape(artwork::Fern)};
+    Plant large=cover;
+    large.height=8;
+    for(auto *plant:{&blades,&tuft,&fern,&cover,&large}) {
+        Battlefield meadow(12,12,0,{},0);
+        grass.surface=&meadow.surface;
+        plant->root={20,20,0};
+        grass.batches={{plant,0,1,1}};
+        for(auto& w:grass.wind) {w[0]=-.6f;w[1]=w[3]=0;}
+        const auto west=capture();
+        meadow.advance(0,0);
+        meadow.surface.bends.move(1,plant->root,{1,0,0},plant==&tuft?6.f:0.f);
+        meadow.finish();
+        grass.bendMix=0;
+        CHECK(capture()==west);
+        grass.bendMix=.5f;
+        const auto mid=capture();
+        grass.bendMix=1;
+        const auto bent=capture();
+        CHECK(bent!=west);
+        CHECK(mid!=west && mid!=bent);
+        for(auto& w:grass.wind) w[0]=.6f;
+        CHECK(capture()==bent);
+        for(auto& w:grass.wind) w[0]=-.6f;
+        meadow.advance(2,0);
+        meadow.surface.bends.move(2,{4,4,0},{1,0,0},4); // change both map origins
+        meadow.finish();
+        grass.bendMix=0;
+        CHECK(capture()==bent);
+        grass.bendMix=1;
+        meadow.advance(14,0);
+        meadow.finish();
+        const auto settling=capture();
+        CHECK(settling!=bent && settling!=west);
+        meadow.advance(32,0);
+        meadow.finish();
+        CHECK(capture()==west);
+        if(artwork::isCover(plant->shape())) {
+            meadow.advance(34,0);
+            meadow.surface.bends.move(3,plant->root,{1,0,0},6);
+            meadow.finish();
+            CHECK(capture()!=bent); // vehicles press foliage harder than feet
+        }
+    }
 
     HazardCloud::Camera camera{};
     camera.view[0]=camera.view[5]=camera.view[10]=camera.view[15]=1;

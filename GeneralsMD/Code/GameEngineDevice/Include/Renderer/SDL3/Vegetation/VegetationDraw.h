@@ -24,7 +24,7 @@ struct SceneGrass {
     IDirect3DBaseTexture9 *fog=nullptr,*tufts=nullptr;
     const Surface *surface=nullptr;
     const Marks *marks=nullptr;
-    float span=0;
+    float span=0,bendMix=1;
     float zones[MaxRadiationZones][4]{};
     int tick=0;
     unsigned tracks=0,scorches=0,blasts=0,toppled=0,singed=0,structures=0;

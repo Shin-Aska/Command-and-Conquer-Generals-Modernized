@@ -51,7 +51,8 @@ Texture Upload::texture(unsigned w,unsigned h,std::vector<Pixel> pixels,unsigned
 }
 
 unsigned SurfaceCache::prepare(SdlGpuFrame& f,const Surface& ground,Float4& marks,bool visible) {
-    const bool marked=ground.occupied || !ground.ash.empty() || !ground.wilt.empty();
+    const auto& bends=ground.bends;
+    const bool marked=ground.occupied || !ground.ash.empty() || !ground.wilt.empty() || bends.active();
     if(!marked && texture) {
         // No lasting marks remain. Drop the peak allocation after a
         // large fire even if the window stays open on the same map.
@@ -64,8 +65,10 @@ unsigned SurfaceCache::prepare(SdlGpuFrame& f,const Surface& ground,Float4& mark
     constexpr unsigned side=Surface::AshSide,columns=Width/side;
     static_assert(side==10 && columns==54);
     const unsigned ashRows=(unsigned(ground.ash.size())+columns-1)/columns;
-    const unsigned needed=ground.height+rows*Surface::Side+ashRows*side+
-        (ground.wilt.empty()?0:ground.height);
+    static_assert(UnitBends::MaxSide<=Width);
+    const unsigned afterPages=ground.height+rows*Surface::Side;
+    const unsigned reserved=ashRows*side+(ground.wilt.empty()?0:ground.height);
+    const unsigned needed=afterPages+bends.maps[0].height+bends.maps[1].height+reserved;
     if(height<needed) {
         // Doubling keeps normalized sample coordinates exactly equivalent
         // across resizes. An arbitrary new height rounds them differently.
@@ -81,7 +84,8 @@ unsigned SurfaceCache::prepare(SdlGpuFrame& f,const Surface& ground,Float4& mark
     }
     marks={ground.border*CellSize,1.f/Surface::Size,float(ground.height),1.f/height};
     if(source!=ground.id) {
-        versions.fill(0);revision=directoryVersion=ashVersion=wiltVersion=0;source=ground.id;
+        versions.fill(0);bendVersions.fill(0);
+        revision=directoryVersion=ashVersion=wiltVersion=0;source=ground.id;
         directory.clear();
     }
     if(revision==ground.revision) return 0;
@@ -102,7 +106,20 @@ unsigned SurfaceCache::prepare(SdlGpuFrame& f,const Surface& ground,Float4& mark
         directory=ground.directory;
     }
     unsigned total=changed.empty()?0:changed.back().size();
-    const unsigned row=ground.wilt.empty()?0:height-ashRows*side-ground.height;
+    // Grow the snapshots from opposite ends of the gap. Changing one
+    // rectangle's bounds leaves the other in place for interpolation.
+    for(unsigned i=0;i<bends.maps.size();++i) {
+        const auto& map=bends.maps[i];
+        const unsigned first=i?height-reserved-map.height:afterPages;
+        if(!map.pixels.empty() && (bendRows[i]!=first || bendVersions[i]!=map.version)) {
+            changed.push_back({0,first,unsigned(map.width),unsigned(map.height),
+                               unsigned(map.width),map.pixels.data()});
+            total+=changed.back().size();
+        }
+        bendRows[i]=first;
+        bendVersions[i]=map.version;
+    }
+    const unsigned row=ground.wilt.empty()?0:height-reserved;
     if(row && (row!=wiltRow || ground.wiltVersion!=wiltVersion)) {
         const unsigned w=ground.width,h=ground.height;
         changed.push_back({0,row,w,h,w,ground.wilt.data()});

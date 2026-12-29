@@ -3,6 +3,56 @@
 #include "Platform/WeaponMark.h"
 
 namespace veg {
+// Grass and understory share a slot per mover until its trail has settled.
+// Short-lived motion never adds terrain pigment or saved treads.
+class UnitBends {
+public:
+    static constexpr unsigned Capacity=30;
+    static constexpr int Rate=15, Lifetime=Rate; // one game second
+    static constexpr int MaxSide=512;
+    static bool moving(float vx,float vy) {return vx*vx+vy*vy>.0001f;}
+    static float reach(float vehicleHalfWidth) {
+        return vehicleHalfWidth>0 ? std::clamp(vehicleHalfWidth,2.5f,12.f)+4.f : 4.f;
+    }
+    void begin(int now);
+    bool samplingUnits() const {return sampling;}
+    bool accepts(uint32_t id) const;
+    void move(uint32_t id,Vec at,Vec velocity,float vehicleHalfWidth);
+    bool raster();
+    unsigned active() const {return count;}
+
+    // Two independently snapped rectangles in the impression texture.
+    // RG = weighted tilt, B = vehicle coverage, A = total coverage.
+    struct Snapshot {
+        std::vector<Pixel> pixels;
+        int width=0,height=0;
+        float x=0,y=0,step=0;
+        uint64_t version=0;
+        void clear() {pixels.clear();width=height=0;}
+    };
+    std::array<Snapshot,2> maps;
+    unsigned current=0;
+    const Snapshot& latest() const {return maps[current];}
+    const Snapshot& prior() const {return maps[current^1];}
+private:
+    struct Slot {
+        uint32_t id;
+        Vec at;
+        int seen,painted;
+    };
+    struct Stroke {
+        Vec center,along;
+        float halfLength,radius;
+        int birth;
+        bool vehicle;
+    };
+    std::array<Slot,Capacity> slots{};
+    std::vector<Stroke> strokes; // At most one per slot per sample.
+    unsigned count=0;
+    int frame=-1,previous=-1;
+    bool sampling=false,dirty=false;
+};
+
 // A sparse, world-anchored attribute map. Each 4x4-cell page has a one-pixel
 // gutter, so filtering matches even when adjacent pages are far apart on GPU.
 // RG = signed lay direction and amount, B = soot, A = heat or a foundation.
@@ -91,6 +141,7 @@ public:
     void setExposure(const std::vector<Exposure>& fields);
     std::vector<Pixel> wilt;
     uint64_t wiltVersion=0;
+    UnitBends bends;
     void update(int now);
     Pixel sample(Vec p) const;
 

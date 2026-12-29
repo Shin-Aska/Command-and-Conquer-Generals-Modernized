@@ -53,7 +53,7 @@ class TextureClass;
 class Matrix3D;
 class Vector3;
 class AABoxClass;
-class Object;
+class Drawable;
 class W3DTreeBuffer;
 
 class W3DGrassBuffer
@@ -86,8 +86,9 @@ public:
 #if defined(ZH_RENDERER_SDL_GPU)
 	// Called with current observation and water data, before the next logic tick.
 	void beginInteractions(std::unique_ptr<veg::Motion> &resume);
-	bool takingVehicles() const { return m_takeVehicles; }
-	void visibleVehicle(const Object &vehicle);
+	bool takingUnits() const { return m_takeUnits; }
+	bool takingInfantry() const { return m_takeUnits && !m_instanceFailed && m_field->surface.bends.samplingUnits(); }
+	void visibleUnit(Drawable &draw);
 	void blast(const Coord3D &at, Real radius);
 	void vegetationHit(const Coord3D &at, const VegetationEffects::Hit &hit);
 	void weaponGroundHit(const WeaponMark &mark, unsigned source, bool visible);
@@ -166,7 +167,7 @@ private:
 #if defined(ZH_RENDERER_SDL_GPU)
 	std::unique_ptr<veg::Battlefield> m_field;
 	uint64_t m_propAshVersion = 0;
-	bool m_takeVehicles = false;
+	bool m_takeUnits = false;
 	bool m_instanced = false, m_instanceFailed = false;
 	veg::SceneGrass m_sceneGrass;
 	veg::Marks m_marks;
@@ -198,7 +199,7 @@ private:
 	struct CoverCell {
 		uint16_t crowns = 0; // one bit per neighbouring shrub, including self
 		uint8_t u = 0, v = 0, radius = 0;
-		bool extra = false;
+		bool extra = false, foliage = false;
 	};
 	// A much tighter frustum test than the tall tree and rock chunks.
 	static constexpr Int COVER_CELLS = 8;

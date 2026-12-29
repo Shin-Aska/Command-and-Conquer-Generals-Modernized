@@ -407,6 +407,7 @@ bool Battlefield::advance(int now,int viewer,float ticksPerGameSecond) {
     }),recent.end());
     const int previous=tick;
     tick=now;
+    surface.bends.begin(clock.bendFrame(now));
     remaining=128;
     crossed.clear();
     for(auto& wave:shocks) {

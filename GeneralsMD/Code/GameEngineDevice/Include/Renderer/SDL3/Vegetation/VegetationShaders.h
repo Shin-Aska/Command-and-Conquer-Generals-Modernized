@@ -65,11 +65,13 @@ constexpr char common[]=R"(
 cbuffer View : register(b0,space1) {
     float4 Eye, Right, Up, Forward;
     float4 Params;  // sun, field spread, field cutoff, field lean
-    float4 Detail;  // instance base, contact strength (game: directory width), atlas rows, tree flag
+    float4 Detail;  // game: instance base, directory width, motion blend, fern flag
     float4 Wind[11];
     float4 Marks; // world offset, reciprocal tile width, directory rows, reciprocal texture height
 #ifdef GAME_VEGETATION
     float4 Fog, Sun; // Sun.w is the first exposure row, or zero for clean air.
+    float4 Bends[2]; // previous/current world origin, reciprocal spacing, first row
+    float4 BendSizes; // previous and current extents in texels
 #endif
 };
 #ifdef GAME_VEGETATION
@@ -77,6 +79,25 @@ cbuffer View : register(b0,space1) {
 Texture2D<float4> Shroud:register(t1,space0);
 SamplerState FogSampler:register(s1,space0);
 float visibility(float2 xy) {return Shroud.SampleLevel(FogSampler,(xy+Fog.xy)*Fog.zw,0).r;}
+// Sample both rectangles at the same world root even when the moving
+// group changes bounds. An empty snapshot blends to undisturbed wind.
+float4 bendAt(float2 root,float4 rect,float2 size) {
+    float2 cell=(root-rect.xy)*rect.z;
+    if(any(cell<.5) || any(cell>size-.5)) return 0;
+    cell.y+=rect.w;
+    float4 m=Imprint.SampleLevel(Linear,cell*float2(1./544,Marks.w),0);
+    return float4((m.rg*255-128)/127,m.ba);
+}
+float4 unitBend(float2 root) {
+    if(Bends[0].w+Bends[1].w==0) return 0;
+    return lerp(bendAt(root,Bends[0],BendSizes.xy),bendAt(root,Bends[1],BendSizes.zw),Detail.z);
+}
+float4 grassSway(float2 root,float4 wind) {
+    float4 m=unitBend(root);
+    // Vertical shortening for the .56 and .80 horizontal tilts.
+    float drop=.171507*(m.a-m.b)+.4*m.b;
+    return wind*(1-m.a)+float4(m.xy,-drop,0);
+}
 #endif
 #endif
 #if defined(WINTER) || defined(GAME_VEGETATION)
@@ -149,14 +170,16 @@ float4 project(float3 p) {
 #endif
 }
 struct ColourOut { float4 p:SV_Position; [[vk::location(0)]] float3 c:COLOR0; };
-ColourOut blade(float3 p,float3 colour,float height,float facing,float tip,uint band,float stiffness) {
-    float4 sway=Wind[band]*(1-stiffness);
+ColourOut swayingBlade(float3 p,float3 colour,float height,float facing,float tip,float4 sway) {
     ColourOut o;
     o.p=project(p+height*sway.xyz);
     float gleam=saturate(.39+.82*facing+1.85*sway.w);
     float detail=1-.5*saturate((o.p.w-78)/175);
     o.c=colour*(1+Params.x*detail*(.44*facing+.18*tip*gleam*gleam));
     return o;
+}
+ColourOut blade(float3 p,float3 colour,float height,float facing,float tip,uint band,float stiffness) {
+    return swayingBlade(p,colour,height,facing,tip,Wind[band]*(1-stiffness));
 }
 struct UVOut {
     float4 p:SV_Position;
@@ -269,11 +292,15 @@ ColourOut main(uint vertex:SV_VertexID,uint instance:SV_InstanceID) {
     press(mask,p.z-anchor.z,p,col);
     stiff=max(stiff,wiltPlant(anchor.xyz,p,col));
     charPlant(scar.b,anchor.xyz,p,col);
-    if(scar.b>0) stiff=1;
-#elif defined(SURFACE_VERTEX)
+    float4 sway=0;
+    if(scar.b==0) sway=grassSway(anchor.xy,Wind[flags>>25]*(1-stiff));
+    return swayingBlade(p,col*shade,p.z-anchor.z,facing,tip,sway);
+#else
+#ifdef SURFACE_VERTEX
     press(anchor.xy,p.z-anchor.z,p,col);
 #endif
     return blade(p,col*shade,p.z-anchor.z,facing,tip,flags>>25,stiff);
+#endif
 }
 )";
 
@@ -293,7 +320,10 @@ UVOut main([[vk::location(0)]] uint vertex:TEXCOORD0,uint instance:SV_InstanceID
     float3 p=float3(anchor.xy+delta*(1+Params.y)+lean*(h>0?Params.w:0),foot+h);
     float4 scar;
     float4 mask=impression(sheet(anchor.xy),scar);
-    if(scar.b==0) p+=Wind[a.w>>25].xyz*h*(1-((a.w>>16)&255u)/255.);
+    if(scar.b==0 && h>0) {
+        float4 wind=Wind[a.w>>25]*(1-((a.w>>16)&255u)/255.);
+        p+=grassSway(anchor.xy,wind).xyz*h;
+    }
     float3 c=float3(a.x&255u,(a.x>>8)&255u,(a.x>>16)&255u)*(2./255.);
     bool snow=(a.x>>24)==0;
     if(snow) frost(h,p,c);
@@ -335,9 +365,32 @@ CoverOut main(Input i,uint instance:SV_InstanceID) {
     float3 n=orientCover(i.a,yaw,axis,fall);
     float variation=((a.z>>8)&255u)/255.;
     float3 local=i.p;
-    if(scar.b==0) local.xy+=Wind[a.w>>25].xy*local.z*local.z*.133*(1-mask.z)*fall.y;
+    float4 motion=0;
+    if(scar.b==0) {
+        motion=unitBend(root.xy)*(1-mask.z)*fall.y;
+        local.xy+=Wind[a.w>>25].xy*local.z*local.z*.133*(1-mask.z)*fall.y*(1-motion.a);
+    }
     float scale=root.w*(1-.47*saturate(load)-.25*mask.z);
-    float3 p=root.xyz+orientCover(local,yaw,axis,fall)*scale;
+    float3 branch=orientCover(local,yaw,axis,fall);
+    if(motion.a>0) {
+        // Unit travel is in world space, independent of the plant's yaw.
+        float foot=motion.a-motion.b,vehicle=motion.b/max(.001,motion.a);
+        if(Detail.w>0) {
+            // Fern tips curl down, so use distance from the crown.
+            float tip=saturate(dot(i.p,i.p)*2.4);
+            branch.xy+=motion.xy*tip*lerp(.6,.95,vehicle);
+            branch.z-=max(0,branch.z)*(.22*foot+.9*motion.b);
+        } else {
+            // The woody base stays planted. Taller, wider bushes resist
+            // infantry and give less than small shrubs under a vehicle.
+            float stiff=smoothstep(3.5,7.5,root.w);
+            float flex=max(0,i.p.z)*saturate(i.p.z);
+            float lean=lerp(lerp(.36,.09,stiff),lerp(.9,.44,stiff),vehicle);
+            branch.xy+=motion.xy*flex*lean;
+            branch.z-=flex*(lerp(.02,.002,stiff)*foot+lerp(.3,.065,stiff)*motion.b);
+        }
+    }
+    float3 p=root.xyz+branch*scale;
     float3 col=i.c.rgb*lerp(float3(.77,.86,.84),float3(1.14,1.04,.91),variation);
     col*=.74+.31*saturate(local.z*1.12);
     float luma=dot(col,float3(.28,.59,.13));
