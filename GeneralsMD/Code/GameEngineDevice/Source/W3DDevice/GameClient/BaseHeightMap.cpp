@@ -457,9 +457,13 @@ BaseHeightMapRenderObjClass::BaseHeightMapRenderObjClass(void)
 
 	m_propBuffer = NEW W3DPropBuffer;
 
-	m_skirtTrees = NEW W3DTreeBuffer;
-	m_skirtTrees->setAlwaysVisible(TRUE);
-	m_skirtProps = NEW W3DPropBuffer;
+	m_skirtTrees = NULL;
+	m_skirtProps = NULL;
+	if (TheGlobalData->m_terrainSkirt) {
+		m_skirtTrees = NEW W3DTreeBuffer;
+		m_skirtTrees->setAlwaysVisible(TRUE);
+		m_skirtProps = NEW W3DPropBuffer;
+	}
 	m_skirtEdgeValid = FALSE;
 	m_skirtSceneryStale = TRUE;
 	m_skirtSceneryFrame = 0;
