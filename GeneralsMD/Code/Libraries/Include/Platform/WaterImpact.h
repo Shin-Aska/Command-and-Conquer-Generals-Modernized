@@ -68,10 +68,54 @@ inline bool sameImpact(Point entry,Point blast,float spread,float age) {
 
 // Hazard fields get a new owner. Match only a newly created field at the
 // original detonation, allowing for its small lift above the terrain.
-inline bool sameField(unsigned projectile,unsigned producer,Point blast,Point field,float age) {
+inline bool atField(Point blast,Point field) {
     const float dx=blast.x-field.x,dy=blast.y-field.y;
-    return projectile==producer && age>=0 && age<=.25f &&
-           dx*dx+dy*dy<=1.f && std::abs(blast.z-field.z)<=2.f;
+    return dx*dx+dy*dy<=1.f && std::abs(blast.z-field.z)<=2.f;
+}
+
+inline bool sameField(unsigned projectile,unsigned producer,Point blast,Point field,float age) {
+    return projectile==producer && age>=0 && age<=.25f && atField(blast,field);
+}
+
+// Water depth is measured in world units. Age is always in game seconds,
+// including at high playback speeds. A thin film leaves the shore art intact.
+inline float depthFraction(float depth) {
+    return std::isfinite(depth) ? std::clamp(depth/16.f,0.f,1.f) : 0.f;
+}
+
+inline float transition(float age,float start,float finish) {
+    const float t=std::clamp((age-start)/(finish-start),0.f,1.f);
+    return t*t*(3.f-2.f*t);
+}
+
+struct Quench {
+    float flame,steam;
+};
+
+inline Quench quench(float depth,float age) {
+    const float deep=depthFraction(depth);
+    if(deep<=0 || !(age>0)) return {1.f,0.f};
+    const float end=2.45f-1.67f*deep;
+    const float wet=transition(depth,0.f,2.f);
+    const float cooled=transition(age,.36f*end,end);
+    const float vapor=transition(age,.12f,.7f*end)*(1.f-transition(age,end,end+1.25f));
+    return {1.f-wet*cooled,wet*vapor};
+}
+
+// A wet radiation field fills its existing footprint quickly, then sinks.
+// Its owner's visibility, damage radius, cleanup and final fade still apply.
+struct Mist {
+    float height,density,release;
+};
+
+inline Mist radiationMist(float depth,float age,float lifetime,float density,float release) {
+    const float deep=depthFraction(depth);
+    if(deep<=0 || !(age>=0) || !(lifetime>0)) return {1.f,density,release};
+    const float end=(std::min)(2.65f-1.15f*deep,.6f*lifetime);
+    const float settled=transition(age,.24f*end,end);
+    const float rise=transition(age,0.f,.48f*end);
+    return {1.f-.69f*deep*settled,density+deep*(rise*(1.f-.40f*settled)-density),
+        release+deep*(1.f-settled-release)};
 }
 
 // Billboards are drawn after the cloud pass. Estimate how much of the

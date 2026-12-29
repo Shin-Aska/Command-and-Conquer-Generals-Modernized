@@ -56,6 +56,7 @@
 #include "GameClient/ParticleSys.h"
 #include "GameClient/AircraftWaterImpact.h"
 #include "GameClient/WaterInteractions.h"
+#include "GameClient/VegetationEffects.h"
 #include "GameClient/AircraftEffects.h"
 #include "GameClient/ParticleClosedForm.h"
 #include "GameClient/Shadow.h"
@@ -2733,8 +2734,17 @@ void ParticleSystem::takeAttachForUpdate( Int localPlayerIndex )
 	{
 		const ObjectID owner = m_attachedToDrawableID ? m_attachedDrawableObjectForDraw : m_attachedToObjectID;
 		Coord3D at;
-		if (WaterInteractions::fieldOrigin(owner, m_attachPos, at))
+		float depth;
+		if (WaterInteractions::fieldOrigin(owner, m_attachPos, at, depth))
 		{
+			// Quench the fire and its companion glare together. An untagged
+			// additive emitter can still belong to a mod's timed flame field.
+			if (m_template->isFireLook() || m_shaderType == ADDITIVE || m_template->isEmissive() || m_template->isHeatHaze())
+			{
+				const Object *field = TheGameLogic->findObjectByID(owner);
+				if (m_template->isFireLook() || (field && VegetationEffects::fieldHasEffect(*field, VegetationEffects::Effect::Flame)))
+					m_waterFireDepth = depth;
+			}
 			const Vector3 shift(at.x - m_attachPos.x, at.y - m_attachPos.y, at.z - m_attachPos.z);
 			m_localTransform.Adjust_Translation(m_attachTransform.Inverse_Rotate_Vector(shift));
 			m_isLocalIdentity = FALSE;

@@ -1521,6 +1521,7 @@ struct FieldState
 	Coord3D centre;
 	bool waterImpact;
 	Coord3D waterOrigin;        ///< visual only, keep field ownership and damage at centre
+	Real waterDepth, cloudHeight;
 	Real radius;				///< the emission radius, which UseCallersRadius set from the weapon
 	Real size;					///< a puddle's half width
 	RGBColor color;			///< the template's brightest keyframe
@@ -1537,7 +1538,7 @@ static const Real	FIELD_SATURATE				= 0.6f;		///< share of the weakest channel t
 static std::map<FieldKey, FieldState>	s_fieldStates;
 // Rebuilt for every render pass: custom/reflection passes always retain sprites.
 static std::set<ParticleSystemID> s_particleCloudAdmissions;
-struct FieldSystemOwner { ObjectID object; unsigned pass; };
+struct FieldSystemOwner { ObjectID object; unsigned pass; Int palette; };
 static std::map<ParticleSystemID, FieldSystemOwner> s_fieldSystemOwners;
 static unsigned s_fieldCollectionPass = 0;
 #if !defined(_WIN32)
@@ -1611,6 +1612,21 @@ static std::vector<FieldPuddle>	s_fieldPuddles;
 static std::vector<FieldDraw>		s_fieldDraws;
 static std::vector<FieldBounds>	s_fieldBounds;	///< one a field draw, in their order
 
+// Mods may replace both the hazard and its particle art. Only promote an
+// unknown ground system at a verified impact. Later pulses reuse that owner.
+static bool waterRadiationField(const Object &owner, const Coord3D &pos)
+{
+	if (!WaterInteractions::enabled() || !TheGlobalData->m_waterSplashes) return false;
+	const Coord3D &p = *owner.getPosition();
+	if (!WaterInteractions::atField({p.x,p.y,p.z}, {pos.x,pos.y,pos.z})) return false;
+	const auto bound = s_fieldStates.find(FieldKey{nullptr, 0, 0, 0, 1, owner.getID()});
+	if (bound != s_fieldStates.end()) return bound->second.waterImpact;
+	Coord3D surface;
+	float depth;
+	return VegetationEffects::fieldHasEffect(owner, VegetationEffects::Effect::Radiation)
+		&& WaterInteractions::fieldOrigin(owner.getID(), pos, surface, depth);
+}
+
 /** The CLEANUP_HAZARD object with a LifetimeUpdate standing on a field's centre, if there is one. */
 static ObjectID findFieldObject( const Coord3D &centre, Int palette = -1 )
 {
@@ -1624,8 +1640,6 @@ static ObjectID findFieldObject( const Coord3D &centre, Int palette = -1 )
 		if (s_fieldCloudsSupported) {
 			if (obj->isDestroyed() || obj->isEffectivelyDead())
 				continue;
-			if (palette >= 0 && HazardCloudPolicy::paletteForOwner(obj->getTemplate()->getName().str()) != palette)
-				continue;
 		}
 		const Coord3D *pos = obj->getPosition();
 		if (s_fieldCloudsSupported && WWMath::Fabs(pos->z - centre.z) > FIELD_OBJECT_REACH)
@@ -1635,6 +1649,12 @@ static ObjectID findFieldObject( const Coord3D &centre, Int palette = -1 )
 		const bool nearer = s_fieldCloudsSupported ? (d < best || (found == INVALID_ID && d <= best)) : d <= best;
 		if (nearer && obj->findUpdateModule( key_LifetimeUpdate ) != NULL)
 		{
+			if (s_fieldCloudsSupported && palette >= 0)
+			{
+				const int known = HazardCloudPolicy::paletteForOwner(obj->getTemplate()->getName().str());
+				if (known != palette && !(palette == 1 && known < 0 && waterRadiationField(*obj, centre)))
+					continue;
+			}
 			best = d;
 			found = obj->getID();
 		}
@@ -2017,8 +2037,21 @@ bool prepareModernCloud(const FieldKey &key, FieldState &state, int now,
 	field.fringe = HazardCloudPolicy::visualFringe(state.size);
 	field.formation = buildup.formation;
 	field.release = buildup.release;
+	float density = buildup.density;
+	if (state.waterImpact && key.palette == 1)
+	{
+		const auto mist = WaterInteractions::radiationMist(state.waterDepth, age, lifetime, density, field.release);
+		field.height *= mist.height;
+		// After cleanup, remaining may refer to a much longer particle tail.
+		// A fading cloud can keep settling but must never rise again.
+		if (state.gone >= 0 && state.cloudHeight > 0.f)
+			field.height = (std::min)(field.height, state.cloudHeight);
+		density = mist.density;
+		field.release = mist.release;
+	}
+	state.cloudHeight = field.height;
 	const float endFade = std::clamp(left / (std::max)(.1f, (std::min)(3.f, lifetime * .25f)), 0.f, 1.f);
-	field.density = buildup.density * endFade * state.stealth;
+	field.density = density * endFade * state.stealth;
 	if (state.radiationFire) field.density *= .64f;
 	if (state.particleSource) {
 		field.height = HazardCloudPolicy::particleSourceHeight(field.radius, field.fringe);
@@ -2186,12 +2219,12 @@ void drawSharedClouds(const AABoxClass &view, const HazardCloud::Camera &camera,
 			state.cloudReportFrame = now; state.cloudReportStyle = 1;
 			const auto &source = entry.second;
 			const auto &field = source.field;
-			std::fprintf(stderr, "hazard-cloud: frame=%d owner=%u palette=%d radius=%.2f fringe=%.2f age=%.2f left=%.2f density=%.3f formation=%.3f bodies=%u cache=%llu template=%s source=%s system=%u parent=%u drawable=%u x=%.2f y=%.2f z=%.2f members=%u particles=%u\n",
+			std::fprintf(stderr, "hazard-cloud: frame=%d owner=%u palette=%d radius=%.2f fringe=%.2f age=%.2f left=%.2f density=%.3f formation=%.3f bodies=%u cache=%llu template=%s source=%s system=%u parent=%u drawable=%u x=%.2f y=%.2f z=%.2f members=%u particles=%u height=%.2f waterDepth=%.2f\n",
 				now, unsigned(state.object), entry.first.palette, field.radius, field.fringe, source.sourceAge,
 				(std::max)(0.f, source.expiry - seconds), field.density, field.formation, unsigned(bodies.size()),
 				static_cast<unsigned long long>(stats.volumeBytes), entry.first.tmpl->getName().str(),
 				state.attachedSource ? "attached" : "ground", unsigned(state.sourceSystem), unsigned(state.sourceParent),
-				unsigned(state.sourceDrawable), state.centre.x, state.centre.y, state.centre.z, state.sourceMembers, state.sourceParticles);
+				unsigned(state.sourceDrawable), state.centre.x, state.centre.y, state.centre.z, state.sourceMembers, state.sourceParticles, field.height, state.waterDepth);
 		}
 	}
 }
@@ -2291,11 +2324,11 @@ bool drawModernCloud(const FieldKey &key, FieldState &state, float fade, float s
 		|| now - state.cloudReportFrame >= (state.particleSource ? 6 : LOGICFRAMES_PER_SECOND) || state.cloudReportStyle != 1)) {
 		state.cloudReportFrame = now; state.cloudReportStyle = 1;
 		static unsigned lines = 0;
-		if (lines++ < 256 || state.particleSource) std::fprintf(stderr, "hazard-cloud: frame=%d owner=%u palette=%d radius=%.2f fringe=%.2f age=%.2f left=%.2f density=%.3f formation=%.3f bodies=%u cache=%llu template=%s source=%s system=%u parent=%u drawable=%u x=%.2f y=%.2f z=%.2f members=%u particles=%u\n",
+		if (lines++ < 256 || state.particleSource) std::fprintf(stderr, "hazard-cloud: frame=%d owner=%u palette=%d radius=%.2f fringe=%.2f age=%.2f left=%.2f density=%.3f formation=%.3f bodies=%u cache=%llu template=%s source=%s system=%u parent=%u drawable=%u x=%.2f y=%.2f z=%.2f members=%u particles=%u height=%.2f waterDepth=%.2f\n",
 			now, unsigned(state.object), key.palette, field.radius, field.fringe, age, left, field.density, field.formation, count,
 			static_cast<unsigned long long>(slot->renderer->estimatedCacheBytes()), key.tmpl->getName().str(),
 			state.attachedSource ? "attached" : "ground", unsigned(state.sourceSystem), unsigned(state.sourceParent),
-			unsigned(state.sourceDrawable), state.centre.x, state.centre.y, state.centre.z, state.sourceMembers, state.sourceParticles);
+			unsigned(state.sourceDrawable), state.centre.x, state.centre.y, state.centre.z, state.sourceMembers, state.sourceParticles, field.height, state.waterDepth);
 	}
 	return true;
 #endif
@@ -2353,13 +2386,7 @@ static void collectWeaponFields(W3DGrassBuffer *buffer,veg::Battlefield *land,in
 			const auto *gun=update->getFieldWeapon();
 			const int born=int(update->getInitialDelayFrame());
 			if (!gun || now<born || !gun->getLastShotFrame() || int(gun->getLastShotFrame())<born) continue;
-			const auto *weapon=gun->getTemplate();
-			if (!weapon || weapon->getDamageType()==DAMAGE_HAZARD_CLEANUP || weapon->getProjectileTemplate()) continue;
-			WeaponBonus bonus;
-			gun->computeBonus(owner,{},bonus);
-			const auto hit=VegetationEffects::fieldWeapon(*weapon,{Effect::Auto,
-				weapon->getPrimaryDamage(bonus),weapon->getPrimaryDamageRadius(bonus),
-				weapon->getSecondaryDamage(bonus),weapon->getSecondaryDamageRadius(bonus)},objectName.str());
+			const auto hit=VegetationEffects::fieldWeapon(*gun,*owner);
 			if (hit.radius<4) continue;
 			WaterInteractions::field(p,hit,born,expires,id,wet,level);
 			// A major fallout field can stain the bed even when the entire
@@ -2371,7 +2398,7 @@ static void collectWeaponFields(W3DGrassBuffer *buffer,veg::Battlefield *land,in
 			static const bool report = std::getenv("ZH_VEGETATION_REPORT")!=nullptr;
 			if (report && now%90==0)
 				std::fprintf(stderr,"Vegetation field: tick=%d owner=%s weapon=%s type=%d radius=%.1f expires=%d\n",
-					now,objectName.str(),weapon->getName().str(),int(hit.effect),hit.radius,expires);
+					now,objectName.str(),gun->getTemplate()->getName().str(),int(hit.effect),hit.radius,expires);
 			if (toxin(hit.effect)) {
 				const auto kind=hit.effect==Effect::Gamma ? WeaponMark::Gamma :
 					hit.effect==Effect::Beta ? WeaponMark::Beta : WeaponMark::Scud;
@@ -2502,6 +2529,7 @@ static void updateGroundFields( const std::vector<ParticleSystem *> &systems )
 
 		Coord3D pos;
 		sys->getPosition( &pos );
+		const ParticleSystemInfo::EmissionVolumeType volume = sys->getEmisionVolumeType();
 		Int palette = -1;
 		ObjectID owner = INVALID_ID;
 		if (cloudsSupported) {
@@ -2509,7 +2537,10 @@ static void updateGroundFields( const std::vector<ParticleSystem *> &systems )
 			const auto ownerKey = std::make_tuple(REAL_TO_INT_FLOOR(pos.x + .5f), REAL_TO_INT_FLOOR(pos.y + .5f),
 				REAL_TO_INT_FLOOR(pos.z + .5f), palette);
 			auto binding = s_fieldSystemOwners.find(sys->getSystemID());
-			if (palette >= 0 && binding != s_fieldSystemOwners.end()) owner = binding->second.object;
+			if (binding != s_fieldSystemOwners.end()) {
+				owner = binding->second.object;
+				palette = binding->second.palette;
+			}
 			if (owner == INVALID_ID) {
 				auto ownerEntry = fieldOwners.find(ownerKey);
 				if (ownerEntry == fieldOwners.end()) {
@@ -2519,16 +2550,20 @@ static void updateGroundFields( const std::vector<ParticleSystem *> &systems )
 					ownerEntry = fieldOwners.emplace(ownerKey, found).first;
 				}
 				owner = ownerEntry->second;
+				if (palette < 0 && owner != INVALID_ID &&
+					(volume == ParticleSystemInfo::SPHERE || volume == ParticleSystemInfo::CYLINDER)) {
+					const auto *field = TheGameLogic->findObjectByID(owner);
+					if (field && waterRadiationField(*field, pos)) palette = 1;
+				}
 			}
 			if (palette >= 0) {
 				// A surviving emitter retains its hazard identity after cleanup.
 				// Otherwise its last particles would create a fresh, growing cloud.
-				s_fieldSystemOwners[sys->getSystemID()] = {owner, s_fieldCollectionPass};
+				s_fieldSystemOwners[sys->getSystemID()] = {owner, s_fieldCollectionPass, palette};
 			}
 		}
 		FieldKey key = { sys->getTemplate(), REAL_TO_INT_FLOOR( pos.x + 0.5f ), REAL_TO_INT_FLOOR( pos.y + 0.5f ),
 			cloudsSupported ? REAL_TO_INT_FLOOR(pos.z + .5f) : 0, palette, owner };
-		const ParticleSystemInfo::EmissionVolumeType volume = sys->getEmisionVolumeType();
 		const Real radius = volume == ParticleSystemInfo::SPHERE ? sys->m_emissionVolume.sphere.radius
 			: (volume == ParticleSystemInfo::CYLINDER ? sys->m_emissionVolume.cylinder.radius : 0.0f);
 		Int life = sys->isSystemForever() ? FIELD_FADE_OUT : (Int)sys->getSystemLifetimeLeft();
@@ -2588,7 +2623,7 @@ static void updateGroundFields( const std::vector<ParticleSystem *> &systems )
 			state.centre = pos;
 			// A hazard may adopt this visual one tick after the first burst.
 			if (cloudsSupported && palette >= 0 && !state.waterImpact && now - state.sourceStart <= 1)
-				state.waterImpact = WaterInteractions::fieldOrigin(owner, pos, state.waterOrigin);
+				state.waterImpact = WaterInteractions::fieldOrigin(owner, pos, state.waterOrigin, state.waterDepth);
 			state.radius = radius;
 
 			// a puddle the size a particle reaches halfway through its life
@@ -2617,7 +2652,8 @@ static void updateGroundFields( const std::vector<ParticleSystem *> &systems )
 		}
 		// Classic deliberately retains palette=-1 in its grouping key. Preserve the known
 		// hazard identity separately for opt-in reporting without affecting those retail groups.
-		st->second.cloudReportPalette = HazardCloudPolicy::paletteForTemplate(sys->getTemplate()->getName().str());
+		st->second.cloudReportPalette = cloudsSupported ? palette :
+			HazardCloudPolicy::paletteForTemplate(sys->getTemplate()->getName().str());
 		if (st->second.cloudReportPalette < 0)
 			st->second.cloudReportPalette = HazardCloudPolicy::paletteForParticleSource(sys->getTemplate()->getName().str());
 		// The emitter's saved clock starts after its initial delay. Keep
@@ -2712,8 +2748,8 @@ static Int collectGroundFields( const AABoxClass &view, CameraClass &sceneCamera
 					const auto &p = state.waterOrigin;
 					const float radius = state.radius + .5f * HazardCloudPolicy::visualFringe(size);
 					const float opacity = 1.f - HazardCloud::defaultPalette(key.palette).transparency;
-					spray.haze[spray.count++] = {{p.x,p.y,p.z + .5f*FieldCloudHeight}, 1.f/radius,
-						2.f/FieldCloudHeight, state.cloudShown * state.cloudFormation * opacity};
+					spray.haze[spray.count++] = {{p.x,p.y,p.z + .5f*state.cloudHeight}, 1.f/radius,
+						2.f/state.cloudHeight, state.cloudShown * state.cloudFormation * opacity};
 				}
 				if (state.particleSource) s_particleCloudAdmissions.insert(state.sourceSystem);
 				// Preserve the client's existing area-effect particle ceiling even
@@ -3342,7 +3378,19 @@ Bool W3DParticleSystemManager::frameViewCurrent( void ) const
 Real W3DParticleSystemManager::systemVisibility( ParticleSystem *sys ) const
 {
 	const auto water = m_fireWaterFades.find(sys->getSystemID());
-	return sys->getStealthFade() * (water == m_fireWaterFades.end() ? 1.0f : water->second);
+	Real visibility = sys->getStealthFade() * (water == m_fireWaterFades.end() ? 1.0f : water->second);
+	// The sprites, lights, heat haze and GPU path must go out together.
+	// Keep simulation, particle lifetimes and emission order unchanged.
+	if (sys->getWaterFireDepth() > 0.f)
+	{
+		const unsigned now = TheGameClient->getFrame();
+		if (now > sys->getStartFrame())
+		{
+			const float age = (now - sys->getStartFrame()) * GAME_SECONDS_PER_LOGICFRAME_REAL;
+			visibility *= WaterInteractions::quench(sys->getWaterFireDepth(), age).flame;
+		}
+	}
+	return visibility;
 }
 
 /** The systems a pass draws from, walked again only when a particle update or anything else that

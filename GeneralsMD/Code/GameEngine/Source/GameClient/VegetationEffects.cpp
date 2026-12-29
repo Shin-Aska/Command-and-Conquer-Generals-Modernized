@@ -6,6 +6,7 @@
 #include "Common/ThingTemplate.h"
 #include "GameLogic/Weapon.h"
 #include "GameLogic/Object.h"
+#include "GameLogic/Module/FireWeaponUpdate.h"
 
 #include <cstdio>
 
@@ -109,7 +110,27 @@ Hit detonation(const WeaponTemplate& weapon,Area area,const Object* source) {
     return hit;
 }
 
-Hit fieldWeapon(const WeaponTemplate& weapon,Area area,const char* field) {
-    return describe(weapon,area,field);
+Hit fieldWeapon(const Weapon &gun,const Object &owner) {
+    const auto *weapon=gun.getTemplate();
+    if(!weapon || weapon->getDamageType()==DAMAGE_HAZARD_CLEANUP || weapon->getProjectileTemplate()) return {};
+    WeaponBonus bonus;
+    gun.computeBonus(&owner,{},bonus);
+    return describe(*weapon,{Effect::Auto,
+        weapon->getPrimaryDamage(bonus),weapon->getPrimaryDamageRadius(bonus),
+        weapon->getSecondaryDamage(bonus),weapon->getSecondaryDamageRadius(bonus)},owner.getTemplate()->getName().str());
+}
+
+// A field's art can be attached before its first damage pulse. Match its
+// payload, including mod overrides, without firing it or assuming module order.
+bool fieldHasEffect(const Object &owner,Effect effect) {
+    static const NameKeyType fire=NAMEKEY("FireWeaponUpdate");
+    for(auto **module=owner.getBehaviorModules();module && *module;++module) {
+        if((*module)->getModuleNameKey()!=fire) continue;
+        const auto *gun=static_cast<const FireWeaponUpdate *>(*module)->getFieldWeapon();
+        if(!gun) continue;
+        const auto hit=fieldWeapon(*gun,owner);
+        if(hit.kind!=WeaponMark::Beam && (hit.effect==effect || (flame(effect) && flame(hit.effect)))) return true;
+    }
+    return false;
 }
 } // namespace VegetationEffects

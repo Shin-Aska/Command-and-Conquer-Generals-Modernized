@@ -689,6 +689,47 @@ TEST(water_visuals_keep_only_the_local_blast_and_its_new_field) {
     CHECK(!sameField(7,7,blast,blast,.3f));
 }
 
+TEST(water_fire_hands_off_to_steam_once_in_game_time) {
+    for(float depth:{-1.f,0.f,std::numeric_limits<float>::quiet_NaN()}) {
+        const auto dry=quench(depth,1.f);
+        CHECK(dry.flame==1 && dry.steam==0);
+    }
+    CHECK(quench(27.f,.2f).flame==1);
+    CHECK(quench(27.f,.55f).steam>.9f && quench(27.f,.55f).flame>0);
+    CHECK(quench(27.f,.8f).flame==0 && quench(27.f,.8f).steam>.9f);
+    CHECK(quench(3.25f,.8f).flame>.9f);
+    CHECK(quench(3.25f,1.5f).flame>quench(10.f,1.5f).flame);
+    CHECK(quench(27.f,2.1f).steam==0);
+    for(float rate:rates) {
+        float previous=1;
+        for(int tick=0;tick<=5*rate;++tick) {
+            const float age=tick/rate;
+            const auto response=quench(27.f,age);
+            CHECK(response.flame>=0 && response.flame<=previous);
+            CHECK(response.steam>=0 && response.steam<=1);
+            if(age>=.8f) CHECK(response.flame==0);
+            previous=response.flame;
+        }
+    }
+}
+
+TEST(water_radiation_settles_without_erasing_the_hazard) {
+    const auto dry=radiationMist(0,1,30,.35f,.7f);
+    CHECK(dry.height==1 && dry.density==.35f && dry.release==.7f);
+    const auto plume=radiationMist(27,.35f,30,.1f,1.f);
+    CHECK(plume.height==1 && plume.density>0 && plume.release==1);
+    const auto shallow=radiationMist(3.25f,4,30,1,0);
+    const auto deep=radiationMist(27,4,30,1,0);
+    CHECK(deep.height<shallow.height && shallow.height<1 && deep.height>.2f);
+    CHECK(deep.density<shallow.density && shallow.density<1 && deep.density>.4f);
+    CHECK(deep.release==0);
+    CHECK(radiationMist(27,28,30,1,0).height==deep.height);
+    for(float lifetime:{.25f,2.5f,30.f}) {
+        const auto mist=radiationMist(27,.7f*lifetime,lifetime,1,0);
+        CHECK(mist.height==deep.height && mist.density==deep.density);
+    }
+}
+
 TEST(water_spray_fades_through_haze_along_the_actual_view_ray) {
     SprayHaze haze{{0,0,10},.05f,.1f,1.f};
     const Point eye{0,-80,10};

@@ -35,7 +35,7 @@ bool debrisSplash(const Coord3D &at);
 // Link a projectile's visible blast to its crossing, then match the
 // stationary fields it created using their producer ID at first attachment.
 bool blastOrigin(unsigned source,const Coord3D &at,Coord3D &surface);
-bool fieldOrigin(unsigned owner,const Coord3D &at,Coord3D &surface);
+bool fieldOrigin(unsigned owner,const Coord3D &at,Coord3D &surface,float &depth);
 void hit(const Coord3D &at,const VegetationEffects::Hit &hit,bool fallback=false);
 void advanceUndrawnTick();
 void beginFields(int now);

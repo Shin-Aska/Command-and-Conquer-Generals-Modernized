@@ -812,6 +812,7 @@ public:
 	ObjectID getAttachedDrawableObjectForDraw( void ) const { return m_attachedDrawableObjectForDraw; }
 	DrawableID getAttachedObjectDrawableForDraw( void ) const { return m_attachedObjectDrawableForDraw; }
 	ObjectID getFireWallLauncher() const { return m_fireWallLauncher; }
+	Real getWaterFireDepth() const { return m_waterFireDepth; }
 	void updateParticlesMark( void );			///< job-safe: integrate every particle and mark the ones that die
 	Bool reapAndFinishUpdate( void );			///< remove the marked particles and finish; return false if the system is done
 	/// Exact survivor bounds gathered by the independent particle update. False after list changes,
@@ -1059,6 +1060,7 @@ protected:
 	Coord3D						m_attachWindOffset;							///< what Particle::doWindMotion adds to the system's place
 	ObjectID					m_attachedDrawableObjectForDraw;	///< the attached drawable's object, for the frame view's owner
 	ObjectID m_fireWallLauncher = INVALID_ID;	///< visual source captured before the projectile disappears
+	Real m_waterFireDepth = 0.f;	///< keep the last flame cards quenched even after the field detaches
 
 	Matrix3D					m_localTransform;								///< local orientation & position of system
 	Matrix3D					m_transform;										///< composite transform of parent Drawable and local

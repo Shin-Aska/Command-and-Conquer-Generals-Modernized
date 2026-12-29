@@ -70,9 +70,16 @@ struct State final : Snapshot {
     unsigned entryCount=0;
     std::array<Snap,16> snaps{};
     unsigned nextSnap=0;
-    // Timed fields can have many independent owners. Avoid repeating a
-    // ring search every tick for stationary ones on dry land.
-    struct Contact { Point origin,wet; float radius; int tick; bool found; };
+    // Reuse a stationary field's crossing or its short-lived bank search.
+    // Only an actual projectile contact carries an owner and a water depth.
+    struct Contact {
+        Point origin,wet;
+        float radius;
+        int tick;
+        bool found;
+        unsigned owner=INVALID_ID;
+        float depth=0;
+    };
     std::array<Contact,128> fields{};
 
     void crc(Xfer *) override {}
@@ -206,7 +213,7 @@ bool fieldContact(unsigned owner,Point center,float radius,Point &wet) {
     return found;
 }
 
-void emit(Point wet,float scale,float velocity,bool steam) {
+void emit(Point wet,float scale,float velocity,bool steam,float vapor=0.f) {
     auto &s=state();
     if(s.sprayCount>=12 || !TheParticleSystemManager || !visible(wet)) return;
     if(steam) {
@@ -226,6 +233,18 @@ void emit(Point wet,float scale,float velocity,bool steam) {
     sys->setSizeMultiplier(scale);
     sys->setVelocityMultiplier(&v);
     sys->setSaveable(FALSE);
+    if(vapor>0) {
+        // Make the existing wisps widen at the surface as the glow fades.
+        // Keep the mod's texture, lifetime, burst count and colour keys.
+        if(sys->getEmisionVolumeType()==ParticleSystem::CYLINDER)
+            sys->m_emissionVolume.cylinder.radius=(std::max)(sys->m_emissionVolume.cylinder.radius,10.f*vapor);
+        const float gain=1.f+1.15f*vapor;
+        for(auto &key:sys->m_alphaKey) {
+            auto &a=key.var;
+            a.setRange((std::min)(1.f,a.getMinimumValue()*gain),(std::min)(1.f,a.getMaximumValue()*gain),
+                a.getDistributionType());
+        }
+    }
     if(!steam) {
         // WaterSplashThrow grows for its entire life. Use a short falling
         // column here, leaving the long-lived white water to the surface.
@@ -727,9 +746,9 @@ bool blastOrigin(unsigned source,const Coord3D &at,Coord3D &surface) {
     return false;
 }
 
-bool fieldOrigin(unsigned owner,const Coord3D &at,Coord3D &surface) {
-    if(!enabled() || !TheGlobalData->m_waterSplashes || !TheGameLogic) return false;
-    const auto &s=state();
+bool fieldOrigin(unsigned owner,const Coord3D &at,Coord3D &surface,float &depth) {
+    if(!enabled() || !TheGlobalData->m_waterSplashes || !TheGameLogic || !TheTerrainLogic) return false;
+    auto &s=state();
     if(!s.entryCount || owner==INVALID_ID) return false;
     const auto *field=TheGameLogic->findObjectByID(ObjectID(owner));
     if(!field || field->getProducerID()==INVALID_ID || !field->isKindOf(KINDOF_IMMOBILE) ||
@@ -741,15 +760,20 @@ bool fieldOrigin(unsigned owner,const Coord3D &at,Coord3D &surface) {
         // In that case its producer and wet position must pass the same
         // checks as a direct blast, including the current viewer's shroud.
         if(e.blastTick<0) {
-            if(e.id==field->getProducerID() && visible({at.x,at.y,at.z}))
-                return blastOrigin(e.id,at,surface);
-            continue;
+            if(e.id!=field->getProducerID() || !visible({at.x,at.y,at.z}) || !blastOrigin(e.id,at,surface))
+                continue;
+        } else {
+            const float age=(now-e.blastTick)/LOGICFRAMES_PER_GAME_SECOND_REAL;
+            if(!sameField(e.id,field->getProducerID(),e.blast,{at.x,at.y,at.z},age)) continue;
         }
-        const float age=(now-e.blastTick)/LOGICFRAMES_PER_GAME_SECOND_REAL;
-        if(!sameField(e.id,field->getProducerID(),e.blast,{at.x,at.y,at.z},age)) continue;
+        // Measure at entry, not at the field's lifted or displaced centre.
+        float level,bed;
+        if(!TheTerrainLogic->isUnderwater(e.at.x,e.at.y,&level,&bed) || std::abs(level-e.at.z)>1.f) return false;
+        depth=level-bed;
         surface={e.at.x,e.at.y,e.at.z};
-        if(trace()) std::fprintf(stderr,"splash-field: tick=%d id=%u owner=%u from=%.1f,%.1f,%.1f surface=%.1f,%.1f,%.1f\n",
-            now,e.id,owner,at.x,at.y,at.z,surface.x,surface.y,surface.z);
+        s.fields[owner%s.fields.size()]={{at.x,at.y,at.z},e.at,0,now,true,owner,depth};
+        if(trace()) std::fprintf(stderr,"splash-field: tick=%d id=%u owner=%u from=%.1f,%.1f,%.1f surface=%.1f,%.1f,%.1f depth=%.2f\n",
+            now,e.id,owner,at.x,at.y,at.z,surface.x,surface.y,surface.z,depth);
         return true;
     }
     return false;
@@ -869,12 +893,21 @@ void field(const Coord3D &at,const VegetationEffects::Hit &hit,int born,int expi
     s.next.add({{at.x,at.y,wet.z},hit.radius,strength,age,0,kind});
     if(kind==Heat || (kind==Radiation && age<1.6f)) {
         const float amount=kind==Heat ? (std::min)({1.f,age*5.f,left*3.f}) : (1.f-age/1.6f);
-        s.next.vent(wet,kind==Heat ? 10.f : 25.f,amount);
+        // Reuse the timed field's existing vent and particle allowance. A
+        // fire on the bank or a sustained beam keeps its ordinary wisps.
+        float steam=0.f;
+        const auto &contact=s.fields[owner%s.fields.size()];
+        if(kind==Heat && hit.kind!=WeaponMark::Beam && underwater && contact.owner==owner &&
+           std::abs(contact.wet.z-level)<1.f && TheGlobalData->m_waterSplashes) {
+            wet=contact.wet;
+            steam=quench(contact.depth,age).steam;
+        }
+        s.next.vent(wet,kind==Heat ? 10.f+7.f*steam : 25.f,amount);
         // Phase secondary wisps with the owner's age, even on the first
         // frame after a load. An empty emitter cache must not cause a burst.
         const int interval=(std::max)(1,int(std::ceil(.38f*rate)));
         if((now-born)%interval==0)
-            emit(wet,kind==Heat ? 1.45f : 2.4f,1.15f,true);
+            emit(wet,kind==Heat ? 1.45f+4.55f*steam : 2.4f,1.15f-.22f*steam,true,steam);
     }
     if(trace() && now%30==0)
         std::fprintf(stderr,"water-field: tick=%d kind=%u x=%.1f y=%.1f radius=%.1f born=%d expires=%d\n",
