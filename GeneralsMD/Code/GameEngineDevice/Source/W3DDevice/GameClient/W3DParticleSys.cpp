@@ -4672,16 +4672,20 @@ void W3DParticleSystemManager::refreshGpuSystems( void )
 	}
 }
 
+void W3DParticleSystemManager::preloadCloudResources()
+{
+	// Load-screen repaints skip the world. Prepare the selected cloud renderer
+	// here without collecting fields, emitting particles or advancing their clock.
+	if (W3DDisplay::isRenderPreloadingEnabled())
+		fieldCloudsSupported();
+}
+
 /** At a map's load, after the base has loaded the particle textures: everything the device makes
 	* for the GPU path is made here, so the match's first frames pay none of it. */
 void W3DParticleSystemManager::preloadAssets( TimeOfDay timeOfDay )
 {
 	ParticleSystemManager::preloadAssets( timeOfDay );
-	// Load-screen repaints skip the world. Prepare the selected cloud renderer
-	// here without collecting fields, emitting particles or advancing their clock.
-	// Volumetric clouds work independently of the GPU particle ring below.
-	if (W3DDisplay::isRenderPreloadingEnabled())
-		fieldCloudsSupported();
+	preloadCloudResources();
 
 	// a detail preset changed since the last match asks for another ring: made again here, between
 	// matches, never in one, and a size the device refused before may be one it takes now

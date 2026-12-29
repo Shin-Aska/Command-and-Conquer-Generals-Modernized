@@ -67,7 +67,7 @@ struct LoadScreenTransition
 
 	Bool refreshDuringFade(Bool singlePlayer, Bool classicGraphics) const
 	{
-		return warmingMap && hasScreen && singlePlayer && !classicGraphics;
+		return warmingMap && hasScreen && (singlePlayer || shellGame) && !classicGraphics;
 	}
 };
 
@@ -146,7 +146,8 @@ public:
 	virtual void processProgress(Int playerId, Int percentage) = 0;
 	virtual void setProgressRange( Int min, Int max ) = 0;
 	virtual void showRejoin( Int percent, Bool waitingForLog ) { }	///< a returning seat catches up behind the board
-	virtual void finishLoading();	///< Join ready assets with queued dialogue before fading this screen out.
+	virtual Bool isShowingTitle() const { return FALSE; }
+	virtual void finishLoading();	///< Finish any remaining title time or dialogue before fading out.
 protected:
 	void setLoadScreen( GameWindow *g ) { m_loadScreen = g; }
 	GameWindow *m_loadScreen;		///< The GameWindow that is our loadscreen
@@ -302,8 +303,13 @@ public:
 		DEBUG_CRASH(("We Got to a single player load screen throw the Network..."));
 	}
 	virtual void setProgressRange( Int min, Int max ) { }
+	Bool isShowingTitle() const override { return m_showingTitle; }
+	void finishLoading() override;
 
 private:
+	void waitForTitle();
+	UnsignedInt m_titleStart = 0;
+	Bool m_showingTitle = FALSE;
 	GameWindow *m_progressBar	;				///< Pointer to the Progress Bar on the window
 	LoadScreenBoard *m_board;					///< a replay's players, map and tip, or a saved campaign game's mission; NULL for a boot
 

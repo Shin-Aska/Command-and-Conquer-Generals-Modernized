@@ -3130,7 +3130,9 @@ void WaterRenderObjClass::updateModernWaterTextures(void)
 void WaterRenderObjClass::describeWaterPipelines(RenderWarmupOptions &water) const
 {
 	water.RiverFft = usesRiverFft();
-	if (water.Phase == RenderWarmupPhase::BeginMapLoad) {
+	// The menu skips the match's static water pass. Read its authored
+	// polygons too, before the hidden view builds the optical masks.
+	if (water.Phase == RenderWarmupPhase::BeginMapLoad || water.ShellMap) {
 		water.FloodGrid = TheTerrainLogic && TheTerrainLogic->getWaypointByName("WaveGuide1");
 		// The map file is in memory. Optical masks, skirt seas and saved heights are settled
 		// later, so the final pass checks the exact draw list before the first gameplay frame.

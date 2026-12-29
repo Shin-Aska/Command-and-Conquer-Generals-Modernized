@@ -3365,15 +3365,42 @@ void ShellGameLoadScreen::init( GameInfo *game )
 			win->winHide(FALSE);
 		firstLoad = FALSE;
 
-		UnsignedInt showTime = Clock_Milliseconds();
-		while(showTime + 3000 > Clock_Milliseconds())
-		{	
-			LoadScreen::update(0);
-			sleepMilliseconds( 100 );
+		refresh();
+		m_titleStart = Clock_Milliseconds();
+#if defined(ZH_RENDERER_SDL_VULKAN)
+		// Let the menu map load behind the title. Its water surfaces and
+		// starting camera are known by the time finishLoading runs.
+		if (TheGameLogic->isInShellGame() && TheGlobalData->m_assetPreloading)
+		{
+			m_showingTitle = TRUE;
+			return;
 		}
-
+#endif
+		waitForTitle();
 	}
 	m_progressBar->winHide(FALSE);	
+}
+
+void ShellGameLoadScreen::waitForTitle()
+{
+	const UnsignedInt duration = 3000;
+	while (!TheGameEngine->getQuitting())
+	{
+		const UnsignedInt elapsed = Clock_Milliseconds() - m_titleStart;
+		if (elapsed >= duration)
+			break;
+		sleepMilliseconds(min(100u, duration - elapsed));
+		refresh();
+	}
+}
+
+void ShellGameLoadScreen::finishLoading()
+{
+	if (!m_showingTitle)
+		return LoadScreen::finishLoading();
+	waitForTitle();
+	m_showingTitle = FALSE;
+	m_progressBar->winHide(FALSE);
 }
 
 void ShellGameLoadScreen::reset( void )

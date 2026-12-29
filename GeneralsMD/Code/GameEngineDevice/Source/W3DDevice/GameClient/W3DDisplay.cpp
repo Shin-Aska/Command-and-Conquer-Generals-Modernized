@@ -102,6 +102,7 @@ static void resetSmoothMotionLiveRate(void);
 #if defined(ZH_RENDERER_SDL_VULKAN)
 #include "Platform/WaterPerformanceSettings.h"
 #include "Platform/WaterScreenReflection.h"
+#include "Vegetation/VegetationDraw.h"
 #include "WW3D2/postprocess.h"
 #endif
 #if defined(__linux__) || defined(ZH_RENDERER_SDL_VULKAN)
@@ -5857,7 +5858,7 @@ void W3DDisplay::prewarmMapView(unsigned maxPasses)
 	if (!TheGlobalData->m_loadScreenRender || TheGlobalData->m_headless ||
 		TheGlobalData->m_disableRender || TheGlobalData->m_breakTheMovie ||
 		!m_3DScene || !TheWaterTransparency || !TheTerrainRenderObject || !TheTerrainRenderObject->getMap() ||
-		!TheGameLogic || TheGameLogic->isInShellGame() || TheGameLogic->isInReplayGame() ||
+		!TheGameLogic || TheGameLogic->isInReplayGame() ||
 		TheGameLogic->isInMultiplayerGame() || LogicThread::isInsideWindow())
 		return;
 	auto *view = static_cast<W3DView *>(getFirstView());
@@ -5885,6 +5886,11 @@ void W3DDisplay::prewarmMapView(unsigned maxPasses)
 		W3DShaderManager::beginMainPostScene();
 		if (WW3D::Begin_Render(true, true, Vector3(0, 0, 0), TheWaterTransparency->m_minWaterOpacity) != WW3D_ERROR_OK)
 			break;
+		// Interactive grass and impact marks start with the first simulation
+		// ticks, so the hidden view alone cannot prepare their pipelines.
+		if (!passes && TheGameLogic->isInShellGame() && TheGlobalData->m_interactiveVegetation &&
+			W3DGrassBuffer::available() && DX8Wrapper::Supports_Renderer_Feature(RendererFeature::InteractiveVegetation))
+			veg::prewarmGrass(device);
 		m_3DScene->doRender(view->get3DCamera());
 		RenderPost::FinishScene();
 		RenderPost::FinishFrame();
@@ -5913,7 +5919,8 @@ Bool W3DDisplay::isRenderPreloadingEnabled()
 Bool W3DDisplay::preloadRenderPipelines(RenderWarmupPhase phase)
 {
 	if (!isRenderPreloadingEnabled()) return FALSE;
-	if (phase == RenderWarmupPhase::FinishMapLoad && TheInGameUI)
+	const bool shellMap = TheGameLogic && TheGameLogic->isInShellGame();
+	if (phase == RenderWarmupPhase::FinishMapLoad && !shellMap && TheInGameUI)
 		static_cast<W3DInGameUI *>(TheInGameUI)->preparePlacementModels();
 #if defined(ZH_RENDERER_SDL_VULKAN)
 #ifdef __linux__
@@ -5926,6 +5933,7 @@ Bool W3DDisplay::preloadRenderPipelines(RenderWarmupPhase phase)
 	const bool modernWater = modern && TheGlobalData->m_waterStyle != 0 && ModernWater::Supported();
 	RenderWarmupOptions options;
 	options.Phase = phase;
+	options.ShellMap = shellMap;
 	options.ModernEffects = modern;
 	options.DirectionalLights = TheGlobalData->m_numGlobalLights;
 	options.HemiAmbient = modern && TheGlobalData->m_hemiAmbient;
@@ -5976,6 +5984,10 @@ Bool W3DDisplay::preloadRenderPipelines(RenderWarmupPhase phase)
 	}
 	const RenderWarmupStats stats = Preload_Render_Pipelines(modernWater, options);
 	waterConfiguration = previousWaterConfiguration;
+	// The shell skips the match's particle texture and model preload. Start
+	// its shared cloud shaders while the driver builds the queued pipelines.
+	if (shellMap && phase == RenderWarmupPhase::BeginMapLoad)
+		W3DParticleSystemManager::preloadCloudResources();
 	if (phase == RenderWarmupPhase::FinishMapLoad)
 		prewarmMapView(modern ? 6 : 1);
 #else

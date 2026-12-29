@@ -1929,8 +1929,11 @@ void GameLogic::startNewGame( Bool loadingSaveGame )
 	ScenarioDrill_validateContent();
 	// The authored surfaces and map.ini are known. Driver workers can compile while
 	// the loader creates players, objects, pathfinding data and the final water masks.
-	const Bool warmingMap = !isInShellGame() && !m_loadingWithoutScreen && TheGlobalData->m_assetPreloading &&
-		TheDisplay->preloadRenderPipelines(RenderWarmupPhase::BeginMapLoad);
+	// Only the first animated menu has a title interval to spend. Leave
+	// later returns to the shell and the static menu alone.
+	const Bool showingTitle = m_loadScreen && m_loadScreen->isShowingTitle();
+	const Bool preloadMap = (!isInShellGame() || showingTitle) && !m_loadingWithoutScreen && TheGlobalData->m_assetPreloading;
+	const Bool warmingMap = preloadMap && TheDisplay->preloadRenderPipelines(RenderWarmupPhase::BeginMapLoad);
 	// anytime the world's size changes, must reset the partition mgr
 	//ThePartitionManager->init();
 
@@ -2911,7 +2914,7 @@ void GameLogic::startNewGame( Bool loadingSaveGame )
 	if (!loadingSaveGame) {
 		if (TheTerrainVisual)
 			TheTerrainVisual->prewarmMapRenderData();
-		if (!isInShellGame() && !m_loadingWithoutScreen && TheGlobalData->m_assetPreloading)
+		if (preloadMap)
 			TheDisplay->preloadRenderPipelines(RenderWarmupPhase::FinishMapLoad);
 	}
 #if defined(__linux__) || defined(ZH_RENDERER_SDL_VULKAN)
@@ -2926,7 +2929,7 @@ void GameLogic::startNewGame( Bool loadingSaveGame )
 	// if we're in a load game, don't fade yet; a seat coming back keeps the board up and fades nothing
 	if( loadingSaveGame == FALSE && !( TheNetwork && TheNetwork->isRejoining() ) )
 	{
-		if (m_loadScreen && isInSinglePlayerGame())
+		if (m_loadScreen && (isInSinglePlayerGame() || showingTitle))
 			m_loadScreen->finishLoading();
 		TheTransitionHandler->setGroup("FadeWholeScreen");
 		const UnsignedInt fadeTick = MSEC_PER_SECOND / RETAIL_LOGICFRAMES_PER_SECOND;

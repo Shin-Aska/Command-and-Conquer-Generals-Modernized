@@ -32,7 +32,7 @@ enum class RenderWarmupPhase
     BeginMapLoad,
     FinishMapLoad,
 #ifdef __linux__
-    RefreshMapView, // Keep the GPU active during the campaign fade.
+    RefreshMapView, // Keep the GPU active during the fade.
 #endif
 };
 
@@ -40,6 +40,7 @@ struct RenderWarmupOptions
 {
     RenderWarmupPhase Phase = RenderWarmupPhase::Bounded;
     void (*RefreshLoadingScreen)() = nullptr;
+    bool ShellMap = false; // Only the first animated menu, behind the title screen.
     bool ScreenSpace = false;
     bool Mirror = false;
     bool HdrScene = false;

@@ -162,6 +162,13 @@ class SceneRenderer : public PlantBuffer {
 public:
     bool grassFailed=false,fireFailed=false;
     explicit SceneRenderer(SdlGpuFrame& frame):PlantBuffer(frame),fire(frame),pipelines(frame.Device()) {}
+    void prewarmGrass(PosixDevice9& device,const SdlTarget& target) {
+        initGrass();
+        // Build the same colour, MSAA and depth keys without submitting a
+        // draw or creating any marks on the battlefield.
+        for(auto layer:{MarksLayer,Blades,Tufts,Cover})
+            command(layer,target,device.Raster_Viewport());
+    }
     bool grass(PosixDevice9& device,const SceneGrass& data) {
         const auto target=sceneTarget(device);
         const auto viewport=device.Raster_Viewport();
@@ -329,6 +336,21 @@ bool render(IDirect3DDevice9 *base,bool SceneRenderer::*failed,Render function) 
 }
 }
 
+bool prewarmGrass(IDirect3DDevice9 *device) {
+    if(!PosixRenderer_Has_Gpu(device)) return false;
+    auto& d=*static_cast<PosixDevice9*>(device);
+    if(d.Vegetation) return true;
+    try {
+        auto scene=std::make_shared<SceneRenderer>(*d.Get_Gpu());
+        scene->prewarmGrass(d,sceneTarget(d));
+        d.Vegetation=std::move(scene);
+        return true;
+    } catch(const std::exception& e) {
+        // A failed preview must not disable vegetation on the real view.
+        std::fprintf(stderr,"Vegetation preload: %s\n",e.what());
+        return false;
+    }
+}
 bool drawGrass(IDirect3DDevice9 *device,const SceneGrass& grass) {
     return render(device,&SceneRenderer::grassFailed,[&](SceneRenderer& renderer,PosixDevice9& d) {
         return renderer.grass(d,grass);

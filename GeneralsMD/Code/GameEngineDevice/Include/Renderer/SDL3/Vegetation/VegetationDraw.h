@@ -31,6 +31,7 @@ struct SceneGrass {
     unsigned slots=0;
     std::vector<Batch> batches;
 };
+bool prewarmGrass(IDirect3DDevice9 *device);
 bool drawGrass(IDirect3DDevice9 *device,const SceneGrass& grass);
 bool drawFire(IDirect3DDevice9 *device,const HazardCloud::Camera& camera,
               const std::vector<Emitter>& sources,float seconds,float wind,bool winter,bool wall);

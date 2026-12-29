@@ -13,6 +13,9 @@ tracks which Linux features were accepted upstream.
 
 ### Shared
 
+- With asset preloading on, the animated main menu prepares its effects
+  during the three-second title screen to prevent a hitch when it first opens.
+
 - In Modern graphics, missile exhaust follows the tail through turns and
   between game updates. The glow stays attached at higher frame rates,
   and fast rockets leave fewer gaps between smoke puffs.

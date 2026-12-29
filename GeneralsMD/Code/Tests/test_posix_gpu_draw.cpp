@@ -2400,6 +2400,26 @@ static void check_render_warmup(PosixDevice9 *device)
 	const auto disabled = device->Warm_Up_Render_Pipelines(true, 0);
 	CHECK(disabled.Programs == 0 && disabled.Pipelines == 0 && disabled.Attempts == 0);
 #if ZH_VULKAN_WATER
+	// The menu starts with calm water. The first shell impact needs both
+	// ripple programs even when aircraft effects are disabled.
+	RenderWarmupOptions menu;
+	menu.Phase = RenderWarmupPhase::FinishMapLoad;
+	menu.ShellMap = true;
+	menu.DirectionalLights = 3;
+	menu.MapSurfacesKnown = true;
+	const auto dry = device->Warm_Up_Render_Pipelines(true, 1, 1, menu);
+	menu.MainLevel = menu.OpenSea = true;
+	menu.Phase = RenderWarmupPhase::BeginMapLoad;
+	const auto preparing = device->Warm_Up_Render_Pipelines(true, 1, 1, menu);
+	CHECK(preparing.Attempts == dry.Attempts + 4 && preparing.Attempts < 192);
+	menu.Phase = RenderWarmupPhase::FinishMapLoad;
+	const auto sea = device->Warm_Up_Render_Pipelines(true, 1, 1, menu);
+	CHECK(sea.Attempts == preparing.Attempts);
+	CHECK(!sea.Limited && sea.Pending == 0 && sea.Failed == 0);
+	menu.AircraftRipples = true;
+	const auto hit = device->Warm_Up_Render_Pipelines(true, 1, 1, menu);
+	CHECK(hit.Programs == 0 && hit.Pipelines == 0 && hit.Pending == 0 && hit.Failed == 0);
+
 	// Map loads enumerate the entire set even when the bounded caller's limits would stop at one.
 	// The final set can lose an authored surface and gain a material. Both sets must settle.
 	RenderWarmupOptions river;

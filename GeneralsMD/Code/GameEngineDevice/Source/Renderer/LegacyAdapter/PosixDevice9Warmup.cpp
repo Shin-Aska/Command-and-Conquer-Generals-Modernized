@@ -34,6 +34,7 @@
 #include "SdlWaterRayFilter.h"
 
 #include <SDL3/SDL.h>
+#include <algorithm>
 #include <cstring>
 
 namespace {
@@ -427,6 +428,67 @@ struct PipelineWarmup
         }
     }
 
+    VertexPipelineDescription mapLighting(unsigned fvf, bool pointLight = false) const
+    {
+        const unsigned lights = std::min(options.DirectionalLights + unsigned(pointLight), unsigned(MAXIMUM_VERTEX_LIGHTS));
+        auto v = vertexDescription(fvf, 1, true, lights);
+        v.HemiAmbient = options.HemiAmbient;
+        for (unsigned i = 1; i < lights && i < options.DirectionalLights; ++i)
+            v.Lights[i].Type = D3DLIGHT_DIRECTIONAL;
+        return v;
+    }
+
+    void impactDecal()
+    {
+        auto p = pixelDescription(0, false, false);
+        p.Stages[0].ColourOperation = p.Stages[0].AlphaOperation = D3DTOP_SELECTARG1;
+        world(vertexDescription(decal, 1, false), p, Multiply);
+    }
+
+    void shellModels()
+    {
+        // Units first become visible when the shroud lifts. A weapon flash
+        // adds one point light to the map's directional lights.
+        const auto lit = mapLighting(mesh);
+        const auto solid = mapLighting(D3DFVF_XYZ | D3DFVF_NORMAL);
+        const auto tinted = mapLighting(coloured);
+        auto environment = lit;
+        environment.Stages[0].TextureCoordinateIndex = D3DTSS_TCI_CAMERASPACEREFLECTIONVECTOR;
+        environment.Stages[0].TextureTransformFlags = D3DTTFF_COUNT2;
+        for (bool receives : {false, true}) {
+            auto paint = pixelDescription(0, false, receives);
+            auto cutout = pixelDescription(0, true, receives);
+            world(lit, paint, Opaque, D3DCULL_CW, true);
+            world(lit, cutout, Opaque);
+            world(lit, cutout, Opaque, D3DCULL_NONE, true);
+            world(tinted, paint, Opaque);
+            world(environment, paint, Opaque);
+            world(solid, pixelDescription(3, false, receives), Opaque, D3DCULL_CW, true);
+            if (options.TeamGlow) {
+                paint.TeamGlow = true;
+                world(lit, paint, Opaque);
+            }
+            if (options.TreeCanopy || options.LeafLighting) {
+                auto tree = lit;
+                tree.TreeCanopy = options.TreeCanopy;
+                tree.LeafLighting = cutout.LeafLighting = options.LeafLighting;
+                world(tree, cutout, Opaque, D3DCULL_NONE, false, ENGINE_SHADER_NONE, ENGINE_SHADER_NONE, tree.TreeCanopy);
+            }
+        }
+        const auto paint = pixelDescription(0, false, false);
+        const auto cutout = pixelDescription(0, true, false);
+        caster(lit, cutout);
+        caster(lit, cutout, D3DCULL_NONE);
+        for (bool flash : {false, true}) {
+            const auto detail = mapLighting(dual, flash);
+            world(detail, paint, Opaque);
+            world(detail, paint, Alpha);
+            caster(detail, paint);
+            caster(detail, cutout, D3DCULL_CW, ENGINE_SHADER_NONE, AlphaDepthWrite);
+        }
+        impactDecal();
+    }
+
     void buildingEffects(const PipelineTarget &occluder)
     {
         if (!options.ModernEffects) return;
@@ -454,10 +516,7 @@ struct PipelineWarmup
         // lights. A map's other directional lights have different vertex
         // programs. Occluding buildings also write a stencil bit.
         if (options.DirectionalLights < 2 || options.DirectionalLights > 3) return;
-        auto global = vertexDescription(mesh, 1, true, options.DirectionalLights);
-        global.HemiAmbient = options.HemiAmbient;
-        for (unsigned i = 1; i < global.LightCount; ++i)
-            global.Lights[i].Type = D3DLIGHT_DIRECTIONAL;
+        const auto global = mapLighting(mesh);
         auto faces = pixelDescription(0, false, options.ShadowMap);
         auto cutout = pixelDescription(0, true, options.ShadowMap);
         world(global, paint, glow);
@@ -508,9 +567,7 @@ struct PipelineWarmup
         auto alphaTarget = singleSampleTarget;
         alphaTarget.writeMask = D3DCOLORWRITEENABLE_ALPHA;
         draw(mask, programs.Vertex_Program(mask), programs.Pixel_Program(texture), OpaqueReadOnly, D3DCULL_CW, alphaTarget);
-        auto decalPixel = pixelDescription(0, false, false);
-        decalPixel.Stages[0].ColourOperation = decalPixel.Stages[0].AlphaOperation = D3DTOP_SELECTARG1;
-        world(vertexDescription(decal, 1, false), decalPixel, Multiply);
+        impactDecal();
         caster(mask, pixelDescription(3, false, false), D3DCULL_NONE);
         if (options.ShadowMap) {
             // Instanced casters only read position, with the stride of their original mesh.
@@ -715,8 +772,14 @@ struct PipelineWarmup
         const auto programsBefore = programs.Programs_Built(), pipelinesBefore = pipelines.Pipelines_Built();
         if (mapLoad) {
             waterMaterials();
-            terrainAndFoliage();
-            models();
+            // The hidden menu view covers the visible scene. The first
+            // impacts also need ripples, smoke and fire before any exist.
+            if (options.ShellMap) {
+                shellModels();
+            } else {
+                terrainAndFoliage();
+                models();
+            }
             particles();
         } else {
             // Bounded callers can cache additional shader programs even if the driver
@@ -727,7 +790,7 @@ struct PipelineWarmup
             shadersOnly = false;
             if (options.MapSurfacesKnown || cleanWater) waterMaterials();
         }
-        commonMaterials();
+        if (!options.ShellMap) commonMaterials();
         if (!beginLoad) {
             const Uint64 waitStart = SDL_GetTicksNS();
             result.Failed += pipelines.Finish_Queued(options.RefreshLoadingScreen);
