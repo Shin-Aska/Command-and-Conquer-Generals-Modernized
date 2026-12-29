@@ -10,6 +10,7 @@
 #include "ramfile.h"
 #include "w3d_file.h"
 #include "wwmath.h"
+#include <cstdlib>
 #include <initializer_list>
 #include <memory>
 #include <stdexcept>
@@ -28,6 +29,8 @@ static void init_mesh_tests()
 	if (ready) return;
 	initMemoryManager();
 	WWMath::Init();
+	// Release the default lookup table before the static list's node pool is destroyed.
+	std::atexit(WWMath::Shutdown);
 	ready = true;
 }
 
