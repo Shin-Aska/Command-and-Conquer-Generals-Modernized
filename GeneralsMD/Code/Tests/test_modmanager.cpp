@@ -70,14 +70,15 @@ unsigned checksum(const std::string &data)
 }
 struct ZipFile {
     std::string name, data, deflated;
+    unsigned method = 8;
 };
-std::string makeZip(const std::vector<ZipFile> &files)
+std::string makeZip(const std::vector<ZipFile> &files, const std::string &stub = {})
 {
-    std::string out, directory;
+    std::string out = stub, directory;
     for (auto &file : files) {
         bool compressed = !file.deflated.empty();
         const auto &packed = compressed ? file.deflated : file.data;
-        auto metadata = little(20)+little(compressed ? 8 : 0, 2)+little(0)+little(checksum(file.data))+
+        auto metadata = little(20)+little(compressed ? file.method : 0, 2)+little(0)+little(checksum(file.data))+
                       little(unsigned(packed.size()))+little(unsigned(file.data.size()))+
                       little(unsigned(file.name.size()));
         directory += little(0x02014b50)+little(20, 2)+metadata+std::string(10,'\0')+
@@ -93,10 +94,15 @@ std::string zip(const std::string &name)
     return makeZip({{name,"123456789",{}}});
 }
 
-// A tiny non-solid RAR 3 stream consisting only of literals. The first
-// 255 symbols have eight-bit codes. Byte 255 and the terminator use nine.
-std::string rarInstaller(const std::string &name, const std::string &data)
+std::string rarRecord(char type, unsigned flags, const std::string &body)
 {
+    auto h = type+little(flags, 2)+little(unsigned(body.size())+7, 2)+body;
+    return little(checksum(h), 2)+h;
+}
+std::string rarFile(const std::string &name, const std::string &data, unsigned flags = 0x80c0, bool store = false)
+{
+    // A tiny non-solid RAR 3 stream consisting only of literals. The first
+    // 255 symbols have eight-bit codes. Byte 255 and the terminator use nine.
     std::string packed;
     unsigned count = 0;
     auto emit = [&](unsigned value, unsigned n) {
@@ -117,15 +123,447 @@ std::string rarInstaller(const std::string &name, const std::string &data)
     }
     emit(511, 9);
     emit(1, 2);
-    auto record = [](char type, unsigned flags, const std::string &body) {
-        auto h = type+little(flags, 2)+little(unsigned(body.size())+7, 2)+body;
-        return little(checksum(h), 2)+h;
-    };
+    if (store) packed = data;
     auto file = little(unsigned(packed.size()))+little(unsigned(data.size()))+char(2)+little(checksum(data))+
-              little(0)+char(29)+char(0x33)+little(unsigned(name.size()), 2)+little(32)+name;
-    return std::string("MZRar!\x1a\x07\0", 9)+record(0x73, 0, std::string(6,'\0'))+
-           record(0x74, 0x80c0, file)+packed+record(0x7b, 0,{});
+              little(0)+char(store ? 20 : 29)+char(store ? 0x30 : 0x33)+little(unsigned(name.size()), 2)+
+              little((flags&0xe0)==0xe0 ? 16 : 32)+name;
+    return rarRecord(0x74,flags,file)+packed;
 }
+std::string rarSfx(const std::string &records)
+{
+    return std::string("MZRar!\x1a\x07\0",9)+rarRecord(0x73,0,std::string(6,'\0'))+
+           records+rarRecord(0x7b,0x4000,{});
+}
+std::string rarInstaller(const std::string &name, const std::string &data)
+{
+    return rarSfx(rarFile(name,data));
+}
+
+std::string vint(size_t n)
+{
+    std::string result;
+    while (n >= 128) {
+        result += char(128|(n&127));
+        n >>= 7;
+    }
+    return result+char(n);
+}
+
+// Single-volume RAR5 with UTF-8 paths, stored data and per-file CRCs.
+std::string rar5(std::initializer_list<std::pair<std::string,std::string>> files, bool split = false)
+{
+    auto block = [](const std::string &body) {
+        auto header = vint(body.size())+body;
+        return little(checksum(header))+header;
+    };
+    std::string out("Rar!\x1a\x07\x01\0",8);
+    out += block(little(split ? 0x010001 : 1,3));
+    for (const auto &[name,data] : files)
+        out += block("\2\2"+vint(data.size())+char(4)+vint(data.size())+char(32)+little(checksum(data))+
+                     little(0,2)+vint(name.size())+name)+data;
+    return out+block(little(0x0405,3));
+}
+
+std::string fromHex(const std::string &digits)
+{
+    std::string result;
+    for (size_t at=0; at<digits.size(); at+=2)
+        result += char(std::stoul(digits.substr(at,2),nullptr,16));
+    return result;
+}
+
+// Minimal non-executable stubs and CRC-protected Inno metadata pages.
+std::string innoSetup(const std::string &chunks, const std::string &info, const std::string &locations,
+                      bool compressed, bool modern = false)
+{
+    auto table = [&](const std::string &data) {
+        std::string pages;
+        for (size_t i=0; i<data.size(); i+=4096) {
+            auto page = data.substr(i,4096);
+            pages += little(checksum(page))+page;
+        }
+        auto header = little(unsigned(pages.size()));
+        if (modern) header += little(0);
+        header += char(compressed);
+        return little(checksum(header))+header+pages;
+    };
+    std::string out(128,0);
+    out.replace(0,2,"MZ");
+    out.replace(64,8,"rDlPtS07");
+    out += chunks;
+    const auto metadata = unsigned(out.size());
+    std::string version = modern ? "Inno Setup Setup Data (6.7.0)" : "Inno Setup Setup Data (5.1.2)";
+    version.resize(modern ? 117 : 64);
+    out += version+table(info)+table(locations);
+    if (modern) {
+        out.replace(104,16,little(metadata)+little(0)+little(128)+little(0));
+        return out;
+    }
+    // 5.1.2 has a copy of the loader magic inside the stub. The real
+    // offset table follows the metadata and has its own checksum.
+    const auto offset = unsigned(out.size());
+    out.replace(48,12,"Inno"+little(offset)+little(~offset));
+    auto loader = "rDlPtS07\x87" "eVx"+little(offset+40)+std::string(12,'\0')+little(metadata)+little(128);
+    return out+loader+little(checksum(loader));
+}
+
+// This raw LZMA1 chunk (Python lzma with a 2 MiB dictionary) expands to
+// "MZ", 65538 'a' bytes and "xyz" in three files.
+std::string innoInstaller(const std::string &name, bool badDigest = false)
+{
+    const auto packed = fromHex("5d00002000002696889ed70f842648a485310de681cbe115081dc6f7a8fddbd0"
+                                "8d01522cc21197b91c59a60ed5eb4c46f6c793b4de1b5ede97c444d7762cbea9"
+                                "4778f021c7e3c264e79d6d476d80636cd2ea65a35b3c619fffe2468000");
+    const auto archive = big("Data\\INI\\Rules.ini","fixture");
+    std::string info(4100,'\0'), locations;
+    auto wide = [](unsigned n){ return little(n)+little(0); };
+    auto add = [&](std::string relative, unsigned offset, unsigned size, const char *digest, bool solid) {
+        auto path = "{app}\\"+relative;
+        const std::string language = solid ? "" : "english";
+        info += little(0)+little(unsigned(path.size()))+path+std::string(12,'\0')+
+                little(unsigned(language.size()))+language+std::string(32,'\0')+
+                little(unsigned(locations.size()/69))+std::string(12,'\0')+little(65535,2)+std::string(5,'\0');
+        locations += wide(0)+little(solid ? 0 : unsigned(packed.size()+4))+wide(offset)+wide(size)+
+                     wide(unsigned(solid ? packed.size() : archive.size()))+fromHex(digest)+
+                     std::string(16,'\0')+char(solid ? 0x82 : 2);
+    };
+    add("Setup.exe",0,2,"ac6ad5d9b99757c3a878f2d275ace198",true);
+    add(name,2,65538,"48947dddfafe0359d192b752451bf123",true);
+    add("Data\\Scripts\\Scripts.ini",65540,3,"d16fb36f0911f878998c136191af705e",true);
+    add("BlitzEnglish.Blitz",0,unsigned(archive.size()),"3ab035556eeba7601003061b28e21611",false);
+    if (badDigest) locations[69+36] ^= 1;
+    return innoSetup("zlb\x1a"+packed+"zlb\x1a"+archive,info,locations,false);
+}
+
+// A synthetic FinalBIG directory. Empty records use zero for both fields.
+std::string finalBig(const std::vector<std::pair<std::string,std::string>> &members)
+{
+    auto be = [](unsigned n) {
+        auto s = little(n);
+        std::reverse(s.begin(),s.end());
+        return s;
+    };
+    unsigned offset = 24;
+    for (const auto &member : members) offset += 9+unsigned(member.first.size());
+    std::string directory, data;
+    for (const auto &[name,contents] : members) {
+        directory += be(contents.empty() ? 0 : offset+unsigned(data.size())) + be(unsigned(contents.size())) + name + '\0';
+        data += contents;
+    }
+    return "BIGF"+little(offset+unsigned(data.size()))+be(unsigned(members.size()))+be(offset-1)+
+           directory+"L231"+std::string(4,'\0')+data;
+}
+
+void bigLayouts(const fs::path &root)
+{
+    Progress progress;
+    const auto bundle = root/"dual";
+    const auto base = bundle/"Command and Conquer Generals";
+    const auto zh = bundle/"Command and Conquer Generals Zero Hour";
+    const auto patch = finalBig({{"Data\\*",""},{"Art\\W3D\\A.w3d","one"},{"Art\\W3D\\B.w3d","two"}});
+    put(base/"INI.big",big("Data\\INI\\Base.ini","base"));
+    put(zh/"INIZH.big",big("Data\\INI\\Game.ini","zh"));
+    put(zh/"PatchZH.big",patch);
+    put(zh/"FAQ/Options.rar","unused");
+    put(zh/"Generals.exe","unused");
+    auto stage = [&](const fs::path &source, const char *name) {
+        const auto out = root/name;
+        fs::create_directories(out);
+        extract(source,out,progress);
+        return out;
+    };
+    rejected([&]{ stage(bundle,"unknown"); });
+    put(zh/"Data/Scripts/SkirmishScripts AI renewal 9.1.28.scb","ai");
+    const auto selected = stage(bundle,"selected");
+    const auto direct = stage(zh,"direct");
+    const auto raptor = inspect(selected);
+    expect(raptor.digest == inspect(direct).digest && raptor.members.size() == 3 &&
+           raptor.members.count("art/w3d/a.w3d") && raptor.members.count("art/w3d/b.w3d") &&
+           raptor.members.count("data/ini/game.ini") && raptor.loose.size() == 1 &&
+           !fs::exists(selected/"INI.big") && !fs::exists(selected/"Generals.exe") && !fs::exists(selected/"FAQ") &&
+           get(selected/"PatchZH.big") == patch && get(zh/"PatchZH.big") == patch,
+           "Project Raptor bundle selection or empty marker handling failed.");
+    put(bundle/"Other/Extra.big",big("Data\\Extra.ini","other"));
+    rejected([&]{ stage(bundle,"ambiguous"); });
+
+    const auto bad = root/"invalid";
+    auto rejectBig = [&](const std::string &name, const std::string &bytes) {
+        put(bad/name,bytes);
+        rejected([&]{ inspect(bad); });
+        fs::remove(bad/name);
+    };
+    rejectBig("Other.big",patch);
+    rejectBig("Other.big",big("\\Data\\INI\\x.ini","bad"));
+    rejectBig("PatchZH.big",finalBig({{"Data\\*","file"},{"Data\\ok.ini","ok"}}));
+    rejectBig("PatchZH.big",finalBig({{"Data\\*.ini",""},{"Data\\ok.ini","ok"}}));
+    auto offsetMarker = patch;
+    offsetMarker[19] = 1;
+    rejectBig("PatchZH.big",offsetMarker);
+
+    const auto escalated = root/"virtual-root";
+    const auto commands = finalBig({{"\\Data\\INI\\CommandSet.ini","CommandSet Test\n15 = Good\nEnd\n"},
+                                    {"\\Data\\Patch.str","protected"},{"Data\\INI\\Test.ini","ok"}});
+    put(escalated/"!!!ZHECommandSet.big",commands);
+    put(escalated/"!!!SoundEffects.big",big("\\Data\\Audio\\test.wav","audio"));
+    auto mount = inspect(escalated);
+    expect(mount.members.size() == 3 && mount.members.count("data/ini/commandset.ini") &&
+           mount.members.count("data/ini/test.ini") && mount.members.count("data/audio/test.wav") &&
+           !mount.members.count("data/patch.str") && mount.blocker.empty() &&
+           get(escalated/"!!!ZHECommandSet.big") == commands,"Zero Hour Escalated virtual paths failed.");
+    put(escalated/"!!!ZHECommandSet.big",big("\\Data\\INI\\CommandSet.ini","28 = TooMany\n"));
+    expect(!inspect(escalated).blocker.empty(),"Virtual command set escaped slot checks.");
+    for (const auto *path : {"\\\\Data\\x.ini","/Data/x.ini","\\Data/x.ini","\\Art\\x.ini","\\Data\\..\\x.ini",
+                             "\\Data\\C:\\x.ini","\\Data\\\\x.ini","\\Data\\CON.ini"})
+        rejectBig("!!!ZHECommandSet.big",big(path,"bad"));
+    rejectBig("!!!ZHECommandSet.big",finalBig({{"\\Data\\x.ini","one"},{"data/x.INI","two"}}));
+}
+
+void packageFormats(const fs::path &root)
+{
+    bigLayouts(root/"layouts");
+    Progress progress;
+    unsigned sequence = 0;
+    auto unpack = [&](const std::string &bytes) {
+        auto source = root/"input.bin";
+        auto target = root/("format-"+std::to_string(++sequence));
+        put(source,bytes);
+        fs::create_directory(target);
+        extract(source,target,progress);
+        return target;
+    };
+    auto reject = [&](const std::string &bytes, const char *reason = nullptr) {
+        try { unpack(bytes); } catch (const std::exception &e) {
+            if (reason) expect(std::string(e.what()).find(reason)!=std::string::npos,"Wrong archive error.");
+            return;
+        }
+        throw std::runtime_error("Accepted invalid format fixture "+std::to_string(sequence));
+    };
+    // The stub contains a misleading PK signature. Cover both SFX offset conventions.
+    const std::string stub = "MZstubPK\3\4unused";
+    const std::vector<ZipFile> files = {{"Wrapper/Readme.txt","Inno Setup",{}},{"Wrapper/Data/INI/Rules.ini","ok",{}},
+        {"Wrapper/Run.exe","MZ",{}},{"Wrapper/Data/bad.dll","MZ",{}},{"Wrapper/Data/Patch.str","ignored",{}}};
+    for (const auto &sfx : {stub+makeZip(files),makeZip(files,stub)}) {
+        auto dir = unpack(sfx);
+        expect(get(dir/"Data/INI/Rules.ini")=="ok" && !fs::exists(dir/"Run.exe") &&
+               !fs::exists(dir/"Data/bad.dll") && !fs::exists(dir/"Data/Patch.str"),"Wrong ZIP SFX selection.");
+    }
+    auto wrapped = unpack(makeZip({{"Download.exe",stub+makeZip(files),{}}}));
+    expect(get(wrapped/"Data/INI/Rules.ini")=="ok" && !fs::exists(wrapped/".installer-data"),"Wrapped ZIP SFX failed.");
+    reject(stub+zip("Data/../Rules.ini"));
+    reject(stub+zip("Data/CON.ini"));
+    reject(stub+zip("C:\\Data\\Rules.ini"));
+    reject(stub+makeZip({{"nested.exe",stub+makeZip(files),{}}}));
+    reject(makeZip({{"Data/A.ini","a",{}},{"data/a.ini","b",{}}},stub));
+    auto mismatched = stub+zip("Data/Valid.ini");
+    mismatched[mismatched.find("Valid.ini")] = 'X';
+    reject(mismatched);
+    auto encrypted = stub+zip("Data/Valid.ini");
+    encrypted[encrypted.find("PK\1\2")+8] |= 1;
+    reject(encrypted);
+    auto corrupt = stub+makeZip(files);
+    corrupt[corrupt.find("ok")] ^= 1;
+    reject(corrupt);
+    reject(corrupt.substr(0,corrupt.size()-1));
+
+    // Crash of War 0.73 has untagged CP936 filenames, including backups
+    // alongside active data. Keep local-header lookup in the original bytes.
+    const std::string backup = "\xb1\xb8\xb7\xdd", chinese = "\xd6\xd0\xce\xc4";
+    const auto cow = unpack(makeZip({
+        {"CoW/!CoWGameUI.big",big("Data\\INI\\UI.ini","ui"),{}},
+        {"CoW/Data/Scripts/SkirmishScripts.scb","live",{}},
+        {"CoW/Data/Scripts/"+backup+"/SkirmishScripts.scb","old",{}},
+        {"CoW/Data/Scripts/"+backup+"/MultiplayerScripts.scb","old",{}},
+        {"CoW/Maps/"+backup+"/Test/Test.map","old",{}},
+        {"CoW/Maps/"+backup+"/Test/Test.tga","old",{}},
+        {"CoW/Window/Menus/MultiplayerLoadScreen_"+backup+".wnd","old",{}},
+        {"CoW/Tools/\xd7\xa2\xb2\xe1\xb1\xed\xd0\xde\xb8\xb4/Setup.exe","MZ",{}}
+    }));
+    expect(inspect(cow).fileDigests.size() == 2 && get(cow/"Data/Scripts/SkirmishScripts.scb") == "live" &&
+           !fs::exists(cow/"Tools"),"Crash of War backup or tool selected as game data.");
+    auto names = unpack(makeZip({{"Wrap/Data/"+chinese+".ini","gbk",{}},
+        {"Wrap/Data/\x81\x5c.ini","trail",{}},{u8"Wrap/Data/\u5907\u4efd.ini","utf8",{}},
+        {chinese+".txt","ignored",{}}}));
+    expect(inspect(names).contains(u8"data/\u4e2d\u6587.ini") &&
+           get(names/fs::u8path(u8"Data/\u4e2d\u6587.ini")) == "gbk" &&
+           get(names/fs::u8path(u8"Data/\u4e57.ini")) == "trail" &&
+           get(names/fs::u8path(u8"Data/\u5907\u4efd.ini")) == "utf8","Incorrect ZIP filename decoding.");
+    auto alias = unpack(makeZip({{chinese+"\\BlitzINI.Blitz",big("Data\\INI\\A.ini","a"),{}}},stub));
+    expect(inspect(alias).contains("data/ini/a.ini"),"ZIP source bytes lost during archive rename.");
+    reject(makeZip({{"Data/"+chinese+".ini","a",{}},{u8"Data/\u4e2d\u6587.ini","b",{}}}));
+    reject(zip("Data/"+chinese+"/../x.ini"));
+    reject(zip("\\Data\\INI\\x.ini"));
+    auto tagged = [](const std::string &name) {
+        auto bytes = zip(name);
+        bytes[7] |= 8;
+        bytes[bytes.find("PK\1\2")+9] |= 8;
+        return bytes;
+    };
+    expect(get(unpack(tagged(u8"Data/\u4e2d\u6587.ini"))/fs::u8path(u8"Data/\u4e2d\u6587.ini")) == "123456789",
+           "Tagged UTF-8 ZIP path changed.");
+    reject(tagged("Data/"+chinese+".ini"),"Invalid ZIP filename encoding");
+    reject(tagged("Data/\xf4\x90\x80\x80.ini"),"Invalid ZIP filename encoding");
+    auto mismatch = zip("Wrap/Data/"+chinese+".ini");
+    mismatch[mismatch.find(chinese)] ^= 1;
+    reject(mismatch,"Mismatched ZIP filenames");
+
+    // Dynamic Deflate64 block produced by 7-Zip. The fixed block exercises
+    // code 285 with a 16-bit length followed by a distance of exactly 65536.
+    std::string repeated;
+    for (unsigned i=0; i<500; ++i) repeated += "TestData";
+    ZipFile dynamic{"Data/Dynamic.ini",repeated,
+        fromHex("e5c5310d00000800a07246b0808709b4fface1060fd9b3515bfcfcfcfcfcfcfcfcfcfcfcfcfcfcfc6f3e"),9};
+    ZipFile fixed{"Data/Fixed.ini",std::string(65539,'A'),fromHex("731ce5ff07c0ffff0300"),9};
+    ZipFile stored{"Data/Stored.ini","abc",fromHex("010300fcff616263"),9};
+    // The one-bit literal tree has only 'A' and end-of-block, with no distances.
+    ZipFile simple{"Data/One.ini","A",fromHex("05c081080000000020b6fda54e"),9};
+    auto dir = unpack(makeZip({dynamic,fixed,stored,simple}));
+    for (const auto &file : {dynamic,fixed,stored,simple})
+        expect(get(dir/file.name)==file.data,"Wrong Deflate64 output.");
+    // Same output with incomplete code-length and literal trees, respectively.
+    for (auto bad : {"05c0010900000000a06cf62f2502","05c081080000008000b6fda50e01"})
+        reject(makeZip({{simple.name,simple.data,fromHex(bad),9}}));
+    for (auto bad : {fromHex("731c150000c0ffff0300"),fixed.deflated+char(0),
+                     fixed.deflated.substr(0,9),fromHex("07"),fromHex("010300ffff616263")})
+        reject(makeZip({{fixed.name,fixed.data,bad,9}}));
+    fixed.data.pop_back();
+    reject(makeZip({fixed}));
+
+    const auto archive = big("Data\\INI\\Rules.ini","fixture");
+    const std::vector<ZipFile> renamed = {
+        {"Base/BlitzArt.blitz",archive,{}},{"Base/BlitzEnglish.Blitz",archive,{}},
+        {"Base/BlitzFrench.blitz",archive,{}},{"Base/launcher.blitz","MZ",{}}
+    };
+    for (const auto &file : renamed) put(root/"source"/file.name,file.data);
+    fs::create_directory(root/"staged");
+    extract(root/"source",root/"staged",progress);
+    for (auto base : {root/"staged",unpack(makeZip(renamed))}) {
+        expect(get(base/"BlitzArt.big")==archive && get(base/"BlitzEnglish.big")==archive &&
+               std::distance(fs::directory_iterator(base),fs::directory_iterator{})==2,
+               "Wrong selection of Blitzkrieg II archives.");
+    }
+    expect(get(root/"source/Base/BlitzArt.blitz")==archive,"Changed source archive during import.");
+    auto rar = rarSfx(rarFile("Files\\Data","",0x80e0,true)+rarFile("Files\\Data\\Scripts\\A.scb","script")+
+                      rarFile("Files\\game.big",archive)+rarFile("Files\\Data\\B.ini","B",0x8000,true)+
+                      rarFile("Files\\launcher.exe","MZ"));
+    rar.insert(2,49152-2,'x');
+    dir = unpack(rar);
+    expect(get(dir/"game.big")==archive && get(dir/"Data/Scripts/A.scb")=="script" &&
+           get(dir/"Data/B.ini")=="B" && !fs::exists(dir/"launcher.exe"),"Wrong RAR SFX selection.");
+    reject(rarInstaller("Data/../traversal.ini","text"));
+    reject(rarSfx(rarFile("..\\bad","",0x80e0,true)+rarFile("Data/good.ini","ok")));
+    reject(rarSfx(rarFile("Data/a.ini","a")+rarFile("Data/A.ini","b")));
+    reject(rarSfx(rarFile("A/one.big",archive)+rarFile("B/two.big",archive)));
+    reject(rarSfx(rarFile("Data/X.ini","text",0x80c4)));
+    reject(rarSfx(rarFile("Data/X.ini","text",0x80d0)));
+    reject(rar.substr(0,rar.size()-7));
+    auto damaged = rarSfx(rarFile("Data/X.ini","text",0x8000,true));
+    damaged[damaged.find("text")] ^= 1;
+    reject(damaged);
+    dir = unpack(rarSfx(rarFile("!00_ra3_datafile_z0.big",archive)+rarFile("Data/Scripts/A.scb","duplicate")));
+    expect(get(dir/"!00_RA3_DataFile_Z0.big")==archive && !fs::exists(dir/"Data"),"RA3 script copies imported.");
+
+    // Ordinary archives have no executable prefix. An SFX may contain
+    // literal signatures inside its stub, ahead of the real data.
+    auto plain = rar.substr(49152);
+    const std::string decoy = stub+plain.substr(0,7)+"stub"+std::string("Rar!\x1a\x07\x01\0",8)+
+                              "stub7z\xbc\xaf\x27\x1c"+std::string(65536,'x');
+    const std::string elf = "\177ELFstub";
+    for (const auto &bytes : {plain,decoy+plain,elf+plain}) {
+        auto folder = unpack(bytes);
+        expect(get(folder/"game.big")==archive && get(folder/"Data/Scripts/A.scb")=="script",
+               "Legacy RAR archive or SFX failed.");
+    }
+    dir = unpack(rarSfx(rarFile("!00_ra3_datafile_z0.big",archive)+rarFile("Data/Add.ini","add")).substr(2));
+    expect(get(dir/"Data/Add.ini")=="add","Applied installer-specific filtering to a standalone RAR.");
+    reject(rarSfx(rarFile("Data/Split.ini","first",0x80c2,true)),"multi-volume");
+    auto five = rar5({{"Sub/Data/INI/Test.ini",std::string(259,'v')},{"Sub/example.big",archive},
+                      {"Sub/Launcher.exe","MZ"},{"Sub/Data/Patch.str","skip"}});
+    for (const auto &bytes : {five,decoy+five,elf+five}) {
+        auto folder = unpack(bytes);
+        expect(get(folder/"Data/INI/Test.ini")==std::string(259,'v') && get(folder/"example.big")==archive &&
+               !fs::exists(folder/"Launcher.exe") && !fs::exists(folder/"Data/Patch.str"),"Wrong RAR5 output.");
+    }
+    reject(rar5({{"../Data/out.ini","outside"}}));
+    reject(rar5({{"Data/A.ini","a"},{"Data/a.ini","b"}}));
+    reject(rar5({{"A/one.big",archive},{"B/two.big",archive}}));
+    reject(rar5({{"Data/Split.ini","first"}},true),"multi-volume");
+    reject(five.substr(0,five.size()-1));
+    reject(decoy+five.substr(0,five.size()-8));
+    auto badFive = five;
+    badFive.at(badFive.find("vvvv")) ^= 1;
+    reject(badFive);
+    badFive = five;
+    badFive.at(badFive.find("Test.ini")) ^= 1;
+    reject(badFive);
+
+    // 7-Zip -m0=LZMA2:d=64k -ms=on -mhc=on with a compressed directory,
+    // two data files and ignored launcher, DLL and interface files.
+    auto seven = fromHex(
+        "377abcaf271c000421380deee600000000000000220000000000000015a0e5a7e01b1200355d00331a4b"
+        "7813eab51bd4bd3a391173a6f9072ca8e9a9e5281dd88659889ae44af304541286980899a57f727aafe9"
+        "8beda3dd6374be00000000813307ae0fd1c5948ca090a0775eba570d80ef24dbefb807dbfa7bfde21b43"
+        "06431c9ea062b0aa673cac1db3fe171226b97e8b1ae500f3b7c5742481ba6f371e2b8c355fc326f9d666"
+        "cf6b87525ea770adb139adfa0c7df2600a7b870c29330c0a2a72e1d8ebc952e7d63d25690c3b994956a6"
+        "ef2c6f7443cc8b04a2b668a25ba8c28dd9903a065ca99c5dbe69b573b4625ba2ed6b2253ea12c04279e1"
+        "cc16732edac0cdf2ae0017063d010980a900070b01000123030101055d001000000c819a0a01a20c1f6b"
+        "0000");
+    std::string expected;
+    for (unsigned i=0; i<777; ++i) expected += "fixture";
+    for (const auto &bytes : {seven,decoy+seven,elf+seven,rar5({{"setup.exe",stub+seven}}),
+                              rar5({{"install.run",elf+seven}})}) {
+        auto folder = unpack(bytes);
+        expect(get(folder/"Data/INI/Rules.ini")==expected && get(folder/"Data/Other.ini")==expected.substr(0,212*7) &&
+               !fs::exists(folder/"Launcher.exe") && !fs::exists(folder/"Data/skip.dll") &&
+               !fs::exists(folder/"Data/Patch.str") && !fs::exists(folder/".installer-data"),"Wrong 7z output.");
+    }
+    reject(seven.substr(0,seven.size()-1));
+    seven[39] ^= 1;
+    reject(seven);
+    // A stored file with a UTF-16 filename must survive an ASCII process locale.
+    const auto utf8 = u8"Data/\u00c9\u03b2\u4e2d.ini";
+    auto unicode = fromHex(
+        "377abcaf271c0004c1c7d8e604000000000000004600000000000000870d47337574663801040600010904"
+        "00070b01000101000c0400080a01813bf83500000501111b0044006100740061002f00c900b2032d4e2e00"
+        "69006e0069000000190015060100200000000000");
+    for (const auto &bytes : {unicode,rar5({{utf8,"utf8"}})})
+        expect(get(unpack(bytes)/fs::u8path(utf8))=="utf8","Archive filename changed during extraction.");
+    // Same file with encrypted data and a readable directory.
+    reject(fromHex(
+        "377abcaf271c000469b1ddb9100000000000000066000000000000004b1f836bdd9873953bc8de37fe6ade77"
+        "2bfab27a0104060001091000070b0100022406f1070112530f70393c999166c37255679f1b8327a0140100"
+        "01000c040400080a01813bf835000005011903000000111b0044006100740061002f00c900b2032d4e2e00"
+        "69006e0069000000190015060100200000000000"));
+    reject(decoy+rar5({{"nested.exe",stub+five}}));
+    reject(elf+rar5({{"nested.sfx",elf+five}}));
+    reject(elf+"no archive");
+    reject(rar5({{"one.exe","MZ"},{"two.exe","MZ"}}));
+
+    const std::string name = "Data\\INI\\Large.ini";
+    auto inno = innoInstaller(name);
+    dir = unpack(inno);
+    expect(get(dir/"Data/INI/Large.ini")==std::string(65538,'a') && get(dir/"Data/Scripts/Scripts.ini")=="xyz" &&
+           get(dir/"BlitzEnglish.big")==archive && !fs::exists(dir/"Setup.exe"),"Wrong legacy Inno output.");
+    reject(innoInstaller("Data\\..\\bad.ini"));
+    reject(innoInstaller(name,true));
+    // Corrupt the loader pointer, LZMA end marker, metadata page and loader CRC.
+    for (auto pos : {size_t(52),inno.find("zlb\x1a",132)-1,inno.find("Large.ini"),inno.size()-1}) {
+        auto bad = inno;
+        bad.at(pos) ^= 1;
+        reject(bad);
+    }
+    // Python lzma-compressed metadata for a single file, Data\INI\Small.ini.
+    // 5.1.2 uses a 32 MiB LZMA1 dictionary even for this three-byte file.
+    auto legacy = innoSetup("zlb\x1a"+fromHex("5d0000000200309888a44a8e9ffff6638000"),
+        fromHex("5d00002000000068847ef47a2f8150cccc6542b4966b6b99a133fb9738599a139e4e567b374d356f188f8faf963b11458fffff8fe60000"),
+        fromHex("5d0000200000006e004b8c4a0306b16143a71f0e95fc42b4b85604e4384ca376628ac90cb6b7ffff9ea60000"),true);
+    auto modern = innoSetup("zlb\x1a"+fromHex("1001000261626300"),
+        fromHex("5d00002000001800300f6003203f07bb361e4be662fdfd46cee419d5aca6a15e67e292b131622913c73da1053c2f3c23fffff445c000"),
+        fromHex("5d0000200000006e084b6c49d7968acce259c28a14d2468156924329e8c7cb1e98cb3dbce5b49df579aabf270a6b334f7cb40706c42b8b86fffe394800"),true,true);
+    expect(get(unpack(legacy)/"Data/INI/Small.ini")=="abc","Compressed Inno 5.1.2 metadata failed.");
+    expect(get(unpack(modern)/"Data/INI/Small.ini")=="abc","Compressed Inno 6.7 metadata failed.");
+    reject("MZunknown");
+}
+
 // A stored LZX frame split between two Smart Install Maker cabinets.
 std::string smartInstaller(const std::string &data)
 {
@@ -1948,7 +2386,9 @@ int main(int argc, char **argv)
         }
 #endif
         Temp temp;
-        if (argc==2 && std::string(argv[1])=="--patch-fixtures") {
+        if (argc==2 && std::string(argv[1])=="--package-formats") {
+            packageFormats(temp.path/"formats");
+        } else if (argc==2 && std::string(argv[1])=="--patch-fixtures") {
             if (!realPatch(temp.path)) return 77;
         } else if (argc==2 && std::string(argv[1])=="--enospc") {
 #ifdef _WIN32
@@ -1972,6 +2412,7 @@ int main(int argc, char **argv)
             manager.select(game.id);
             std::cout << game.id << '\n';
         } else {
+            packageFormats(temp.path/"formats");
             synthetic(temp.path);
             profileIdentity(temp.path);
             renamedPackages(temp.path);

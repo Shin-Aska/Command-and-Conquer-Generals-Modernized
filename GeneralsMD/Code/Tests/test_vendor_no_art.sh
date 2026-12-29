@@ -24,6 +24,11 @@ fixture="$temporary/source tree/GeneralsMD/Code"
 sources="$fixture/Libraries/Source"
 mkdir -p "$fixture/Tools" "$temporary/bin" "$temporary/tmp"
 cp "$code/Tools/vendor.sh" "$fixture/Tools/"
+cp "$code/Tools/archive-sources.txt" "$fixture/Tools/"
+while read -r name sha url; do
+  mkdir -p "$sources/Archive/$name"
+  printf '%s\n' "$sha" > "$sources/Archive/$name/.source-sha256"
+done < "$fixture/Tools/archive-sources.txt"
 
 # An already populated dependency tree. Only the sentinels vendor.sh checks are needed;
 # no fixture is compiled, installed or mistaken for a usable third-party library.

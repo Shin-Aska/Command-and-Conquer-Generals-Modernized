@@ -468,7 +468,7 @@ void choose(bool folder)
 {
     picker = std::make_shared<Choice>();
     auto *token = new std::shared_ptr<Choice>(picker);
-    static const SDL_DialogFileFilter filters[] = {{"Mod files","zip;exe;big;gib;pak;tdr;ctr"},{"All files","*"}};
+    static const SDL_DialogFileFilter filters[] = {{"Mod files","zip;rar;rar5;7z;exe;sfx;run;big;gib;pak;tdr;ctr"},{"All files","*"}};
     static const SDL_DialogFileFilter rules[] = {{"Package rules","ini"},{"All files","*"}};
     if (folder) SDL_ShowOpenFolderDialog(chosen,token,SDL_GetKeyboardFocus(),nullptr,false);
     else SDL_ShowOpenFileDialog(chosen,token,SDL_GetKeyboardFocus(),packageMode ? rules : filters,2,nullptr,false);
@@ -507,7 +507,7 @@ void choose(bool folder)
         dialog->GetOptions(&options);
         dialog->SetOptions(options | FOS_FORCEFILESYSTEM | FOS_NOCHANGEDIR | (folder ? FOS_PICKFOLDERS : FOS_FILEMUSTEXIST));
         if (!folder) {
-            const COMDLG_FILTERSPEC mods[]={{L"Mod data",L"*.zip;*.exe;*.big;*.gib;*.pak;*.tdr;*.ctr"},{L"All files",L"*.*"}};
+            const COMDLG_FILTERSPEC mods[]={{L"Mod data",L"*.zip;*.rar;*.rar5;*.7z;*.exe;*.sfx;*.run;*.big;*.gib;*.pak;*.tdr;*.ctr"},{L"All files",L"*.*"}};
             const COMDLG_FILTERSPEC rules[]={{L"Package rules",L"*.ini"},{L"All files",L"*.*"}};
             dialog->SetFileTypes(2,packageMode ? rules : mods);
         }

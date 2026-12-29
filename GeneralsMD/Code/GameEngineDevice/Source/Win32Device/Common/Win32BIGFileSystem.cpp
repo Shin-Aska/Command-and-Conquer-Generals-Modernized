@@ -431,8 +431,9 @@ ArchiveFile * Win32BIGFileSystem::openArchiveFile(const Char *filename) {
 
 		// Directory scans enumerate individual archives. Apply the validated
 		// mount here so scans and direct opens see the same set of mod files.
+		const Char *member = modArchive ? Mods::bigMemberPath(filename, buffer) : buffer;
 		if (modArchive) {
-			const auto path = Mods::key(buffer);
+			const auto path = Mods::key(member);
 			const auto &mod = Mods::current();
 			const auto winner = mod.members.find(path);
 			if (winner == mod.members.end() || mod.loose.count(path) || winner->second >= mod.archives.size() ||
@@ -450,7 +451,7 @@ ArchiveFile * Win32BIGFileSystem::openArchiveFile(const Char *filename) {
 		buffer[filenameIndex + 1] = 0;
 
 		AsciiString path;
-		path = buffer;
+		path = member;
 
 		AsciiString debugpath;
 		debugpath = path;

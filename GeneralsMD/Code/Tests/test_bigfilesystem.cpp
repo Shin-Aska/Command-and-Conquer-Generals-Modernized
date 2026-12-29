@@ -512,6 +512,10 @@ TEST(mod_layers_share_one_index_for_reads_case_variants_loose_files_and_listings
     };
     put(root/"parent/parent.big",big({{"Data\\INI\\Object\\ModTestDup.ini","parent"},{"Data\\INI\\ModTestKeep.ini","keep"}}));
     put(root/"parent/obsolete.big",big({{"Data\\INI\\Object\\ModTestExcluded.ini","obsolete"}}));
+    auto patch=big({{"Data\\*",""},{"Data\\INI\\ModTestPatch.ini","patch"}});
+    patch.replace(16,4,4,'\0'); // Project Raptor's empty marker also has zero offset.
+    put(root/"parent/PatchZH.big",patch);
+    put(root/"child/!!!ZHECommandSet.big",big({{"\\Data\\INI\\ModTestVirtual.ini","virtual"}}));
     put(root/"child/child.big",big({{"data\\ini\\object\\ModTestDup.INI","child"},{"Data\\INI\\ModTestShared.ini","archived"}}));
     put(root/"child/Data/INI/ModTestShared.ini","loose");
     Mods::Manager manager(root/"user/generals-modernized",root/"user");
@@ -548,6 +552,9 @@ TEST(mod_layers_share_one_index_for_reads_case_variants_loose_files_and_listings
         };
         CHECK_STR(read("Data\\INI\\Object\\ModTestDup.ini").c_str(),"child");
         CHECK_STR(read("Data\\INI\\ModTestKeep.ini").c_str(),"keep");
+        CHECK_STR(read("Data\\INI\\ModTestPatch.ini").c_str(),"patch");
+        CHECK_STR(read("Data\\INI\\ModTestVirtual.ini").c_str(),"virtual");
+        CHECK(!mounted.doesFileExist("Data\\*"));
         const auto loosePath=Mods::current().loose.at("data/ini/modtestshared.ini");
         CHECK(Mods::current().members.count("data/ini/modtestshared.ini"));
         CHECK(mounted.getArchiveFilenameForFile("data/ini/modtestshared.ini").isEmpty());

@@ -152,6 +152,27 @@ sha256_of() {
   else sha256sum "$1" | awk '{print $1}'; fi
 }
 
+# RAR and 7z readers. The source pins are shared with vendor.ps1.
+install_archive_readers() {
+  local name sha url destination stamp archive
+  while read -r name sha url; do
+    url=${url%$'\r'}
+    destination="$libraries/Source/Archive/$name"
+    stamp="$destination/.source-sha256"
+    if [ -z "$force" ] && [ -f "$stamp" ] && [ "$(tr -d '\r\n' < "$stamp")" = "$sha" ]; then continue; fi
+    archive=$(get_file "$url" "$work/${url##*/}")
+    if [ "$(sha256_of "$archive")" != "$sha" ]; then
+      rm -f "$archive"
+      echo "[vendor] ERROR: $name source checksum mismatch" >&2
+      exit 1
+    fi
+    mkdir -p "$destination"
+    tar -xf "$archive" --strip-components=1 -C "$destination"
+    printf '%s\n' "$sha" > "$stamp"
+    step "$name -> Libraries/Source/Archive"
+  done < "$tools_dir/archive-sources.txt"
+}
+
 # --- zlib 1.1.4, flat. maketree.c is a generator with its own main() and does not belong in the lib.
 install_zlib() {
   local destination="$libraries/Source/Compression/ZLib"
@@ -831,6 +852,7 @@ if [ "$sdl_gpu_only" -eq 1 ]; then
   exit 0
 fi
 install_zlib
+install_archive_readers
 install_lzhl
 install_lzhl_patch
 report_directx

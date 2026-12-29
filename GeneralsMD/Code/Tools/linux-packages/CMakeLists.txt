@@ -46,7 +46,7 @@ endif()
 
 # SPDX: the game, then what is built into it (the copyright file below says which is which); glslang brings BSD-2,
 # MIT and Apache-2.0 parts beside its BSD-3 core, miniaudio is the Unlicense or MIT-0, LZH-Light has its own notice
-set(ZH_PACKAGE_LICENSE "GPL-3.0-or-later AND LGPL-2.1-or-later AND GPL-2.0-or-later AND Zlib AND BSD-3-Clause AND BSD-2-Clause AND MIT AND Apache-2.0 AND (Unlicense OR MIT-0) AND CC0-1.0 AND LicenseRef-LZH-Light")
+set(ZH_PACKAGE_LICENSE "GPL-3.0-or-later AND LGPL-2.1-or-later AND GPL-2.0-or-later AND Zlib AND BSD-3-Clause AND BSD-2-Clause AND MIT AND Apache-2.0 AND (Unlicense OR MIT-0) AND CC0-1.0 AND 0BSD AND bzip2-1.0.6 AND LicenseRef-LZH-Light")
 set(_zh_lib lib/${CPACK_PACKAGE_NAME})
 # the folder; its debug file stays in the tarball (a GNU debuglink that finds nothing is harmless)
 install(DIRECTORY "${ZH_PORTABLE_DIR}/" DESTINATION ${_zh_lib} USE_SOURCE_PERMISSIONS
@@ -79,7 +79,7 @@ Based on Zero Hour Reforged (https://github.com/olcayseygan/CnCGeneralsZH-Reforg
 The game: GPL-3.0-or-later, with additional terms under its section 7 (Generals-Modernized-LICENSE.md).
 Built into it, each under its own licence: FFmpeg (LGPL-2.1-or-later, an LGPL-only build), SDL3, FreeType
 (its GPL-2.0-or-later option), glslang, SPIRV-Cross, SDL_shadercross, miniaudio, zlib,
-LZH-Light and the GameSpy SDK.  The full texts are in
+libarchive, liblzma, bzip2, LZH-Light and the GameSpy SDK.  The full texts are in
 /usr/lib/${CPACK_PACKAGE_NAME}/share/${CPACK_PACKAGE_NAME}/licenses/ and /usr/share/licenses/${CPACK_PACKAGE_NAME}/:
   ${_zh_license_list}
 

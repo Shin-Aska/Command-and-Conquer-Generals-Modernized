@@ -12,6 +12,7 @@ TOOLS = Path(__file__).resolve().parent
 REPO = TOOLS.parents[1]
 CODE = REPO / "GeneralsMD/Code"
 sys.path.insert(0, str(CODE / "Tools"))
+from archive_licenses import stage_archive_licenses
 from portrait_pack import PACK_RELATIVE, audit_overlay
 
 
@@ -21,6 +22,7 @@ def stage_notices(stage, compiler_bin):
     for name in ("LICENSE.md", "NOTICE.md"):
         shutil.copyfile(REPO / name, licenses / name)
     sources = CODE / "Libraries/Source"
+    stage_archive_licenses(licenses)
     for library, source in {
         "FFmpeg": "FFmpeg/dist/LICENSE.txt",
         "SDL3": "SDL3/LICENSE.txt",

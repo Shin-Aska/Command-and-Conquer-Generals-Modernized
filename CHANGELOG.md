@@ -7,7 +7,11 @@ tracks which Linux features were accepted upstream.
 
 ---
 
-## Windows and Linux unreleased
+## Unreleased
+
+[1.3.0 release notes](docs/releases/v1.3.0-classic.md)
+
+### Shared
 
 - In Modern graphics, missile exhaust follows the tail through turns and
   between game updates. The glow stays attached at higher frame rates,
@@ -45,8 +49,8 @@ tracks which Linux features were accepted upstream.
   [VegetationEffects.ini](GeneralsMD/Code/Data/INI/VegetationEffects.ini).
 
 - **Heat Haze** now includes the old Heat Effects setting. It stays on if
-  either setting was enabled. Both graphics modes show microwave distortion.
-  Fires, lasers and missile exhaust also shimmer in Modern graphics.
+  either setting was enabled. In Modern graphics it also controls the
+  shimmer over fires, along lasers and behind missile exhaust.
 
 - **Options → Display → Render scale** adjusts the 3D resolution from 50%
   to 100% in steps of five percentage points. Menus, text and the HUD stay
@@ -77,32 +81,21 @@ tracks which Linux features were accepted upstream.
 - Modern water now limits extreme wave heights before they can cause
   rendering errors. Wake foam loses its directional streaks as it fades.
 
-- Windows now finds EA app and disc installations that used to prompt players
-  to install both games through Steam. On Windows and Linux, players with
-  multiple installations can choose one for a single launch without changing
-  their saved folders.
-
-- Rapid mouse movement could cause the command bar and Promotions to miss a
-  click. The game now keeps both the press and release when input arrives
-  faster than it can be processed in one frame.
-
-- Play Game and Main Menu now stay visible in mods that leave out part of
-  the button artwork, including when you press a button.
-
-- Menu and Promotions text continues to grow on high-resolution screens.
-  It used to stop at twice its original size even as the menus grew.
-
-- Skirmish and Select Map stay centered on ultrawide displays while the
-  animated background fills the screen. On smaller screens, modded menus
-  keep both rows of medals and the bottom buttons in view. Advanced no
-  longer overlaps Limit Superweapons.
-
 - In Options → Mods, rename a profile or clone it to keep different versions
   of a mod side by side. Each clone has its own settings, saves and replays.
   In Packages, preview which add-on supplies each file before changing the
   load order or excluding archives. If a save or replay needs a different
   setup, look for its 12-character ID in Versions. Retained versions use
   disk space even after you remove a profile.
+
+- Options → Mods can import RAR, RAR5, 7-Zip and Deflate64 ZIP archives.
+  It also reads self-extracting RAR, 7-Zip and ZIP packages and single-volume
+  Inno Setup 5.1.2 installers using LZMA. The importer extracts game data
+  without running the installer. Use unencrypted, single-volume archives.
+
+- Import Crash of War 0.73 and Zero Hour Escalated 7.1.2 from their ZIPs.
+  For Project Raptor 9.1.28, select the full folder or its Zero Hour
+  subfolder. Both choices use the Zero Hour files.
 
 - Mods can play custom maps from the Vanilla Maps folder and Steam Workshop.
   A map in the active profile takes priority, including its preview and rules.
@@ -122,13 +115,14 @@ tracks which Linux features were accepted upstream.
   at normal speed. Mods can no longer change the pace through
   FramesPerSecondLimit. The rendering frame cap is separate.
 
-- Enable Auto-building in Advanced Options to have idle workers and dozers
-  pick up nearby unfinished buildings. Busy builders finish their current
-  building before moving to the next one.
+- **Auto-building** and **Repeat production** have separate switches in
+  Advanced. Idle workers and dozers can pick up nearby unfinished buildings.
+  Busy builders finish their current job first. With Repeat production on,
+  hold Ctrl+Alt while clicking a unit or pressing its hotkey to keep
+  producing it.
 
-- With Repeat production enabled, hold Ctrl+Alt while clicking a unit or
-  pressing its hotkey to keep producing it. With Cash Transfer enabled,
-  press Tab to choose an ally, set the amount and send money.
+- When **Cash transfer** is enabled and a mod's diplomacy screen omits
+  the money controls, the game supplies them on the Tab screen.
 
 - Skirmish warns when Strategic AI would replace a mod's required scripts.
   You can turn it off for that match and keep your usual setting.
@@ -178,7 +172,7 @@ tracks which Linux features were accepted upstream.
 - New local skirmish replays remember the match's peace time, including
   a value set on the command line.
 
-## Linux unreleased
+### Linux
 
 - The AppImage and other Linux packages now find Generals and Zero Hour
   automatically when the two games are in separate Steam libraries.
@@ -187,11 +181,33 @@ tracks which Linux features were accepted upstream.
   If the folder picker fails to open, a desktop message explains how to
   find the game files with `-root` or `-chooseInstall`.
 
-- Debian, RPM and Arch packages now register as `generals-modernized`. The launcher,
-  desktop entry and icons use the same name. The game still reads the data folder
-  in older portable installations.
+## [Generals Modernized 1.2.1](docs/releases/v1.2.1-classic.md)
 
-- With Heat Haze on, the ground around an idle Microwave Tank shimmers again
+- Rapid mouse movement could cause the command bar and Promotions to miss a
+  click. The game now keeps both the press and release when input arrives
+  faster than it can be processed in one frame.
+
+- Play Game and Main Menu now stay visible in mods that leave out part of
+  the button artwork, including when you press a button.
+
+- Menu and Promotions text continues to grow on high-resolution screens.
+  It used to stop at twice its original size even as the menus grew.
+
+- Skirmish and Select Map stay centered on ultrawide displays while the
+  animated background fills the screen. On smaller screens, modded menus
+  keep both rows of medals and the bottom buttons in view.
+
+- The Zero Hour menu is the default for new profiles. Updating keeps your
+  saved choice of main menu.
+
+## [Generals Modernized 1.2.0](docs/releases/v1.2.0-classic.md)
+
+### Shared
+
+- Players with multiple installations can choose one for a single launch
+  without changing their saved folders.
+
+- With Heat Effects on, the ground around an idle Microwave Tank shimmers again
   in both Classic and Modern graphics. The orange glow behind the dish also
   stays visible in Modern graphics while the tank is idle or moving.
 
@@ -202,52 +218,93 @@ tracks which Linux features were accepted upstream.
 - In Zero Hour's second USA mission, parked Raptors now rest on their wheels
   instead of hovering above the carrier deck.
 
+- Options, Credits, the console and the startup log show the same release number.
+
+### Windows
+
+- Windows now finds EA app and disc installations that used to prompt players
+  to install both games through Steam.
+
+### Linux
+
+- Debian, RPM and Arch packages now register as `generals-modernized`. The launcher,
+  desktop entry and icons use the same name. The game still reads the data folder
+  in older portable installations.
+
+## [Generals Modernized 1.1.1](docs/releases/v1.1.1-classic.md)
+
+- This patch fixed the automated build and release process. Gameplay was unchanged.
+
+## [Generals Modernized 1.1.0](docs/releases/v1.1.0-classic.md)
+
+- The lobby's Advanced button sits beside Limit Superweapons. Match rules,
+  gameplay options and per-player settings have separate tabs with visible
+  checkmarks and named player seats.
+
 - The Particle Cannon's burning trail now makes infantry ragdolls tip over with a small push.
   Pathfinder shots give ragdolls a smaller jolt.
-
-- The lobby's Advanced button sits beside Limit Superweapons. Match rules, gameplay options,
-  and per-player settings have separate tabs with visible checkmarks and named player seats.
 
 - On Hard, China and its three generals keep requesting reactors at the front and flanks of
   their base while power runs low. Their late-game reactor orders used to stall.
 
 - Armed Sentry Drones can acquire targets while parked and stealthed. The King Raptor
   gains its upgraded armor when Countermeasures finishes.
+
 - Nuke Cannons unlock neutron shells after research. Inferno Cannon shells detonate
   on impact, including shells with the Black Napalm upgrade.
+
 - Scud Storms fire through their timed special power.
+
 - The Stealth General's Saboteur can disable Chinese Internet Centers and destroy GLA
   fake buildings.
+
 - On Medium, the Superweapon AI can build its first Barracks, the Air Force AI can
   build its first Strategy Center, and the Infantry AI can use its Minigunner Paradrop.
+
+## [Generals Modernized 1.0.0](docs/releases/v1.0.0-classic.md)
+
+### Shared
 
 - The desktop and taskbar now show the gold Modernized eagle with a battle from Tournament Desert.
   The Original menu uses a gold **Generals Modernized** title, and the Zero Hour menu uses steel blue.
   The new title also appears at startup and on loading screens.
-- The Zero Hour menu is the default unless you have a saved preference.
-  Check Options → Interface → Menus → Original Main Menu for the original C&C Generals menu and warm colours.
-  Accept applies the change immediately in menus or when you return to the main menu after a match.
-  Settings now display Original and Modern while preserving existing preference keys and values.
 
-- Restored the classic Options screen with nine tabs across the top, native controls and the
-  familiar Defaults, Cancel and Accept buttons. Manage HD Assets is available on Graphics.
-  More opens additional settings on Graphics, Effects, Controls and Interface. All current
-  graphics options, including Modern water, remain available. Options, Credits, the console
-  and the startup log show the same release number. Restored the full HD pack and Download Sources captions.
-  Download sizes now follow the current pack list.
+- **Options → Interface → Menus → Original Main Menu** switches between
+  the original C&C Generals menu with warm colors and the Zero Hour menu.
+  Press **Accept** to apply the change immediately in menus or when you
+  return to the main menu after a match. Settings labeled **Original** and
+  **Modern** retain their saved values.
+
+- Restored the classic Options screen with nine tabs, native controls and
+  the familiar Defaults, Cancel and Accept buttons. **Manage HD Assets**
+  is on Graphics. **More** opens additional settings on Graphics, Effects,
+  Controls and Interface. All graphics options, including Modern water,
+  remain available. The HD pack and Download Sources captions appear in
+  full, and download sizes follow the current pack list.
+
 - HD textures and terrain, unit models, map models and online skins now have independent choices
   under Graphics → More → HD Artwork. All four start off, including for profiles with older HD
   settings. Downloading does not enable a pack. Accept and restart to apply a choice. Original
   Graphics and quality presets leave these choices alone, and Defaults clears them. Türkiye’s art
   archive is excluded.
-- The Linux game window now displays **Command and Conquer Generals Modernized**.
+
 - Restored the original 12 armies, five general ranks, faction command bars and cursors.
-  The original rules and interface work with either Original or Modern Vulkan graphics.
+  The original rules and interface work with both Classic and Modern graphics.
+
 - Removed Türkiye, the extra talent trees, Direct Strike, Apocalypse and Art of Defense.
   Automatic tunnel routing and other gameplay enhancements are opt-in. Players can still
   order units through GLA tunnels manually.
+
+- With **Cash transfer** enabled, press Tab to choose an ally, set the amount
+  and send money.
+
 - Fixed a supply dock that could exhaust system memory when optional supply regrowth
   refilled an empty dock.
+
+### Linux
+
+- The Linux game window now displays **Command and Conquer Generals Modernized**.
+
 - Improved rendering performance on Linux Vulkan in crowded helicopter scenes over Modern
   water, including the 100-helicopter test scene.
 

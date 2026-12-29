@@ -115,6 +115,8 @@ bool isReduxWaterOverlay(const char *model);
 bool isReduxCloudOverlay(const char *model);
 bool isReduxWaterPlane(const char *objectTemplate);
 std::string key(std::string path);
+// Interpret a virtual BIG member name identically during inspection and mounting.
+const char *bigMemberPath(const char *archive, const char *path);
 bool matches(const std::string &name, const std::string &pattern);
 bool protectedAsset(const std::string &path);
 Mount inspect(const fs::path &content, Progress *progress = nullptr, bool forLaunch = false,

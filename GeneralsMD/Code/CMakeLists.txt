@@ -196,6 +196,9 @@ include_directories(${CMAKE_CURRENT_SOURCE_DIR}/Libraries/Include)
 # fetches them before it configures; say so here rather than let the generator report a missing
 # source file per library.
 set(VENDORED
+    ${LIBSRC}/Archive/libarchive/libarchive/archive_read_support_format_rar5.c
+    ${LIBSRC}/Archive/xz/src/liblzma/api/lzma.h
+    ${LIBSRC}/Archive/bzip2/bzlib.c
     ${COMP}/ZLib/deflate.c
     ${COMP}/LZHCompress/CompLibSource/Lzhl.cpp
     # The GameSpy SDK is built everywhere since B6 (see "gamespy" below).
@@ -1138,14 +1141,19 @@ file(GLOB_RECURSE ZH_ONLINE_SOURCES ${GE}/Source/GameNetwork/GeneralsOnline/*.cp
 list(REMOVE_ITEM GAMEENGINE_SOURCES ${ZH_ONLINE_SOURCES})
 
 # Data-only mod support is shared by both native launchers and the fixture tests.
+include(cmake/ArchiveReaders.cmake)
 add_library(zhmods STATIC Mods/ModManager.cpp Mods/Import.cpp Mods/Water.cpp Mods/Reborn.cpp Mods/Redux.cpp
-            Mods/Bzip.cpp Mods/Lzma.cpp Mods/Rar.cpp Mods/SmartInstall.cpp)
+            Mods/ArchiveReader.cpp Mods/Bzip.cpp Mods/Deflate64.cpp Mods/LegacyInno.cpp Mods/Lzma.cpp
+            Mods/Rar.cpp Mods/SmartInstall.cpp)
 set_target_properties(zhmods PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
 target_compile_definitions(zhmods PRIVATE Z_PREFIX)
 target_include_directories(zhmods PRIVATE ${GE}/Include ${WW}/WWLib ${WW}/WW3D2 ${COMP})
-target_link_libraries(zhmods PRIVATE compression wwlib)
+target_link_libraries(zhmods PRIVATE compression wwlib archive_static)
 if(WIN32)
   target_link_libraries(zhmods PRIVATE shell32)
+else()
+  find_package(Iconv REQUIRED)
+  target_link_libraries(zhmods PRIVATE Iconv::Iconv)
 endif()
 
 add_executable(test_modmanager Tests/test_modmanager.cpp)
@@ -1157,6 +1165,7 @@ if(ZH_PLATFORM_WINDOWS)
   target_link_libraries(test_modmanager PRIVATE winsteam)
 endif()
 add_test(NAME test_modmanager COMMAND test_modmanager)
+add_test(NAME test_package_formats COMMAND test_modmanager --package-formats)
 add_test(NAME test_mod_fixtures COMMAND test_modmanager --fixtures)
 add_test(NAME test_direct_mod_fixtures COMMAND test_modmanager --direct-fixtures)
 add_test(NAME test_profile_fixtures COMMAND test_modmanager --profile-fixtures)

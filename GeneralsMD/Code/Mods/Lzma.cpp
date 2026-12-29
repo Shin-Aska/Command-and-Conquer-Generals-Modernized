@@ -17,12 +17,22 @@ void check(bool ok)
 }
 
 class Range {
-    const unsigned char *p, *end;
+    const unsigned char *p;
+    std::streambuf *stream;
+    size_t remaining;
     uint32_t width = ~0u, code = 0;
+    unsigned byte()
+    {
+        check(remaining != 0);
+        --remaining;
+        if (p) return *p++;
+        int b = stream->sbumpc();
+        check(b >= 0);
+        return unsigned(b);
+    }
     void shift()
     {
-        check(p < end);
-        code = (code << 8) | *p++;
+        code = (code << 8) | byte();
     }
     void normalize()
     {
@@ -32,9 +42,10 @@ class Range {
         }
     }
 public:
-    Range(const unsigned char *input, size_t length) : p(input), end(input + length)
+    Range(const unsigned char *input, size_t length, std::streambuf *source = nullptr)
+        : p(input), stream(source), remaining(length)
     {
-        check(length >= 5 && !*p++);
+        check((p || stream) && length >= 5 && !byte());
         for (int i=0; i<4; ++i) shift();
     }
     unsigned bit(Prob &prob)
@@ -79,7 +90,7 @@ public:
         }
         return v;
     }
-    bool finished() const { return p == end && code == 0; }
+    bool finished() const { return !remaining && code == 0; }
 };
 
 // Each probability starts at one half. Separate trees encode runs from the
@@ -138,7 +149,10 @@ public:
         dictionary[used++%dictionary.size()] = byte;
         out.push_back(byte);
     }
-    void unpack(Range &r, Buffer &out, size_t limit, bool terminated)
+    // A raw LZMA1 stream ends with a marker. Pause it between complete
+    // matches so a large file never needs to fit in an output buffer.
+    // LZMA2 chunks have an exact output count and no marker.
+    bool unpack(Range &r, Buffer &out, size_t limit, bool lzma1)
     {
         check(bool(context));
         auto &s = *context;
@@ -169,8 +183,8 @@ public:
                 n = s.length.read(r,pos);
                 auto distance = s.offset(r,n);
                 if (distance == UINT32_MAX) {
-                    check(terminated && r.finished());
-                    return;
+                    check(lzma1 && r.finished());
+                    return true;
                 }
                 rep[3]=rep[2]; rep[2]=rep[1]; rep[1]=rep[0]; rep[0]=distance;
                 state = state < 7 ? 7 : 10;
@@ -190,10 +204,11 @@ public:
                 n = s.repeatLength.read(r,pos);
                 state = state < 7 ? 8 : 11;
             }
-            check(n <= limit-out.size());
+            check(lzma1 || n <= limit-out.size());
             while (n--) append(out,previous(rep[0]));
         }
-        check(!terminated && r.finished());
+        if (!lzma1) check(r.finished());
+        return false;
     }
 };
 } // namespace
@@ -205,12 +220,14 @@ Buffer unpackHeader(const unsigned char *data, size_t length)
     History history(2*1024*1024);
     history.reset();
     Buffer result;
-    history.unpack(range,result,16*1024*1024,true);
+    check(history.unpack(range,result,16*1024*1024,true));
     return result;
 }
 
 class SolidStream::Decoder : public History {
 public:
+    std::unique_ptr<Range> raw;
+    bool ended = false;
     explicit Decoder(size_t n) : History(n) {}
 };
 
@@ -218,6 +235,23 @@ SolidStream::SolidStream(std::istream &input, unsigned dictionary) : stream(inpu
 {
     check(dictionary <= 28);
     decoder = std::make_unique<Decoder>((2u+(dictionary&1))<<(dictionary/2+11));
+}
+
+SolidStream::SolidStream(std::istream &input, size_t packed, size_t unpacked) : stream(input)
+{
+    check(packed >= 10 && input.get() == 0x5d);
+    unsigned dictionary = 0;
+    for (unsigned i=0; i<4; ++i) {
+        int byte = input.get();
+        check(byte >= 0);
+        dictionary |= unsigned(byte) << (8*i);
+    }
+    check(dictionary >= 4096 && dictionary <= 64*1024*1024);
+    // Old non-solid installers specify the full dictionary for every file.
+    // No back reference can reach before the start of this chunk.
+    decoder = std::make_unique<Decoder>(std::min<size_t>(dictionary, std::max<size_t>(unpacked,1)));
+    decoder->reset();
+    decoder->raw = std::make_unique<Range>(nullptr,packed-5,input.rdbuf());
 }
 SolidStream::~SolidStream() = default;
 
@@ -231,6 +265,12 @@ void SolidStream::chunk()
     auto length = [&]() { unsigned high=byte(); return 1+(high<<8)+byte(); };
     bytes.clear();
     cursor = 0;
+    if (decoder->raw) {
+        check(!decoder->ended);
+        decoder->ended = decoder->unpack(*decoder->raw,bytes,32768,true);
+        check(!bytes.empty());
+        return;
+    }
     unsigned control = byte();
     if (control==1 || control >= 224) decoder->clear();
     if (control == 1 || control == 2) {
@@ -245,6 +285,16 @@ void SolidStream::chunk()
     check(bool(stream.read(reinterpret_cast<char *>(packed.data()),packed.size())));
     Range range(packed.data(),packed.size());
     decoder->unpack(range,bytes,size,false);
+}
+
+void SolidStream::finishLzma1()
+{
+    check(decoder->raw && cursor == bytes.size());
+    if (!decoder->ended) {
+        bytes.clear();
+        check(decoder->unpack(*decoder->raw,bytes,1,true) && bytes.empty());
+        decoder->ended = true;
+    }
 }
 
 void SolidStream::until(size_t end, const std::function<void(const unsigned char *, size_t)> &sink)
