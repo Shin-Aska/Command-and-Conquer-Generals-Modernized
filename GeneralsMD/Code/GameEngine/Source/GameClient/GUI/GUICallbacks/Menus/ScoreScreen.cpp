@@ -1039,6 +1039,12 @@ void ScoreScreenShutdown( WindowLayout *layout, void *userData )
 	// hide the layout
 	layout->hide( TRUE );
 
+	// End Campaign can arrive while FadeWholeScreen still has ScoreScreenShow
+	// queued. Retire both before the returning menu queues its own animation,
+	// or the shell map's fade can replace the one that reveals its controls.
+	if( screenType == SCORESCREEN_SINGLEPLAYER && TheTransitionHandler )
+		TheTransitionHandler->reset();
+
 	// our shutdown is complete; where the card's buttons go elsewhere, the page uncovered stays asleep
 	TheShell->shutdownComplete( layout, leave != SCORE_LEAVE_STAY );
 

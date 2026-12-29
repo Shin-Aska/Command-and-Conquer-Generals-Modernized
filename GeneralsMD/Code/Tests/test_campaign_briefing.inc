@@ -1,4 +1,5 @@
 #include "GameClient/LoadScreen.h"
+#include "GameClient/GUICallbacks.h"
 #include "Common/AudioAffect.h"
 #include "Common/AudioHandleSpecialValues.h"
 #include "../Stubs/NullAudioManager.h"
@@ -113,6 +114,48 @@ TEST(campaign_movie_escape_repeats_and_release_do_not_reach_the_next_screen)
 	keys[1] = {};
 	keyboard.createStreamMessages();
 	CHECK(up && up->next() && up->next()->getType() == GameMessage::MSG_RAW_KEY_DOWN);
+}
+
+TEST(campaign_early_score_exit_preserves_the_returning_menu_fade)
+{
+	CHECK(bootOnce());
+	CinematicCameraDisplay display;
+	LatchRestore<Display *> displayBinding(TheDisplay, &display);
+	QueuedLoadingTestAudio audio;
+	LatchRestore<AudioManager *> audioBinding(TheAudio, &audio);
+	LatchRestore<GameEngine *> engineBinding(TheGameEngine, NULL);
+	// The window manager owns and deletes the transition handler.
+	LatchRestore<GameWindowTransitionsHandler *> transitions(TheTransitionHandler, NEW GameWindowTransitionsHandler);
+	ProductionButtonFixture menu;
+	menu.parent->winSetWindowId(NAMEKEY("SaveLoad.wnd:SaveLoadMenu"));
+	TimedMenuShell shell;
+	TheShell = &shell;
+	WindowLayout *score = newInstance(WindowLayout);
+	score->setShutdown(ScoreScreenShutdown);
+	shell.attach(score);
+
+	auto addFade = [](const char *group, const char *name, Int style) {
+		TransitionGroup *fade = TheTransitionHandler->getNewGroup(group);
+		fade->m_fireOnce = TRUE;
+		TransitionWindow *window = NEW TransitionWindow;
+		window->m_winName = name;
+		window->m_style = style;
+		fade->addWindow(window);
+	};
+	addFade("FadeWholeScreen", "Screen", SCREEN_FADE_TRANSITION);
+	addFade("ScoreScreenShow", "ScoreScreen.wnd:ScoreScreen", FULL_FADE_TRANSITION);
+	addFade("SaveLoadMenuFade", "SaveLoad.wnd:SaveLoadMenu", FULL_FADE_TRANSITION);
+	TheTransitionHandler->reverse("FadeWholeScreen");
+	TheTransitionHandler->setGroup("ScoreScreenShow");
+	CHECK(!TheTransitionHandler->isFinished());
+	shell.pop();
+
+	// The shell map requests its fade just after the Load menu starts revealing itself.
+	TheTransitionHandler->setGroup("SaveLoadMenuFade");
+	CHECK(menu.parent->winIsHidden());
+	TheTransitionHandler->setGroup("FadeWholeScreen");
+	TheTransitionHandler->remove("SaveLoadMenuFade", TRUE); // finish without waiting on the clock
+	CHECK(!menu.parent->winIsHidden());
 }
 
 TEST(campaign_loading_briefing_continues_during_background_mute)
