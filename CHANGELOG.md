@@ -13,6 +13,8 @@ tracks which Linux features were accepted upstream.
 
 ### Shared
 
+- The game now saves compiled shaders between launches to reduce stutter.
+
 - With asset preloading on, the animated main menu prepares its effects
   during the three-second title screen to prevent a hitch when it first opens.
 

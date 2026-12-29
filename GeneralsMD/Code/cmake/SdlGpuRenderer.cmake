@@ -213,7 +213,8 @@ function(zh_add_sdl_gpu_dependencies)
   target_link_libraries(sdl3_shadercross PUBLIC SDL3::SDL3-static PRIVATE spirv-cross-c)
 
   # HLSL to SPIR-V to what a device takes, behind the one function that names the HLSL front end.
-  add_library(sdl3shadercompile STATIC ${WW}/WW3D2/sdl3shadercompile.cpp ${WW}/WW3D2/sdl3storage.cpp)
+  add_library(sdl3shadercompile STATIC ${WW}/WW3D2/sdl3shadercompile.cpp
+    ${WW}/WW3D2/sdl3shadercache.cpp ${WW}/WW3D2/sdl3storage.cpp)
   target_include_directories(sdl3shadercompile PUBLIC ${WW}/WW3D2)
   target_link_libraries(sdl3shadercompile PUBLIC SDL3::SDL3-static
     PRIVATE sdl3_shadercross glslang::glslang glslang::glslang-default-resource-limits)

@@ -100,6 +100,7 @@ static void resetSmoothMotionLiveRate(void);
 #include "Platform/SleepMilliseconds.h"
 #include "Platform/RenderWarmup.h"
 #if defined(ZH_RENDERER_SDL_VULKAN)
+#include "Platform/ShaderCache.h"
 #include "Platform/WaterPerformanceSettings.h"
 #include "Platform/WaterScreenReflection.h"
 #include "Vegetation/VegetationDraw.h"
@@ -715,6 +716,14 @@ W3DDisplay::~W3DDisplay()
 	m_assetManager->Free_Assets();
 	delete m_assetManager;
 	WW3D::Shutdown();
+#if defined(ZH_RENDERER_SDL_VULKAN)
+	if (ShaderCache::Available()) {
+		const auto stats = ShaderCache::Stats();
+		DEBUG_LOG(("ShaderCache: %u disk hits, %u compiler calls, %u written, %u write failures\n",
+			stats.Hits, stats.Compiled, stats.Written, stats.WriteErrors));
+		ShaderCache::Close();
+	}
+#endif
 	WWMath::Shutdown();
 #if defined(_WIN32) && defined(_MSC_VER)	// the embedded ATL browser
 	if( hadDevice )
@@ -1191,6 +1200,11 @@ void W3DDisplay::init( void )
 #if defined(_WIN32) && defined(ZH_RENDERER_SDL_GPU)
 	// The Win32 pump still owns a hidden HWND on headless runs.
 	if (TheGlobalData->m_headless) renderWindow = nullptr;
+#endif
+#if defined(ZH_RENDERER_SDL_VULKAN)
+	if (!TheGlobalData->m_headless && !TheGlobalData->m_noRenderDevice &&
+		!ShaderCache::Open(TheGlobalData->getPath_UserData().str()))
+		DEBUG_LOG(("ShaderCache: disk cache unavailable, compiling on demand\n"));
 #endif
 	const auto initResult = WW3D::Init( renderWindow );
 	if (initResult != WW3D_ERROR_OK)

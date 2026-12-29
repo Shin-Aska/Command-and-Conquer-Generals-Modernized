@@ -17,6 +17,7 @@
 */
 
 #include "sdl3shadercompile.h"
+#include "sdl3shadercache.h"
 
 #include <SDL3/SDL.h>
 #include <SDL3_shadercross/SDL_shadercross.h>
@@ -61,7 +62,7 @@ bool SDL3_Compile_HLSL_To_SPIRV(const std::string & hlsl, bool vertex_stage, std
 	return SDL3_Compile_HLSL_To_SPIRV(hlsl, vertex_stage ? SDL3_ShaderStage::Vertex : SDL3_ShaderStage::Fragment, spirv, log);
 }
 
-bool SDL3_Compile_HLSL_To_SPIRV(const std::string & hlsl, SDL3_ShaderStage shader_stage, std::vector<unsigned char> & spirv,
+static bool compileHlsl(const std::string & hlsl, SDL3_ShaderStage shader_stage, std::vector<unsigned char> & spirv,
 	std::string & log)
 {
 	std::call_once(glslang_ready, []() { glslang_initialize_process(); });
@@ -115,7 +116,7 @@ bool SDL3_Compile_HLSL_To_SPIRV(const std::string & hlsl, SDL3_ShaderStage shade
 
 // GL_EXT_ray_query needs the Vulkan 1.2 environment and SPIR-V 1.4 or newer.
 // Keep this isolated from the game's existing HLSL compiler target.
-bool SDL3_Compile_Ray_Query_GLSL(const std::string &glsl,
+static bool compileRayQuery(const std::string &glsl,
     std::vector<unsigned char> &spirv, std::string &log)
 {
     std::call_once(glslang_ready, []() { glslang_initialize_process(); });
@@ -150,6 +151,15 @@ bool SDL3_Compile_Ray_Query_GLSL(const std::string &glsl,
     glslang_program_delete(program);
     glslang_shader_delete(shader);
     return ok;
+}
+
+bool ShaderCache::CompileUncached(Target target, const std::string &source,
+    std::vector<unsigned char> &spirv, std::string &log)
+{
+    if (target == Target::RayQuery) return compileRayQuery(source, spirv, log);
+    const auto stage = target == Target::Compute ? SDL3_ShaderStage::Compute
+        : target == Target::Vertex ? SDL3_ShaderStage::Vertex : SDL3_ShaderStage::Fragment;
+    return compileHlsl(source, stage, spirv, log);
 }
 
 bool SDL3_Translate_SPIRV_To_MSL(const std::vector<unsigned char> & spirv, bool vertex_stage, std::string & msl,

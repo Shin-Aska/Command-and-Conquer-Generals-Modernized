@@ -3171,6 +3171,11 @@ if(ZH_GAME_DATA)
 else()
   set_tests_properties(test_terrain_golden PROPERTIES ENVIRONMENT "ZH_DATA_DIR=${CMAKE_CURRENT_SOURCE_DIR}/../Run")
 endif()
+if(TARGET sdl3shadercompile)
+  add_lib_test(test_shader_cache sdl3shadercompile)
+  set_target_properties(test_shader_cache PROPERTIES CXX_STANDARD 17)
+endif()
+
 # T1c (defect 17): the water grid's step, moved to the top of each logic frame, against the original
 # code's output under EA's one-pass-per-frame loop (Tests/water_grid_oracle.cpp), under catch-up too.
 if(ZH_PLATFORM_LINUX)
