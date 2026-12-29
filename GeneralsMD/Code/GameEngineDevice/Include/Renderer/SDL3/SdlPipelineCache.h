@@ -101,8 +101,11 @@ public:
 	/// Null when the device refuses it; logged once per key.
     bool Rigid_Input_Supported(unsigned ordinaryAttributes) const;
 	SDL_GPUGraphicsPipeline *Pipeline(const SdlPipelineKey &key, bool sunReceiver = false);
-	/// Queue immutable shader handles and render state for driver compilation. False if already cached or unavailable.
-	bool Queue(const SdlPipelineKey &key);
+	/// A manual batch also tracks pending keys from an earlier run. In this
+	/// mode a cached key is a success, with no further work to poll.
+	bool Queue(const SdlPipelineKey &key, bool manual = false);
+	unsigned Map_Request_Count() const;
+	unsigned Poll_Maps(bool cancel, unsigned &failed);
 	bool Supports_Background_Compilation() const { return BackgroundSupported; }
 	/// Poll without waiting or creating a pipeline on the caller's thread.
 	SDL_GPUGraphicsPipeline *Ready(const SdlPipelineKey &key);

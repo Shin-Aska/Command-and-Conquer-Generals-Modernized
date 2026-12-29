@@ -34,6 +34,7 @@
 #include <deque>
 #include <future>
 #include <mutex>
+#include <unordered_set>
 
 //-------------------------------------------------------------------------------------------------
 // The pipeline key.
@@ -62,12 +63,14 @@ struct SdlPipelineCache::Compiler
 	struct Job {
 		SdlPipelineKey Key;
 		std::promise<SDL_GPUGraphicsPipeline *> Result;
+		bool Manual;
 	};
 	SdlPipelineCache &Owner;
 	std::mutex Lock;
 	std::condition_variable Wake;
 	std::deque<Job> Jobs;
 	std::unordered_map<SdlPipelineKey, std::future<SDL_GPUGraphicsPipeline *>, SdlPipelineKeyHash, SdlPipelineKeyEqual> Pending;
+	std::unordered_set<SdlPipelineKey, SdlPipelineKeyHash, SdlPipelineKeyEqual> Maps;
 	static constexpr int MaxWorkers = 4;
 	SDL_Thread *Threads[MaxWorkers] = {};
 	bool Stopping = false;
@@ -149,13 +152,15 @@ bool SdlPipelineCache::Rigid_Input_Supported(unsigned ordinaryAttributes) const
     return locations>=0 && RigidOrderedShader::SupportsInput(ordinaryAttributes,uint64_t(locations));
 }
 
-bool SdlPipelineCache::Queue(const SdlPipelineKey &key)
+bool SdlPipelineCache::Queue(const SdlPipelineKey &key, bool manual)
 {
-	if (!BackgroundSupported || Pipelines.count(key)) return false;
+	if (const auto it = Pipelines.find(key); it != Pipelines.end()) return manual && it->second;
+	if (!BackgroundSupported) return false;
 	if (!Background) Background = std::make_unique<Compiler>(*this);
 	if (!Background->Threads[0]) return false;
+	if (manual) Background->Maps.insert(key);
 	if (Background->Pending.count(key)) return true;
-	Compiler::Job job{key, {}};
+	Compiler::Job job{key, {}, manual};
 	Background->Pending.emplace(key, job.Result.get_future());
 	{
 		std::lock_guard<std::mutex> lock(Background->Lock);
@@ -163,6 +168,40 @@ bool SdlPipelineCache::Queue(const SdlPipelineKey &key)
 	}
 	Background->Wake.notify_one();
 	return true;
+}
+
+unsigned SdlPipelineCache::Map_Request_Count() const
+{
+	return Background ? unsigned(Background->Maps.size()) : 0;
+}
+
+unsigned SdlPipelineCache::Poll_Maps(bool cancel, unsigned &failed)
+{
+	if (!Background) return 0;
+	auto &work = *Background;
+	if (cancel) {
+		std::lock_guard<std::mutex> lock(work.Lock);
+		for (auto it = work.Jobs.begin(); it != work.Jobs.end();) {
+			if (!it->Manual) { ++it; continue; }
+			work.Pending.erase(it->Key);
+			it = work.Jobs.erase(it);
+		}
+		// A worker may still own a job. Leave its future available for a
+		// later draw or preload, without waiting for the driver on Cancel.
+		work.Maps.clear();
+		return 0;
+	}
+	for (auto it = work.Maps.begin(); it != work.Maps.end();) {
+		const auto pending = work.Pending.find(*it);
+		if (pending != work.Pending.end() &&
+		    pending->second.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
+			++it;
+			continue;
+		}
+		if (!Pipeline(*it)) ++failed;
+		it = work.Maps.erase(it);
+	}
+	return unsigned(work.Maps.size());
 }
 
 SDL_GPUGraphicsPipeline *SdlPipelineCache::Ready(const SdlPipelineKey &key)

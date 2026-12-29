@@ -174,6 +174,27 @@ public:
 			Pipeline = Cache->Pipeline(key);
 			CHECK(Cache->Ready(key) == Pipeline && Cache->Pipelines_Built() == (background ? 2u : 1u));
 			CHECK(!Cache->Queue(key));
+			if (background) {
+				// Options shares pending work with the loader. Cancel only
+				// its own requests, then resume even if a worker was busy.
+				unsigned failed = 0;
+				auto live = key, manual = key;
+				live.DepthCompare = SDL_GPU_COMPAREOP_LESS_OR_EQUAL;
+				manual.Cull = SDL_GPU_CULLMODE_FRONT;
+				CHECK(Cache->Queue(live));
+				CHECK(Cache->Queue(live, true) && Cache->Queue(manual, true));
+				CHECK(Cache->Map_Request_Count() == 2);
+				CHECK(Cache->Poll_Maps(true, failed) == 0);
+				CHECK(Cache->Pending_Count() >= 1 && Cache->Map_Request_Count() == 0);
+				CHECK(Cache->Queue(manual, true) && Cache->Queue(manual, true));
+				CHECK(Cache->Map_Request_Count() == 1);
+				const Uint64 deadline = SDL_GetTicks() + 10000;
+				while (Cache->Poll_Maps(false, failed) && SDL_GetTicks() < deadline) SDL_Delay(1);
+				CHECK(Cache->Ready(manual) && !failed);
+				CHECK(Cache->Map_Request_Count() == 0 && Cache->Pending_Count() == 1);
+				CHECK(Cache->Queue(manual, true) && Cache->Map_Request_Count() == 0);
+				CHECK(!Cache->Finish_Queued() && Cache->Ready(live));
+			}
 		} else Pipeline = SDL_CreateGPUGraphicsPipeline(frame->Device(), &info);
 		CHECK(Pipeline != NULL);
 		if (vertexTexture) {
