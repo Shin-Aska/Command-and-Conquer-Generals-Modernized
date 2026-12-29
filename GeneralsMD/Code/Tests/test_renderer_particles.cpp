@@ -138,13 +138,12 @@ static int gpu()
             {2,-2,2,0,0,0,0xFFFFFFFF,1,1,2,17.7f},
             {2,2,2,0,0,0,0xFFFFFFFF,1,0,2,17.7f},
             {-2,2,2,0,0,0,0xFFFFFFFF,0,0,2,17.7f}};
-        const float plane[4]={0,1,0,0};
         const auto blend=[](const Vertex &a,const Vertex &b,float t) {
             Vertex v=a;
             v.x+=t*(b.x-a.x);v.y+=t*(b.y-a.y);v.z+=t*(b.z-a.z);
             v.u+=t*(b.u-a.u);v.v+=t*(b.v-a.v);return v;
         };
-        const int pieces=clip ? FireWaterEffects::clipQuad(q,plane,blend) : 1;
+        const int pieces=clip ? FireWaterEffects::clipBillboard(q,0.f,0.f,1.f,blend) : 1;
         Vertex triangles[12];unsigned count=0;
         for(int i=0;i<pieces;++i)for(int k:{0,1,2,2,3,0})triangles[count++]=q[i*4+k];
         CHECK(device->DrawPrimitiveUP(D3DPT_TRIANGLELIST,count/3,triangles,sizeof(Vertex))==D3D_OK);

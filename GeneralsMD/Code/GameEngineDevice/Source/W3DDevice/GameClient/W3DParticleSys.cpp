@@ -70,6 +70,7 @@
 #include "GameClient/GameClient.h"
 #include "GameClient/Drawable.h"
 #include "Platform/WaterFoamParticlePolicy.h"
+#include "Platform/WaterImpact.h"
 #include "Platform/FireSmokePolicy.h"
 #include "GameClient/TerrainVisual.h"
 #if defined(ZH_RENDERER_SDL_GPU)
@@ -827,7 +828,7 @@ static Int pickSmokeLights( ParticleSystem *sys, const SmokeLight *lights, Int c
 	* thin the particle is, and reflected by the particle's own colour (lifted by the soot share, so
 	* black smoke still shows the fire); a result past white is scaled back whole, which keeps its
 	* hue. */
-static inline void lightSmoke( const Coord3D *pos, Real alpha, const SmokeLight *lights, Int count,
+static inline Real lightSmoke( const Coord3D *pos, Real alpha, const SmokeLight *lights, Int count,
 	Real &red, Real &green, Real &blue )
 {
 	Real r = 0.0f, g = 0.0f, b = 0.0f;
@@ -858,7 +859,8 @@ static inline void lightSmoke( const Coord3D *pos, Real alpha, const SmokeLight 
 
 	Real peak = WWMath::Max( r, WWMath::Max( g, b ) );
 	if (peak <= 0.0f)
-		return;
+		return 0.0f;
+	const Real illumination = peak;
 	Real scale = (peak > SMOKE_LIGHT_MAX_GLOW) ? SMOKE_LIGHT_MAX_GLOW / peak : 1.0f;
 	if (alpha < SMOKE_LIGHT_THIN_ALPHA)
 		scale *= alpha / SMOKE_LIGHT_THIN_ALPHA;
@@ -874,6 +876,7 @@ static inline void lightSmoke( const Coord3D *pos, Real alpha, const SmokeLight 
 		green /= peak;
 		blue /= peak;
 	}
+	return illumination;
 }
 
 /** A particle of a stealthed thing's system, faded by ParticleSystem::getStealthFade, which only
@@ -892,12 +895,29 @@ static inline void stealthFadeParticle( ParticleSystemInfo::ParticleShaderType t
 		alpha *= fade;
 }
 
+// Share a small snapshot with the workers. Only clouds actually drawn in
+// this view can obscure spray. Overlapping fields must not erase it.
+struct SprayLighting
+{
+	WaterInteractions::Point eye;
+	std::array<WaterInteractions::SprayHaze,16> haze;
+	unsigned count = 0;
+
+	Real visibility(const Coord3D &pos, Real light) const
+	{
+		Real coverage = 0;
+		for (unsigned i = 0; i < count; ++i)
+			coverage = (std::max)(coverage, haze[i].coverage({pos.x,pos.y,pos.z}, eye));
+		return WaterInteractions::sprayVisibility(coverage, light);
+	}
+};
+
 /** What every job of one frame's billboard fill reads. */
 struct BillboardFillJob
 {
+	SprayLighting spray;
 	W3DParticleSystemManager::BillboardFill *	fills;
 	Matrix4x4																	view;
-	Vector4 worldHeightFromView;
 	Real																			centerX, centerY, centerZ;
 	Real																			extentX, extentY, extentZ;
 	SmokeLight																lights[ SMOKE_LIGHTS_MAX ];	///< this frame's, strongest first
@@ -1059,7 +1079,8 @@ static void fillBillboards( Int index, void *context )
 {
 	BillboardFillJob *job = (BillboardFillJob *)context;
 	W3DParticleSystemManager::BillboardFill &fill = job->fills[ index ];
-	Int drawn = 0, quads = 0, sampleIndex = 0;
+	Int drawn = 0, quads = 0;
+	auto clips = fill.waterClips;
 	Int extraRoom = fill.trailSmoke ? fill.rangeCapacity - fill.capacity : 0;
 	SmokeLight lights[ SMOKE_LIGHTS_PER_SYSTEM ];
 	const Int lightCount = pickSmokeLights( fill.system, job->lights, job->lightCount, lights );
@@ -1067,12 +1088,10 @@ static void fillBillboards( Int index, void *context )
 	const UnsignedInt flipbookLog2 = fill.system->getTemplate()->getFlipbookGridLog2();
 	const RGBColor tint = smokeTintFor( fill.system );
 	const DamMist mist=damMist(fill.system);
+	const bool impactSpray = fill.system->isWaterImpactSpray();
 
 	for (Particle *p = fill.system->getFirstParticle(); p; p = p->m_systemNext)
 	{
-		const W3DParticleSystemManager::WaterClipSample *water = fill.waterClips && sampleIndex < fill.waterClipCount
-			? &fill.waterClips[sampleIndex] : NULL;
-		++sampleIndex;
 		const Coord3D *pos = fill.nozzleFlare ? &fill.nozzle : p->getPosition();
 		Coord3D spray;
 		if (mist.offset.x || mist.offset.y || mist.offset.z)
@@ -1106,9 +1125,10 @@ static void fillBillboards( Int index, void *context )
 		const RGBColor *color = p->getColor();
 		Real red = color->red, green = color->green, blue = color->blue;
 		Vector3 glow( 0.0f, 0.0f, 0.0f );
+		Real illumination = 0;
 		if (lightCount > 0)
 		{
-			lightSmoke( pos, p->getAlpha(), lights, lightCount, red, green, blue );
+			illumination = lightSmoke( pos, p->getAlpha(), lights, lightCount, red, green, blue );
 			if (job->glowAfterShade)
 			{
 				glow.Set( red - color->red, green - color->green, blue - color->blue );
@@ -1118,6 +1138,7 @@ static void fillBillboards( Int index, void *context )
 			}
 		}
 		Real alpha = p->getAlpha()*mist.opacity;
+		if (impactSpray) alpha *= job->spray.visibility(*pos, illumination);
 		if (fill.fade < 1.0f)
 			stealthFadeParticle( shaderType, fill.fade, red, green, blue, alpha );
 		red *= tint.red;
@@ -1148,7 +1169,7 @@ static void fillBillboards( Int index, void *context )
 			extraRoom -= extra;
 		}
 		VertexFormatXYZNDUV2 clipped[8];
-		VertexFormatXYZNDUV2 *quad = fill.waterClips ? clipped : fill.range.Vertices + quads * 4;
+		VertexFormatXYZNDUV2 *quad = fill.waterClips.samples ? clipped : fill.range.Vertices + quads * 4;
 		PointGroupClass::Write_Billboard( quad, job->view, Vector3( pos->x, pos->y, pos->z ), psize,
 			orientation, packed, glow, flipbookLog2, flipbookLog2 ? p->getFlipbookFrame() : 0, p->isFlipbookMirrored() );
 		for (Int k = 0; k < 4; ++k) { quad[k].u2 = psize; quad[k].v2 = 0.0f; }
@@ -1165,14 +1186,12 @@ static void fillBillboards( Int index, void *context )
 				quad[ k ].v2 = fill.blueFire ? -fireAgeSeed : fireAgeSeed;
 		}
 		Int pieces = 1;
-		if (fill.waterClips)
+		if (fill.waterClips.samples)
 		{
-			if (water && water->particle == p && water->wet)
-			{
-				const Vector4 &z = job->worldHeightFromView;
-				const float plane[4] = {z.X, z.Y, z.Z, z.W - water->height - 0.05f};
-				pieces = FireWaterEffects::clipQuad(quad, plane, blendWaterClipVertex);
-			}
+			const auto water = clips.take(p->getPersonality());
+			if (water.wet)
+				pieces = FireWaterEffects::clipBillboard(quad, pos->z - water.height - 0.05f,
+					job->view[0].Z, job->view[1].Z, blendWaterClipVertex);
 			for (Int piece = 0; piece < pieces; ++piece)
 			{
 				const Int at = quads + piece;
@@ -1500,6 +1519,8 @@ struct FieldState
 	Real shown;					///< the fade it was last drawn at
 	Int particleEnd;		///< logic frame its last particle ends, for a field with no object
 	Coord3D centre;
+	bool waterImpact;
+	Coord3D waterOrigin;        ///< visual only, keep field ownership and damage at centre
 	Real radius;				///< the emission radius, which UseCallersRadius set from the weapon
 	Real size;					///< a puddle's half width
 	RGBColor color;			///< the template's brightest keyframe
@@ -1975,6 +1996,7 @@ HazardCloud::Camera cloudCamera(CameraClass &camera)
 	return result;
 }
 
+constexpr float FieldCloudHeight = 18.61f; // Approved infantry-height cloud from the shared preview.
 bool prepareModernCloud(const FieldKey &key, FieldState &state, int now,
 	HazardCloud::FieldState &field, bool &onGround)
 {
@@ -1985,12 +2007,12 @@ bool prepareModernCloud(const FieldKey &key, FieldState &state, int now,
 	const float lifetime = age + left;
 	const auto buildup = HazardCloudPolicy::visualBuildup(key.palette, state.radius >= 100.f, age, lifetime);
 	field = {};
-	field.ground = state.centre;
+	field.ground = state.waterImpact ? state.waterOrigin : state.centre;
 	const float ground = TheTerrainRenderObject->getDrawHeight(state.centre.x, state.centre.y);
-	onGround = state.centre.z - ground < FIELD_ON_GROUND;
+	onGround = !state.waterImpact && state.centre.z - ground < FIELD_ON_GROUND;
 	if (onGround) field.ground.z = ground;
 	field.radius = state.radius;
-	field.height = 18.61f; // Approved infantry-height cloud from the shared preview.
+	field.height = FieldCloudHeight;
 	field.palette = float(key.palette);
 	field.fringe = HazardCloudPolicy::visualFringe(state.size);
 	field.formation = buildup.formation;
@@ -2564,6 +2586,9 @@ static void updateGroundFields( const std::vector<ParticleSystem *> &systems )
 			state.seen = now;
 			state.particleEnd = now + life;
 			state.centre = pos;
+			// A hazard may adopt this visual one tick after the first burst.
+			if (cloudsSupported && palette >= 0 && !state.waterImpact && now - state.sourceStart <= 1)
+				state.waterImpact = WaterInteractions::fieldOrigin(owner, pos, state.waterOrigin);
 			state.radius = radius;
 
 			// a puddle the size a particle reaches halfway through its life
@@ -2644,8 +2669,10 @@ static void updateGroundFields( const std::vector<ParticleSystem *> &systems )
 
 /** Lays the fields updateGroundFields found on the terrain into the field buffers; drawGroundFields
 	* draws them.  Returns the puddles laid. */
-static Int collectGroundFields( const AABoxClass &view, CameraClass &sceneCamera )
+static Int collectGroundFields( const AABoxClass &view, CameraClass &sceneCamera, SprayLighting &spray )
 {
+	const Vector3 eye = sceneCamera.Get_Position();
+	spray.eye = {eye.X, eye.Y, eye.Z};
 	const Int now = s_fieldRenderFrame;
 	// between the last two logic ticks, as the models are, so a pulse does not step at the logic rate
 	const Real seconds = ((Real)now + (TheSmoothMotionActive ? TheSmoothMotionAlpha : 0.0f)) / LOGICFRAMES_PER_GAME_SECOND;	// game seconds, as the cloud ages
@@ -2681,6 +2708,13 @@ static Int collectGroundFields( const AABoxClass &view, CameraClass &sceneCamera
 			&& (groundVolume || WWMath::Fabs( state.centre.z - view.Center.Z ) <= view.Extent.Z + reach);
 		if (visible) {
 			if (drawModernCloud(key, state, fade, seconds, now, camera)) {
+				if (state.waterImpact && state.cloudShown > .00001f && spray.count < spray.haze.size()) {
+					const auto &p = state.waterOrigin;
+					const float radius = state.radius + .5f * HazardCloudPolicy::visualFringe(size);
+					const float opacity = 1.f - HazardCloud::defaultPalette(key.palette).transparency;
+					spray.haze[spray.count++] = {{p.x,p.y,p.z + .5f*FieldCloudHeight}, 1.f/radius,
+						2.f/FieldCloudHeight, state.cloudShown * state.cloudFormation * opacity};
+				}
 				if (state.particleSource) s_particleCloudAdmissions.insert(state.sourceSystem);
 				// Preserve the client's existing area-effect particle ceiling even
 				// though the replacement does not build the old puddle geometry.
@@ -3250,10 +3284,12 @@ void W3DParticleSystemManager::takeReadsForRender( void )
 					const Coord3D &at = *particle->getPosition();
 					Real level = 0.0f;
 					const Bool wet = TheTerrainLogic->isUnderwater(at.x, at.y, &level);
-					m_waterClipSamples.push_back({particle, level, wet});
+					m_waterClipSamples.push_back({particle->getPersonality(), {level, wet != FALSE}});
 					anyWater = anyWater || wet;
 				}
-				if (anyWater) m_waterClipRanges.emplace(sys->getSystemID(), std::make_pair(first, (unsigned)m_waterClipSamples.size() - first));
+				if (anyWater)
+					m_waterClipRanges.emplace(sys->getSystemID(), WaterClipRange{first,
+						(unsigned)m_waterClipSamples.size() - first, {waterZ, hasWater != FALSE}});
 				else m_waterClipSamples.resize(first);
 			}
 		for (auto it = m_fireWaterContacts.begin(); it != m_fireWaterContacts.end();)
@@ -3825,15 +3861,15 @@ void W3DParticleSystemManager::doParticles(RenderInfoClass &rinfo)
 		const auto water = m_waterClipRanges.find(sys->getSystemID());
 		if (water != m_waterClipRanges.end())
 		{
-			fill.waterClips = &m_waterClipSamples[water->second.first];
-			fill.waterClipCount = (Int)water->second.second;
+			const auto &range = water->second;
+			fill.waterClips = {&m_waterClipSamples[range.first], range.count, range.emitter};
 		}
-		fill.trailSmoke = !TheGlobalData->m_classicGraphics && !fill.waterClips && fill.capacity > 1 &&
+		fill.trailSmoke = !TheGlobalData->m_classicGraphics && !fill.waterClips.samples && fill.capacity > 1 &&
 			sys->getShaderType() == ParticleSystemInfo::ALPHA &&
 			!sys->getTemplate()->getName().compareNoCase("ReforgedMissileGreySmoke");
 		const Int room = fill.trailSmoke
 			? std::min((Int)MAX_POINTS_PER_GROUP, fill.capacity + (fill.capacity - 1) * ProjectileTrail::MaxExtraPuffs)
-			: fill.capacity * (fill.waterClips ? 2 : 1);
+			: fill.capacity * (fill.waterClips.samples ? 2 : 1);
 		fill.rangeCapacity = std::min(room, (Int)MAX_POINTS_PER_GROUP);
 		fill.fieldIncrement = ( sys->getPriority() == AREA_EFFECT && sys->m_isGroundAligned != FALSE ) ? 1 : 0;
 		fill.drawn = 0;
@@ -3854,7 +3890,6 @@ void W3DParticleSystemManager::doParticles(RenderInfoClass &rinfo)
 	BillboardFillJob fillJob;
 	fillJob.fills = m_billboardFills.empty() ? NULL : &m_billboardFills[ 0 ];
 	DX8Wrapper::Get_Transform( D3DTS_VIEW, fillJob.view );
-	fillJob.worldHeightFromView = fillJob.view.Inverse()[2];
 	fillJob.centerX = bcX;
 	fillJob.centerY = bcY;
 	fillJob.centerZ = bcZ;
@@ -3930,7 +3965,6 @@ void W3DParticleSystemManager::doParticles(RenderInfoClass &rinfo)
 		|| (!TheGlobalData->m_classicGraphics && DX8Wrapper::Supports_Renderer_Feature(RendererFeature::PerPixelLights))
 		|| SunShadow::OwnsSceneShadows(DX8Wrapper::_Get_D3D_Device());
 #endif
-	JobSystem::parallel_for( (Int)m_billboardFills.size(), BILLBOARD_FILLS_PER_CLAIM, fillBillboards, &fillJob );
 
 	s_fieldPos.clear();
 	s_fieldUV.clear();
@@ -3939,12 +3973,13 @@ void W3DParticleSystemManager::doParticles(RenderInfoClass &rinfo)
 	s_fieldIndex.clear();
 	s_fieldChunks.clear();
 	{
-		const Int puddles = collectGroundFields( bbox, rinfo.Camera );
+		const Int puddles = collectGroundFields( bbox, rinfo.Camera, fillJob.spray );
 		// counted as field particles on purpose: past MaxFieldParticleCount the field systems keep
 		// one particle each, and that one is all the steady pool needs from them
 		m_fieldParticleCount += puddles;
 		m_onScreenParticleCount += puddles;
 	}
+	JobSystem::parallel_for( (Int)m_billboardFills.size(), BILLBOARD_FILLS_PER_CLAIM, fillBillboards, &fillJob );
 	drawGroundFields();
 
     AdjacentBillboardBatch billboardBatch;
@@ -3960,7 +3995,7 @@ void W3DParticleSystemManager::doParticles(RenderInfoClass &rinfo)
 		{
 			BillboardFill &fill = m_billboardFills[ nextFill++ ];
 			billboardBatch.Append( &fill.range, std::min(fill.quads, fill.rangeCapacity), fill.texture, fill.shader, fill.glow != FALSE, fill.fire != FALSE,
-				sys->getTemplate()->isEmissive() != FALSE, fill.hardEdge != FALSE, fill.waterClips != NULL );
+				sys->getTemplate()->isEmissive() != FALSE, fill.hardEdge != FALSE, fill.waterClips.samples != NULL );
 			if (fill.overflow.Array)
 				billboardBatch.Append(&fill.overflow, std::max(0, fill.quads - fill.rangeCapacity), fill.texture, fill.shader,
 					fill.glow != FALSE, fill.fire != FALSE, sys->getTemplate()->isEmissive() != FALSE, fill.hardEdge != FALSE, true);
@@ -4101,8 +4136,11 @@ void W3DParticleSystemManager::doParticles(RenderInfoClass &rinfo)
 			RGBAArray[count].Y = color->green;
 			RGBAArray[count].Z = color->blue;
 			RGBAArray[count].W = p->getAlpha();
+			Real illumination = 0;
 			if (lightCount > 0)
-				lightSmoke( pos, RGBAArray[count].W, lights, lightCount, RGBAArray[count].X, RGBAArray[count].Y, RGBAArray[count].Z );
+				illumination = lightSmoke( pos, RGBAArray[count].W, lights, lightCount, RGBAArray[count].X, RGBAArray[count].Y, RGBAArray[count].Z );
+			if (sys->isWaterImpactSpray())
+				RGBAArray[count].W *= fillJob.spray.visibility(*pos, illumination);
 			if (fade < 1.0f)
 				stealthFadeParticle( sys->getShaderType(), fade, RGBAArray[count].X, RGBAArray[count].Y, RGBAArray[count].Z, RGBAArray[count].W );
 			RGBAArray[count].X *= tint.red;

@@ -99,7 +99,7 @@ void FXListDie::onDie( const DamageInfo *damageInfo )
 		}
 		else
 		{
-			FXList::doFXPos(getFXListDieModuleData()->m_defaultDeathFX, getObject()->getPosition());
+			FXList::doFXPos(d->m_defaultDeathFX, obj->getPosition(), NULL, 0.f, NULL, 0.f, obj->getID());
 		}
 	}
 }

@@ -7092,6 +7092,8 @@ void Drawable::handleWeaponFireFX(WeaponSlotType wslot, Int specificBarrelToUse,
 		recoilAngle -= getObject()->getOrientation();
 	const Coord3D victim = *victimPos;
 	const Object *source = getObject();
+	// Retain the ID even when the projectile is gone before its visual dispatch.
+	const ObjectID sourceID = source ? source->getID() : INVALID_ID;
 	if (source && (source->getTemplate()->getName() == "Reforged_JetCrashImpact"
 		|| source->getTemplate()->getName() == "Reforged_BigJetCrashImpact") &&
 		FXList::doFXAircraftCrashBlast(fxl, source))
@@ -7123,7 +7125,7 @@ void Drawable::handleWeaponFireFX(WeaponSlotType wslot, Int specificBarrelToUse,
 
 		// bah. just play it at the drawable's pos.
 		if (fxl)
-			FXList::doFXPos(fxl, fxAtVictim ? &victim : getPosition(), getTransformMatrix(), weaponSpeed, &victim, damageRadius);
+			FXList::doFXPos(fxl, fxAtVictim ? &victim : getPosition(), getTransformMatrix(), weaponSpeed, &victim, damageRadius, sourceID);
 	}, WORK_AFTER_FLUSH, TRUE );
 }
 

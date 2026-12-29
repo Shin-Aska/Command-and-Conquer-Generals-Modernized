@@ -1,5 +1,6 @@
 #include "test_harness.h"
 #include "Platform/WaterInteractions.h"
+#include "Platform/WaterImpact.h"
 #include "Platform/WaterFlood.h"
 #include "Platform/WaterFloodDrift.h"
 #include "Platform/NavalDestruction.h"
@@ -625,6 +626,121 @@ TEST(falling_debris_emits_one_surface_wave_per_splash_without_blast_silt) {
     CHECK(packet[3][3]==.984375f && packet[3][0]<f.crests[0].front && f.events[0].seconds==1);
     h.advance(100+int(std::ceil(30*p.lifetime())),0,30);
     CHECK(!h.count);
+}
+
+TEST(water_entries_require_a_real_descending_segment) {
+    const auto sea=[](float,float,float &z) { z=37; return true; };
+    Point p;
+    CHECK(!waterCrossing({10,10,180},{10,10,101},sea,p)); // airburst
+    CHECK(!waterCrossing({10,10,12},{10,10,39},sea,p)); // surfacing
+    CHECK(!waterCrossing({10,10,37},{10,10,10},sea,p)); // already in the water
+    CHECK(!waterCrossing({10,10,37},{20,10,37},sea,p));
+    CHECK(waterCrossing({10,10,42},{20,12,37},sea,p));
+    CHECK(p.x==20 && p.y==12 && p.z==37);
+    CHECK(waterCrossing({10,10,42},{50,26,22},sea,p));
+    CHECK(p.x==20 && p.y==14 && p.z==37);
+    CHECK(!waterCrossing({10,10,42},{std::numeric_limits<float>::quiet_NaN(),26,22},sea,p));
+    CHECK(!waterCrossing({10,10,std::numeric_limits<float>::infinity()},{10,26,22},sea,p));
+}
+
+TEST(water_entry_checks_the_intersection_even_when_both_endpoints_are_dry) {
+    Point p;
+    const auto river=[](float x,float,float &z) { z=20; return x>35 && x<65; };
+    CHECK(waterCrossing({0,10,40},{100,10,0},river,p));
+    CHECK(p.x==50 && p.y==10 && p.z==20);
+    CHECK(!waterCrossing({0,10,21},{50,10,0},river,p)); // dry bank at water height
+    CHECK(!waterCrossing({0,10,40},{100,10,19},river,p)); // cleared the far bank
+    CHECK(!waterCrossing({0,10,40},{100,10,0},[](float,float,float &){ return false; },p));
+}
+
+TEST(airburst_pressure_stops_at_the_edge_of_the_blast) {
+    CHECK(projectedRadius(50,30)==40);
+    CHECK(projectedRadius(50,50)==0);
+    CHECK(projectedRadius(50,100)==0);
+    CHECK(projectedRadius(50,0)==50);
+    CHECK(projectedRadius(50,-25)==50);
+}
+
+TEST(merging_pressure_cannot_restart_spray_or_suppress_steam) {
+    History h;
+    const Point at{100,50,10};
+    h.advance(22,0,30);
+    CHECK(h.add({at,5,22,Pressure,true},30));
+    CHECK(h.add({at,22,22,Pressure,true,true},30));
+    CHECK(h.count==1 && h.pulses[0].emitted);
+    CHECK(h.add({at,55,22,Pressure,false},30));
+    CHECK(h.count==1 && h.pulses[0].emitted);
+    CHECK(h.add({at,12,22,Heat,false},30));
+    CHECK(h.count==1 && !h.pulses[0].emitted && h.pulses[0].kind==Heat);
+}
+
+TEST(water_visuals_keep_only_the_local_blast_and_its_new_field) {
+    const Point entry{10,30,37},blast{10,18,10};
+    CHECK(sameImpact(entry,blast,30,.10f));
+    CHECK(sameImpact(entry,entry,30,0));
+    CHECK(!sameImpact(entry,{10,18,40},30,.1f)); // above the surface
+    CHECK(!sameImpact(entry,{45,18,10},30,.1f)); // moved beyond the splash
+    CHECK(!sameImpact(entry,blast,30,.6f));
+    CHECK(!sameImpact(entry,blast,30,-.1f));
+    CHECK(sameField(7,7,blast,{10,18,11},.04f));
+    CHECK(!sameField(7,8,blast,{10,18,11},.04f)); // simultaneous, different producer
+    CHECK(!sameField(7,7,blast,{12,18,11},.04f));
+    CHECK(!sameField(7,7,blast,{10,18,14},.04f));
+    CHECK(!sameField(7,7,blast,blast,.3f));
+}
+
+TEST(water_spray_fades_through_haze_along_the_actual_view_ray) {
+    SprayHaze haze{{0,0,10},.05f,.1f,1.f};
+    const Point eye{0,-80,10};
+    CHECK(haze.coverage({0,-25,10},eye)==0);
+    CHECK(haze.coverage({0,25,10},eye)>.99f);
+    CHECK(haze.coverage({0,25,10},{0,80,10})==0);
+    CHECK(haze.coverage({0,25,32},{0,-80,60})==0);
+    CHECK(haze.coverage({0,0,10},eye)>.49f && haze.coverage({0,0,10},eye)<.51f);
+    CHECK(haze.coverage(eye,eye)==0);
+    haze.density=.25f;
+    CHECK(haze.coverage({0,25,10},eye)>.24f && haze.coverage({0,25,10},eye)<=.25f);
+    haze.density=0;
+    CHECK(haze.coverage({0,25,10},eye)==0);
+    CHECK(sprayVisibility(0,0)==1);
+    CHECK(sprayVisibility(0,.6f)<sprayVisibility(0,.1f));
+    CHECK(sprayVisibility(.8f,.6f)<sprayVisibility(0,.6f));
+    CHECK(sprayVisibility(1,100.f)>0);
+}
+
+TEST(water_spray_uses_measured_speed_drop_and_inertia_with_bounded_mod_inputs) {
+    const auto low=impactProfile(125,55,20,.01f,10,1);
+    const auto high=impactProfile(125,55,140,.01f,10,1);
+    const auto fast=impactProfile(300,55,140,.01f,10,1);
+    const auto heavy=impactProfile(300,55,140,4,10,1);
+    const auto broad=impactProfile(300,55,140,4,50,1);
+    CHECK(low.height<high.height && high.height<fast.height && fast.height<heavy.height);
+    CHECK(heavy.height<broad.height && heavy.spread<broad.spread);
+    CHECK(low.carry>fast.carry);
+    CHECK(impactProfile(300,0,120,1,15,1).carry==0);
+    CHECK(impactProfile(50,400,5,1,15,1).height<impactProfile(400,50,5,1,15,1).height);
+    const auto huge=impactProfile(1.e8f,1.e8f,1.e8f,1.e8f,1.e8f,8);
+    CHECK(huge.height<155 && huge.spread<90 && huge.duration<2.5f);
+}
+
+TEST(spray_arc_returns_to_the_water_and_stays_readable_at_double_speed) {
+    const auto normal=impactProfile(270,140,65,1,25,1);
+    const auto fast=impactProfile(270,140,65,1,25,2);
+    CHECK(normal.height==fast.height && normal.spread==fast.spread && normal.carry==fast.carry);
+    CHECK(fast.duration>normal.duration && fast.duration*.5f>=.5f);
+    for(float fps:rates) for(const auto &shot:{normal,fast}) {
+        float z=0,peak=0,velocity=shot.launch(fps)/fps;
+        int ticks=0;
+        do {
+            velocity+=shot.gravity()/(fps*fps);
+            z+=velocity;
+            peak=(std::max)(peak,z);
+            ++ticks;
+        } while(z>0 && ticks<4*fps);
+        CHECK(std::abs(peak-shot.height)<.02f*shot.height);
+        CHECK(std::abs(ticks-shot.duration*fps)<=1.001f);
+        CHECK(z<=0 && velocity<0);
+    }
 }
 
 TEST(pressure_lifts_the_water_and_preserves_aircraft_payload) {

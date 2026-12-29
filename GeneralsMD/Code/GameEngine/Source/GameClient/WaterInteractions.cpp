@@ -17,7 +17,9 @@
 #include "GameLogic/Module/ContainModule.h"
 #include "GameLogic/Module/HelicopterSlowDeathUpdate.h"
 #include "GameLogic/Module/SlowDeathBehavior.h"
+#include "GameLogic/Module/PhysicsUpdate.h"
 #include "GameLogic/Object.h"
+#include "GameLogic/Weapon.h"
 #include "GameLogic/PartitionManager.h"
 #include "GameLogic/TerrainLogic.h"
 #include "Platform/FireSmokePolicy.h"
@@ -25,6 +27,7 @@
 #include "Platform/NavalDestruction.h"
 #include "Platform/WaterFoamParticlePolicy.h"
 #include "Platform/WaterHullContact.h"
+#include "Platform/WaterImpact.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -37,6 +40,18 @@ bool navalTrace() {
 }
 // This block is optional and client-only. Do not serialize a GPU packet or a
 // list of hazard owners. Their lifetimes already belong to the simulation.
+struct Entry {
+    Point at;
+    Impact shape;
+    float angle;
+    unsigned id;
+    int tick;
+    bool emitted,projectile;
+    Point blast;
+    int blastTick=-1;
+};
+struct Snap { Point ground; float height; int tick=-1; };
+
 struct State final : Snapshot {
     History history;
     VesselLosses losses;
@@ -49,6 +64,12 @@ struct State final : Snapshot {
     unsigned ventCount=0;
     int sprayTick=-1;
     unsigned sprayCount=0;
+    // Transient, like the unsaved emitters they drive. Retain the source
+    // briefly so a scripted step and a physics step share one impact.
+    std::array<Entry,64> entries{};
+    unsigned entryCount=0;
+    std::array<Snap,16> snaps{};
+    unsigned nextSnap=0;
     // Timed fields can have many independent owners. Avoid repeating a
     // ring search every tick for stationary ones on dry land.
     struct Contact { Point origin,wet; float radius; int tick; bool found; };
@@ -228,6 +249,102 @@ void emit(Point wet,float scale,float velocity,bool steam) {
     }
 }
 
+// Use the existing ballistic water particles. Only their private instances
+// change, so neither aircraft settings nor a shared mod template are mutated.
+ParticleSystem *waterSystem(const char *name,const Coord3D &at,float scale,float brightness) {
+    auto *tmpl=TheParticleSystemManager->findTemplate(name);
+    auto *sys=tmpl ? TheParticleSystemManager->createParticleSystem(tmpl,FALSE) : nullptr;
+    if(!sys) return nullptr;
+    ++state().sprayCount;
+    sys->setSaveable(FALSE);
+    sys->setPosition(&at);
+    sys->setSizeMultiplier(scale);
+    for(auto &key:sys->m_colorKey) {
+        key.color.red*=brightness;
+        key.color.green*=brightness;
+        key.color.blue*=brightness;
+    }
+    return sys;
+}
+
+void throwEntry(const Entry &entry) {
+    if(!TheGlobalData->m_waterSplashes || !TheParticleSystemManager || !TheGameClient) return;
+    const auto &p=entry.at;
+    const auto &shape=entry.shape;
+    const Coord3D at={p.x,p.y,p.z+.25f};
+    float brightness=1;
+    if(!TheGameClient->getAircraftWaterSplashLighting(&at,brightness)) return;
+    if(trace()) std::fprintf(stderr,"splash-plume: tick=%d id=%u height=%.1f duration=%.2f\n",
+        state().history.tick,entry.id,shape.height,shape.duration);
+    const float scale=.68f+shape.height*.005f;
+    const float fps=LOGICFRAMES_PER_GAME_SECOND_REAL;
+    const float frames=shape.duration*RETAIL_LOGICFRAMES_PER_SECOND;
+    const float vz=shape.launch(fps)/RETAIL_LOGICFRAMES_PER_SECOND;
+    const float travel=shape.carry/(shape.duration*fps);
+    const Coord3D drift={std::cos(entry.angle)*travel,std::sin(entry.angle)*travel,0};
+    if(auto *foam=waterSystem("ReforgedAircraftWaterEntryFoam",at,.8f*scale,brightness))
+        foam->setAircraftWaterFoam(p.z,28.f*(std::max)(1.f,scale*TheGlobalData->m_particleScale));
+
+    // A short broad crown below the column, then fine, faster droplets.
+    enum Layer { Crown, Column, Drops };
+    for(Layer layer:{Crown,Column,Drops}) {
+        const bool sheet=layer==Column;
+        const bool crown=layer==Crown;
+        auto *sys=waterSystem(sheet ? "ReforgedAircraftWaterSheet" : "ReforgedAircraftWaterPlume",
+                              at,scale*(sheet ? .83f : crown ? .8f : 1.04f),brightness);
+        if(!sys) continue;
+        if(sys->m_emissionVelocityType!=ParticleSystem::ORTHO) { sys->destroy(); continue; }
+        // Particle templates use 30 Hz authoring units. Solve the arc for
+        // its height and duration, then let the particle system scale once.
+        const float spread=shape.spread/frames*(sheet ? .58f : crown ? 1.8f : 1.f);
+        auto &v=sys->m_emissionVelocity.ortho;
+        v.x.raw().setRange(-spread*.8f,spread*.8f);
+        v.y.raw().setRange(-spread,spread);
+        if(crown) v.z.raw().setRange(.26f*vz,.52f*vz);
+        if(sheet) v.z.raw().setRange(.34f*vz,.94f*vz);
+        if(layer==Drops) v.z.raw().setRange(.64f*vz,vz);
+        sys->m_velDamping.raw().setRange(1,1);
+        sys->m_gravity.setRaw(shape.gravity()/sqr(float(RETAIL_LOGICFRAMES_PER_SECOND)));
+        sys->m_lifetime.raw().setRange(frames+3,frames+3);
+        sys->m_alphaKey[1].frame.setRaw(unsigned(.15f*frames));
+        sys->m_alphaKey[2].frame.setRaw(unsigned((sheet ? .46f : .73f)*frames));
+        sys->m_alphaKey[3].frame.setRaw(unsigned((sheet ? .79f : 1.f)*frames));
+        if(sheet) {
+            // A broken rim leaves the flash visible through the centre.
+            // Let the spray fill in as the flash dies and the crest rises.
+            sys->m_emissionVolumeType=ParticleSystem::CYLINDER;
+            sys->m_emissionVolume.cylinder={.15f*shape.spread,0};
+            sys->m_isEmissionVolumeHollow=TRUE;
+            sys->m_alphaKey[0].var.setRange(.17f,.27f);
+            sys->m_alphaKey[1].var.setRange(.64f,.79f);
+            sys->m_alphaKey[1].frame.setRaw(unsigned(.20f*frames));
+            sys->m_alphaKey[2].var.setRange(.44f,.58f);
+        } else {
+            sys->setEmissionVolumeBox({2.5f*scale,(crown ? 6.f : 3.f)*scale,0});
+        }
+        sys->setBurstCountMultiplier((sheet ? .85f : crown ? 1.f : 1.25f)*scale);
+        sys->setFiniteSystemLifetime(crown ? 1 : unsigned(fps*(sheet ? .23f : .1f)+.5f));
+        sys->rotateLocalTransformZ(entry.angle);
+        sys->setAircraftWaterImpact(p.z,drift);
+        if(layer!=Drops) continue;
+        // Sample the same trajectories used to clip the falling spray.
+        // The particle manager rechecks visibility and the wet footprint
+        // at each return, even if the projectile has since been deleted.
+        for(float side:{.19f,.81f}) {
+            Coord3D end;
+            UnsignedInt delay;
+            if(!sys->getAircraftWaterReturn(.58f,side,side<.5f ? .55f : .9f,&end,&delay)) continue;
+            if(auto *ring=waterSystem("WaterSplashRing",end,.5f,brightness)) {
+                ring->setInitialDelay(delay);
+                ring->setAircraftWaterFoam(p.z,22.f*(std::max)(1.f,TheGlobalData->m_particleScale));
+                ring->m_sizeRate.raw().setRange(.45f,.45f);
+                ring->m_lifetime.raw().setRange(40,40);
+                ring->m_colorKey[2].frame.setRaw(40);
+            }
+        }
+    }
+}
+
 void throwSpray(const Pulse &p) {
     Point wet;
     if(!contact(p.at,p.radius,wet) || std::abs(wet.z-p.at.z)>2) return;
@@ -359,6 +476,8 @@ void reset() {
     s.ventCount=s.sprayCount=0;
     s.sprayTick=-1;
     s.fields={};
+    s.entryCount=s.nextSnap=0;
+    s.snaps={};
 }
 Snapshot *snapshot() { return &state(); }
 bool empty() { return !state().history.count && !state().losses.count && state().breach.start<0; }
@@ -523,6 +642,119 @@ bool damOutlet(ParticleSystem &system,const Coord3D &at,float level) {
     return true;
 }
 
+void waterEntry(const Object &body,const Coord3D &from,const Coord3D &to,float downStep,
+                const WeaponTemplate *weapon,const Coord3D *path,unsigned steps) {
+    if(!(from.z>to.z) || !enabled() || !TheTerrainLogic || !TheGameLogic) return;
+    Entry e{};
+    const auto wet=[](float x,float y,float &level) {
+        return TheTerrainLogic->isUnderwater(x,y,&level);
+    };
+    if(!waterCrossing({from.x,from.y,from.z},{to.x,to.y,to.z},wet,e.at)) return;
+    const Coord3D at={e.at.x,e.at.y,e.at.z};
+    if(TheTerrainLogic->findBridgeAt(&at)) return;
+    const float fps=LOGICFRAMES_PER_GAME_SECOND_REAL;
+    const float down=(std::max)(from.z-to.z,downStep)*fps;
+    const float dx=to.x-from.x,dy=to.y-from.y;
+    const float horizontal=std::sqrt(dx*dx+dy*dy)*fps;
+    const float mass=body.getPhysics() ? body.getPhysics()->getMass() : 1.f;
+    float radius=body.getGeometryInfo().getBoundingCircleRadius();
+    if(weapon) {
+        const WeaponBonus bonus;
+        radius=(std::max)({radius,weapon->getPrimaryDamageRadius(bonus),
+            weapon->getSecondaryDamageRadius(bonus),weapon->getShockWaveRadius()});
+    }
+    // Look back only on a confirmed crossing. A deflected shell may
+    // never have flown the high point of the original planned curve.
+    float peak=from.z;
+    if(path) for(unsigned i=0;i<steps;++i) peak=(std::max)(peak,path[i].z);
+    if(!std::isfinite(mass) || !std::isfinite(radius)) return;
+    const float drop=path ? peak-e.at.z : 0.f;
+    e.shape=impactProfile(down,horizontal,drop,mass,radius,GAME_SPEED_PERCENT*.01f);
+    e.angle=std::atan2(dy,dx);
+    e.id=body.getID();
+    e.projectile=body.isKindOf(KINDOF_PROJECTILE) || body.getProjectileUpdateInterface();
+    LogicThread::callAfterTick([=]() mutable {
+        e.tick=int(TheGameLogic->getFrame());
+        if(!enabled() || !visible(e.at)) return;
+        auto &h=historyAt(e.tick);
+        auto &s=state();
+        for(unsigned i=0;i<s.entryCount;++i)
+            if(s.entries[i].id==e.id && e.tick-s.entries[i].tick<fps) return;
+        if(s.entryCount==s.entries.size()) return;
+        s.entries[s.entryCount++]=e;
+        h.add({e.at,e.shape.spread*.6f,e.tick,Pressure,true,true},fps);
+        if(trace()) std::fprintf(stderr,"splash-entry: tick=%d id=%u x=%.1f y=%.1f z=%.1f down=%.1f horizontal=%.1f drop=%.1f mass=%.2f radius=%.1f height=%.1f time=%.2f\n",
+            e.tick,e.id,e.at.x,e.at.y,e.at.z,down,horizontal,drop,mass,radius,e.shape.height,e.shape.duration);
+    });
+}
+
+void beforeGroundSnap(const Coord3D &at,float ground) {
+    if(!enabled() || !TheTerrainLogic || !TheGameLogic) return;
+    float z;
+    if(!TheTerrainLogic->isUnderwater(at.x,at.y,&z) || at.z<=z) return;
+    Snap snap{{at.x,at.y,ground},at.z};
+    LogicThread::callAfterTick([snap]() mutable {
+        snap.tick=int(TheGameLogic->getFrame());
+        if(trace()) std::fprintf(stderr,"splash-airburst: tick=%d x=%.2f y=%.2f ground=%.2f z=%.2f\n",
+            snap.tick,snap.ground.x,snap.ground.y,snap.ground.z,snap.height);
+        historyAt(snap.tick);
+        auto &s=state();
+        s.snaps[s.nextSnap++ % s.snaps.size()]=snap;
+    });
+}
+
+bool blastOrigin(unsigned source,const Coord3D &at,Coord3D &surface) {
+    if(!enabled() || !TheGlobalData->m_waterSplashes || !TheGameLogic || !TheTerrainLogic) return false;
+    auto &s=state();
+    const int now=int(TheGameLogic->getFrame());
+    for(unsigned i=0;i<s.entryCount;++i) {
+        auto &e=s.entries[i];
+        if(e.id!=source || !e.projectile) continue;
+        const Point blast{at.x,at.y,at.z};
+        const float age=(now-e.tick)/LOGICFRAMES_PER_GAME_SECOND_REAL;
+        if(!sameImpact(e.at,blast,e.shape.spread,age) || !visible(e.at)) continue;
+        float level;
+        if(!TheTerrainLogic->isUnderwater(at.x,at.y,&level) || std::abs(level-e.at.z)>1.f ||
+           !TheTerrainLogic->isUnderwater(e.at.x,e.at.y,&level) || std::abs(level-e.at.z)>1.f ||
+           TheTerrainLogic->findBridgeAt(&at)) continue;
+        e.blast=blast;
+        e.blastTick=now;
+        surface={e.at.x,e.at.y,e.at.z};
+        if(trace()) std::fprintf(stderr,"splash-blast: tick=%d id=%u from=%.1f,%.1f,%.1f surface=%.1f,%.1f,%.1f\n",
+            now,source,at.x,at.y,at.z,surface.x,surface.y,surface.z);
+        return true;
+    }
+    return false;
+}
+
+bool fieldOrigin(unsigned owner,const Coord3D &at,Coord3D &surface) {
+    if(!enabled() || !TheGlobalData->m_waterSplashes || !TheGameLogic) return false;
+    const auto &s=state();
+    if(!s.entryCount || owner==INVALID_ID) return false;
+    const auto *field=TheGameLogic->findObjectByID(ObjectID(owner));
+    if(!field || field->getProducerID()==INVALID_ID || !field->isKindOf(KINDOF_IMMOBILE) ||
+       !(field->isKindOf(KINDOF_CLEANUP_HAZARD) || field->isKindOf(KINDOF_NO_COLLIDE))) return false;
+    const int now=int(TheGameLogic->getFrame());
+    for(unsigned i=s.entryCount;i>0;--i) {
+        const auto &e=s.entries[i-1];
+        // Some projectiles create only a field, with no FX list at all.
+        // In that case its producer and wet position must pass the same
+        // checks as a direct blast, including the current viewer's shroud.
+        if(e.blastTick<0) {
+            if(e.id==field->getProducerID() && visible({at.x,at.y,at.z}))
+                return blastOrigin(e.id,at,surface);
+            continue;
+        }
+        const float age=(now-e.blastTick)/LOGICFRAMES_PER_GAME_SECOND_REAL;
+        if(!sameField(e.id,field->getProducerID(),e.blast,{at.x,at.y,at.z},age)) continue;
+        surface={e.at.x,e.at.y,e.at.z};
+        if(trace()) std::fprintf(stderr,"splash-field: tick=%d id=%u owner=%u from=%.1f,%.1f,%.1f surface=%.1f,%.1f,%.1f\n",
+            now,e.id,owner,at.x,at.y,at.z,surface.x,surface.y,surface.z);
+        return true;
+    }
+    return false;
+}
+
 bool debrisSplash(const Coord3D &at) {
     if(!enabled() || !TheTerrainLogic || !TheGameLogic) return false;
     Point p{at.x,at.y,0};
@@ -544,11 +776,23 @@ void hit(const Coord3D &at,const VegetationEffects::Hit &hit,bool fallback) {
     Point wet;
     if(!contact(p.at,radius,wet) || !visible(wet)) return;
     if(at.z>wet.z && TheTerrainLogic->findBridgeAt(&at)) return;
-    if(fallback && at.z>wet.z+10) return;
+    // Damage bands arrive projected. FX lists may instead use a death
+    // position snapped onto the bed. Neither proves a physical crossing.
+    if(kind==Pressure) {
+        float height=at.z;
+        for(const auto &snap:state().snaps)
+            if(snap.tick==tick && snap.ground.x==at.x && snap.ground.y==at.y && snap.ground.z==at.z)
+                height=snap.height;
+        if(fallback || height!=at.z) {
+            p.radius=projectedRadius(radius,height-wet.z);
+            if(p.radius<=0 || distance2(p.at,wet)>p.radius*p.radius) return;
+        }
+        p.emitted=true; // pressure only, the flown segment owns the plume
+    } else if(fallback && at.z>wet.z+10) return;
     p.at.z=wet.z;
     if(historyAt(tick).add(p,LOGICFRAMES_PER_GAME_SECOND_REAL) && trace())
         std::fprintf(stderr,"water-hit: tick=%d kind=%u x=%.1f y=%.1f z=%.1f radius=%.1f fx=%d\n",
-            tick,unsigned(kind),at.x,at.y,p.at.z,radius,int(fallback));
+            tick,unsigned(kind),at.x,at.y,p.at.z,p.radius,int(fallback));
 }
 
 void advanceUndrawnTick() {
@@ -568,6 +812,19 @@ void beginFields(int now) {
     for(unsigned i=0;i<s.ventCount;++i)
         if(now-s.vents[i].tick<.36f*fps) s.vents[n++]=s.vents[i];
     s.ventCount=n;
+    n=0;
+    for(unsigned i=0;i<s.entryCount;++i) {
+        auto &e=s.entries[i];
+        if(now-e.tick>=fps) continue;
+        // Each complete entry uses up to six systems, including the two
+        // delayed ripple returns. Defer a busy salvo within the same cap.
+        if(!e.emitted && now-e.tick<.32f*fps && s.sprayCount+6<=12) {
+            throwEntry(e);
+            e.emitted=true;
+        }
+        s.entries[n++]=e;
+    }
+    s.entryCount=n;
     for(unsigned i=0;i<s.history.count;++i) {
         auto &p=s.history.pulses[i];
         if(p.kind==Disabled || !visible(p.at)) continue;

@@ -829,8 +829,9 @@ public:
 	void setAircraftSurfaceEffect();
 	void setRotorWaterSpray(const AircraftSurfacePolicy::RotorSpray &spray) { m_rotorWaterSpray = spray; }
 	Bool isAircraftSurfaceEffect() const { return m_aircraftSurfaceEffect; }
+	Bool isWaterImpactSpray() const { return m_aircraftWaterImpact && !m_aircraftSurfaceEffect; }
 
-	/// Only aircraft crash spray opts in: inherit world velocity and end each drop at water return.
+	/// Crash and impact spray inherit world velocity and end each drop at water return.
 	/// Birth-time clipping works identically on CPU/GPU particles, without a per-frame collision path.
 	void setAircraftWaterImpact(Real level, const Coord3D &velocity)
 	{ m_aircraftWaterImpact = TRUE; m_aircraftWaterLevel = level; m_aircraftWaterVelocity = velocity; snapshotAircraftWaterScreenBasis(); }
@@ -1074,7 +1075,7 @@ protected:
 
 	Bool m_aircraftSurfaceEffect;	///< cosmetic ownership, never inferred from shared particle names
 	AircraftSurfacePolicy::RotorSpray m_rotorWaterSpray; ///< transient, never xfered; cleared on first viable birth
-	Bool m_aircraftWaterImpact;	///< transient, non-saveable crash spray only
+	Bool m_aircraftWaterImpact;	///< transient, non-saveable ballistic spray
 	Real m_aircraftWaterLevel;
 	Real m_aircraftWaterFoamRadius;
 	UnsignedInt m_aircraftWaterFoamFrame;

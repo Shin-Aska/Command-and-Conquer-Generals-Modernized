@@ -102,7 +102,9 @@ struct History {
             if(!old.fallback && p.fallback) return false;
             if(old.fallback==p.fallback && old.kind==p.kind && old.radius>=p.radius) return false;
             p.start=old.start;
-            p.emitted=old.emitted;
+            // A stronger pressure band cannot arm spray on a wave-only
+            // event. Heat still needs its own first steam emission.
+            p.emitted=p.emitted || (p.kind==old.kind && old.emitted);
             old=p;
             return true;
         }

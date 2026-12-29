@@ -55,6 +55,7 @@
 #include "GameClient/View.h"
 #include "GameClient/ParticleSys.h"
 #include "GameClient/AircraftWaterImpact.h"
+#include "GameClient/WaterInteractions.h"
 #include "GameClient/AircraftEffects.h"
 #include "GameClient/ParticleClosedForm.h"
 #include "GameClient/Shadow.h"
@@ -2644,14 +2645,15 @@ const ParticleInfo *ParticleSystem::generateParticleInfo( Int particleNum, Int p
 }
 
 // ------------------------------------------------------------------------------------------------
-/** Admit a due crash foam burst against the live scene at the sync point. */
+/** Admit delayed impact foam and return rings against the live scene at the sync point. */
 // ------------------------------------------------------------------------------------------------
 void ParticleSystem::takeAircraftWaterFoamForUpdate()
 {
 	if (m_aircraftWaterFoamRadius <= 0 || m_delayLeft || m_burstDelayLeft || m_isDestroyed || m_isStopped) return;
 	m_aircraftWaterFoamFrame = TheGameLogic->getFrame();
 	m_aircraftWaterFoamAdmitted = FALSE;
-	if (!TheGlobalData->m_aircraftSurfaceEffects || !TheGlobalData->m_waterSplashes || TheGlobalData->m_classicGraphics || TheGlobalData->m_headless
+	if ((m_aircraftSurfaceEffect && !TheGlobalData->m_aircraftSurfaceEffects) || !TheGlobalData->m_waterSplashes
+		|| TheGlobalData->m_classicGraphics || TheGlobalData->m_headless
 		|| (TheGlobalData->m_waterStyle != 0 && TheGlobalData->m_waterStyle != 1)
 		|| !TheTerrainLogic || !TheGameClient) return;
 	// Crash foam has a fixed world transform and no object attachment. Read visibility and the
@@ -2721,6 +2723,33 @@ void ParticleSystem::takeAttachForUpdate( Int localPlayerIndex )
 			m_attachedObjectDrawableForDraw = draw ? draw->getID() : INVALID_DRAWABLE_ID;
 			m_attachTransform = draw ? *draw->getTransformMatrix() : *objectAttachedTo->getTransformMatrix();
 			m_attachPos = *objectAttachedTo->getPosition();
+		}
+	}
+
+	// A projectile can leave a stationary field whose own attached flash,
+	// ring and flames spawn separately from the weapon FX. Move only their
+	// local emission point. Area fields keep the original centre for binding.
+	if (firstAttachment && m_attachFound && !m_skipParentXfrm && !(m_priority == AREA_EFFECT && m_isGroundAligned))
+	{
+		const ObjectID owner = m_attachedToDrawableID ? m_attachedDrawableObjectForDraw : m_attachedToObjectID;
+		Coord3D at;
+		if (WaterInteractions::fieldOrigin(owner, m_attachPos, at))
+		{
+			const Vector3 shift(at.x - m_attachPos.x, at.y - m_attachPos.y, at.z - m_attachPos.z);
+			m_localTransform.Adjust_Translation(m_attachTransform.Inverse_Rotate_Vector(shift));
+			m_isLocalIdentity = FALSE;
+			// A submerged field's additive ground cards would stack into a
+			// solid disk. Keep a softer flash at depth and full glare in shallows.
+			if (m_shaderType == ADDITIVE && m_isGroundAligned)
+			{
+				const Real light = 1.f / (1.f + .11f * (std::max)(0.f, shift.Z));
+				for (auto &key : m_colorKey)
+				{
+					key.color.red *= light;
+					key.color.green *= light;
+					key.color.blue *= light;
+				}
+			}
 		}
 	}
 

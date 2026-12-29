@@ -103,13 +103,6 @@ private:
 	Bool m_readyToRender;											///< if true, it is OK to render
 
 public:
-	struct WaterClipSample
-	{
-		const Particle *particle;
-		Real height;
-		Bool wet;
-	};
-
 	/// One sorted billboard system's share of a frame's fill: reserved on the render thread, written by
 	/// one job, inserted into the sorting pool on the render thread again, in system list order.
 	struct BillboardFill
@@ -117,8 +110,8 @@ public:
 		ParticleSystem *												system;
 		PointGroupClass::SortingBillboardRange	range;
 		PointGroupClass::SortingBillboardRange	overflow;
-		const WaterClipSample *waterClips;
-		Int waterClipCount, rangeCapacity, quads;
+		FireWaterEffects::ClipCursor waterClips;
+		Int rangeCapacity, quads;
 		TextureClass *													texture;
 		ShaderClass															shader;
 		Int																			capacity;					///< quads reserved: the system's particles, at most MAX_POINTS_PER_GROUP
@@ -167,8 +160,9 @@ private:
 	/// Submerged flames only, sampled before logic/render overlap. Every pass and light uses
 	/// the same fade; particle simulation, emission, saved state and airborne smoke are untouched.
 	std::unordered_map<ParticleSystemID, Real> m_fireWaterFades;
-	std::vector<WaterClipSample> m_waterClipSamples;
-	std::unordered_map<ParticleSystemID, std::pair<unsigned, unsigned>> m_waterClipRanges;
+	struct WaterClipRange { unsigned first, count; FireWaterEffects::Surface emitter; };
+	std::vector<FireWaterEffects::ClipSample> m_waterClipSamples;
+	std::unordered_map<ParticleSystemID, WaterClipRange> m_waterClipRanges;
 	std::unordered_map<ParticleSystemID, FireWaterEffects::Contact> m_fireWaterContacts;
 	struct SteamContact { Coord3D position; UnsignedInt frame; Real scale; };
 	std::vector<SteamContact> m_recentSteam;

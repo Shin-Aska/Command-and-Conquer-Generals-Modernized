@@ -5,6 +5,7 @@
 #include "W3DDevice/GameClient/FireLights.h"
 #include "Platform/FireSmokePolicy.h"
 #include "Platform/FireWaterEffects.h"
+#include <initializer_list>
 #include <limits>
 
 using namespace FireLights;
@@ -100,6 +101,34 @@ TEST(smoke_emission_uses_the_source_elevation_and_the_current_waterline)
 	CHECK(!FireSmokePolicy::submerged(true, 90.0f, std::numeric_limits<float>::quiet_NaN()));
 }
 
+TEST(waterline_samples_survive_particle_expiry_and_birth_between_read_and_draw)
+{
+	using namespace FireWaterEffects;
+	ClipSample samples[75];
+	for (unsigned i = 0; i < 75; ++i)
+		samples[i] = {i, {37.f + i, i % 3 != 0}};
+
+	// Five flames expired at the front of the list. Also skip a culled
+	// particle and check that each pass can use the same snapshot.
+	for (int pass = 0; pass < 2; ++pass)
+	{
+		ClipCursor cursor{samples, 75, {12.f, true}};
+		for (unsigned i = 5; i < 75; ++i)
+		{
+			if (i == 20) continue;
+			const auto surface = cursor.take(i);
+			CHECK_EQ(surface.wet, i % 3 != 0);
+			CHECK_EQ(surface.height, 37.f + i);
+		}
+		CHECK_EQ(cursor.take(75).height, 12.f);
+		CHECK(cursor.take(76).wet);
+	}
+	// All old particles expired. An allocation reusing their storage must
+	// inherit the dry emitter until the next terrain read.
+	ClipCursor dry{samples, 75, {0.f, false}};
+	CHECK(!dry.take(75).wet);
+}
+
 struct ClipVertex { float x, y, z, u, v, width, age; };
 static ClipVertex clipBlend(const ClipVertex &a, const ClipVertex &b, float t)
 {
@@ -122,6 +151,27 @@ static float clipArea(const ClipVertex *q, int pieces)
 		area += part;
 	}
 	return area;
+}
+
+TEST(waterline_cut_tracks_world_height_in_translated_and_reflected_views)
+{
+	for (float up : {-.5f, .5f})
+	{
+		ClipVertex q[8]; waterQuad(q);
+		for (int i = 0; i < 4; ++i)
+		{
+			q[i].x += 125.f;
+			q[i].y -= 72.f;
+			q[i].z = -520.f;
+		}
+		const int pieces = FireWaterEffects::clipBillboard(q, .25f, 0.f, up, clipBlend);
+		CHECK_NEAR(clipArea(q, pieces), 3.f, .0001f);
+		for (int i = 0; i < pieces * 4; ++i)
+			CHECK(.25f + up * (q[i].y + 72.f) >= 0.f);
+	}
+	ClipVertex q[8]; waterQuad(q);
+	CHECK_EQ(FireWaterEffects::clipBillboard(q, -1.f, .5f, 0.f, clipBlend), 0);
+	CHECK_EQ(FireWaterEffects::clipBillboard(q, 1.f, .5f, 0.f, clipBlend), 1);
 }
 
 TEST(waterline_clipping_keeps_texture_coordinates_and_splits_a_pentagon_without_overlap)

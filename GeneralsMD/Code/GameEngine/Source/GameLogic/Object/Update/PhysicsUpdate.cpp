@@ -53,6 +53,7 @@
 #include "GameClient/FXList.h"
 #include "GameClient/AircraftEffects.h"
 #include "GameClient/GameClient.h"
+#include "GameClient/WaterInteractions.h"
 #include "GameClient/Statistics.h"		// MuLaw/NormalizeToRange, for the bounce sound volume
 
 const Real DEFAULT_MASS = 1.0f;
@@ -927,6 +928,11 @@ UpdateSleepTime PhysicsBehavior::update()
 				(at.x-prevPos.x) * LOGICFRAMES_PER_GAME_SECOND, (at.y-prevPos.y) * LOGICFRAMES_PER_GAME_SECOND,
 				max(-activeVelZ, prevPos.z-at.z) * LOGICFRAMES_PER_GAME_SECOND);
 		}
+	}
+	else if (activeVelZ < 0 && !obj->isKindOf(KINDOF_AIRCRAFT) && !obj->isContained() &&
+		(obj->isKindOf(KINDOF_PROJECTILE) || (getFlag(WAS_AIRBORNE_LAST_FRAME) && !obj->isKindOf(KINDOF_BOAT))))
+	{
+		WaterInteractions::waterEntry(*obj, prevPos, *obj->getPosition(), -activeVelZ);
 	}
 
 	Bool airborneAtEnd = obj->isAboveTerrain();
