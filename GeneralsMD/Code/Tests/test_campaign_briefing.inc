@@ -1,4 +1,5 @@
 #include "GameClient/LoadScreen.h"
+#include "Common/AudioAffect.h"
 #include "Common/AudioHandleSpecialValues.h"
 #include "../Stubs/NullAudioManager.h"
 
@@ -56,6 +57,52 @@ public:
 		if (stopImmediately && owned == handle) active = FALSE;
 	}
 };
+}
+
+TEST(campaign_movie_requires_one_continuous_escape_hold)
+{
+	MovieSkipHold hold;
+	CHECK(!hold.complete(5000));
+	hold.setDown(TRUE, 5000);
+	hold.setDown(TRUE, 5500);
+	CHECK_EQ(hold.elapsed(5600), 600u);
+	CHECK(!hold.complete(5999));
+	hold.setDown(FALSE, 5999);
+	CHECK(!hold.isDown());
+	CHECK_EQ(hold.elapsed(10000), 0u);
+	hold.setDown(TRUE, 10000);
+	CHECK(!hold.complete(10999));
+	CHECK(hold.complete(11000));
+	hold.setDown(FALSE, 11001);
+	hold.setDown(TRUE, 0xffffff00u);
+	CHECK(!hold.complete(743));
+	CHECK(hold.complete(744));
+}
+
+TEST(campaign_loading_briefing_continues_during_background_mute)
+{
+	CHECK(bootOnce());
+	QueuedLoadingTestAudio audio;
+	audio.setVolume(1.0f, AudioAffect_All);
+	audio.setVolume(0.7f, (AudioAffect)(AudioAffect_Speech | AudioAffect_SystemSetting));
+	LoadingSpeechQueue queue(briefingTestClock);
+	CampaignBriefingPlayback briefing(briefingTestClock);
+	briefing.setQueue(queue);
+	const AudioEventRTS voice("BriefingUSA01");
+	audio.loseFocus();
+	audio.volume = 0.0f;
+	briefing.update(audio, voice, 26, 255);
+	CHECK_EQ(audio.adds, 1);
+	queue.update(audio);
+	CHECK_EQ(audio.removes, 0);
+	CHECK(queue.hasPending());
+	audio.regainFocus();
+	audio.volume = 0.7f;
+	briefing.update(audio, voice, 26, 300);
+	CHECK_EQ(audio.adds, 1);
+	queue.cancel(audio);
+	CHECK_EQ(audio.removes, 1);
+	CHECK(!queue.hasPending());
 }
 
 TEST(loading_speech_queue_serializes_lines_while_assets_are_loading)
@@ -324,7 +371,7 @@ TEST(campaign_loading_briefing_handles_min_spec_and_video_failure_without_an_ext
 	CHECK_EQ(briefing.remainingMS(), 17000u);
 	briefing.update(audio, voice, 17, 255);
 	CHECK_EQ(audio.plays, 1);
-	briefing.cancel(); // inactive or quitting: do not hold the loading screen or start another cue
+	briefing.cancel(); // skipped or quitting: do not hold the loading screen or start another cue
 	CHECK_EQ(briefing.remainingMS(), 0u);
 	briefing.update(audio, voice, 17, 300);
 	CHECK_EQ(audio.plays, 1);

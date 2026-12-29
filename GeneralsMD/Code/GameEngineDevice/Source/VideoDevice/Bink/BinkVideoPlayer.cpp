@@ -253,7 +253,9 @@ VideoStreamInterface* BinkVideoPlayer::createStream( HBINK handle )
 
 Int BinkVideoPlayer::movieAudioVolume( Real volume )
 {
-	// never let volume go to 0, as Bink will interpret that as "play at full volume".
+	// The FFmpeg player treats zero as silence. Keep the existing gain curve above zero.
+	if (volume <= 0.0f)
+		return 0;
 	Int mod = (Int) ((volume * 0.8f) * 100) + 1;
 	return (32768*mod)/100;
 }

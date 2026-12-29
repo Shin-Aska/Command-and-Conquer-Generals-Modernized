@@ -50,6 +50,7 @@ class VideoBuffer;
 class VideoStreamInterface;
 class WindowVideoManager;
 class LoadScreenBoard;
+class DisplayString;
 class AudioManager;
 class LoadingSpeechQueue;
 
@@ -69,6 +70,44 @@ struct LoadScreenTransition
 	{
 		return warmingMap && hasScreen && (singlePlayer || shellGame) && !classicGraphics;
 	}
+};
+
+/// Only a continuous press during the movie counts. Time is independent of the video's frame rate.
+class MovieSkipHold
+{
+public:
+	enum { DURATION_MS = 1000 };
+	void setDown(Bool down, UnsignedInt now)
+	{
+		if (down && !m_down)
+			m_startedAt = now;
+		m_down = down;
+	}
+	Bool isDown() const { return m_down; }
+	UnsignedInt elapsed(UnsignedInt now) const { return m_down ? now - m_startedAt : 0; }
+	Bool complete(UnsignedInt now) const { return elapsed(now) >= DURATION_MS; }
+private:
+	Bool m_down = FALSE;
+	UnsignedInt m_startedAt = 0;
+};
+
+/// Blocking campaign movies pump events outside the normal input and rendering loop.
+class CampaignMovie
+{
+public:
+	CampaignMovie(GameWindow *parent, VideoStreamInterface *stream, LoadingSpeechQueue *speech = NULL);
+	~CampaignMovie();
+	Bool waitForFrame();
+	Bool interrupted() const { return m_interrupted; }
+private:
+	static void drawHint(GameWindow *window, WinInstanceData *data);
+	VideoStreamInterface *m_stream;
+	LoadingSpeechQueue *m_speech;
+	GameWindow *m_hint;
+	DisplayString *m_text;
+	MovieSkipHold m_hold;
+	UnsignedInt m_focusLosses;
+	Bool m_interrupted;
 };
 
 /// UI-only narration timing. A movie may end before its separately configured briefing voice.

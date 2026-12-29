@@ -255,6 +255,8 @@ class AudioManager : public SubsystemInterface
 		// Set and get the device Volume
 		virtual void setVolume( Real volume, AudioAffect whichToAffect );
 		virtual Real getVolume( AudioAffect whichToGet );
+		/// A temporary focus mute silences narration without changing its playback schedule.
+		Bool shouldPlayLoadingSpeech();
 		
 		// To get a more 3-D feeling from the universe, we adjust the volume of the 3-D samples based 
 		// on zoom.

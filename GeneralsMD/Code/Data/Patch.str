@@ -3766,6 +3766,10 @@ GUI:LoadModeReplay
 "Replay"
 END
 
+GUI:HoldEscapeToSkip
+"Hold Escape to skip"
+END
+
 GUI:LoadMission
 "Mission %d"
 END

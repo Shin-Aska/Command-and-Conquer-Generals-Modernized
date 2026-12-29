@@ -13,6 +13,10 @@ tracks which Linux features were accepted upstream.
 
 ### Shared
 
+- Switching windows no longer skips campaign movies. Briefings and
+  mission loading continue in the background. Hold Escape for one second
+  to skip a movie. A bar below the prompt shows how long to hold.
+
 - **Background FPS** under **Options > Display** limits drawing while
   another window has focus. It defaults to 30 FPS and leaves the match
   speed unchanged. Choose **Off** to keep the usual frame limit.

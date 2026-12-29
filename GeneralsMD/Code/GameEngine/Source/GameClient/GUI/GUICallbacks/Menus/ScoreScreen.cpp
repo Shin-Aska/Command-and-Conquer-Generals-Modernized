@@ -102,6 +102,7 @@
 #include "GameClient/GadgetPushButton.h"
 #include "GameClient/CampaignManager.h"
 #include "GameClient/VideoPlayer.h"
+#include "GameClient/LoadScreen.h"
 #include "GameNetwork/GameSpy/PeerDefs.h"
 #include "GameNetwork/GameSpy/GameResultsThread.h"
 #include "GameNetwork/NetworkDefs.h"
@@ -1392,23 +1393,9 @@ void PlayMovieAndBlock(AsciiString movieTitle)
 
 	GameWindow *movieWindow = s_blankLayout->getFirstWindow();
 	TheWritableGlobalData->m_loadScreenRender = TRUE;
-	while (videoStream->frameIndex() < videoStream->frameCount() - 1)
+	CampaignMovie movie(movieWindow, videoStream);
+	while (movie.waitForFrame())
 	{
-		TheGameEngine->serviceWindowsOS();
-
-		if(!videoStream->isFrameReady())
-		{
-			sleepMilliseconds( 1 );
-			continue;
-		}
-
-		if (!TheGameEngine->isActive())
-		{	//we are alt-tabbed out, so just increment the frame
-			videoStream->frameNext();
-			videoStream->frameDecompress();
-			continue;
-		}
-		
 		videoStream->frameDecompress();
 		videoStream->frameRender(videoBuffer);
 		videoStream->frameNext();

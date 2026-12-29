@@ -33016,7 +33016,7 @@ TEST(original_generals_briefing_voice_respects_empty_muted_and_cancelled_loads)
 		CHECK_EQ(audio.plays, 0);
 	}
 	playback.reset(); playback.cancel();
-	playback.update(audio, voice, 0, 0, TRUE); // focus loss/quit must not start a fallback voice
+	playback.update(audio, voice, 0, 0, TRUE); // skip/quit must not start a fallback voice
 	CHECK_EQ(audio.plays, 0);
 	playback.reset(); playback.update(audio, voice, 0, 0, TRUE);
 	CHECK_EQ(audio.plays, 1);
