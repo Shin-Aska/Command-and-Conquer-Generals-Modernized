@@ -683,6 +683,30 @@ TOOLTIP:FrameRateLimit
 "The most pictures a second the game draws, in a match and in the menus. A lower limit keeps the graphics card cooler and quieter and does not slow the game down. Off runs a match as fast as the machine draws and holds the menus at 60."
 END
 
+GUI:BackgroundFrameRateLimit
+"Background FPS"
+END
+
+GUI:BackgroundFrameRateLimit0
+"Off"
+END
+
+GUI:BackgroundFrameRateLimit1
+"60 FPS"
+END
+
+GUI:BackgroundFrameRateLimit2
+"45 FPS"
+END
+
+GUI:BackgroundFrameRateLimit3
+"30 FPS"
+END
+
+TOOLTIP:BackgroundFrameRateLimit
+"Limits drawing while another window has focus. Off keeps your usual FPS limit. Faster matches can use a higher rate to keep up."
+END
+
 GUI:ClassicGraphics
 "Original Graphics"
 END
@@ -10269,6 +10293,10 @@ END
 
 OPTIONTIP:FrameRateLimit
 "The most pictures a second the game draws; the game itself never slows. Pick 60 or 144 to keep a hot graphics card cooler and quieter."
+END
+
+OPTIONTIP:BackgroundFrameRateLimit
+"A lower limit saves GPU power when you switch windows. Off keeps your usual limit. The game always draws fast enough to keep up with the match."
 END
 
 OPTIONTIP:VSync

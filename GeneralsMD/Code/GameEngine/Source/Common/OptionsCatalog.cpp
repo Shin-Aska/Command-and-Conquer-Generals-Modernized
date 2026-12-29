@@ -141,6 +141,7 @@ OPTION_INT_ACCESSORS( m_renderScale )
 OPTION_INT_ACCESSORS( m_msaaLevel )
 OPTION_BOOL_ACCESSORS( m_vsync )
 OPTION_INT_ACCESSORS( m_frameRateLimit )
+OPTION_INT_ACCESSORS( m_backgroundFrameRateLimit )
 OPTION_INT_ACCESSORS( m_waterStyle )
 #if defined(__linux__) || defined(ZH_RENDERER_SDL_VULKAN)
 static Int get_m_waterReflection() { return TheGlobalData->m_waterReflection==4 ? 3 : TheGlobalData->m_waterReflection; }
@@ -252,6 +253,12 @@ Int frameRateLimitForLevel( Int level )
 	if( level <= 0 || level >= FRAME_RATE_LIMIT_COUNT )
 		return 0;
 	return TheFrameRateLimits[ level ];
+}
+
+Int backgroundFrameRateLimitForLevel( Int level )
+{
+	static const Int limits[ BACKGROUND_FRAME_RATE_LIMIT_COUNT ] = { 0, 60, 45, 30 };
+	return level >= 0 && level < BACKGROUND_FRAME_RATE_LIMIT_COUNT ? limits[ level ] : 0;
 }
 
 static Bool isFrameRateLimit( const OptionDef& def )
@@ -632,6 +639,10 @@ const OptionDef TheOptionCatalog[] =
 	{ "FrameRateLimit",						OPT_WND( "ComboBoxFrameRateLimit" ), "GUI:FrameRateLimit",
 		OPTION_ENUM, APPLY_LIVE, 0, FRAME_RATE_LIMIT_COUNT - 1,
 		get_m_frameRateLimit, set_m_frameRateLimit },
+
+	{ "BackgroundFrameRateLimit",	OPT_WND( "ComboBoxBackgroundFrameRateLimit" ), "GUI:BackgroundFrameRateLimit",
+		OPTION_ENUM, APPLY_LIVE, 0, BACKGROUND_FRAME_RATE_LIMIT_COUNT - 1,
+		get_m_backgroundFrameRateLimit, set_m_backgroundFrameRateLimit },
 
 #if defined(__linux__) || defined(ZH_RENDERER_SDL_VULKAN)
     // The options menu validates a pending enable on the active graphics device.

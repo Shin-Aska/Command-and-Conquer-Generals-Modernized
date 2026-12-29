@@ -264,6 +264,9 @@ enum { FRAME_RATE_LIMIT_COUNT = 7 };
 /** Pictures a second for a stored FrameRateLimit level.  0 is no cap. */
 extern Int frameRateLimitForLevel( Int level );
 
+enum { BACKGROUND_FRAME_RATE_LIMIT_COUNT = 4 };
+extern Int backgroundFrameRateLimitForLevel( Int level );
+
 /** A catalog combo box's entry for a stored value and back: value minus lo, except FrameRateLimit,
 	 whose box lists the rates fastest first while its levels keep the order they were added in. */
 extern Int optionEntryForValue( const OptionDef& def, Int value );

@@ -13,6 +13,10 @@ tracks which Linux features were accepted upstream.
 
 ### Shared
 
+- **Background FPS** under **Options > Display** limits drawing while
+  another window has focus. It defaults to 30 FPS and leaves the match
+  speed unchanged. Choose **Off** to keep the usual frame limit.
+
 - Use **Options > Display > Shader Cache > Compile Missing** to prepare
   shaders and shared Vulkan pipelines for installed maps and campaign
   missions before playing them for the first time.

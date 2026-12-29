@@ -153,6 +153,8 @@ NEW_CONTROLS = [
     (CHECK,  "CheckVSync",             "GUI:VSync"),
     (LABEL,  "LabelFrameRateLimit",    "GUI:FrameRateLimit"),
     (COMBO,  "ComboBoxFrameRateLimit", None),
+    (LABEL,  "LabelBackgroundFrameRateLimit", "GUI:BackgroundFrameRateLimit"),
+    (COMBO,  "ComboBoxBackgroundFrameRateLimit", None),
     (CHECK,  "CheckUseOriginalMainMenu", "GUI:UseOriginalMainMenu"),
     (CHECK,  "CheckClassicGraphics",   "GUI:ClassicGraphics"),
     (LABEL,  "LabelWaterStyle",       "GUI:WaterStyle"),
@@ -410,7 +412,8 @@ GROUP_LAYOUT = [
             ("check", "CheckSmoothMotion"),
             # beside Classic Graphics on the Graphics page if there were room
             # the Screen column is full with the monitor and the resolution note
-            setting("LabelFrameRateLimit", "ComboBoxFrameRateLimit")]),
+            setting("LabelFrameRateLimit", "ComboBoxFrameRateLimit"),
+            setting("LabelBackgroundFrameRateLimit", "ComboBoxBackgroundFrameRateLimit")]),
         ("GUI:OptionsGroupHardware", [
             setting("LabelGraphicsAdapter", "ComboBoxGraphicsAdapter"),
             ("note", "GraphicsAdapterNote")]),

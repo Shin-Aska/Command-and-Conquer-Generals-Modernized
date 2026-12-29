@@ -260,7 +260,15 @@ public:
 	virtual Bool isMultiplayerSession( void );
 	virtual void serviceWindowsOS(void) {};		///< service the native OS
 	virtual Bool isActive(void) {return m_isActive;}	///< returns whether app has OS focus.
-	virtual void setIsActive(Bool isActive) { m_isActive = isActive; };
+	virtual void setIsActive(Bool active)
+	{
+		if (!active && m_isActive)
+			++m_focusLosses;
+		m_isActive = active;
+	}
+	// Offscreen and hidden runs never receive window focus. They have nothing to resume.
+	Bool isInBackground() const { return !m_isActive && m_focusLosses != 0; }
+	UnsignedInt focusLosses() const { return m_focusLosses; }
 
 	/// The device's audio endpoints, for the options menu: the index-th one's id and name, FALSE past
 	/// the last.  An id is what setAudioOutputDevice takes and Options.ini keeps; "" is the default.
@@ -318,6 +326,7 @@ protected:
 	RateReading m_measuredLogicFps;			///< the rate countdowns divide by, 0 shown before there is one
   Bool m_quitting;  ///< true when we need to quit the game
 	Bool m_isActive;	///< app has OS focus.
+	UnsignedInt m_focusLosses;
 
 };
 inline void GameEngine::setQuitting( Bool quitting ) { m_quitting = quitting; }

@@ -12775,6 +12775,34 @@ TEST(frame_rate_limit_round_trips_through_options_ini)
 	TheWritableGlobalData = saved;
 }
 
+TEST(background_frame_rate_limit_is_independent_of_the_normal_limit)
+{
+	CHECK(bootOnce());
+	const OptionDef *def = findOptionDef( "BackgroundFrameRateLimit" );
+	CHECK( def != NULL );
+	CHECK_EQ( (Int)def->kind, (Int)OPTION_ENUM );
+	CHECK_EQ( (Int)def->apply, (Int)APPLY_LIVE );
+	CHECK_EQ( def->hi, BACKGROUND_FRAME_RATE_LIMIT_COUNT - 1 );
+	GlobalData *saved = TheWritableGlobalData;
+	TheWritableGlobalData = NEW GlobalData;
+	CHECK_EQ( backgroundFrameRateLimitForLevel( TheGlobalData->m_backgroundFrameRateLimit ), 30 );
+	CHECK_EQ( backgroundFrameRateLimitForLevel( optionDefaultValue(*def) ), 30 );
+	UserPreferences pref;
+	pref[ AsciiString("FrameRateLimit") ] = AsciiString("2");
+	const Int expected[] = { 0, 60, 45, 30 };
+	for (Int level = 0; level < BACKGROUND_FRAME_RATE_LIMIT_COUNT; ++level)
+	{
+		AsciiString value;
+		value.format("%d", level);
+		pref[ AsciiString("BackgroundFrameRateLimit") ] = value;
+		loadOptionsFromPreferences(pref);
+		CHECK_EQ( backgroundFrameRateLimitForLevel( TheGlobalData->m_backgroundFrameRateLimit ), expected[level] );
+		CHECK_EQ( frameRateLimitForLevel( TheGlobalData->m_frameRateLimit ), 144 );
+	}
+	delete TheWritableGlobalData;
+	TheWritableGlobalData = saved;
+}
+
 /** Retired layout preferences migrate without changing independent display or keyboard choices. */
 TEST(hud_layout_and_width_round_trip_through_options_ini)
 {

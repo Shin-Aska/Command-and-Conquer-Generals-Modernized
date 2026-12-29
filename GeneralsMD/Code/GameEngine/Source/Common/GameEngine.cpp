@@ -658,6 +658,7 @@ GameEngine::GameEngine( void )
 	m_logicRateSampleFrame = 0;
 	m_quitting = FALSE;
 	m_isActive = FALSE;
+	m_focusLosses = 0;
 
 #if defined(_WIN32) && defined(_MSC_VER)
 	_Module.Init(NULL, ApplicationHInstance);
@@ -4111,8 +4112,8 @@ extern HWND ApplicationHWnd;
 /* The picture cap (GitHub #149, #153): the rate a pass may present at, 0 for none.  An uncapped
 	 picture held a card at 100% and 86 C, and the main menu, which draws next to nothing, ran it
 	 hottest.  A match holds the FrameRateLimit row, and so does the shell once the player picks a
-	 limit; Off leaves the shell at 60, the one place where Off still caps (a v4.1.0 player read the
-	 old shell's fixed 60 as a lock the menu could not change).  Never under the logic's own rate, so
+	 limit. Off leaves the shell at 60. A background window can have a lower cap.
+	 Never under the logic's own rate, so
 	 a pass a tick is always there to be had; the pacer runs
 	 the ticks on the wall clock and catches up in a pass, and a wait outside it moves none of them.
 	 None at all for -noFPSLimit and for a pass that ran a logic frame a pass (-headless, -turbo, a
@@ -4126,6 +4127,12 @@ static Int renderCapFramesPerSecond( Int logicFps )
 	Int fps = frameRateLimitForLevel( TheGlobalData->m_frameRateLimit );
 	if (fps == 0 && (!TheGameLogic->isInGame() || TheGameLogic->isInShellGame()))
 		fps = SHELL_FRAME_RATE_CAP;
+	if (TheGameEngine->isInBackground())
+	{
+		const Int background = backgroundFrameRateLimitForLevel( TheGlobalData->m_backgroundFrameRateLimit );
+		if (background > 0 && (fps == 0 || background < fps))
+			fps = background;
+	}
 	if (fps > 0 && fps < logicFps)
 		fps = logicFps;
 	return fps;

@@ -677,6 +677,7 @@ GlobalData::GlobalData()
 	m_msaaLevel = 0;
 	m_vsync = FALSE;
 	m_frameRateLimit = 0;
+	m_backgroundFrameRateLimit = 3;	// 30 FPS
 	m_noFrameRateCap = FALSE;
 	m_direct3D11 = TRUE;
 	m_direct3D11DumpPath.clear();
