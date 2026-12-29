@@ -13,6 +13,10 @@ tracks which Linux features were accepted upstream.
 
 ### Shared
 
+- Use **Options > Display > Shader Cache > Compile Missing** to prepare
+  shaders and shared Vulkan pipelines for installed maps and campaign
+  missions before playing them for the first time.
+
 - The game now reuses compiled shaders and Vulkan pipelines between
   launches to reduce stutter. Changing graphics cards or drivers can
   require a fresh cache.

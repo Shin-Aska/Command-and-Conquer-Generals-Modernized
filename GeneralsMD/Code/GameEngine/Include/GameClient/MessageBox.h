@@ -50,6 +50,12 @@ GameWindow *MessageBoxOk(UnicodeString titleString,UnicodeString bodyString,Game
 
 GameWindow *MessageBoxCancel(UnicodeString titleString,UnicodeString bodyString,GameWinMsgBoxFunc cancelCallback);///< convenience function for displaying a Message box with Cancel button
 
+// A pair of named actions and Cancel. A null primary callback disables that action.
+GameWindow *MessageBoxActions(const UnicodeString &title, const UnicodeString &body,
+	const UnicodeString &primary, GameWinMsgBoxFunc onPrimary,
+	const UnicodeString &secondary, GameWinMsgBoxFunc onSecondary);
+void MessageBoxSetStatus(GameWindow *root, const UnicodeString &line);
+
 /** Lays a box made from MessageBox.wnd or QuitMessageBox.wnd (root is the layout's top window) out
 	* as the menu language's question box (UIStyle's box, 720 wide, growing 28 px a body line), draws
 	* it in code and lets Escape and Enter answer it: Escape presses Cancel, else No, else OK; Enter

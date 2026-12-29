@@ -56,6 +56,7 @@
 #include "GameClient/KeyDefs.h"
 #include "GameClient/GameWindowManager.h"
 #include "GameClient/MessageBox.h"
+#include "GameClient/GadgetPushButton.h"
 #include "GameClient/DisplayString.h"
 #include "GameClient/DisplayStringManager.h"
 #include "GameClient/GameText.h"
@@ -333,6 +334,41 @@ GameWindow *MessageBoxYesNoCancel(UnicodeString titleString,UnicodeString bodySt
 		FALSE, MSG_BOX_NO | MSG_BOX_YES | MSG_BOX_CANCEL, titleString, bodyString, lit );
 }
 
+
+GameWindow *MessageBoxActions(const UnicodeString &title, const UnicodeString &body,
+	const UnicodeString &primary, GameWinMsgBoxFunc onPrimary,
+	const UnicodeString &secondary, GameWinMsgBoxFunc onSecondary)
+{
+	GameWindow *root = MessageBoxYesNoCancel(title, body, onPrimary, onSecondary, NULL);
+	GameWindow *parent = root ? menuBoxParent(root) : NULL;
+	MenuBox *box = parent ? (MenuBox *)parent->winGetUserData() : NULL;
+	if (!box) return root;
+
+	// Use the full footer for the action names instead of the Yes/No shortcut hint.
+	box->hint->setText(UnicodeString::TheEmptyString);
+	GameWindow *other = TheWindowManager->winGetWindowFromId(parent, NAMEKEY("MessageBox.wnd:ButtonNo"));
+	GadgetButtonSetText(box->enterKey, primary);
+	GadgetButtonSetText(other, secondary);
+	box->enterKey->winEnable(onPrimary != NULL);
+	Int x = UIStyle::px(UIStyle::BOX_PAD);
+	for (GameWindow *key : {box->escapeKey, other, box->enterKey}) {
+		Int left, top, width, height;
+		key->winGetPosition(&left, &top);
+		key->winGetSize(&width, &height);
+		const Int w = UIStyle::px(key == box->escapeKey ? 144 : 240);
+		key->winSetPosition(x, top);
+		key->winSetSize(w, height);
+		x += w + UIStyle::px(UIStyle::BOX_KEY_GAP);
+	}
+	return root;
+}
+
+void MessageBoxSetStatus(GameWindow *root, const UnicodeString &line)
+{
+	GameWindow *parent = menuBoxParent(root);
+	MenuBox *box = parent ? (MenuBox *)parent->winGetUserData() : NULL;
+	if (box && !box->lines.empty()) box->lines.front()->setText(line);
+}
 
 GameWindow *MessageBoxOkCancel(UnicodeString titleString,UnicodeString bodyString,GameWinMsgBoxFunc okCallback,GameWinMsgBoxFunc cancelCallback)///< convenience function for displaying a Message box with Ok and Cancel buttons
 {

@@ -362,6 +362,16 @@ Campaign *CampaignManager::findMenuCampaign( AsciiString campaign )
 	return entry;
 }
 
+std::vector<AsciiString> CampaignManager::missionMapPaths() const
+{
+	// Include challenge and mod campaigns even when they have no chapter button.
+	std::vector<AsciiString> paths;
+	for (const Campaign *campaign : m_campaignList)
+		for (const Mission *mission : campaign->m_missions)
+			if (mission->m_mapName.isNotEmpty()) paths.push_back(mission->m_mapName);
+	return paths;
+}
+
 std::vector<Campaign *> CampaignManager::chapterCampaigns() const
 {
 	std::vector<Campaign *> result;

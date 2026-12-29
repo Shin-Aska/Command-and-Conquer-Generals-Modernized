@@ -91,6 +91,11 @@
 #include "Platform/ModernWaterBuild.h"
 #include "Platform/RendererCapabilities.h"
 #include "Platform/RenderScale.h"
+#if defined(ZH_RENDERER_SDL_VULKAN)
+#include "Platform/RenderWarmup.h"
+#include "Platform/ShaderCache.h"
+#include "GameClient/MapPipelineCatalog.h"
+#endif
 #include "Platform/WaterScreenReflection.h"
 #if defined(__linux__) || defined(ZH_RENDERER_SDL_VULKAN)
 #include "Platform/HardwareRaySun.h"
@@ -344,6 +349,139 @@ Bool OptionsHotkeysSystem( UnsignedInt msg, GameWindow *control, WindowMsgData r
 Bool OptionsHotkeysKey( UnsignedByte key, Int state );
 void OptionsHotkeysSave( void );
 void OptionsHotkeysClose( void );
+
+#if defined(ZH_RENDERER_SDL_VULKAN)
+namespace {
+enum class ShaderStep { Idle, Open, Scan, Start, Shaders, Prepare, Pipelines };
+struct ShaderBuild {
+	ShaderStep step = ShaderStep::Idle;
+	bool rebuild = false;
+	GameWindow *window = nullptr;
+	MapPipelineCatalog maps;
+	ShaderCache::Progress shaders{};
+	unsigned queued = 0, failed = 0;
+} shaderBuild;
+
+void openShaderCache()
+{
+	const UnicodeString title = TheGameText->fetch("GUI:ShaderCacheTitle");
+	if (!ShaderCache::Available() || !TheDisplay) {
+		MessageBoxOk(title, TheGameText->fetch("GUI:ShaderCacheError"), nullptr);
+		return;
+	}
+	const auto cache = ShaderCache::Inspect();
+	const auto stats = ShaderCache::Stats();
+	UnicodeString body;
+	body.format(TheGameText->fetch("GUI:ShaderCacheStatus"), int(cache.Files), int((cache.Bytes + 1023) / 1024),
+		int(stats.Hits), int(stats.Compiled));
+	// The message box closes after the callback. Open the progress box on the next UI tick.
+	MessageBoxActions(title, body, TheGameText->fetch("GUI:ShaderCacheCompile"),
+		[] { shaderBuild.step = ShaderStep::Open; }, TheGameText->fetch("GUI:ShaderCacheRebuild"),
+		[] { shaderBuild.step = ShaderStep::Open; shaderBuild.rebuild = true; });
+}
+
+void cancelShaderBuild()
+{
+	if (shaderBuild.step == ShaderStep::Pipelines && TheDisplay)
+		TheDisplay->preloadRenderPipelines(RenderWarmupPhase::CancelMaps, &shaderBuild.maps.batch);
+	ShaderCache::Cancel();
+	shaderBuild = {};
+}
+
+void finishShaderBuild(const UnicodeString &body)
+{
+	TheWindowManager->winDestroy(shaderBuild.window);
+	shaderBuild = {};
+	MessageBoxOk(TheGameText->fetch("GUI:ShaderCacheTitle"), body, nullptr);
+}
+
+void updateShaderCache()
+{
+	if (shaderBuild.step == ShaderStep::Idle) return;
+	UnicodeString body;
+	auto &maps = shaderBuild.maps;
+	auto &shaders = shaderBuild.shaders;
+	const auto &stats = maps.batch.Stats;
+	switch (shaderBuild.step) {
+	case ShaderStep::Open:
+		shaderBuild.window = MessageBoxCancel(TheGameText->fetch("GUI:ShaderCacheTitle"),
+			TheGameText->fetch("GUI:ShaderCachePreparing"), cancelShaderBuild);
+		if (!shaderBuild.window) { cancelShaderBuild(); return; }
+		if (!shaderBuild.rebuild) maps.begin();
+		shaderBuild.step = shaderBuild.rebuild ? ShaderStep::Start : ShaderStep::Scan;
+		return;
+	case ShaderStep::Scan:
+		if (maps.scan()) shaderBuild.step = ShaderStep::Start;
+		body.format(TheGameText->fetch("GUI:ShaderCacheScan"), int(maps.scanned), int(maps.paths.size()));
+		MessageBoxSetStatus(shaderBuild.window, body);
+		return;
+	case ShaderStep::Start:
+		if (!TheDisplay->preloadRenderPipelines(RenderWarmupPhase::CollectShaders) || !ShaderCache::Start(shaderBuild.rebuild)) {
+			finishShaderBuild(TheGameText->fetch("GUI:ShaderCacheError"));
+			return;
+		}
+		shaderBuild.step = ShaderStep::Shaders;
+		break;
+	case ShaderStep::Shaders:
+		break;
+	case ShaderStep::Prepare:
+		if (!TheDisplay->preloadRenderPipelines(RenderWarmupPhase::PrepareMaps, &maps.batch)) {
+			finishShaderBuild(TheGameText->fetch("GUI:ShaderCacheError"));
+			return;
+		}
+		shaderBuild.queued = stats.Pending;
+		shaderBuild.failed = stats.Failed;
+		shaderBuild.step = ShaderStep::Pipelines;
+		return;
+	case ShaderStep::Pipelines:
+		TheDisplay->preloadRenderPipelines(RenderWarmupPhase::PollMaps, &maps.batch);
+		shaderBuild.failed += stats.Failed;
+		if (stats.Pending) {
+			body.format(TheGameText->fetch("GUI:ShaderCachePipelines"), int(shaderBuild.queued - stats.Pending), int(shaderBuild.queued));
+			MessageBoxSetStatus(shaderBuild.window, body);
+			return;
+		}
+		DEBUG_LOG(("ShaderCache: manual pipelines queued %u, failed %u, maps %u, skipped %u\n",
+			shaderBuild.queued, shaderBuild.failed, maps.scanned - maps.skipped, maps.skipped));
+		break;
+	case ShaderStep::Idle:
+		return;
+	}
+	if (shaderBuild.step == ShaderStep::Shaders) {
+		shaders = ShaderCache::Poll();
+		if (shaders.Running) {
+			body.format(TheGameText->fetch("GUI:ShaderCacheProgress"), int(shaders.Done), int(shaders.Total));
+			MessageBoxSetStatus(shaderBuild.window, body);
+			return;
+		}
+		if (!shaderBuild.rebuild) {
+			shaderBuild.step = ShaderStep::Prepare;
+			MessageBoxSetStatus(shaderBuild.window, TheGameText->fetch("GUI:ShaderCacheQueue"));
+			return;
+		}
+	}
+	const auto cache = ShaderCache::Inspect();
+	const unsigned reused = shaders.Total - shaders.Compiled - shaders.Failed;
+	DEBUG_LOG(("ShaderCache: manual build saved %u, reused %u, failed %u\n", shaders.Compiled, reused, shaders.Failed));
+	body.format(TheGameText->fetch("GUI:ShaderCacheResult"), int(shaders.Compiled), int(reused),
+		int(shaders.Failed), int(cache.Files), int((cache.Bytes + 1023) / 1024));
+	if (!shaderBuild.rebuild) {
+		UnicodeString result;
+		result.format(TheGameText->fetch("GUI:ShaderCacheMaps"), int(maps.scanned - maps.skipped), int(maps.skipped));
+		body.concat(result);
+		if (shaderBuild.failed) {
+			body.concat(TheGameText->fetch("GUI:ShaderCachePipelineError"));
+		} else if (shaderBuild.queued) {
+			result.format(TheGameText->fetch("GUI:ShaderCachePipelineSaved"), int(shaderBuild.queued));
+			body.concat(result);
+		} else {
+			body.concat(TheGameText->fetch("GUI:ShaderCachePipelineCurrent"));
+		}
+	}
+	finishShaderBuild(body);
+}
+}
+#endif
 
 // The wave and reflection controls require the SDL Modern water backend.
 static Bool modernWaterSettingsSupported( void )
@@ -3741,6 +3879,13 @@ void OptionsMenuInit( WindowLayout *layout, void *userData )
 	fillCatalogWidgets();
 	OptionsHotkeysInit();
 	OptionsModsInit();
+	if (GameWindow *cache = TheWindowManager->winGetWindowFromId(NULL, NAMEKEY("OptionsMenu.wnd:ButtonShaderCache"))) {
+#if defined(ZH_RENDERER_SDL_VULKAN)
+		cache->winEnable((!TheGameLogic->isInGame() || TheGameLogic->isInShellGame()) && !TheGameSpyInfo);
+#else
+		cache->winHide(TRUE);
+#endif
+	}
 	// Reset last opening's match locks before applying the current context below.
 	comboBoxLANIP->winEnable(TRUE);
 	if( comboBoxOnlineIP ) comboBoxOnlineIP->winEnable(TRUE);
@@ -3878,6 +4023,10 @@ void OptionsMenuInit( WindowLayout *layout, void *userData )
 //-------------------------------------------------------------------------------------------------
 void OptionsMenuShutdown( WindowLayout *layout, void *userData )
 {
+#if defined(ZH_RENDERER_SDL_VULKAN)
+	if (shaderBuild.window) TheWindowManager->winDestroy(shaderBuild.window);
+	cancelShaderBuild();
+#endif
 	OptionsModsClose();
     releaseOptionsInput();
 /* moved into the back button stuff
@@ -3905,6 +4054,9 @@ void OptionsMenuShutdown( WindowLayout *layout, void *userData )
 void OptionsMenuUpdate( WindowLayout *layout, void *userData )
 {
 	OptionsModsUpdate();
+#if defined(ZH_RENDERER_SDL_VULKAN)
+	updateShaderCache();
+#endif
 
 }  // end OptionsMenuUpdate
 
@@ -4093,6 +4245,12 @@ WindowMsgHandledType OptionsMenuSystem( GameWindow *window, UnsignedInt msg,
 			GameWindow *control = (GameWindow *)mData1;
 			Int controlID = control->winGetWindowId();
 
+#if defined(ZH_RENDERER_SDL_VULKAN)
+			if (controlID == NAMEKEY("OptionsMenu.wnd:ButtonShaderCache") && control->winGetEnabled()) {
+				openShaderCache();
+				return MSG_HANDLED;
+			}
+#endif
 			for( Int page = 0; page < OPTIONS_PAGE_COUNT; ++page )
 				if( controlID == optionsTabID[ page ] )
 				{

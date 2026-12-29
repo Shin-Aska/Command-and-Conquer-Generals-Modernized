@@ -2815,6 +2815,74 @@ GUI:OptionsGroupMenus
 "Menus"
 END
 
+GUI:ShaderCacheButton
+"Shader Cache..."
+END
+
+TOOLTIP:ButtonShaderCache
+"Compile common shaders ahead of time to reduce pauses during play. The game also saves shaders automatically as it uses them."
+END
+
+GUI:ShaderCacheTitle
+"Shader Cache"
+END
+
+GUI:ShaderCacheStatus
+"%d shaders on disk (%d KiB).\nThe renderer reused %d and compiled %d this session.\n\nCompile Missing prepares shaders and shared Vulkan pipelines for maps and missions. Rebuild Cache replaces existing shaders."
+END
+
+GUI:ShaderCachePreparing
+"Collecting shader variants..."
+END
+
+GUI:ShaderCacheCompile
+"Compile Missing"
+END
+
+GUI:ShaderCacheRebuild
+"Rebuild Cache"
+END
+
+GUI:ShaderCacheProgress
+"Preparing shaders... %d of %d"
+END
+
+GUI:ShaderCacheScan
+"Scanning maps and missions... %d of %d"
+END
+
+GUI:ShaderCacheQueue
+"Preparing map and mission pipelines..."
+END
+
+GUI:ShaderCachePipelines
+"Preparing Vulkan pipelines... %d of %d"
+END
+
+GUI:ShaderCacheMaps
+"\nScanned %d maps and missions. Skipped %d."
+END
+
+GUI:ShaderCachePipelineSaved
+"\nPrepared %d pipelines. Vulkan cache saved."
+END
+
+GUI:ShaderCachePipelineCurrent
+"\nVulkan pipeline cache is up to date."
+END
+
+GUI:ShaderCachePipelineError
+"\nSome pipelines could not be prepared or saved."
+END
+
+GUI:ShaderCacheResult
+"Shaders compiled %d. Reused %d. Failed %d.\n\n%d shaders on disk (%d KiB)."
+END
+
+GUI:ShaderCacheError
+"Could not prepare the shader cache. Check that the game can write to your user data folder."
+END
+
 GUI:AssetPreloading
 "Preload Assets"
 END

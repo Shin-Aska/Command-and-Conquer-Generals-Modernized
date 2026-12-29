@@ -139,6 +139,7 @@ CHECK, LABEL, COMBO, SLIDER = "Retaliation", "DetailLabel", "ComboBoxDetail", "S
 # The fork's own controls.  Where they stand is decided below with everything else.
 #   (template, name, text key)
 NEW_CONTROLS = [
+    ("ButtonFirewallRefresh", "ButtonShaderCache", "GUI:ShaderCacheButton"),
     (LABEL,  "LabelMonitor",           "GUI:Monitor"),
     (COMBO,  "ComboBoxMonitor",        None),
     (LABEL,  "LabelGraphicsAdapter",   "GUI:GraphicsAdapter"),
@@ -416,7 +417,8 @@ GROUP_LAYOUT = [
         # from Interface, whose first column ran past the page once HUD took Layout and HUD Width
         ("GUI:OptionsGroupMenus", [
             setting("LabelMenuTransitionSpeed", "SliderMenuTransitionSpeed", "ValueMenuTransitionSpeed"),
-            ("check", "CheckAssetPreloading")])]),
+            ("check", "CheckAssetPreloading"),
+            ("button", "ButtonShaderCache")])]),
 
     ("PageGraphics", [
         # the particle limit went to Effects' Particles group to make room for the quality slider
@@ -596,6 +598,8 @@ MORE_BUTTON = (604, 66, 156, 28)
 
 
 def item_height(item):
+    if item == ("button", "ButtonShaderCache"):
+        return ROW_HEIGHT  # last row, no gap below it
     if item[0] == "note":
         return note_height(item[1]) + 4
     return {"setting": SETTING_PITCH, "check": CHECK_PITCH, "button": BUTTON_PITCH}[item[0]]
@@ -1448,6 +1452,16 @@ def selfcheck():
     for key in ("GUI:OptionsMore", "GUI:OptionsLess"):
         if key not in keys:
             problems.append("%s is missing its page navigation caption" % key)
+
+    display = layout.find("PageDisplay")
+    cache = layout.find("ButtonShaderCache")
+    if not cache or cache not in display.children or cache.rect[1] < layout.find("CheckAssetPreloading").rect[3]:
+        problems.append("Shader Cache must follow Preload Assets on Display")
+    for key in ("GUI:ShaderCacheButton", "TOOLTIP:ButtonShaderCache", "GUI:ShaderCacheTitle",
+                "GUI:ShaderCacheStatus", "GUI:ShaderCacheCompile", "GUI:ShaderCacheRebuild",
+                "GUI:ShaderCachePreparing", "GUI:ShaderCacheProgress", "GUI:ShaderCacheResult", "GUI:ShaderCacheError"):
+        if key not in keys:
+            problems.append("the shader cache needs %s in Patch.str" % key)
 
     menu_page = layout.find("PageInterface")
     original_menu = layout.find("CheckUseOriginalMainMenu")
