@@ -1,0 +1,110 @@
+--- a/src/gpu/vulkan/SDL_gpu_vulkan.c
++++ b/src/gpu/vulkan/SDL_gpu_vulkan.c
+@@ -61,6 +61,7 @@
+     Uint8 MSFT_layered_driver;
+     // Only required for decoding HDR ASTC textures
+     Uint8 EXT_texture_compression_astc_hdr;
++    Uint8 EXT_pipeline_creation_feedback;
+ } VulkanExtensions;
+
+ // Defines
+@@ -1116,6 +1117,7 @@
+
+ struct VulkanRenderer
+ {
++    struct GM_PipelineCache *gmCache;
+     bool zhrRayRequested, zhrRayOptional, zhrRayEnabled;
+     Uint32 zhrInstanceApiVersion;
+     VkInstance instance;
+@@ -1236,6 +1238,8 @@
+     PFN_##func func;
+ #include "SDL_gpu_vulkan_vkfuncs.h"
+ };
++
++#include "SDL_gpu_vulkan_pipeline_cache.inc"
+
+ // Forward declarations
+
+@@ -5077,6 +5081,7 @@
+     SDL_DestroyMutex(renderer->descriptorSetLayoutFetchLock);
+     SDL_DestroyMutex(renderer->windowLock);
+
++    GM_ClosePipelineCache(renderer);
+     renderer->vkDestroyDevice(renderer->logicalDevice, NULL);
+     renderer->vkDestroyInstance(renderer->instance, NULL);
+
+@@ -6625,14 +6630,7 @@
+     vkPipelineCreateInfo.basePipelineHandle = VK_NULL_HANDLE;
+     vkPipelineCreateInfo.basePipelineIndex = 0;
+
+-    // TODO: enable pipeline caching
+-    vulkanResult = renderer->vkCreateGraphicsPipelines(
+-        renderer->logicalDevice,
+-        VK_NULL_HANDLE,
+-        1,
+-        &vkPipelineCreateInfo,
+-        NULL,
+-        &graphicsPipeline->pipeline);
++    vulkanResult = GM_CreatePipeline(renderer, &vkPipelineCreateInfo, NULL, &graphicsPipeline->pipeline);
+
+     SDL_stack_free(vertexInputBindingDescriptions);
+     SDL_stack_free(vertexInputAttributeDescriptions);
+@@ -6761,13 +6759,7 @@
+     vkShaderCreateInfo.basePipelineHandle = (VkPipeline)VK_NULL_HANDLE;
+     vkShaderCreateInfo.basePipelineIndex = 0;
+
+-    vulkanResult = renderer->vkCreateComputePipelines(
+-        renderer->logicalDevice,
+-        (VkPipelineCache)VK_NULL_HANDLE,
+-        1,
+-        &vkShaderCreateInfo,
+-        NULL,
+-        &vulkanComputePipeline->pipeline);
++    vulkanResult = GM_CreatePipeline(renderer, NULL, &vkShaderCreateInfo, &vulkanComputePipeline->pipeline);
+
+     if (vulkanResult != VK_SUCCESS) {
+         VULKAN_INTERNAL_DestroyComputePipeline(renderer, vulkanComputePipeline);
+@@ -11282,6 +11274,7 @@
+     }
+         CHECK(KHR_swapchain)
+         else CHECK(KHR_maintenance1) else CHECK(KHR_driver_properties) else CHECK(KHR_portability_subset) else CHECK(MSFT_layered_driver) else CHECK(EXT_texture_compression_astc_hdr)
++        else CHECK(EXT_pipeline_creation_feedback)
+ #undef CHECK
+     }
+
+@@ -11297,7 +11290,8 @@
+         supports->KHR_driver_properties +
+         supports->KHR_portability_subset +
+         supports->MSFT_layered_driver +
+-        supports->EXT_texture_compression_astc_hdr);
++        supports->EXT_texture_compression_astc_hdr +
++        supports->EXT_pipeline_creation_feedback);
+ }
+
+ static inline void CreateDeviceExtensionArray(
+@@ -11315,6 +11309,7 @@
+     CHECK(KHR_portability_subset)
+     CHECK(MSFT_layered_driver)
+     CHECK(EXT_texture_compression_astc_hdr)
++    CHECK(EXT_pipeline_creation_feedback)
+ #undef CHECK
+ }
+
+@@ -13057,12 +13052,17 @@
+         }
+     }
+
++    if (!SDL_getenv("ZH_SHADER_CACHE_LOG") || !SDL_HasProperty(props, "gm.vulkan.pipeline_cache_dir")) {
++        renderer->supports.EXT_pipeline_creation_feedback = 0;
++    }
+     if (!VULKAN_INTERNAL_CreateLogicalDevice(renderer, &features)) {
+         SET_STRING_ERROR("Failed to create logical device!");
+         SDL_free(renderer);
+         SDL_Vulkan_UnloadLibrary();
+         return NULL;
+     }
++
++    GM_OpenPipelineCache(renderer, props);
+
+     /* Publish actual enabled draw capabilities after logical-device creation and optional-ray fallback. */
+     SDL_SetBooleanProperty(renderer->props, "zhr.vulkan.enabled.multi_draw_indirect",

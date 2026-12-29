@@ -86,6 +86,17 @@ struct ZHR_SDLRayScene {
     bool profilePending, profileHadBuild;
 };
 
+bool GM_SDLSavePipelineCache(SDL_GPUDevice *device)
+{
+#ifdef GM_VULKAN_PIPELINE_CACHE
+    if (device && !SDL_strcmp(SDL_GetGPUDeviceDriver(device), "vulkan")) {
+        VulkanRenderer *r = (VulkanRenderer *)device->driverData;
+        return r->gmCache && GM_SavePipelineCache(r, r->gmCache);
+    }
+#endif
+    return false;
+}
+
 bool ZHR_SDLRayQuerySupported(SDL_GPUDevice *device, char *diagnostic, size_t capacity)
 {
     if (!device || SDL_strcmp(SDL_GetGPUDeviceDriver(device), "vulkan")) {
@@ -572,7 +583,11 @@ static ZHR_SDLRayScene *ZHR_RayCreateScene(SDL_GPUDevice *device, const float *x
     pipeline.layout = s->layout;
     pipeline.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
     pipeline.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT; pipeline.stage.module = shader; pipeline.stage.pName = "main";
+#ifdef GM_VULKAN_PIPELINE_CACHE
+    VkResult result = GM_CreatePipeline(r, NULL, &pipeline, &s->pipeline);
+#else
     VkResult result = r->vkCreateComputePipelines(r->logicalDevice, VK_NULL_HANDLE, 1, &pipeline, NULL, &s->pipeline);
+#endif
     r->vkDestroyShaderModule(r->logicalDevice, shader, NULL);
     if (result != VK_SUCCESS) goto fail;
     ZHR_RayProfileInit(s);

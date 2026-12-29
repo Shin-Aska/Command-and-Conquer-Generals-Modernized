@@ -3174,6 +3174,18 @@ endif()
 if(TARGET sdl3shadercompile)
   add_lib_test(test_shader_cache sdl3shadercompile)
   set_target_properties(test_shader_cache PROPERTIES CXX_STANDARD 17)
+  if(_zh_sidecar)
+    file(STRINGS ${LIBSRC}/SDL3/src/gpu/vulkan/SDL_gpu_vulkan.c _zh_pipeline_cache
+      REGEX "include.*SDL_gpu_vulkan_pipeline_cache.inc")
+    if(_zh_pipeline_cache)
+      add_lib_test(test_vulkan_pipeline_cache sdl3shadercompile)
+      target_include_directories(test_vulkan_pipeline_cache PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/sdlgpu-sidecar)
+      set_target_properties(test_vulkan_pipeline_cache PROPERTIES CXX_STANDARD 17)
+      set_tests_properties(test_vulkan_pipeline_cache PROPERTIES SKIP_RETURN_CODE 77 RUN_SERIAL TRUE)
+    else()
+      message(WARNING "SDL3 lacks the Vulkan pipeline cache patch. Refresh the renderer sources with Tools/vendor.sh --sdl-gpu-only.")
+    endif()
+  endif()
 endif()
 
 # T1c (defect 17): the water grid's step, moved to the top of each logic frame, against the original

@@ -6,6 +6,8 @@
 extern "C" {
 #endif
 #define ZHR_SDL_RAY_QUERY_PROPERTY "zhr.vulkan.ray_query"
+/* Checkpoint the manual warmup without waiting for the device to shut down. */
+bool GM_SDLSavePipelineCache(SDL_GPUDevice *device);
 /* Best effort on the normally ranked Vulkan adapter; does not select a backend/GPU. */
 #define ZHR_SDL_RAY_QUERY_OPTIONAL_PROPERTY "zhr.vulkan.ray_query_optional"
 typedef struct ZHR_SDLRayScene ZHR_SDLRayScene;

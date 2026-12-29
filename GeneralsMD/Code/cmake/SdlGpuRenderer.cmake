@@ -155,7 +155,7 @@ function(zh_add_sdl_gpu_dependencies)
   if(_zh_vulkan_sidecar)
     # Only an already-patched SDL implementation consumes these optional project sidecars.
     # Vanilla SDL remains untouched and builds the ordinary Vulkan backend without them.
-    foreach(_sidecar SDL_gpu_vulkan_rayquery.h SDL_gpu_vulkan_rayquery.inc
+    foreach(_sidecar SDL_gpu_vulkan_pipeline_cache.inc SDL_gpu_vulkan_rayquery.h SDL_gpu_vulkan_rayquery.inc
                      SDL_gpu_vulkan_water_ray_filter.h SDL_gpu_vulkan_water_ray_filter.inc)
       configure_file("${LIBSRC}/${_sidecar}" "${LIBSRC}/SDL3/src/gpu/vulkan/${_sidecar}" COPYONLY)
       # A narrow include root avoids Libraries/Source/debug shadowing libstdc++'s debug headers.

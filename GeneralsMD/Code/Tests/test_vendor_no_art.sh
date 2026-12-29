@@ -65,6 +65,7 @@ mkdir -p "$sources/SDL3/src/gpu/vulkan"
 printf '// synthetic patched Vulkan dependency sentinel\n' \
   > "$sources/SDL3/src/gpu/vulkan/SDL_gpu_vulkan.c"
 cp "$code"/Libraries/Source/SDL_gpu_vulkan_{rayquery,water_ray_filter}.{h,inc} "$sources/"
+cp "$code/Libraries/Source/SDL_gpu_vulkan_pipeline_cache.inc" "$sources/"
 VENDOR_TEST_SDL_HASH=$(sed -nE "s/^  if \[ .* != '([0-9a-f]{64})' \]; then$/\1/p" "$fixture/Tools/vendor.sh")
 [ "${#VENDOR_TEST_SDL_HASH}" -eq 64 ] || fail 'cannot find current private SDL Vulkan source hash'
 export VENDOR_TEST_SDL_HASH
@@ -97,6 +98,8 @@ export VENDOR_TEST_REQUESTS="$temporary/requests"
 
 bash "$fixture/Tools/vendor.sh" --no-art > "$temporary/no-art.log" 2>&1 \
   || { cat "$temporary/no-art.log"; fail '--no-art failed'; }
+cmp "$sources/SDL_gpu_vulkan_pipeline_cache.inc" "$sources/SDL3/src/gpu/vulkan/SDL_gpu_vulkan_pipeline_cache.inc" \
+  || fail '--no-art omitted the Vulkan pipeline cache'
 [ ! -s "$VENDOR_TEST_REQUESTS" ] || fail '--no-art queried or downloaded an art resource'
 [ ! -e "$fixture/../Run" ] || fail '--no-art created a game-art folder'
 grep -q 'skipping upscaled art (--no-art)' "$temporary/no-art.log" \

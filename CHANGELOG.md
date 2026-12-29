@@ -13,7 +13,9 @@ tracks which Linux features were accepted upstream.
 
 ### Shared
 
-- The game now saves compiled shaders between launches to reduce stutter.
+- The game now reuses compiled shaders and Vulkan pipelines between
+  launches to reduce stutter. Changing graphics cards or drivers can
+  require a fresh cache.
 
 - With asset preloading on, the animated main menu prepares its effects
   during the three-second title screen to prevent a hitch when it first opens.

@@ -43,6 +43,7 @@
 #include "SdlSunShadowDebug.h"
 #if defined(ZH_SDL_GPU_VULKAN_SIDECAR)
 #include "SDL_gpu_vulkan_rayquery.h"
+#include "sdl3shadercache.h"
 #endif
 #include <stdio.h>
 #include <stdlib.h>
@@ -291,6 +292,8 @@ SdlGpuFrame * SdlGpuFrame::Create_With_Diagnostics(SDL_Window *window, unsigned 
 	auto createDevice = [debug, configuredDriver, adapters](bool requireRayQuery, bool allowRayQuery) {
 		SDL_PropertiesID props = SDL_CreateProperties();
 #if defined(ZH_SDL_GPU_VULKAN_SIDECAR)
+		const char *cacheDir = ShaderCache::Directory();
+		if (*cacheDir) SDL_SetStringProperty(props, "gm.vulkan.pipeline_cache_dir", cacheDir);
 		// The Vulkan backend reports eligible UUID/name pairs from the very
 		// same instance that ranks devices. A retry gets a fresh list.
 		const SDL_PropertiesID list = adapters ? SDL_CreateProperties() : 0;

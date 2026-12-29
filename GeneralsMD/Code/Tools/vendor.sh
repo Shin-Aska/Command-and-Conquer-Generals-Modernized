@@ -528,7 +528,7 @@ install_sdl3_rayquery_patch() {
   local destination="$libraries/Source/SDL3"
   local source="$destination/src/gpu/vulkan/SDL_gpu_vulkan.c"
   local patch="$libraries/Source/sdl3-vulkan-rayquery.patch"
-  # Exact SDL 3.4.16 states: pristine, ray query, ordered draw, adapter selection.
+  # Exact SDL 3.4.16 states: pristine, ray query, ordered draw, adapter selection, pipeline cache.
   # An ignored checkout may already carry the earlier patch; upgrade it explicitly.
   # Unknown local edits fail without being overwritten or mistaken for a new version.
   local hash
@@ -542,7 +542,8 @@ install_sdl3_rayquery_patch() {
         git -C "$destination" -c core.autocrlf=false apply \
         "$libraries/Source/sdl3-vulkan-rayquery-optional-migration.patch" ;;
     0f3205b56c401267c5be002cd618b31f15cd0351188133e6b0376154d460df6d|\
-    87f5befc23ee82ff49a616b137e39bb28ca2e767467b4fa219dee23c84b15f11|440e6bd11f7de7ba3d4a8dcb9f65f1e2211ecc4a2974639f17f111f3bb3ba2dd) ;;
+    87f5befc23ee82ff49a616b137e39bb28ca2e767467b4fa219dee23c84b15f11|\
+    440e6bd11f7de7ba3d4a8dcb9f65f1e2211ecc4a2974639f17f111f3bb3ba2dd|a7a1ecde1a32f5cad93db3859926e1193cfbe49a29b5d3c8609b7f241e044610) ;;
     *)
       echo "[vendor] ERROR: unrecognized SDL Vulkan source SHA256 $hash; local edits preserved" >&2
       return 1 ;;
@@ -557,10 +558,16 @@ install_sdl3_rayquery_patch() {
       git -C "$destination" -c core.autocrlf=false apply \
       "$libraries/Source/sdl3-vulkan-adapter.patch"
   fi
-  if [ "$(sha256_of "$source")" != '440e6bd11f7de7ba3d4a8dcb9f65f1e2211ecc4a2974639f17f111f3bb3ba2dd' ]; then
+  if [ "$(sha256_of "$source")" = '440e6bd11f7de7ba3d4a8dcb9f65f1e2211ecc4a2974639f17f111f3bb3ba2dd' ]; then
+    GIT_CEILING_DIRECTORIES="$libraries/Source" \
+      git -C "$destination" -c core.autocrlf=false apply \
+      "$libraries/Source/sdl3-vulkan-pipeline-cache.patch"
+  fi
+  if [ "$(sha256_of "$source")" != 'a7a1ecde1a32f5cad93db3859926e1193cfbe49a29b5d3c8609b7f241e044610' ]; then
     echo "[vendor] ERROR: SDL Vulkan patch result SHA256 mismatch" >&2
     return 1
   fi
+  cp -f "$libraries/Source/SDL_gpu_vulkan_pipeline_cache.inc" "$destination/src/gpu/vulkan/"
   cp -f "$libraries/Source/SDL_gpu_vulkan_rayquery.h" "$destination/src/gpu/vulkan/"
   cp -f "$libraries/Source/SDL_gpu_vulkan_rayquery.inc" "$destination/src/gpu/vulkan/"
   cp -f "$libraries/Source/SDL_gpu_vulkan_water_ray_filter.h" "$destination/src/gpu/vulkan/"
