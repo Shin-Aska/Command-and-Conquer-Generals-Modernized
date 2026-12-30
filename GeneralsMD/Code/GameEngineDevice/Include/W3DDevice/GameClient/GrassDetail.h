@@ -22,6 +22,13 @@ inline float fade(float t)
 	return t < 0 ? 0 : t > 1 ? 1 : t*t*(3-2*t);
 }
 
+// Span is measured at the ground, so window size and aspect ratio do
+// not shift the transition. Preserve the original cutout at gameplay zoom.
+inline float groundBlend(float span)
+{
+	return fade((span-318.f)/415.f);
+}
+
 // Original paired-blade reference for side-by-side comparisons in the preview.
 struct Level
 {

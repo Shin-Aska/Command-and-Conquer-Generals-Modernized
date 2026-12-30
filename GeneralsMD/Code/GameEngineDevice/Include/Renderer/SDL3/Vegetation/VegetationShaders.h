@@ -69,7 +69,7 @@ cbuffer View : register(b0,space1) {
     float4 Wind[11];
     float4 Marks; // world offset, reciprocal tile width, directory rows, reciprocal texture height
 #ifdef GAME_VEGETATION
-    float4 Fog, LightDir[3], Diffuse[3], Ambient; // LightDir[0].w holds the first exposure row.
+    float4 Fog, LightDir[3], Diffuse[3], Ambient; // LightDir[0].w: exposure row. Ambient.w: field fade.
     float4 Bends[2]; // previous/current world origin, reciprocal spacing, first row
     float4 BendSizes; // previous and current extents in texels
 #endif
@@ -81,9 +81,12 @@ SamplerState FogSampler:register(s1,space0);
 float visibility(float2 xy) {return Shroud.SampleLevel(FogSampler,(xy+Fog.xy)*Fog.zw,0).r;}
 // Decode GrassNormal and apply the same three terrain lights as lightOn().
 // Only the slope and unlit paint persist across a camera move.
-float3 grassLight(uint base,uint flags) {
+float2 grassNormalXY(uint base,uint flags) {
     uint bits=((base>>24)&127u)|((flags>>29)<<7);
-    float2 xy=(float2(bits&31u,bits>>5)-16.)/(15.*1.41421356);
+    return (float2(bits&31u,bits>>5)-16.)/(15.*1.41421356);
+}
+float3 grassLight(uint base,uint flags) {
+    float2 xy=grassNormalXY(base,flags);
     float3 n=float3(xy,sqrt(saturate(1-dot(xy,xy))));
     return saturate(Ambient.xyz
         +Diffuse[0].xyz*saturate(dot(n,LightDir[0].xyz))
@@ -315,18 +318,88 @@ ColourOut main(uint vertex:SV_VertexID,uint instance:SV_InstanceID) {
 }
 )";
 
-// A field patch shares one index list and one 32-byte record per site at any zoom.
-// Preserve the two ground heights independently, including on sloped terrain.
+// The same rooted field records drive every pass. The dense cutout keeps its
+// depth until its individual fade has finished. Only the crossover needs all
+// three representations, and no instance data changes as the camera moves.
 constexpr char fieldInstance[]=R"(
 StructuredBuffer<uint4> Plants:register(t2,space0);
-UVOut main([[vk::location(0)]] uint vertex:TEXCOORD0,uint instance:SV_InstanceID) {
+struct FieldOut {
+    float4 p:SV_Position;
+    [[vk::location(0)]] float2 uv:TEXCOORD0;
+    [[vk::location(1)]] float4 c:COLOR0;
+    [[vk::location(2)]] nointerpolation float2 phase:TEXCOORD1;
+};
+uint fieldHash(float2 root) {
+    uint j=asuint(root.x)*1664525u+asuint(root.y)*1013904223u;
+    j^=j>>13; j*=2246822519u; j^=j>>16;
+    return j;
+}
+float fieldPhase(float2 root,float fade) {
+    // The root stays fixed even when the tuft sways. Reversing the camera
+    // retraces the same curve, instead of dropping every depth sample at once.
+    uint j=fieldHash(root);
+    float rank=(float(j&65535u)+.5)/65536.;
+    float t=fade+.03*fade*(1.-fade);
+    return smoothstep(max(0.,rank-.22),min(1.,rank+.22),t);
+}
+float fieldVariation(float2 root) {
+    float band=.48+.23*sin(root.x*.046+root.y*.023)+.19*sin(root.y*.071-root.x*.017)
+                  +.10*sin(root.x*.102-root.y*.083);
+    float ribbon=smoothstep(.29,.82,band);
+    float2 cell=root/float2(64.,49.)+4.38;
+    float2 t=smoothstep(0.,1.,frac(cell));
+    float4 key=dot(floor(cell),float2(1.9,45.35))+float4(0.,1.9,45.35,47.25);
+    float4 broad=frac(sin(key)*13424.77);
+    float drift=lerp(lerp(broad.x,broad.y,t.x),lerp(broad.z,broad.w,t.x),t.y);
+    return smoothstep(.18,.77,drift*.77+.23*ribbon);
+}
+FieldOut main([[vk::location(0)]] uint vertex:TEXCOORD0,uint instance:SV_InstanceID) {
     uint slot=(uint(Detail.x)+instance)*2;
     float4 anchor=asfloat(Plants[slot]);
     uint4 a=Plants[slot+1];
     float side=vertex>=2?1.:-1.;
-    float2 delta=float2(int(a.y<<16)>>16,int(a.y)>>16)*(side/2048.);
     float h=(vertex&1u)?anchor.w:0;
-    float foot=anchor.z+side*asfloat(a.z);
+    float width=1.;
+    uint style=(a.w>>12)&7u;
+    float fade=Ambient.w;
+    float3 tonal=1.;
+    FieldOut o=(FieldOut)0;
+#ifdef FIELD_GROUND
+    // Tint footprints overlap many neighbours. Sample a fixed fraction of
+    // the roots with proportionally stronger opacity. Reserve the low hash
+    // bits for the tuft fade so that its timing stays independent of tint.
+    if(((fieldHash(anchor.xy)>>16)&3u)!=0u) {
+        o.p=float4(0.,0.,-1.,1.);
+        return o;
+    }
+#endif
+#ifdef FIELD_FADING
+    float phase=fieldPhase(anchor.xy,fade);
+    if(phase>=1.) {
+        o.p=float4(0.,0.,-1.,1.);
+        return o;
+    }
+    h*=1.-.54*phase;
+    o.phase.x=phase;
+#elif defined(FIELD_GROUND) || defined(FIELD_DISTANT)
+    bool wheat=style==4;
+    float variation=fieldVariation(anchor.xy);
+#ifdef FIELD_GROUND
+    float amount=fade;
+    o.phase.x=(wheat?.09:.052)*(.58+.75*variation)*.92*.7*fade*4.;
+#else
+    float amount=1.;
+    float phase=fieldPhase(anchor.xy,fade);
+    o.phase.x=(wheat?.27:.20)*(.75+.54*variation)*1.6*lerp(fade,phase,.80);
+    o.phase.y=wheat?1.:0.;
+#endif
+    float3 gain=wheat?float3(1.09,1.04,.94):float3(1.03,1.04,.96);
+    tonal=lerp(float3(1,1,1),gain*(.94+.12*variation),amount);
+    width=lerp(1.,.84,amount);
+    h*=lerp(1.,.77,amount);
+#endif
+    float2 delta=float2(int(a.y<<16)>>16,int(a.y)>>16)*(side/2048.)*width;
+    float foot=anchor.z+side*asfloat(a.z)*width;
     float2 lean=Forward.xy/max(length(Forward.xy),.01);
     float3 p=float3(anchor.xy+delta*(1+Params.y)+lean*(h>0?Params.w:0),foot+h);
     float4 scar;
@@ -342,10 +415,24 @@ UVOut main([[vk::location(0)]] uint vertex:TEXCOORD0,uint instance:SV_InstanceID
     press(mask,p.z-foot,p,c);
     wiltPlant(anchor.xyz,p,c);
     charPlant(scar.b,anchor.xyz,p,c);
-    UVOut o;
+#ifdef FIELD_GROUND
+    // GrassNormal is halfway to vertical. Recover the local slope for a soft
+    // ground footprint, bounding the gradient at steep edges.
+    float2 plane=grassNormalXY(a.x,a.w);
+    float d2=dot(plane,plane);
+    float2 slope=-plane*2.*sqrt(max(.5,1.-d2))/max(.60,1.-2.*d2);
+    // Trim the nearly transparent outer band without rescaling the falloff.
+    o.uv=.88*float2(side,vertex&1u?1.:-1.);
+    float2 extent=o.uv*float2(6.4,5.9);
+    o.p=project(anchor.xyz+float3(extent,dot(extent,slope)+.64));
+    float3 body=style==1?float3(.205,.394,.14):style==2?float3(.342,.571,.192):
+                style==3?float3(.355,.52,.15):style==4?float3(.58,.486,.149):float3(.69,.525,.242);
+    o.c=float4(c*body*tonal*visibility(anchor.xy),1.);
+#else
     o.p=project(p);
-    o.uv=(float2((a.w>>9)&7u,(a.w>>12)&7u)+float2(vertex>=2?.94:.06,h>0?.94:.06))*.125;
-    o.c=float4(c*visibility(anchor.xy),snow?-Params.z:Params.z);
+    o.uv=(float2((a.w>>9)&7u,style)+float2(vertex>=2?.94:.06,h>0?.94:.06))*.125;
+    o.c=float4(c*tonal*visibility(anchor.xy),snow?-Params.z:Params.z);
+#endif
     return o;
 }
 )";
@@ -439,13 +526,40 @@ float4 main([[vk::location(0)]] float2 uv:TEXCOORD0,[[vk::location(1)]] float3 c
 }
 )";
 constexpr char fieldFragment[]=R"(
+#ifndef FIELD_GROUND
 Texture2D<float4> Atlas:register(t0,space2);
 SamplerState Linear:register(s0,space2);
-float4 main([[vk::location(0)]] float2 uv:TEXCOORD0,[[vk::location(1)]] float4 c:COLOR0):SV_Target0 {
+#endif
+float4 main([[vk::location(0)]] float2 uv:TEXCOORD0,[[vk::location(1)]] float4 c:COLOR0,
+            [[vk::location(2)]] nointerpolation float2 phase:TEXCOORD1):SV_Target0 {
+#ifdef FIELD_GROUND
+    float w=saturate(1.-dot(uv,uv));
+    return float4(c.rgb,phase.x*w*w);
+#else
+#ifdef FIELD_DISTANT
+    // Soften subpixel cutouts without letting the neighbouring atlas tiles bleed in.
+    float4 a=Atlas.SampleBias(Linear,uv,.09);
+    float threshold=abs(c.w)-.065*.25;
+    float2 local=frac(uv*8.);
+    float inside=smoothstep(.055,.44,min(local.x,1.-local.x))*smoothstep(.055,.30,min(local.y,1.-local.y));
+    a.a=lerp(a.a,max(a.a,(.38+.21*phase.y)*inside),.25);
+    clip(a.a-max(.02,threshold-.25));
+    float alpha=smoothstep(max(.02,threshold-.25),min(.999,threshold+.31),a.a)*phase.x;
+#else
     float4 a=Atlas.Sample(Linear,uv);
+#ifdef FIELD_FADING
+    float coverage=(a.a-abs(c.w))/max(.01,1.-abs(c.w));
+    float edge=coverage-1.01*phase.x;
+    clip(edge);
+    float alpha=(1.-phase.x)*smoothstep(0.,max(.00001,.18*phase.x),edge);
+#else
     clip(a.a-abs(c.w));
+    float alpha=1.;
+#endif
+#endif
     float3 tint=c.w<0?float3(.95,.98,1.)*(.57+.59*dot(a.rgb,float3(.28,.59,.13))):a.rgb;
-    return float4(c.rgb*tint,1);
+    return float4(c.rgb*tint,alpha);
+#endif
 }
 )";
 constexpr char markVertex[]=R"(

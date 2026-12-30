@@ -1243,9 +1243,30 @@ static void check_vegetation_gpu(PosixDevice9 *device, SdlGpuFrame &frame)
         }
     }
 
+    // From directly overhead an upright tuft projects to a line. Only its
+    // ground tint has area. These two roots exercise both sampling branches.
+    grass.marks=nullptr;
+    {
+        grass.surface=&garden.surface;
+        for(auto& wind:grass.wind) wind[0]=wind[1]=wind[3]=0;
+        Plant upright=tuft;
+        upright.root={21,20,0};
+        grass.batches={{&upright,0,1,1}};
+        grass.span=270;
+        const auto clear=capture();
+        grass.span=800;
+        const auto tinted=capture();
+        CHECK(tinted!=clear);
+        grass.span=270;
+        CHECK(capture()==clear);
+        upright.root.x=20;
+        ++grass.batches.front().revision;
+        grass.span=800;
+        CHECK(capture()==clear);
+    }
+
     // Side view with no ground decals. Both grass LODs and foliage should
     // blend from the wind to the unit and back at the same world root.
-    grass.marks=nullptr;
     grass.clip[0]=.18f; grass.clip[3]=-3.6f;
     grass.clip[5]=0; grass.clip[6]=.36f; grass.clip[7]=-.85f;
     // Both forms share a species but use distinct cached meshes. Switching
@@ -1279,6 +1300,19 @@ static void check_vegetation_gpu(PosixDevice9 *device, SdlGpuFrame &frame)
         grass.batches={{plant,0,1,1}};
         for(auto& w:grass.wind) {w[0]=-.6f;w[1]=w[3]=0;}
         const auto west=capture();
+        if(plant==&tuft) {
+            // No slot revision or upload on zoom. Both directions must agree,
+            // including the depth-writing cutout left during the crossover.
+            grass.span=525.5f;
+            const auto halfway=capture();
+            grass.span=800;
+            const auto far=capture();
+            CHECK(halfway!=west && far!=west && halfway!=far);
+            grass.span=525.5f;
+            CHECK(capture()==halfway);
+            grass.span=270;
+            CHECK(capture()==west);
+        }
         if(plant==&blades || plant==&tuft) {
             // A resident slot keeps the same revision through sunset. Both
             // ambient and directional changes must show on the very next draw.

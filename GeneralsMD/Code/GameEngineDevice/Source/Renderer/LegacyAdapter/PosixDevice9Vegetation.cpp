@@ -14,7 +14,7 @@
 namespace veg {
 using namespace gpu;
 namespace {
-enum Layer { MarksLayer, Blades, Tufts, Cover, Layers };
+enum Layer { MarksLayer, Blades, Tufts, GroundTint, DistantTufts, FadingTufts, Cover, Layers };
 struct Material {
     Resource<SDL_GPUShader> vertex,pixel;
 };
@@ -102,7 +102,13 @@ class SceneRenderer : public PlantBuffer {
         };
         build(MarksLayer,game+shader::common+shader::markVertex,
               game+"#define GROUND_IMPRESSIONS\n"+shader::surface+shader::soil+shader::markFragment);
-        build(Tufts,marked+shader::fieldInstance,shader::fieldFragment);
+        auto field=[&](Layer layer,const std::string& defines) {
+            build(layer,marked+defines+shader::fieldInstance,defines+shader::fieldFragment);
+        };
+        field(Tufts,"");
+        field(GroundTint,"#define FIELD_GROUND\n");
+        field(DistantTufts,"#define FIELD_DISTANT\n");
+        field(FadingTufts,"#define FIELD_FADING\n");
         build(Cover,marked+shader::coverVertex,shader::coverFragment);
         build(Blades,marked+shader::instanced,
               "float4 main([[vk::location(0)]] float3 c:COLOR0):SV_Target0 {return float4(c,1);}");
@@ -147,9 +153,9 @@ class SceneRenderer : public PlantBuffer {
         key.Cull=SDL_GPU_CULLMODE_NONE;
         key.WriteMask=decal?7:15;
         key.DepthTest=true;
-        key.DepthWrite=!decal;
+        key.DepthWrite=!decal && layer!=GroundTint && layer!=DistantTufts;
         key.DepthCompare=SDL_GPU_COMPAREOP_LESS_OR_EQUAL;
-        key.BlendEnable=decal;
+        key.BlendEnable=!key.DepthWrite || layer==FadingTufts;
         key.SourceColour=key.SourceAlpha=SDL_GPU_BLENDFACTOR_SRC_ALPHA;
         key.DestinationColour=key.DestinationAlpha=SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC_ALPHA;
         key.ColourOperation=key.AlphaOperation=SDL_GPU_BLENDOP_ADD;
@@ -170,7 +176,7 @@ public:
         initGrass();
         // Build the same colour, MSAA and depth keys without submitting a
         // draw or creating any marks on the battlefield.
-        for(auto layer:{MarksLayer,Blades,Tufts,Cover})
+        for(auto layer:{MarksLayer,Blades,Tufts,GroundTint,DistantTufts,FadingTufts,Cover})
             command(layer,target,device.Raster_Viewport());
     }
     bool grass(PosixDevice9& device,const SceneGrass& data) {
@@ -194,7 +200,8 @@ public:
         std::memcpy(u.wind,data.wind,sizeof(u.wind));
         u.params={data.sunlight,data.spread,data.cutoff,data.lean};
         u.fog={data.shroud[0],data.shroud[1],data.shroud[2],data.shroud[3]};
-        u.ambient={data.ambient.x,data.ambient.y,data.ambient.z,0};
+        const auto fade=fp::GrassDetail::groundBlend(data.span);
+        u.ambient={data.ambient.x,data.ambient.y,data.ambient.z,fade};
         for(unsigned k=0;k<SceneGrass::LightCount;++k) {
             const auto dir=data.lightDir[k],rgb=data.diffuse[k];
             u.lightDir[k]={dir.x,dir.y,dir.z,0};
@@ -240,12 +247,47 @@ public:
             auto *shroud=sample(device,data.fog);
             auto *stamp=mask.active?mask.texture.get():device.Get_Mirrors()->White();
             SdlRecordedDraw blades{},understory{};
-            for(unsigned shape=0;shape<Shapes;++shape) {
+            auto submit=[&](unsigned shape,SdlRecordedDraw draw) {
+                draw.IndexSize=2;
+                draw.InstanceCount=stream.count(shape);
+                draw.VertexSamplerCount=2;
+                draw.VertexTextures[0]=stamp;draw.VertexTextures[1]=shroud;
+                draw.VertexSamplers[0]=draw.VertexSamplers[1]=sampler.get();
+                draw.VertexStorageCount=1;draw.VertexStorageBuffers[0]=storage.get();
+                u.detail.x=float(stream.base(shape));
+                u.detail.w=shape==artwork::coverShape(artwork::Fern)?1.f:0.f;
+                append(draw);
+            };
+            auto grassMesh=[&](unsigned shape,SdlRecordedDraw draw) {
+                require(groups[shape].count>0,"Invalid grass topology");
+                draw.VertexBuffer=corners.get();
+                draw.IndexBuffer=templates.get();
+                draw.Count=groups[shape].count;draw.First=groups[shape].first;
+                submit(shape,draw);
+            };
+            if(stream.count(0)) {
+                auto *atlas=sample(device,data.tufts);
+                auto field=[&](Layer layer) {
+                    auto draw=command(layer,target,viewport);
+                    if(layer!=GroundTint) {
+                        draw.SamplerCount=1;
+                        draw.Textures[0]=atlas;draw.Samplers[0]=sampler.get();
+                    }
+                    grassMesh(0,draw);
+                };
+                // Draw the soft layers underneath the receding cutout. Its
+                // surviving pixels still write depth through the transition.
+                if(fade>0) {
+                    field(GroundTint);
+                    field(DistantTufts);
+                }
+                if(fade<1) field(fade>0?FadingTufts:Tufts);
+            }
+            for(unsigned shape=1;shape<Shapes;++shape) {
                 if(!stream.count(shape)) continue;
-                SdlRecordedDraw draw{};
                 if(artwork::isCover(shape)) {
                     if(!understory.Pipeline) understory=command(Cover,target,viewport);
-                    draw=understory;
+                    auto draw=understory;
                     auto& model=prototype(shape);
                     draw.VertexBuffer=model.vertices.get();
                     draw.IndexBuffer=model.indices.get();
@@ -255,27 +297,11 @@ public:
                     draw.SamplerCount=1;
                     draw.Textures[0]=leaves.get();draw.Samplers[0]=sampler.get();
                     bushes+=stream.count(shape);
+                    submit(shape,draw);
                 } else {
-                    require(groups[shape].count>0,"Invalid grass topology");
-                    if(!blades.Pipeline && shape) blades=command(Blades,target,viewport);
-                    draw=shape?blades:command(Tufts,target,viewport);
-                    draw.VertexBuffer=corners.get();
-                    draw.IndexBuffer=templates.get();
-                    draw.Count=groups[shape].count;draw.First=groups[shape].first;
+                    if(!blades.Pipeline) blades=command(Blades,target,viewport);
+                    grassMesh(shape,blades);
                 }
-                draw.IndexSize=2;
-                draw.InstanceCount=stream.count(shape);
-                draw.VertexSamplerCount=2;
-                draw.VertexTextures[0]=stamp;draw.VertexTextures[1]=shroud;
-                draw.VertexSamplers[0]=draw.VertexSamplers[1]=sampler.get();
-                draw.VertexStorageCount=1;draw.VertexStorageBuffers[0]=storage.get();
-                if(!shape) {
-                    draw.SamplerCount=1;
-                    draw.Textures[0]=sample(device,data.tufts);draw.Samplers[0]=sampler.get();
-                }
-                u.detail.x=float(stream.base(shape));
-                u.detail.w=shape==artwork::coverShape(artwork::Fern)?1.f:0.f;
-                append(draw);
             }
         }
         // Validate the complete batch before appending anything to the visible scene.

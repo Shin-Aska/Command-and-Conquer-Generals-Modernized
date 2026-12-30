@@ -83,6 +83,22 @@ TEST(grass_budgets_preserve_coverage_before_extra_detail)
 	}
 }
 
+TEST(field_ground_blend_starts_after_normal_zoom_and_reverses_smoothly)
+{
+	using namespace GrassDetail;
+	CHECK_EQ(groundBlend(280.f),0.f);
+	CHECK_EQ(groundBlend(318.f),0.f);
+	CHECK_EQ(groundBlend(525.5f),.5f);
+	CHECK_EQ(groundBlend(733.f),1.f);
+	CHECK_EQ(groundBlend(820.f),1.f);
+	for (int i=1; i<=415; ++i) {
+		const float previous=groundBlend(317.f+i);
+		const float next=groundBlend(318.f+i);
+		CHECK(next>=previous && next-previous<.004f);
+		CHECK(fabsf(next+groundBlend(733.f-i)-1.f)<.000001f);
+	}
+}
+
 TEST(grass_layer_prefixes_share_one_stable_grid_without_duplicate_roots)
 {
 	using namespace GrassDetail;
