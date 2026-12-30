@@ -90,18 +90,29 @@ constexpr int DENSE_TARGET = 36000; // curved blades cost more than the preview'
 // subpixel, the field keeps its full population of two-triangle tufts.
 struct DenseLevel
 {
+	// Medium is the original budget. High shares the preview's Ultra profile.
+	struct Budget { float fadeSpan; int clumps, tufts; };
+	static constexpr Budget Low    { 245.f * .6f,  DENSE_TARGET / 2, FIELD_TARGET / 2 };
+	static constexpr Budget Medium { 245.f,        DENSE_TARGET,     FIELD_TARGET };
+	static constexpr Budget High   { 245.f * 1.8f, DENSE_TARGET * 3, FIELD_TARGET };
+
 	float blades, rounds = ROUNDS;
-	explicit DenseLevel(float span) : blades(1.f-fade((span-110.f)/245.f)) {}
+	explicit DenseLevel(float span, Budget budget = Medium)
+		: blades(1.f-fade((span-110.f)/budget.fadeSpan)), target(budget.clumps), fieldTarget(budget.tufts) {}
+	void limitDensity(int cells, float density = 1.f)
+	{
+		if (cells>0 && blades*DENSE_ROUNDS*cells>density*target)
+			blades = density*target/(DENSE_ROUNDS*cells);
+	}
 	void limitDetail(int cells, int chunks)
 	{
-		if (cells>0 && blades*DENSE_ROUNDS*cells>DENSE_TARGET)
-			blades = float(DENSE_TARGET)/(DENSE_ROUNDS*cells);
+		limitDensity(cells);
 		blades *= 1.f-fade((chunks-.70f*DETAIL_SLOTS)/(.30f*DETAIL_SLOTS));
 	}
 	void limitField(int cells)
 	{
-		if (cells>0 && rounds*cells>FIELD_TARGET)
-			rounds = cells>=FIELD_TARGET ? 1.f : float(FIELD_TARGET)/cells;
+		if (cells>0 && rounds*cells>fieldTarget)
+			rounds = cells>=fieldTarget ? 1.f : float(fieldTarget)/cells;
 	}
 	float tufts() const { return 1.f-fade((blades-.015f)/.60f); }
 	// Projected area per tuft grows as the field hits the submission limit.
@@ -111,6 +122,8 @@ struct DenseLevel
 		const float extra = sqrtf(ROUNDS/rounds)-1.f;
 		return extra < .85f ? extra : .85f;
 	}
+private:
+	int target, fieldTarget;
 };
 
 } // namespace GrassDetail

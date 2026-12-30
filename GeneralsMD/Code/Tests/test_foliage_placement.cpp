@@ -151,6 +151,44 @@ TEST(dense_grass_simplifies_across_the_whole_view_before_reducing_coverage)
 	}
 }
 
+TEST(grass_quality_levels_scale_density_and_preserve_the_mesh_cache_limit)
+{
+	using namespace GrassDetail;
+	CHECK_EQ(DenseLevel(257.f,DenseLevel::Low).blades,0.f);
+	CHECK_EQ(DenseLevel(355.f).blades,0.f);
+	CHECK_EQ(DenseLevel(110.f,DenseLevel::High).blades,1.f);
+	CHECK_EQ(DenseLevel(330.5f,DenseLevel::High).blades,.5f);
+	CHECK_EQ(DenseLevel(551.f,DenseLevel::High).blades,0.f);
+
+	// On a dense map all three levels are budget limited. Only the mesh path
+	// should fade out when the number of patches exceeds its slot count.
+	const int cells=4000;
+	DenseLevel low(180.f,DenseLevel::Low), medium(180.f), high(180.f,DenseLevel::High);
+	low.limitDensity(cells);
+	low.limitField(10000);
+	medium.limitField(10000);
+	CHECK_NEAR(low.rounds*10000,47000.f,.01f);
+	CHECK_NEAR(medium.rounds*10000,94000.f,.01f);
+	CHECK_NEAR(low.blades*DENSE_ROUNDS*cells,18000.f,.01f);
+	medium.limitDensity(cells);
+	high.limitDensity(cells);
+	CHECK_NEAR(medium.blades*DENSE_ROUNDS*cells,36000.f,.01f);
+	CHECK_NEAR(high.blades*DENSE_ROUNDS*cells,108000.f,.01f);
+	CHECK(high.tufts()<medium.tufts());
+	medium.limitDetail(cells,DETAIL_SLOTS);
+	CHECK_EQ(medium.blades,0.f);
+
+	DenseLevel previous(110.f,DenseLevel::High);
+	for (int span=111; span<=552; ++span) {
+		DenseLevel lod(float(span),DenseLevel::High);
+		lod.limitDensity(cells);
+		CHECK(lod.blades<=previous.blades && lod.tufts()>=previous.tufts());
+		CHECK((lod.blades>0.f)==(span<551));
+		previous=lod;
+	}
+	CHECK_EQ(previous.tufts(),1.f);
+}
+
 TEST(dense_grass_roots_and_clump_indices_are_stable_and_bounded)
 {
 	using namespace GrassDetail;

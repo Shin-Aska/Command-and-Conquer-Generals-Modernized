@@ -11,7 +11,7 @@ namespace veg {
 // Ultra foliage (215597522, 3b8c3c083). The compact renderer limits instances
 // directly, so a large number of sparse patches never suppresses the blades.
 Selection::Selection(const Scene& s,const View& v,const Options& o)
-    :tier(o.grassTier(s)),level(coverSpan(v.span,tier==Foliage::Ultra)) {
+    :tier(o.grassTier(s)),level(v.span,tier==Foliage::Ultra ? detail::DenseLevel::High : detail::DenseLevel::Medium) {
     for(unsigned i=0;i<s.field.size();++i)
         if(v.sees(s.field[i])) ground.push_back(i);
     level.blades=std::min(1.f,level.blades*o.density);
@@ -33,9 +33,7 @@ Selection::Selection(const Scene& s,const View& v,const Options& o)
         // Current reproduces the 80-slot handover. For the two equal-work modes,
         // apply exactly the same distance and clump limits without the slot fade.
         if(o.mode==Mode::Current) level.limitDetail(eligible,int(blades.size()));
-        const float budget=coverBudget(tier==Foliage::Ultra);
-        if(eligible)
-            level.blades=std::min(level.blades,o.density*budget/(detail::DENSE_ROUNDS*eligible));
+        level.limitDensity(eligible,o.density);
     }
     int cells=0;
     for(unsigned i:ground) {

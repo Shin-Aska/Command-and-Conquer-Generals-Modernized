@@ -2696,7 +2696,7 @@ void W3DGrassBuffer::drawChunks(CameraClass *camera, const Matrix3D &world, cons
 		// The old 80-mesh limit could eliminate every curved blade even
 		// when only a small corner of each visible patch was planted.
 		if (m_instanced)
-			lod.limitDetail(eligible,0);
+			lod.limitDensity(eligible);
 		else
 #endif
 			lod.limitDetail(eligible,Int(m_visible.size()));

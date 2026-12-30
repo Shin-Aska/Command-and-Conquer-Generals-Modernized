@@ -15,9 +15,7 @@ inline bool steppePaint(const char *name) {
 }
 
 // Zero Hour Reforged 215597522 and 3b8c3c083, adapted to our painted
-// terrain, physical blade sizes and the budget of the instance stream.
-inline float coverSpan(float span,bool lush) { return lush?110.f+(span-110.f)/1.8f:span; }
-inline float coverBudget(bool lush) { return detail::DENSE_TARGET*(lush?3.f:1.f); }
+// terrain and physical blade sizes. DenseLevel controls the shared LOD.
 inline float coverScale(int kind,bool lush) { return lush?(kind==fp::DRY_GRASS?1.29f:1.54f):1.f; }
 
 template<class Noise>

@@ -726,8 +726,6 @@ static void check_cover_and_radiation()
     CHECK(!fp::nameHasGrass("SandType6") && steppePaint("SandType6"));
     CHECK(steppePaint("SANDTYPE6") && !steppePaint("SandType60"));
     CHECK(!steppePaint("SandType5") && !steppePaint("WetSandType6") && !steppePaint(nullptr));
-    CHECK(coverSpan(450,false)==450 && coverSpan(450,true)<355);
-    CHECK(coverBudget(true)==3*coverBudget(false));
     CHECK(!artwork::isCover(0));
     for(int m=artwork::Bush;m<=artwork::Fern;++m) for(bool alternate:{false,true}) {
         if(alternate && (m<artwork::SeaGrape || m==artwork::Fern)) continue;
