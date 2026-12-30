@@ -50,6 +50,7 @@
 #include "PreRTS.h"
 
 #include <stdio.h>
+#include <limits.h>
 #include <fcntl.h>
 #if defined(_WIN32)
 #include <io.h>		// nothing here calls it; kept on Windows so its include set is unchanged
@@ -178,6 +179,8 @@ Bool RAMFile::open( File *file )
 		return NULL;
 	}
 
+	const Int64 length = file->size64();
+	if (length > INT_MAX) return FALSE;
 	Int access = file->getAccess();
 
 	if ( !File::open( file->getName(), access ))
@@ -186,7 +189,7 @@ Bool RAMFile::open( File *file )
 	}
 
 	// read whole file in to memory
-	m_size = file->size();
+	m_size = length;
 	m_data = MSGNEW("RAMFILE") char [ m_size ];	// pool[]ify
 
 	if ( m_data == NULL )
@@ -194,7 +197,7 @@ Bool RAMFile::open( File *file )
 		return FALSE;
 	}
 
-	m_size = file->read( m_data, m_size );
+	m_size = file->read( m_data, Int(m_size) );
 
 	if ( m_size < 0 )
 	{
@@ -211,10 +214,10 @@ Bool RAMFile::open( File *file )
 //============================================================================
 // RAMFile::openFromArchive
 //============================================================================
-Bool RAMFile::openFromArchive(File *archiveFile, std::mutex &archiveLock, const AsciiString& filename, Int offset, Int size)
+Bool RAMFile::openFromArchive(File *archiveFile, std::mutex &archiveLock, const AsciiString& filename, UnsignedInt offset, UnsignedInt size)
 {
 	//USE_PERF_TIMER(RAMFile)
-	if (archiveFile == NULL) {
+	if (archiveFile == NULL || size > INT_MAX) {
 		return FALSE;
 	}
 
@@ -231,10 +234,10 @@ Bool RAMFile::openFromArchive(File *archiveFile, std::mutex &archiveLock, const 
 
 	{
 		std::lock_guard<std::mutex> lock( archiveLock );
-		if (archiveFile->seek(offset, File::START) != offset) {
+		if (archiveFile->seek64(offset, File::START) != offset) {
 			return FALSE;
 		}
-		if (archiveFile->read(m_data, size) != size) {
+		if (archiveFile->read(m_data, Int(size)) != Int(size)) {
 			return FALSE;
 		}
 	}
@@ -306,7 +309,7 @@ Int RAMFile::read( void *buffer, Int bytes )
 		return -1;
 	}
 
-	Int bytesLeft = m_size - m_pos ;
+	Int bytesLeft = Int(m_size - m_pos);
 
 	if ( bytes > bytesLeft )
 	{
@@ -333,40 +336,34 @@ Int RAMFile::write( const void *buffer, Int bytes )
 }
 
 //=================================================================
-// RAMFile::seek 
+// RAMFile::seek64
 //=================================================================
 
-Int RAMFile::seek( Int pos, seekMode mode)
+Int64 RAMFile::seek64( Int64 pos, seekMode mode)
 {
-	Int newPos;
+	Int64 base;
 
 	switch( mode )
 	{
 		case START:
-			newPos = pos;
+			base = 0;
 			break;
 		case CURRENT:
-			newPos = m_pos + pos;
+			base = m_pos;
 			break;
 		case END:
-			DEBUG_ASSERTCRASH(pos <= 0, ("RAMFile::seek - position should be <= 0 for a seek starting from the end."));
-			newPos = m_size + pos;
+			DEBUG_ASSERTCRASH(pos <= 0, ("RAMFile::seek64 - position should be <= 0 for a seek starting from the end."));
+			base = m_size;
 			break;
 		default:
 			// bad seek mode
 			return -1;
 	}
 
-	if ( newPos < 0 )
-	{
-		newPos = 0;
-	}
-	else if ( newPos > m_size )
-	{
-		newPos = m_size;
-	}
-
-	m_pos = newPos;
+	// Clamp before adding so even an extreme relative seek cannot wrap.
+	if (pos < -base) m_pos = 0;
+	else if (pos > m_size - base) m_pos = m_size;
+	else m_pos = base + pos;
 
 	return m_pos;
 
@@ -504,7 +501,7 @@ Bool RAMFile::copyDataToFile(File *localFile)
 		return FALSE;
 	}
 
-	if (localFile->write(m_data, m_size) == m_size) {
+	if (localFile->write(m_data, Int(m_size)) == m_size) {
 		return TRUE;
 	}
 

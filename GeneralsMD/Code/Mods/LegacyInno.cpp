@@ -81,7 +81,7 @@ void extractChunks(std::istream &input, uint64_t start, uint64_t limit, const By
             const auto *r = record(end);
             const uint64_t size = le64(r+20);
             require(!le64(r) && le64(r+12) == extent && le64(r+28) == packed &&
-                    (r[68]&(encrypted|compressed)) == compression && size <= 6*GiB-total,unsupported);
+                    (r[68]&(encrypted|compressed)) == compression && size <= MaxPackageBytes-total,unsupported);
             extent += size;
             total += size;
             if (selected[end]) {

@@ -483,6 +483,79 @@ void write_hd_gate_big(const std::string &path, bool portraits = false)
 }
 }
 
+TEST(large_big_reads_both_sides_of_the_signed_offset_limit)
+{
+	ensure_memory();
+	const std::string root = temp_root("large_big_fixture");
+	CHECK_EQ(mkdir(root.c_str(), 0700), 0);
+	const std::string path = root + "/Large.big";
+	// Sparse BIG at the 3.5 GiB limit. Only the first and last blocks occupy disk.
+	constexpr unsigned length = 0xe0000000u, start = 128, movieSize = length - start - 4;
+	std::ofstream out(path, std::ios::binary);
+	auto be = [&](unsigned n) { for (int i = 3; i >= 0; --i) out.put(char(n >> (8*i))); };
+	out << "BIGF";
+	for (int i = 0; i < 4; ++i) out.put(char(length >> (8*i)));
+	be(2); be(start);
+	be(start); be(movieSize); out << "Data\\Movies\\Large.bik" << '\0';
+	be(length - 4); be(4); out << "Data\\Tail.ini" << '\0';
+	out.seekp(start);
+	out << "head";
+	out.seekp(length - 8);
+	out << "lasttail";
+	out.close();
+	CHECK(out.good());
+	const auto inventory = Mods::inspect(root, nullptr, false, {}, false);
+	CHECK_EQ(inventory.members.size(), 2u);
+
+	HDGateLocalFileSystem local;
+	LocalFileSystem *saved = TheLocalFileSystem;
+	TheLocalFileSystem = &local;
+	File *backing = local.openFile(path.c_str(), File::READ | File::BINARY);
+	CHECK(backing != NULL);
+	if (backing) {
+		CHECK_EQ(backing->seek64(length - 4, File::START), Int64(length) - 4);
+		CHECK_EQ(backing->size64(), Int64(length));
+		CHECK_EQ(backing->size(), 0);
+		char bytes[5] = {};
+		CHECK_EQ(backing->read(bytes, 4), 4);
+		CHECK_STR(bytes, "tail");
+		backing->close();
+	}
+	HDGateBigFileSystem fs(0);
+	ArchiveFile *archive = fs.openArchiveFile(path.c_str());
+	CHECK(archive != NULL);
+	if (archive) {
+		File *movie = archive->openFile("Data\\Movies\\Large.bik", File::READ);
+		CHECK(movie != NULL);
+		if (movie) {
+			CHECK(movie->getAccess() & File::STREAMING);
+			char bytes[8] = {};
+			CHECK_EQ(movie->read(bytes, 4), 4);
+			CHECK_STR(bytes, "head");
+			CHECK_EQ(movie->seek64(-4, File::END), Int64(movieSize) - 4);
+			CHECK_EQ(movie->size64(), Int64(movieSize));
+			CHECK(!movie->eof());
+			CHECK_EQ(movie->read(bytes, sizeof(bytes)), 4);
+			CHECK_STR(bytes, "last");
+			CHECK(movie->eof());
+			movie->close();
+		}
+		for (int access : {int(File::READ), File::READ | File::STREAMING}) {
+			File *tail = archive->openFile("Data\\Tail.ini", access);
+			CHECK(tail != NULL);
+			if (!tail) continue;
+			char bytes[5] = {};
+			CHECK_EQ(tail->read(bytes, 4), 4);
+			CHECK_STR(bytes, "tail");
+			tail->close();
+		}
+		delete archive;
+	}
+	TheLocalFileSystem = saved;
+	remove(path.c_str());
+	rmdir(root.c_str());
+}
+
 TEST(mod_layers_share_one_index_for_reads_case_variants_loose_files_and_listings)
 {
     ensure_memory();

@@ -109,7 +109,7 @@ std::vector<Folder> directory(std::istream &in, uint64_t pos, uint64_t end,
             check(before == (volume != 0 && j == 0) && after == (pos+size-4 < end && j+1 == entries));
             if (before) folder = 0;
             else if (after) folder = count-1;
-            check(folder < count && length && length < 2*GiB);
+            check(folder < count && length);
             Folder &group = folders[base+folder];
             if (before) {
                 check(next && id == std::to_string(next-1) && !group.files.empty() &&
@@ -118,8 +118,8 @@ std::vector<Folder> directory(std::istream &in, uint64_t pos, uint64_t end,
                 check(next < names.size() && id == std::to_string(next) && offset == group.bytes);
                 group.files.push_back({names[next++], length});
                 group.bytes += length;
-                total += length;
-                check(total <= 6*GiB && group.bytes <= GiB);
+                total = checkedPackageSize(total,length);
+                check(group.bytes <= GiB);
             }
         }
         check(table.empty());

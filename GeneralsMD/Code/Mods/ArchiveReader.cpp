@@ -131,7 +131,7 @@ public:
             if (type == AE_IFDIR && (name.back() == '/' || name.back() == '\\')) name.pop_back();
             name = safe(std::move(name));
             const uint64_t size = archive_entry_size(entry);
-            require(size < 2*GiB && (total += size) <= 6*GiB,"Mod is too large.");
+            total = checkedPackageSize(total,size);
             if (type == AE_IFDIR) require(!size);
             else {
                 require(archive_entry_size_is_set(entry),"Missing archive file size.");

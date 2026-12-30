@@ -3,6 +3,7 @@
 // pb=2 (properties 0x5d) are accepted. All distances, sizes and models are
 // bounded independently of the installer and no executable filtering is used.
 #include "Lzma.h"
+#include "Package.h"
 #include <algorithm>
 #include <array>
 #include <stdexcept>
@@ -299,7 +300,7 @@ void SolidStream::finishLzma1()
 
 void SolidStream::until(size_t end, const std::function<void(const unsigned char *, size_t)> &sink)
 {
-    check(position <= end && end <= 6ull*1024*1024*1024);
+    check(position <= end && end <= Package::MaxPackageBytes);
     while (position < end) {
         if (cursor == bytes.size()) chunk();
         size_t amount = std::min(bytes.size()-cursor,end-position);

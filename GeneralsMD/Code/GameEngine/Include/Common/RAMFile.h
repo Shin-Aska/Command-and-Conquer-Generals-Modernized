@@ -82,8 +82,8 @@ class RAMFile : public File
 	protected:
 
 		Char				*m_data;											///< File data in memory
-		Int					m_pos;												///< current read position
-		Int					m_size;												///< size of file in memory
+		Int64				m_pos;												///< current read position
+		Int64				m_size;												///< length of the buffer or streamed archive member
 
 	public:
 		
@@ -95,7 +95,7 @@ class RAMFile : public File
 		virtual void	close( void );																			///< Close the file
 		virtual Int		read( void *buffer, Int bytes );										///< Read the specified number of bytes in to buffer: See File::read
 		virtual Int		write( const void *buffer, Int bytes );							///< Write the specified number of bytes from the buffer: See File::write
-		virtual Int		seek( Int new_pos, seekMode mode = CURRENT );				///< Set file position: See File::seek
+		Int64			seek64( Int64 new_pos, seekMode mode = CURRENT ) override;
 		virtual void	nextLine(Char *buf = NULL, Int bufSize = 0);				///< moves current position to after the next new-line
 
 		virtual Bool	scanInt(Int &newInt);																///< return what gets read as an integer from the current memory position.
@@ -105,7 +105,7 @@ class RAMFile : public File
 		virtual Bool	open( File *file );																	///< Open file for fast RAM access
 		/// copy file data from the given file at the given offset for the given size, holding
 		/// archiveLock (the archive's ArchiveFile::m_readLock) across the seek and the read
-		virtual Bool	openFromArchive(File *archiveFile, std::mutex &archiveLock, const AsciiString& filename, Int offset, Int size);
+		virtual Bool	openFromArchive(File *archiveFile, std::mutex &archiveLock, const AsciiString& filename, UnsignedInt offset, UnsignedInt size);
 		virtual Bool	openFromMemory(const Char *data, Int size, const AsciiString& filename); ///< read a block somebody else is holding, for a file that was never on a disk
 		virtual Bool	copyDataToFile(File *localFile);										///< write the contents of the RAM file to the given local file.  This could be REALLY slow.
 

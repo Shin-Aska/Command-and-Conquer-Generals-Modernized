@@ -138,7 +138,8 @@ class File : public MemoryPoolObject
 																																			  *	 memory pointed at by buffer to the file. Returns the number of bytes written.
 																																			  *	 Returns -1 if an error occured.
 																																			  */
-		virtual Int		seek( Int bytes, seekMode mode = CURRENT ) = 0;	/**< Sets the file position of the next read/write operation. Returns the new file
+		Int				seek( Int bytes, seekMode mode = CURRENT );	///< Legacy callers cannot represent positions above INT_MAX.
+		virtual Int64	seek64( Int64 bytes, seekMode mode = CURRENT ) = 0;	/**< Sets the file position of the next read/write operation. Returns the new file
 																																				*  position as the number of bytes from the start of the file.
 																																				*  Returns -1 if an error occured.
 																																				*
@@ -155,7 +156,8 @@ class File : public MemoryPoolObject
 		virtual Bool	scanString(AsciiString &newString) = 0;							///< read a string from the current file position.
 
 		virtual Bool	print ( const Char *format, ...);										///< Prints formated string to text file
-		virtual Int		size( void );																				///< Returns the size of the file
+		Int64			size64();												///< Full byte count, including large BIG archives.
+		virtual Int		size( void );											///< Returns zero for files too large for a signed Int.
 		virtual Int		position( void );																		///< Returns the current read/write position
 
 

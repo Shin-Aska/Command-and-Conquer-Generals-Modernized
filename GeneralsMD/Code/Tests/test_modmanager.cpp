@@ -2,6 +2,7 @@
 // Synthetic packages run everywhere. ZH_MOD_FIXTURES opts into private, original
 // downloads on a developer's machine. Never put game data in a test package.
 #include "Common/ModManager.h"
+#include "../Mods/Package.h"
 #include "ZLib/zlib.h"
 #include <cstdlib>
 #include <algorithm>
@@ -318,9 +319,37 @@ void bigLayouts(const fs::path &root)
     rejectBig("!!!ZHECommandSet.big",finalBig({{"\\Data\\x.ini","one"},{"data/x.INI","two"}}));
 }
 
+void packageSizeLimits(const fs::path &root)
+{
+    // Model a large HD download without allocating or writing gigabytes.
+    std::vector<Package::Entry> files = {{"README.txt",1024}};
+    for (unsigned i=0; i<100; ++i)
+        files.push_back({"Mod files/Art"+std::to_string(i)+".big",Package::GiB});
+    Package::selectDataFiles(files);
+    expect(files.size()==100,"Large mod inventory lost game files.");
+    files.push_back({"Extra.big",1});
+    rejected([&]{ Package::selectDataFiles(files); });
+    files = {{"Large.big",7*Package::GiB/2}};
+    Package::selectDataFiles(files);
+    expect(files.size()==1,"A 3.5 GiB archive should be accepted.");
+    ++files.front().size;
+    rejected([&]{ Package::selectDataFiles(files); });
+
+    Progress progress;
+    Package::Writer writer{root,progress,{},100*Package::GiB-1};
+    auto oneByte = [](const Package::ByteSink &sink) {
+        const unsigned char byte = 1;
+        sink(&byte,1);
+    };
+    writer.put("Data/Last.ini",1,oneByte);
+    rejected([&]{ writer.put("Data/Extra.ini",1,oneByte); });
+    expect(progress.bytes==1 && !fs::exists(root/"Data/Extra.ini"),"Wrote beyond the mod size limit.");
+}
+
 void packageFormats(const fs::path &root)
 {
     bigLayouts(root/"layouts");
+    packageSizeLimits(root/"sizes");
     Progress progress;
     unsigned sequence = 0;
     auto unpack = [&](const std::string &bytes) {

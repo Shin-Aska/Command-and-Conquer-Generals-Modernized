@@ -49,6 +49,7 @@
 #include "PreRTS.h"
 
 #include <stdio.h>
+#include <limits.h>
 #include <fcntl.h>
 #if defined(_WIN32)
 #include <io.h>
@@ -161,7 +162,7 @@ static int openFile(const Char *filename, int flags)
 }
 static inline int readFile(int handle, void *buffer, Int bytes, Bool) { return _read(handle, buffer, bytes); }
 static inline int writeFile(int handle, const void *buffer, Int bytes) { return _write(handle, buffer, bytes); }
-static inline long seekFile(int handle, long offset, int origin) { return _lseek(handle, offset, origin); }
+static inline Int64 seekFile(int handle, Int64 offset, int origin) { return _lseeki64(handle, offset, origin); }
 static inline int closeFile(int handle) { return _close(handle); }
 
 #else
@@ -205,7 +206,7 @@ static int readFile(int handle, void *buffer, Int bytes, Bool text)
 }
 
 static int writeFile(int handle, const void *buffer, Int bytes) { return (int)::write(handle, buffer, bytes); }
-static long seekFile(int handle, long offset, int origin) { return (long)lseek(handle, offset, origin); }
+static Int64 seekFile(int handle, Int64 offset, int origin) { return lseek(handle, offset, origin); }
 static int closeFile(int handle) { return ::close(handle); }
 
 #endif
@@ -214,7 +215,7 @@ static int closeFile(int handle) { return ::close(handle); }
 	 the game's data disconnected, ejected, or put to sleep (the lid-close crash; PORTING.md, "Defects found while porting").
 	 Off Windows the call fails with EIO (measured on macOS 26, HFS+ and exFAT disk images detached under an
 	 open file); ENXIO and ENODEV are the same loss on other devices and systems.  On Windows the CRT's
-	 _read and _lseek leave the system's error in _doserrno; the codes below are the device-gone ones.  On
+	 _read and _lseeki64 leave the system's error in _doserrno; the codes below are the device-gone ones.  On
 	 Windows 11 an exFAT VHD detached under the running game gave one of them (W2: exit status 3). */
 #if defined(_WIN32)
 static inline int lastFileError(void) { return (int)_doserrno; }
@@ -486,10 +487,10 @@ Int LocalFile::write( const void *buffer, Int bytes )
 }
 
 //=================================================================
-// LocalFile::seek 
+// LocalFile::seek64
 //=================================================================
 
-Int LocalFile::seek( Int pos, seekMode mode)
+Int64 LocalFile::seek64( Int64 pos, seekMode mode)
 {
 	int lmode;
 
@@ -502,7 +503,7 @@ Int LocalFile::seek( Int pos, seekMode mode)
 			lmode = SEEK_CUR;
 			break;
 		case END:
-			DEBUG_ASSERTCRASH(pos <= 0, ("LocalFile::seek - pos should be <= 0 for a seek starting at the end of the file"));
+			DEBUG_ASSERTCRASH(pos <= 0, ("LocalFile::seek64 - pos should be <= 0 for a seek starting at the end of the file"));
 			lmode = SEEK_END;
 			break;
 		default:
@@ -511,17 +512,17 @@ Int LocalFile::seek( Int pos, seekMode mode)
 	}
 
 #ifdef USE_BUFFERED_IO
-	Int ret = fseek(m_file, pos, lmode);
-	if (ret == 0)
-		return ftell(m_file);
-	else
-		return -1;
+#if defined(_WIN32)
+	return _fseeki64(m_file, pos, lmode) == 0 ? _ftelli64(m_file) : -1;
 #else
-	Int ret = seekFile( m_handle, pos, lmode );
+	return fseeko(m_file, pos, lmode) == 0 ? ftello(m_file) : -1;
+#endif
+#else
+	const Int64 ret = seekFile( m_handle, pos, lmode );
 	if (ret < 0)
 		m_lastError = lastFileError();
-#endif
 	return ret;
+#endif
 }
 
 //=================================================================
@@ -752,7 +753,12 @@ File* LocalFile::convertToRAMFile()
 */
 char* LocalFile::readEntireAndClose()
 {
-	UnsignedInt fileSize = size();
+	const Int64 length = size64();
+	if (length > INT_MAX) {
+		close();
+		return NULL;
+	}
+	const Int fileSize = Int(length);
 	char* buffer = NEW char[fileSize];
 
 	read(buffer, fileSize);

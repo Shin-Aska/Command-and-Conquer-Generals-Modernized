@@ -330,7 +330,8 @@ void inflateData(std::istream &in, size_t packed, size_t expected, bool raw, con
 void Package::Writer::put(const std::string &name, uint64_t size, const std::function<void(const ByteSink &)> &produce)
 {
     poll(progress);
-    require(size < 2*GiB && (total += size) <= 6*GiB && seen.size() < MaxFiles, "Mod is too large.");
+    require(seen.size() < MaxFiles, "Too many files in mod.");
+    total = checkedPackageSize(total,size);
     require(seen.insert(key(name)).second, "Duplicate filename or ambiguous case in mod.");
     auto path = root / fs::u8path(safe(name));
     fs::create_directories(path.parent_path());
@@ -476,11 +477,11 @@ void inno(std::ifstream &input, std::string_view stub, Writer &dest)
         auto *location = locations.data()+item.first*record;
         require(!le64(location) && !le64(location+8) && location[88]==16,unsupported);
         uint64_t offset = le64(location+16), size = le64(location+24);
-        require(offset <= 6*GiB && size < 2*GiB);
+        const auto end = checkedPackageSize(offset,size);
         stream.until(offset,[&](const unsigned char *,size_t){poll(dest.progress);});
         dest.put(name,size,[&](const ByteSink &sink) {
             Sha256 sha;
-            stream.until(offset+size,[&](const unsigned char *data, size_t n) {
+            stream.until(end,[&](const unsigned char *data, size_t n) {
                 sha.Update(data,n);
                 sink(data,n);
             });
@@ -720,8 +721,11 @@ void Package::selectDataFiles(std::vector<Entry> &files)
         const auto relative = name.substr(root.size());
         return !dataFile(relative) || (crashOfWar && crashOfWarBackup(relative));
     }),files.end());
-    if (!root.empty()) {
-        for (auto &file : files) {
+    // Reject oversized downloads before copying any of the selected files.
+    uint64_t total = 0;
+    for (auto &file : files) {
+        total = checkedPackageSize(total,file.size);
+        if (!root.empty()) {
             if (file.sourceName.empty()) file.sourceName = file.name;
             file.name.erase(0,root.size());
         }
@@ -1254,7 +1258,8 @@ Mount Package::fingerprint(const fs::path &root, Progress *progress)
     for (const auto &entry:files) {
         poll(progress);
         const auto name=key(entry.name);
-        require(dataFile(name) && entry.size<2*GiB && (total+=entry.size)<=6*GiB, "Invalid package content.");
+        require(dataFile(name), "Invalid package content.");
+        total = checkedPackageSize(total,entry.size);
         std::ifstream input(root/fs::u8path(entry.name),std::ios::binary);
         require(bool(input), "Cannot read package content.");
         Sha256 file;
@@ -1276,12 +1281,13 @@ void Package::retainBaseFiles(const fs::path &base, const fs::path &staging, Pro
     Writer dest{staging,progress,{}};
     for (const auto &file : listing(staging,&progress)) {
         dest.seen.insert(key(file.name));
-        dest.total += file.size;
+        dest.total = checkedPackageSize(dest.total,file.size);
     }
     for (const auto &file : listing(base,&progress)) {
         if (omitted.count(key(file.name)) || dest.seen.count(key(file.name))) continue;
         poll(progress);
-        require(file.size < 2*GiB && dest.total+file.size <= 6*GiB && dest.seen.size() < MaxFiles, "Mod is too large.");
+        require(dest.seen.size() < MaxFiles, "Too many files in mod.");
+        const auto total = checkedPackageSize(dest.total,file.size);
         const auto target = staging/fs::u8path(file.name);
         fs::create_directories(target.parent_path());
         std::error_code error;
@@ -1289,7 +1295,7 @@ void Package::retainBaseFiles(const fs::path &base, const fs::path &staging, Pro
         if (error) copyEntry(dest,base,file,file.name);
         else {
             dest.seen.insert(key(file.name));
-            dest.total += file.size;
+            dest.total = total;
             advance(progress,file.size);
         }
     }
@@ -1338,7 +1344,8 @@ static Mount inspectFiles(const fs::path &root, Progress *progress, bool forLaun
     uint64_t iniBytes = 0, total = 0;
     for (const auto &item : files) {
         std::string name = key(item.name);
-        require(dataFile(name) && item.size < 2*GiB && (total += item.size) <= 6*GiB, "Invalid mod content.");
+        require(dataFile(name), "Invalid mod content.");
+        total = checkedPackageSize(total,item.size);
         if (preview && !archive(name) && !modelFile(name)) continue;
         auto path = root / fs::u8path(item.name);
         std::ifstream input(path,std::ios::binary);

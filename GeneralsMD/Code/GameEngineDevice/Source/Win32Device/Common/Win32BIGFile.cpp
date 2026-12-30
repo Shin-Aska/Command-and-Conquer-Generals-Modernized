@@ -34,6 +34,7 @@
 #include "Common/GameMemory.h"
 #include "Common/PerfTimer.h"
 #include "Win32Device/Common/Win32BIGFile.h"
+#include <limits.h>
 
 //============================================================================
 // Win32BIGFile::Win32BIGFile
@@ -67,7 +68,9 @@ File* Win32BIGFile::openFile( const Char *filename, Int access )
 
 	RAMFile *ramFile = NULL;
 	
-	if (BitTest(access, File::STREAMING)) 
+	// Reads are signed Int-sized. A larger member can only be streamed.
+	if (fileInfo->m_size > INT_MAX && (access & File::WRITE)) return NULL;
+	if (BitTest(access, File::STREAMING) || fileInfo->m_size > INT_MAX)
 		ramFile = newInstance( StreamingArchiveFile );
 	else 
 		ramFile = newInstance( RAMFile );

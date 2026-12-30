@@ -9,12 +9,22 @@
 namespace Mods::Package {
 using ByteSink = std::function<void(const unsigned char *, size_t)>;
 constexpr uint64_t GiB = 1024ull * 1024 * 1024;
+constexpr uint64_t MaxFileBytes = 3 * GiB + GiB / 2;
+constexpr uint64_t MaxPackageBytes = 100 * GiB;
 constexpr size_t MaxFiles = 100000;
 using Bytes = std::vector<unsigned char>;
 
 inline void require(bool ok, const char *what = "Truncated or damaged mod package.")
 {
     if (!ok) throw std::runtime_error(what);
+}
+
+inline uint64_t checkedPackageSize(uint64_t total, uint64_t size)
+{
+    require(size <= MaxFileBytes, "Mod file exceeds the 3.5 GiB limit.");
+    if (total > MaxPackageBytes - size)
+        throw std::runtime_error("Mod exceeds the " + std::to_string(MaxPackageBytes/GiB) + " GiB limit.");
+    return total + size;
 }
 
 inline void poll(const Progress &progress)
