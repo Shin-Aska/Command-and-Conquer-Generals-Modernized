@@ -22,9 +22,10 @@ struct Uniform {
     float clip[16];
     Float4 params,detail;
     float wind[fp::SWAY_TYPES+1][4];
-    Float4 marks,fog,sun,bends[2],bendSizes;
+    Float4 marks,fog,lightDir[SceneGrass::LightCount],diffuse[SceneGrass::LightCount],ambient;
+    Float4 bends[2],bendSizes;
 };
-static_assert(sizeof(Uniform)==23*16);
+static_assert(sizeof(Uniform)==29*16);
 static_assert(sizeof(MarkVertex)==16 && MaxRadiationZones==8);
 
 
@@ -190,11 +191,16 @@ public:
         std::memcpy(u.wind,data.wind,sizeof(u.wind));
         u.params={data.sunlight,data.spread,data.cutoff,data.lean};
         u.fog={data.shroud[0],data.shroud[1],data.shroud[2],data.shroud[3]};
-        u.sun={data.sun[0],data.sun[1],data.sun[2],0};
+        u.ambient={data.ambient.x,data.ambient.y,data.ambient.z,0};
+        for(unsigned k=0;k<SceneGrass::LightCount;++k) {
+            const auto dir=data.lightDir[k],rgb=data.diffuse[k];
+            u.lightDir[k]={dir.x,dir.y,dir.z,0};
+            u.diffuse[k]={rgb.x,rgb.y,rgb.z,0};
+        }
         u.detail.y=float(surface.width);
         const auto& bends=surface.bends;
         const auto pixels=mask.prepare(f,surface,u.marks,ground || !surface.wilt.empty() || bends.active());
-        if(mask.active && !surface.wilt.empty()) u.sun.w=float(mask.wiltRow);
+        if(mask.active && !surface.wilt.empty()) u.lightDir[0].w=float(mask.wiltRow);
         if(mask.active && bends.active()) {
             u.detail.z=data.bendMix;
             for(unsigned i=0;i<2;++i) {

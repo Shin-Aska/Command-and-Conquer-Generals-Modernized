@@ -63,6 +63,16 @@ static std::vector<uint16_t> read_half(SdlGpuFrame &frame, const SdlTarget &targ
 static void check_interactive_vegetation()
 {
     using namespace veg;
+    // Packing a cell slope must preserve the snow flag, RGB, topology,
+    // root occlusion and even the highest wind band on both grass LODs.
+    for(uint32_t snowBit:{0u,0x80000000u}) {
+        const uint32_t flags=(fp::SWAY_TYPES<<25)|(213u<<17)|fp::TURF;
+        Plant test{{},1,snowBit|0x123456u,0,0,flags};
+        GrassNormal::encode(0,0).pack(test);
+        CHECK((test.base&0x80ffffffu)==(snowBit|0x123456u));
+        CHECK((test.flags&0x1fffffffu)==flags);
+        CHECK((((test.base>>24)&127u)|((test.flags>>29)<<7))==(16u|(16u<<5)));
+    }
     Battlefield field(48,48,0,{},5);
     CHECK(field.advance(1,5));
     field.vehicle(3,{60,80,0},6,false);
@@ -1036,6 +1046,9 @@ static void check_vegetation_gpu(PosixDevice9 *device, SdlGpuFrame &frame)
     grass.clip[15]=1;
     Plant blades{{20,20,0},3,0xff354123,0xff69af84,8,fp::TURF};
     Plant tuft{{23,20,0},3,0xff334155,2048,0,fp::TURF<<12};
+    const auto slope=GrassNormal::encode(0,.5f);
+    slope.pack(blades);
+    slope.pack(tuft);
     Plant cover{{25,25,0},4,0xffffffffu,0,13,artwork::coverShape(artwork::Bush)};
     grass.batches={{&blades,0,1,1},{&tuft,1,1,1},{&cover,2,1,1}};
     CHECK(drawGrass(device,grass));
@@ -1127,6 +1140,21 @@ static void check_vegetation_gpu(PosixDevice9 *device, SdlGpuFrame &frame)
         grass.batches={{plant,0,1,1}};
         for(auto& w:grass.wind) {w[0]=-.6f;w[1]=w[3]=0;}
         const auto west=capture();
+        if(plant==&blades || plant==&tuft) {
+            // A resident slot keeps the same revision through sunset. Both
+            // ambient and directional changes must show on the very next draw.
+            grass.ambient={.1f,.1f,.2f};
+            const auto dusk=capture();
+            CHECK(dusk!=west);
+            grass.diffuse[2]={1,.7f,.4f};
+            grass.lightDir[2]={0,1,0};
+            CHECK(capture()!=dusk);
+            grass.lightDir[2]={0,-1,0};
+            CHECK(capture()==dusk);
+            grass.diffuse[2]={};
+            grass.ambient={1,1,1};
+            CHECK(capture()==west);
+        }
         meadow.advance(0,0);
         meadow.surface.bends.move(1,plant->root,{1,0,0},plant==&tuft?6.f:0.f);
         meadow.finish();

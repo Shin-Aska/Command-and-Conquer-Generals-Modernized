@@ -69,7 +69,7 @@ cbuffer View : register(b0,space1) {
     float4 Wind[11];
     float4 Marks; // world offset, reciprocal tile width, directory rows, reciprocal texture height
 #ifdef GAME_VEGETATION
-    float4 Fog, Sun; // Sun.w is the first exposure row, or zero for clean air.
+    float4 Fog, LightDir[3], Diffuse[3], Ambient; // LightDir[0].w holds the first exposure row.
     float4 Bends[2]; // previous/current world origin, reciprocal spacing, first row
     float4 BendSizes; // previous and current extents in texels
 #endif
@@ -79,6 +79,17 @@ cbuffer View : register(b0,space1) {
 Texture2D<float4> Shroud:register(t1,space0);
 SamplerState FogSampler:register(s1,space0);
 float visibility(float2 xy) {return Shroud.SampleLevel(FogSampler,(xy+Fog.xy)*Fog.zw,0).r;}
+// Decode GrassNormal and apply the same three terrain lights as lightOn().
+// Only the slope and unlit paint persist across a camera move.
+float3 grassLight(uint base,uint flags) {
+    uint bits=((base>>24)&127u)|((flags>>29)<<7);
+    float2 xy=(float2(bits&31u,bits>>5)-16.)/(15.*1.41421356);
+    float3 n=float3(xy,sqrt(saturate(1-dot(xy,xy))));
+    return saturate(Ambient.xyz
+        +Diffuse[0].xyz*saturate(dot(n,LightDir[0].xyz))
+        +Diffuse[1].xyz*saturate(dot(n,LightDir[1].xyz))
+        +Diffuse[2].xyz*saturate(dot(n,LightDir[2].xyz)));
+}
 // Sample both rectangles at the same world root even when the moving
 // group changes bounds. An empty snapshot blends to undisturbed wind.
 float4 bendAt(float2 root,float4 rect,float2 size) {
@@ -131,9 +142,9 @@ void press(float2 root,float height,inout float3 p,inout float3 colour) {
 // Fold living plants during exposure. A muted straw colour distinguishes
 // toxin damage from black ash. Gamma leaves a stronger purple-brown tint.
 float wiltPlant(float3 root,inout float3 p,inout float3 colour) {
-    if(Sun.w<=0) return 0;
+    if(LightDir[0].w<=0) return 0;
     float2 cell=clamp(sheet(root.xy).xy,.5,float2(Detail.y,Marks.z)-.5);
-    cell.y+=Sun.w;
+    cell.y+=LightDir[0].w;
     float3 dose=Imprint.SampleLevel(Linear,cell*float2(1./544,Marks.w),0).rgb;
     float load=max(max(dose.r*.68,dose.g*.8),dose.b);
     float height=max(0.,p.z-root.z);
@@ -236,7 +247,8 @@ ColourOut main(uint vertex:SV_VertexID,uint instance:SV_InstanceID) {
         col=lerp(rgb(material.x),rgb(material.y),part==4?1:part>=2?.69:0)*(.80+.34*rnd(seed,91+k));
         if (part<2) shade=ao;
 #ifdef GAME_VEGETATION
-        facing=dot(normalize(float3(-dir,lean)),Sun.xyz)-.26;
+        col*=grassLight(material.x,flags);
+        facing=dot(normalize(float3(-dir,lean)),LightDir[0].xyz)-.26;
 #else
         facing=dot(normalize(float3(-dir,lean)),float3(-.55,-.31,.78))-.26;
 #endif
@@ -277,8 +289,7 @@ ColourOut main(uint vertex:SV_VertexID,uint instance:SV_InstanceID) {
     }
     float stiff=kind==1||kind==2?.36:kind==5?.20:0;
 #ifdef GAME_VEGETATION
-    // Root and tip already carry the map's RGB illumination, including night maps.
-    if((material.x>>24)==0) frost(p.z-anchor.z,p,col);
+    if((material.x>>31)==0) frost(p.z-anchor.z,p,col);
     shade*=visibility(anchor.xy);
 #else
     col=saturate(col*(((flags>>9)&255u)/192.));
@@ -293,7 +304,7 @@ ColourOut main(uint vertex:SV_VertexID,uint instance:SV_InstanceID) {
     stiff=max(stiff,wiltPlant(anchor.xyz,p,col));
     charPlant(scar.b,anchor.xyz,p,col);
     float4 sway=0;
-    if(scar.b==0) sway=grassSway(anchor.xy,Wind[flags>>25]*(1-stiff));
+    if(scar.b==0) sway=grassSway(anchor.xy,Wind[(flags>>25)&15u]*(1-stiff));
     return swayingBlade(p,col*shade,p.z-anchor.z,facing,tip,sway);
 #else
 #ifdef SURFACE_VERTEX
@@ -321,11 +332,12 @@ UVOut main([[vk::location(0)]] uint vertex:TEXCOORD0,uint instance:SV_InstanceID
     float4 scar;
     float4 mask=impression(sheet(anchor.xy),scar);
     if(scar.b==0 && h>0) {
-        float4 wind=Wind[a.w>>25]*(1-((a.w>>16)&255u)/255.);
+        float4 wind=Wind[(a.w>>25)&15u]*(1-((a.w>>16)&255u)/255.);
         p+=grassSway(anchor.xy,wind).xyz*h;
     }
     float3 c=float3(a.x&255u,(a.x>>8)&255u,(a.x>>16)&255u)*(2./255.);
-    bool snow=(a.x>>24)==0;
+    c*=grassLight(a.x,a.w);
+    bool snow=(a.x>>31)==0;
     if(snow) frost(h,p,c);
     press(mask,p.z-foot,p,c);
     wiltPlant(anchor.xyz,p,c);
@@ -400,7 +412,7 @@ CoverOut main(Input i,uint instance:SV_InstanceID) {
         float snow=(i.c.a>.5?.26+.71*upward:.55*upward)*saturate(1-2.9*mask.z)*saturate(fall.y*1.7-.7);
         col=lerp(col,float3(.82,.9,.98),snow);
     }
-    float key=dot(n,Sun.xyz);
+    float key=dot(n,LightDir[0].xyz);
     float light=i.c.a>.5?.72+.50*key+.13*abs(key):.71+.47*key;
     float3 tint=float3(a.x&255u,(a.x>>8)&255u,(a.x>>16)&255u)/255.;
     col=lerp(col,float3(.082,.063,.052),saturate(mask.z*1.25))*max(.32,light);

@@ -1002,10 +1002,28 @@ void W3DGrassBuffer::applyStructureFootprints(void)
 	m_openGround.swap(open);
 }
 
+void W3DGrassBuffer::lightingChanged(void)
+{
+#if defined(ZH_RENDERER_SDL_GPU)
+	// Instanced blades and tufts take their light at draw time. The other
+	// chunks, including shrubs and ferns, still bake it into their colours.
+	if (m_instanced) {
+		dirtyScenery();
+		return;
+	}
+#endif
+	dirtyAll();
+}
+
 void W3DGrassBuffer::dirtyAll(void)
 {
 	for (Slot &slot : m_bladeSlots) slot.dirty = TRUE;
 	for (Slot &slot : m_fieldSlots) slot.dirty = TRUE;
+	dirtyScenery();
+}
+
+void W3DGrassBuffer::dirtyScenery(void)
+{
 	for (Slot &slot : m_slots) if (slot.key >= 0) slot.dirty = TRUE;
 #if defined(ZH_RENDERER_SDL_GPU)
 	for (auto &chunk : m_coverChunks) chunk.dirty=true;
@@ -1763,6 +1781,7 @@ namespace
 #if defined(ZH_RENDERER_SDL_GPU)
 		bool steppe, grass;
 		uint16_t crowns;
+		veg::GrassNormal normal;
 #endif
 		UnsignedInt light;
 		Real canopy;
@@ -1795,10 +1814,18 @@ void W3DGrassBuffer::buildBlades(Slot &slot, Int key, Bool field)
 	const Int across = (m_width + span - 1) / span;
 	const Int x0 = key % across * span, y0 = key / across * span;
 	const Real originX = (x0 - m_border)*MAP_XY_FACTOR, originY = (y0 - m_border)*MAP_XY_FACTOR;
-	const Coord3D &ray = TheGlobalData->m_terrainLightPos[0];
-	Vector3 sun(ray.x,ray.y,ray.z);
-	if (sun.Length2() > .000001f) sun.Normalize();
-	else sun.Set(0,0,-1);
+	// Keep cached root occlusion centred on the plant. A directional offset
+	// would preserve the sun's bearing from the moment this patch was built.
+	Vector3 sun(0,0,-1);
+#if defined(ZH_RENDERER_SDL_GPU)
+	if (!m_instanced)
+#endif
+	{
+		const Coord3D &ray = TheGlobalData->m_terrainLightPos[0];
+		sun.Set(ray.x,ray.y,ray.z);
+		if (sun.Length2() > .000001f) sun.Normalize();
+		else sun.Set(0,0,-1);
+	}
 	BladeShade shade(MAP_XY_FACTOR, sun.X, sun.Y);
 	WorldHeightMap *map = m_terrain->getMap();
 	GrassCell nearCells[BLADE_CELLS * BLADE_CELLS];
@@ -1826,7 +1853,14 @@ void W3DGrassBuffer::buildBlades(Slot &slot, Int key, Bool field)
 			c.x = x;
 			c.y = y;
 			c.planted = FALSE;
-			c.light = lightOn(cellNormal(map, x, y, NORMAL_TO_UP), 1.0f);
+			const Vector3 normal = cellNormal(map, x, y, NORMAL_TO_UP);
+#if defined(ZH_RENDERER_SDL_GPU)
+			if (m_instanced) {
+				c.normal = veg::GrassNormal::encode(normal.X, normal.Y);
+				c.light = 0xffffffffu; // keep the paint independent of the time of day
+			} else
+#endif
+			c.light = lightOn(normal, 1.0f);
 			c.canopy = cell[BYTE_CANOPY] >= 3 ? 0.4f : cell[BYTE_CANOPY] == 2 ? 0.7f : 1.0f;
 			c.bushRadius = 0;
 #if defined(ZH_RENDERER_SDL_GPU)
@@ -1946,10 +1980,9 @@ void W3DGrassBuffer::buildBlades(Slot &slot, Int key, Bool field)
 #if defined(ZH_RENDERER_SDL_GPU)
 			if (straw) veg::strawColour(patch,random(104),root,tip);
 			if (m_instanced && !field) {
-				// Match the RGB lighting and tile paint of the original generator.
-				// The high byte marks whether a plant needs the thin snow cover.
+				const bool snow = snowy(x,y);
 				auto tint = [&](const GrassArt::Vec &v) {
-					return plantColour(tinted(c.light,Vector3(v.x,v.y,v.z)),snowy(x,y));
+					return plantColour(tinted(c.light,Vector3(v.x,v.y,v.z)),snow);
 				};
 				const uint32_t band = uint32_t(sway)<<25;
 				const auto form = veg::topology(kind,sx,sy,edge>.55f,flowers);
@@ -1957,6 +1990,7 @@ void W3DGrassBuffer::buildBlades(Slot &slot, Int key, Bool field)
 				const Real z = m_terrain->getDrawnHeight(x,y)-.12f;
 				shade.add(x-originX,y-originY,height);
 				slot.plants.push_back({{x,y,z},height,tint(root),tint(tip),seed,band|form});
+				c.normal.pack(slot.plants.back());
 				continue;
 			}
 #endif
@@ -1987,6 +2021,7 @@ void W3DGrassBuffer::buildBlades(Slot &slot, Int key, Bool field)
 					const uint32_t flags = (uint32_t(variant)<<9) | (uint32_t(kind)<<12) |
 						(stiffness<<16) | (uint32_t(sway)<<25);
 					slot.plants.push_back({{x,y,.5f*(r+l)},top,plantColour(colour,snowy(x,y)),span,heightBits,flags});
+					c.normal.pack(slot.plants.back());
 					continue;
 				}
 #endif
@@ -2587,10 +2622,18 @@ bool W3DGrassBuffer::drawInstances(CameraClass *camera, const Matrix3D &world, c
 		scene.wind[k+1][2] = WWMath::Cos(bend)-1.f;
 		scene.wind[k+1][3] = s;
 	}
-	const auto &sun = TheGlobalData->m_terrainDiffuse[0];
-	const auto &ray = TheGlobalData->m_terrainLightPos[0];
-	const auto light = GrassArt::normalized({-ray.x,-ray.y,-ray.z});
-	scene.sun[0]=light.x; scene.sun[1]=light.y; scene.sun[2]=light.z;
+	// Use the same live table as lightOn(), including the map's fill lights.
+	static_assert(veg::SceneGrass::LightCount == MAX_GLOBAL_LIGHTS);
+	const auto &lights = TheGlobalData->m_terrainLighting[TheGlobalData->m_timeOfDay];
+	const auto &ambient = lights[0].ambient;
+	scene.ambient = {ambient.red,ambient.green,ambient.blue};
+	for (int k=0; k<MAX_GLOBAL_LIGHTS; ++k) {
+		const auto &ray = lights[k].lightPos;
+		const auto &rgb = lights[k].diffuse;
+		scene.lightDir[k] = GrassArt::normalized({-ray.x,-ray.y,-ray.z});
+		scene.diffuse[k] = {rgb.red,rgb.green,rgb.blue};
+	}
+	const auto &sun = lights[0].diffuse;
 	scene.sunlight = WWMath::Clamp((sun.red+sun.green+sun.blue)*.66f,0.f,1.f);
 	scene.spread = lod.spread();
 	scene.cutoff = 1.f-lod.tufts()*(144.f+36.f*scene.spread)/255.f;
