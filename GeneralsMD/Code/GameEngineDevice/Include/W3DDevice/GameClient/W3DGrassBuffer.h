@@ -190,8 +190,12 @@ private:
 		Real low = 0, high = 0;
 		void include(Real bottom, Real top);
 	};
-	std::vector<GrassPatch> m_bladeChunks;
-	std::vector<GrassPatch> m_fieldChunks;
+	struct GrassChunks {
+		std::vector<GrassPatch> blades, field;
+		void include(Int x, Int y, Int width, Int height, Real low, Real high);
+	};
+	GrassChunks m_grassChunks;
+	const GrassChunks& grassChunks() const;
 #if defined(ZH_RENDERER_SDL_GPU)
 	// A much tighter frustum test than the tall tree and rock chunks.
 	static constexpr Int COVER_CELLS = 8;
@@ -203,7 +207,11 @@ private:
 		bool dirty = true;
 	};
 	veg::planting::Biome m_biome = veg::planting::Biome::Grassland;
-	std::vector<UnsignedByte> m_coverCells; ///< existing roots which can bend under a passing unit
+	// Dormant stands use the same open-ground mask as regular grass. Keep
+	// their expanded bounds separate so the fallback uses the original grid.
+	GrassChunks m_seasonalChunks;
+	enum : UnsignedByte { COVER_ROOT = 1, DORMANT_GRASS = 2 };
+	std::vector<UnsignedByte> m_coverCells; ///< roots which can bend under a passing unit
 	std::vector<CoverChunk> m_coverChunks;
 	uint64_t m_coverRevision = 0;
 	void prepareCover(WorldHeightMap *map);

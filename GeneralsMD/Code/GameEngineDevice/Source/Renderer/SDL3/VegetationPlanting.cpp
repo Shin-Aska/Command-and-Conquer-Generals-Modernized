@@ -264,6 +264,58 @@ bool frost(Biome biome,Model model,bool snow,unsigned light) {
     return snow;
 }
 
+bool dormantCell(Biome biome,int x,int y,const unsigned char* cell,bool wet) {
+    if(wet || !cell[BYTE_LIGHT] || (cell[BYTE_KIND]&(KIND_BLADES|KIND_BORDER)) ||
+       (cell[BYTE_FLAGS]&(CF_CLIFF|CF_STEEP))) return false;
+    const bool desert=biome==Biome::Desert;
+    const auto surface=cellBare(cell);
+    if(desert) {
+        if(surface!=BARE_DESERT && surface!=BARE_DIRT && surface!=BARE_ROCKY) return false;
+    } else if(!winter(biome) || surface!=BARE_SNOW) return false;
+
+    // Stands follow sheltered ground. Stagger the two grids so the seed
+    // clusters do not trace a regular pattern across open snow or sand.
+    const float grove=art::randomAt(x/5,y/4,704)*.40f+art::randomAt((x+2)/3,(y+2)/3,478)*.60f;
+    float odds=desert?.039f:biome==Biome::Winter?.076f:.025f;
+    if(cell[BYTE_CANOPY]) odds+=.145f;
+    odds*=.26f+1.60f*art::smooth((grove-.33f)*3.1f);
+    if(cell[BYTE_FLAGS]&CF_CLIFF_FOOT) odds+=.16f;
+    return art::randomAt(x,y,474)<odds;
+}
+
+DormantPatch DormantPatch::at(Biome biome,int x,int y) {
+    return {.66f*art::randomAt(x,y,190), .6f*art::randomAt(x,y,191),
+            (biome==Biome::Desert?.215f:.16f)+.137f*art::randomAt(x,y,192),
+            .66f+.66f*art::randomAt(x,y,472)};
+}
+
+float DormantPatch::density(float x,float y,bool field) const {
+    const float dx=x-.17f-u, dy=y-.2f-v;
+    const float taper=art::smooth(1.55f-1.32f*sqrtf(dx*dx+dy*dy)/radius);
+    return taper*(field?1.34f:.83f);
+}
+
+namespace {
+struct GrassPalette {
+    Vec leaf;
+    float height,meadowShare,seedShare,bloomThreshold,bloomShare;
+};
+// Shares are probabilities inside a suitable patch. The threshold controls
+// how often an entire pocket of flowers appears, independently of its fullness.
+constexpr GrassPalette grasses[]={
+    {{.610f,.725f,.318f}, 3.16f,.66f,.68f,.780f,.50f}, // Coast
+    {{.510f,.725f,.290f}, 2.93f,.58f,.61f,.840f,.50f}, // Winter
+    {{.510f,.725f,.290f}, 2.93f,.58f,.61f,.840f,.50f}, // Snow
+    {{.880f,.682f,.366f}, 2.93f,.58f,.61f,1.f,  0.f }, // Desert
+    {{.510f,.725f,.290f}, 3.08f,.76f,.63f,.693f,.96f}, // Grassland
+    {{.456f,.693f,.320f}, 3.10f,.69f,.57f,.718f,.78f}, // Alpine
+    {{.675f,.739f,.323f}, 2.93f,.58f,.61f,.733f,.77f}, // Farmland
+    {{.363f,.657f,.310f}, 3.83f,.78f,.41f,.781f,.50f}, // Wetland
+    {{.640f,.727f,.302f}, 2.93f,.58f,.61f,.793f,.50f}, // Oasis
+    {{.740f,.596f,.275f}, 2.75f,.50f,.83f,1.f,  0.f }, // Autumn
+};
+static_assert(std::size(grasses)==std::size(palettes));
+
 float grassHeight(Biome biome,BladeStyle style,bool field,float swath) {
     float scale=style==TURF?1.f+.32f*swath:
                 style==TALL_FIELD?(biome==Biome::Farmland?.96f:.65f)+swath*.12f:
@@ -305,5 +357,112 @@ void grassColour(Biome biome,BladeStyle style,bool field,float swath,
     default: break;
     }
     if(field && soil>0) tip=tip*(1.f-soil)+local*(.92f+.29f*swath)*soil;
+}
+} // namespace
+
+void Grass::vary(Biome biome,const detail::Site& seed,const GrassSite& site,Vec ground) {
+    const auto& palette=grasses[unsigned(biome)];
+    const auto random=[&](int salt){return art::randomAt(seed.x,seed.y,salt);};
+    const float x=site.x, y=site.y;
+    const float swath=art::patch(x/62.f,y/62.f,226);
+    // Both levels of detail sample the same wind-aligned bands in world space.
+    const float along=x*site.windX+y*site.windY, across=x*site.windY-y*site.windX;
+    const float flow=art::patch((along+across*.35f)/51.f,across/16.f,375);
+    const float ribbon=art::patch((along+4.f*site.patch)/23.f,across/9.f,391);
+    stretch=art::smooth((flow*.68f+.32f*ribbon-.31f)*2.65f);
+    const float length=(.81f+.32f*site.patch+.26f*random(443))*site.edge;
+    const float drift=art::patch(x/25.f,y/21.f,419);
+    if(site.dormantScale>0) {
+        form=GrassForm::Dormant;
+    } else if(site.extra) {
+        form=GrassForm::Fine;
+    } else if(biome==Biome::Farmland && style==TALL_FIELD) {
+        form=GrassForm::Crop;
+    } else {
+        float bloom=0;
+        if(palette.bloomShare && site.canopy>.45f) {
+            const float island=art::patch((x+5.f*site.patch)/13.f,(y+3.f*ribbon)/11.f,416);
+            bloom=art::smooth((island*.73f+.27f*drift-palette.bloomThreshold)*20.f);
+        }
+        const float meadow=art::smooth((stretch*.67f+.33f*swath-.24f)*2.15f);
+        if(random(441)<bloom*palette.bloomShare) {
+            form=GrassForm::Bloom;
+            flowers=.64f+.36f*bloom;
+        } else if(random(438)<palette.meadowShare*(.21f+.79f*meadow)) {
+            const float ripeness=art::patch(x/17.f,y/16.f,424);
+            const float ripe=art::smooth((ripeness*.83f+.17f*site.patch-.52f)*4.2f);
+            form=random(440)<ripe*palette.seedShare ? GrassForm::Seed : GrassForm::Meadow;
+        } else if(style!=FLOWERS && random(442)<.20f+.45f*(1-stretch)) {
+            form=GrassForm::Fine;
+        }
+    }
+
+    if(form==GrassForm::Original || form==GrassForm::Crop) {
+        height*=grassHeight(biome,style,site.field,swath);
+        grassColour(biome,style,site.field,swath,ground,root,tip,flowers);
+        if(form==GrassForm::Crop) {
+            const float wave=art::smooth((flow*.69f+.31f*drift-.22f)*1.81f);
+            height*=.94f+.24f*wave;
+            tip=tip*(.932f+.103f*wave)+Vec{.058f,.034f,.006f}*wave;
+        }
+    } else if(form==GrassForm::Dormant) {
+        const bool dry=biome==Biome::Desert;
+        style=DRY_GRASS;
+        height=length*(dry?2.43f:2.02f)*(.82f+.36f*random(459))*site.dormantScale;
+        tip=(dry?Vec{.90f,.704f,.375f}:Vec{.70f,.603f,.436f})*(.83f+.28f*swath);
+        root=dry?Vec{.345f,.218f,.088f}:Vec{.32f,.248f,.178f};
+        if(!dry) tip=tip*.65f+Vec{.883f,.858f,.764f}*.35f;
+    } else {
+        const Vec leaf=style==DRY_GRASS ? grasses[unsigned(Biome::Desert)].leaf : palette.leaf;
+        tip=(ground*.43f+leaf*.57f)*(.915f+.115f*swath+.06f*ribbon+.067f*stretch);
+        root=ground*.26f+tip*.27f;
+        if(form==GrassForm::Bloom) {
+            style=FLOWERS;
+            height=length*(1.97f+.62f*stretch);
+        } else if(form==GrassForm::Fine) {
+            style=TURF;
+            height=length*(1.04f+.42f*flow)*(biome==Biome::Alpine?1.35f:1.f);
+            tip=ground*.57f+tip*.43f;
+        } else {
+            style=form==GrassForm::Seed?DRY_GRASS:WOODLAND;
+            height=palette.height*length*(.70f+.54f*stretch);
+            if(site.field) height*=.965f;
+            if(form==GrassForm::Seed) {
+                tip=tip*.64f+Vec{.85f,.742f,.38f}*.36f;
+                height*=1.055f;
+            }
+        }
+    }
+    sway=float(swayType(x+12.f*(ribbon-.5f),y+9.f*(drift-.5f),site.windX,site.windY,159.f));
+    sway+=form==GrassForm::Fine?.117f:form==GrassForm::Dormant?.061f:form==GrassForm::Meadow?.013f:0.f;
+}
+
+unsigned Grass::bladeFlags(const detail::Site& seed,bool heads) const {
+    auto shape=topology(style,seed.x,seed.y,heads,flowers);
+    if(heads) {
+        if((form==GrassForm::Seed || form==GrassForm::Dormant) &&
+           art::randomAt(seed.x,seed.y,482)<(form==GrassForm::Seed?.61f:.27f)) shape|=256u;
+        if(form==GrassForm::Bloom && art::randomAt(seed.x,seed.y,106)<.65f*flowers) shape|=256u;
+    }
+    // Bits 0..8 select an index list. The form and stretch sit below the
+    // 8-bit root occlusion at 17 and the wind band at 25.
+    return shape | (unsigned(form)<<9) | (unsigned(stretch*15.f+.5f)<<12) | (unsigned(sway)<<25);
+}
+
+int Grass::tuftRow(const detail::Site& seed,int& variant) const {
+    constexpr int half=art::Tufts::variants/2;
+    switch(form) {
+    case GrassForm::Fine:
+        return art::Tufts::Fine;
+    case GrassForm::Meadow:
+    case GrassForm::Seed:
+    case GrassForm::Dormant:
+        variant%=half;
+        if(form==GrassForm::Seed || (form==GrassForm::Dormant && art::randomAt(seed.x,seed.y,483)<.44f))
+            variant+=half;
+        return art::Tufts::Meadow;
+    default:
+        return int(style);
+    }
 }
 } // namespace veg::planting

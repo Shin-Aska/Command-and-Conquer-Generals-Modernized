@@ -72,6 +72,7 @@ cbuffer View : register(b0,space1) {
     float4 Fog, LightDir[3], Diffuse[3], Ambient; // LightDir[0].w: exposure row. Ambient.w: field fade.
     float4 Bends[2]; // previous/current world origin, reciprocal spacing, first row
     float4 BendSizes; // previous and current extents in texels
+    float4 Breeze; // prevailing XY direction, phase, intensity
 #endif
 };
 #ifdef GAME_VEGETATION
@@ -105,6 +106,19 @@ float4 bendAt(float2 root,float4 rect,float2 size) {
 float4 unitBend(float2 root) {
     if(Bends[0].w+Bends[1].w==0) return 0;
     return lerp(bendAt(root,Bends[0],BendSizes.xy),bendAt(root,Bends[1],BendSizes.zw),Detail.z);
+}
+// Sample the gust at the root, so every vertex of a clump and both
+// representations of the field bend together. Unit pressure takes priority.
+float4 meadowWind(float2 root,float4 ambient,float give) {
+    float2 v=Breeze.xy, perp=float2(-v.y,v.x);
+    float along=dot(v,root), crosswind=dot(perp,root);
+    float ridge=sin(.031*along+.089*crosswind+1.5*sin(.057*crosswind));
+    float crest=sin(Breeze.z-.049*along+.47*ridge+.74*sin(.105*crosswind));
+    float ripple=sin(2.*Breeze.z-.078*along+.048*crosswind);
+    float flex=.135+.092*ridge+(.068+.18*min(.4,Breeze.w))*crest+.028*ripple;
+    float2 bend=ambient.xy*(1.+.18*give)+give*(flex*v+.043*perp*ridge);
+    float z=sqrt(max(.55,1.-dot(bend,bend)))-1.;
+    return float4(bend,z,ambient.w+give*(.026*crest+.008*ripple));
 }
 float4 grassSway(float2 root,float4 wind) {
     float4 m=unitBend(root);
@@ -234,6 +248,13 @@ ColourOut main(uint vertex:SV_VertexID,uint instance:SV_InstanceID) {
     float4 anchor=asfloat(Plants[slot]);
     uint4 material=Plants[slot+1];
     uint seed=material.z,flags=material.w,kind=flags&7u;
+#ifdef GAME_VEGETATION
+    // See planting::GrassForm and Grass::bladeFlags.
+    uint form=(flags>>9)&7u;
+    float stretch=((flags>>12)&15u)/15.;
+    bool meadow=form==1, fine=form==2, bloom=form==4, dormant=form==5;
+    bool seeded=form==3 || dormant, crop=form==6;
+#endif
     float3 p=anchor.xyz, col;
     float facing=0,tip=0,shade=1;
     float ao=((flags>>17)&255u)/255.;
@@ -243,6 +264,12 @@ ColourOut main(uint vertex:SV_VertexID,uint instance:SV_InstanceID) {
         float h=anchor.w*(.50+.68*rnd(seed,51+k));
         float lean=(.14+.42*rnd(seed,81+k))*leans[kind];
         float w=(.10+.09*rnd(seed,71+k))*widths[kind];
+#ifdef GAME_VEGETATION
+        if(meadow) {w*=.49; lean*=.69; h*=.99+.11*stretch;}
+        if(fine) {w*=.61; lean*=1.19;}
+        if(seeded) {w*=.87; lean*=.76;}
+        if(bloom) w*=.93;
+#endif
         float side=(part==4?0:((part&1)?-1:1))*(part<2?1:.69);
         p.xy+=dir*(.33*rnd(seed,61+k)+h*lean*(part==4?1:part>=2?.23:0))
               +perpendicular(dir)*w*side;
@@ -268,6 +295,9 @@ ColourOut main(uint vertex:SV_VertexID,uint instance:SV_InstanceID) {
             else {p=head+side*(vertex==37?.55:-.55);col=float3(.77,.71,.31);}
         } else if(kind==3) {
             float radius=.32+.19*rand;
+#ifdef GAME_VEGETATION
+            if(bloom) radius*=1.08;
+#endif
             p=head+float3(0,0,radius*.18);
             col=float3(1,.55,.04);
             if(vertex!=39) {
@@ -292,7 +322,15 @@ ColourOut main(uint vertex:SV_VertexID,uint instance:SV_InstanceID) {
     }
     float stiff=kind==1||kind==2?.36:kind==5?.20:0;
 #ifdef GAME_VEGETATION
-    if((material.x>>31)==0) frost(p.z-anchor.z,p,col);
+    if((material.x>>31)==0) {
+        if(dormant) {
+            // Warm straw at the base, frost only at the exposed tips.
+            float t=smoothstep(.18,2.4,p.z-anchor.z);
+            float3 straw=lerp(float3(.398,.373,.308),float3(.85,.866,.868),t);
+            col=lerp(col,straw,.58+.19*t);
+            p.z-=max(0.,p.z-anchor.z)*.09;
+        } else frost(p.z-anchor.z,p,col);
+    }
     shade*=visibility(anchor.xy);
 #else
     col=saturate(col*(((flags>>9)&255u)/192.));
@@ -307,7 +345,11 @@ ColourOut main(uint vertex:SV_VertexID,uint instance:SV_InstanceID) {
     stiff=max(stiff,wiltPlant(anchor.xyz,p,col));
     charPlant(scar.b,anchor.xyz,p,col);
     float4 sway=0;
-    if(scar.b==0) sway=grassSway(anchor.xy,Wind[(flags>>25)&15u]*(1-stiff));
+    if(scar.b==0) {
+        float give=meadow?.97:fine?.34:seeded?.78:bloom?.66:crop?.70:.23;
+        float4 wind=Wind[(flags>>25)&15u]*(1-stiff);
+        sway=grassSway(anchor.xy,meadowWind(anchor.xy,wind,give*(1.-stiff)*(.78+.32*stretch)));
+    }
     return swayingBlade(p,col*shade,p.z-anchor.z,facing,tip,sway);
 #else
 #ifdef SURFACE_VERTEX
@@ -362,6 +404,7 @@ FieldOut main([[vk::location(0)]] uint vertex:TEXCOORD0,uint instance:SV_Instanc
     float width=1.;
     uint style=(a.w>>12)&7u;
     float fade=Ambient.w;
+    bool extra=(a.w&(1u<<15))!=0, dormant=(a.w&(1u<<24))!=0;
     float3 tonal=1.;
     FieldOut o=(FieldOut)0;
 #ifdef FIELD_GROUND
@@ -392,12 +435,25 @@ FieldOut main([[vk::location(0)]] uint vertex:TEXCOORD0,uint instance:SV_Instanc
     float phase=fieldPhase(anchor.xy,fade);
     o.phase.x=(wheat?.27:.20)*(.75+.54*variation)*1.6*lerp(fade,phase,.80);
     o.phase.y=wheat?1.:0.;
+    if(dormant) o.phase.x*=.52;
 #endif
     float3 gain=wheat?float3(1.09,1.04,.94):float3(1.03,1.04,.96);
     tonal=lerp(float3(1,1,1),gain*(.94+.12*variation),amount);
     width=lerp(1.,.84,amount);
     h*=lerp(1.,.77,amount);
 #endif
+    // Pull back the fine fill as the ground takes over. It must not add
+    // a second layer of brightness to the distant grass.
+    if(extra) {
+        float amountLeft=1.-smoothstep(.08,1.,fade);
+        h*=amountLeft;
+        width*=amountLeft;
+        o.phase.x*=amountLeft;
+    }
+    if(dormant) {
+        h*=1.-.48*fade;
+        width*=1.-.21*fade;
+    }
     float2 delta=float2(int(a.y<<16)>>16,int(a.y)>>16)*(side/2048.)*width;
     float foot=anchor.z+side*asfloat(a.z)*width;
     float2 lean=Forward.xy/max(length(Forward.xy),.01);
@@ -406,12 +462,15 @@ FieldOut main([[vk::location(0)]] uint vertex:TEXCOORD0,uint instance:SV_Instanc
     float4 mask=impression(sheet(anchor.xy),scar);
     if(scar.b==0 && h>0) {
         float4 wind=Wind[(a.w>>25)&15u]*(1-((a.w>>16)&255u)/255.);
+        float give=style==6?.96:style==7?.34:style==3?.65:style==4?.70:.23;
+        wind=meadowWind(anchor.xy,wind,give*(1.-.83*fade));
         p+=grassSway(anchor.xy,wind).xyz*h;
     }
     float3 c=float3(a.x&255u,(a.x>>8)&255u,(a.x>>16)&255u)*(2./255.);
     c*=grassLight(a.x,a.w);
     bool snow=(a.x>>31)==0;
-    if(snow) frost(h,p,c);
+    if(snow && !dormant) frost(h,p,c);
+    else if(snow) c=float3(.94,.87,.78);
     press(mask,p.z-foot,p,c);
     wiltPlant(anchor.xyz,p,c);
     charPlant(scar.b,anchor.xyz,p,c);
@@ -427,6 +486,9 @@ FieldOut main([[vk::location(0)]] uint vertex:TEXCOORD0,uint instance:SV_Instanc
     o.p=project(anchor.xyz+float3(extent,dot(extent,slope)+.64));
     float3 body=style==1?float3(.205,.394,.14):style==2?float3(.342,.571,.192):
                 style==3?float3(.355,.52,.15):style==4?float3(.58,.486,.149):float3(.69,.525,.242);
+    if(style==6) body=float3(.286,.455,.152);
+    if(style==7) body=float3(.286,.475,.167);
+    if(dormant) o.phase.x*=.12;
     o.c=float4(c*body*tonal*visibility(anchor.xy),1.);
 #else
     o.p=project(p);

@@ -23,6 +23,12 @@ inline Vec normalized(Vec a) {
 }
 inline float randomAt(int i,int j,int seed) { return unit(hash(i,j,seed)); }
 inline float smooth(float x) { x=std::clamp(x,0.f,1.f); return x*x*(3-2*x); }
+inline float patch(float x,float y,int salt) {
+    const int i=int(floorf(x)), j=int(floorf(y));
+    const float u=smooth(x-i), v=smooth(y-j);
+    return (randomAt(i,j,salt)*(1-u)+randomAt(i+1,j,salt)*u)*(1-v)
+         + (randomAt(i,j+1,salt)*(1-u)+randomAt(i+1,j+1,salt)*u)*v;
+}
 
 struct Shape {
     float height,width,lean,density;
@@ -140,7 +146,11 @@ inline void growClump(Mesh& grass,int kind,int i,int j,Vec anchor,float height,
 // Bake a few views of each grass type once. The empty pixels stay black,
 // so ordinary mip generation averages premultiplied colour and coverage.
 namespace Tufts {
-constexpr int size=64,variants=8,layers=(DRY_GRASS+1)*variants;
+constexpr int size=64,variants=8;
+// The last two rows of the existing 8 by 8 atlas have their own silhouettes.
+// The right half of Meadow has seed heads, the left half has bare tips.
+constexpr int Meadow=DRY_GRASS+1, Fine=Meadow+1, layers=(Fine+1)*variants;
+constexpr Vec meadowTip{.535f,.738f,.302f};
 constexpr float width=3.75f;
 
 // One unused float per corner. The integer part holds X in 1/64 units,
@@ -151,11 +161,10 @@ inline float packOffset(float dx,float dy) {
 
 inline float scale(int kind) { return kind==TALL_FIELD ? 1.87f : kind==FLOWERS || kind==DRY_GRASS ? 1.72f : 1.48f; }
 
-inline std::vector<Pixel> bake(int layer) {
+inline float growTuft(Mesh& mesh,int layer) {
     const int kind=layer/variants;
     const auto& style=styles[kind];
     const float h=(kind==TURF ? 2.5f : 2.f)*style.height;
-    Mesh mesh;
     for (int n=0;n<8;++n) {
         const int seed=layer*13+n;
         const auto value=[&](int salt){return randomAt(seed,layer,salt);};
@@ -167,12 +176,71 @@ inline std::vector<Pixel> bake(int layer) {
         growClump(mesh,kind,seed,layer,{x,0,base},stem,
                   style.root*.82f+style.tip*.15f,style.tip,true,layer%variants>=variants/2 ? 1.f : 0.f);
     }
+    return h*scale(kind);
+}
 
+inline float growMeadow(Mesh& mesh,int layer) {
+    const bool fine=layer/variants==Fine;
+    const bool seeded=!fine && layer%variants>=variants/2;
+    const float h=fine?1.65f:3.25f;
+    const int stems=fine?11:9;
+    for(int n=0;n<stems;++n) {
+        const int key=layer*103+7*n;
+        auto rnd=[&](int salt){return randomAt(key,layer,salt);};
+        const float x=3.06f*((n+rnd(11))/stems-.5f);
+        const Vec base{x,.30f*(rnd(14)-.5f),h*(.36f*rnd(13)-.145f)};
+        const float tall=h*(.83f+.49f*rnd(12)-.133f*x*x);
+        const float drift=(rnd(25)-.48f)*.39f;
+        const float tint=.8f+.28f*rnd(35);
+        const Vec low=Vec{.137f,.237f,.066f}*tint, high=meadowTip*tint;
+        // A wide foot and a narrower middle give each blade an arched tip.
+        for(int k=0;k<5;++k) {
+            const float d=(rnd(28+k)-.5f)*1.25f;
+            const float above=tall*(.62f+.59f*rnd(44+k));
+            const float w=(fine?.065f:.082f)+.06f*rnd(57+k);
+            const float reach=(drift+d*.55f)*above;
+            const Vec foot=base+Vec{d*.23f,0,0};
+            const float glow=.76f+.37f*rnd(85+k);
+            const unsigned f=unsigned(mesh.vertices.size());
+            auto add=[&](float dx,float dz,Vec colour) {
+                mesh.vertices.push_back({foot+Vec{dx,0,dz},0,0,colour*glow});
+            };
+            add(-w,0,low);
+            add(w,0,low);
+            add(reach*.26f+w*.70f,above*.65f,low*.33f+high*.67f);
+            add(reach*.26f-w*.70f,above*.65f,low*.33f+high*.67f);
+            add(reach,above,high*1.08f);
+            mesh.quad(f,f+1,f+2,f+3);
+            mesh.indices.insert(mesh.indices.end(),{f+3,f+2,f+4});
+        }
+        if(seeded && rnd(61)>.43f) {
+            const Vec p=base+Vec{.12f+.42f*drift,0,tall*1.13f};
+            const Vec side{.042f,0,0}, axis{.21f+.11f*drift,0,.72f+.33f*rnd(36)};
+            const unsigned f=unsigned(mesh.vertices.size());
+            auto add=[&](Vec v,Vec c){mesh.vertices.push_back({v,0,0,c});};
+            add(base-side,low);
+            add(base+side,low);
+            add(p+side,{.68f,.65f,.33f});
+            add(p-side,{.68f,.65f,.33f});
+            mesh.quad(f,f+1,f+2,f+3);
+            add(p,{.75f,.62f,.25f});
+            add(p+axis*.36f+side*2.9f,{.93f,.77f,.43f});
+            add(p+axis,{.965f,.85f,.56f});
+            add(p+axis*.36f-side*2.9f,{.87f,.73f,.36f});
+            mesh.quad(f+4,f+5,f+6,f+7);
+        }
+    }
+    return h*1.78f;
+}
+
+inline std::vector<Pixel> bake(int layer) {
+    Mesh mesh;
+    const float extent=layer/variants>=Meadow ? growMeadow(mesh,layer) : growTuft(mesh,layer);
     // A small orthographic projection keeps the wind-blown tips and open
     // gaps between stems. It runs once when creating the atlas.
     for (auto& v:mesh.vertices) {
         v.p.x=(.5f+v.p.x/width)*size;
-        v.p.y=(v.p.z+.26f*v.p.y)*size/(h*scale(kind));
+        v.p.y=(v.p.z+.26f*v.p.y)*size/extent;
         v.light=v.light*(1+.39f*v.u+.13f*v.v);
     }
     std::vector<Pixel> pixels(size*size);

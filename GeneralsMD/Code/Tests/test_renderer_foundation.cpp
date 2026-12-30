@@ -639,6 +639,87 @@ static void check_regional_planting()
     for(int m=SeaGrape;m<Fern;++m) CHECK(seen[m]);
 }
 
+static void check_grass_mix()
+{
+    using namespace veg;
+    using namespace veg::planting;
+    using detail::Site;
+
+    // Compare both ranked grids. Extra roots must be stable across rebuilds,
+    // interleaved throughout each prefix and limited to the two lush biomes.
+    for(bool dense:{false,true}) {
+        int added=0;
+        for(int y=0;y<64;++y) for(int x=0;x<64;++x) for(int pass=0;pass<8;++pass) {
+            const Site site(x,y,pass,dense);
+            const bool fill=fineCompanion(Biome::Grassland,site);
+            CHECK(fill==fineCompanion(Biome::Alpine,site));
+            CHECK(!fineCompanion(Biome::Farmland,site) && !fineCompanion(Biome::Wetland,site));
+            if(!fill) continue;
+            const auto a=companion(site), b=companion(Site(x,y,pass,dense));
+            CHECK(a.u==b.u && a.v==b.v && a.u>=0 && a.u<1 && a.v>=0 && a.v<1);
+            CHECK(a.x!=site.x && a.y!=site.y);
+            ++added;
+        }
+        CHECK(added>64*64*8*.17 && added<64*64*8*.19);
+    }
+
+    unsigned char cell[fp::CELL_BYTES]={};
+    cell[fp::BYTE_LIGHT]=170;
+    cell[fp::BYTE_CANOPY]=1;
+    int stands=0;
+    for(int y=0;y<48;++y) for(int x=0;x<48;++x) {
+        cell[fp::BYTE_KIND]=fp::BARE_SNOW;
+        if(!dormantCell(Biome::Snow,x,y,cell,false)) continue;
+        ++stands;
+        CHECK(dormantCell(Biome::Winter,x,y,cell,false));
+        CHECK(!dormantCell(Biome::Alpine,x,y,cell,false));
+        CHECK(!dormantCell(Biome::Snow,x,y,cell,true));
+        cell[fp::BYTE_KIND]|=fp::KIND_BLADES;
+        CHECK(!dormantCell(Biome::Snow,x,y,cell,false));
+        cell[fp::BYTE_KIND]=fp::BARE_DESERT;
+        CHECK(dormantCell(Biome::Desert,x,y,cell,false));
+        cell[fp::BYTE_FLAGS]=fp::CF_STEEP;
+        CHECK(!dormantCell(Biome::Desert,x,y,cell,false));
+        cell[fp::BYTE_FLAGS]=0;
+        cell[fp::BYTE_KIND]=fp::BARE_PAVED;
+        CHECK(!dormantCell(Biome::Desert,x,y,cell,false));
+    }
+    CHECK(stands>10 && stands<48*48/2);
+
+    // The same root keeps its form, wind band and seeds across both LODs.
+    unsigned seen=0;
+    for(int i=0;i<4096;++i) {
+        const Site s(i%64,i/64,i%16);
+        GrassSite site{(i%64+s.u)*10,(i/64+s.v)*10,.87f,.50f,.6f,1,1,0,false,false};
+        auto sample=[&](Biome biome,fp::BladeStyle style) {
+            Grass g{style,2,{.1f,.2f,.1f},{.5f,.6f,.3f},0,0};
+            g.vary(biome,s,site,{.35f,.4f,.23f});
+            return g;
+        };
+        const Grass a=sample(Biome::Grassland,fp::TURF);
+        site.field=true;
+        const Grass b=sample(Biome::Grassland,fp::TURF);
+        CHECK(a.form==b.form && a.sway==b.sway && a.stretch==b.stretch);
+        CHECK(a.height>0 && b.height>0 && a.sway>=1 && a.sway<fp::SWAY_TYPES+1);
+        const unsigned flags=a.bladeFlags(s,true);
+        CHECK((flags&7u)==unsigned(a.style) && ((flags>>9)&7u)==unsigned(a.form));
+        CHECK((flags>>25)==unsigned(a.sway) && !(flags&(255u<<17)));
+        CHECK(!artwork::isCover(flags&511u));
+        int variant=i%art::Tufts::variants;
+        const int row=b.tuftRow(s,variant);
+        CHECK(row>0 && row<8 && variant>=0 && variant<8);
+        if(b.form==GrassForm::Seed) CHECK(row==art::Tufts::Meadow && variant>=4);
+        if(b.form==GrassForm::Meadow) CHECK(row==art::Tufts::Meadow && variant<4);
+        if(b.form==GrassForm::Fine) CHECK(row==art::Tufts::Fine);
+        seen|=1u<<unsigned(a.form);
+        CHECK(sample(Biome::Autumn,fp::WOODLAND).form!=GrassForm::Bloom);
+        CHECK(sample(Biome::Farmland,fp::TALL_FIELD).form==GrassForm::Crop);
+        site.extra=true;
+        CHECK(sample(Biome::Alpine,fp::WOODLAND).form==GrassForm::Fine);
+    }
+    CHECK(seen==0x1fu); // original, meadow, fine, seed and flowers
+}
+
 static void check_cover_and_radiation()
 {
     using namespace veg;
@@ -1041,6 +1122,7 @@ static void check_cpu()
     check_wall_spacing();
     check_wall_growth();
     check_regional_planting();
+    check_grass_mix();
     check_cover_and_radiation();
     check_vegetation_effects();
     check_weapon_marks();

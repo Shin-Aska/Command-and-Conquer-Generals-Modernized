@@ -43,7 +43,48 @@ public:
 };
 
 bool frost(Biome biome,artwork::Model model,bool snow,unsigned light);
-float grassHeight(Biome biome,fp::BladeStyle style,bool field,float swath);
-void grassColour(Biome biome,fp::BladeStyle style,bool field,float swath,
-                 Vec local,Vec& root,Vec& tip,float& flowers);
+
+// Only dry ground and snow get new patches. The usual surface, building and
+// shrub exclusions still apply when the patch is turned into visible stems.
+bool dormantCell(Biome biome,int x,int y,const unsigned char* cell,bool wet);
+struct DormantPatch {
+    float u=0, v=0, radius=0, scale=0;
+    static DormantPatch at(Biome biome,int x,int y);
+    float density(float x,float y,bool field) const;
+};
+
+// Pair a subset of the ranked sites with a second, independently jittered
+// site. Both still sample their own terrain paint and clearance.
+inline bool fineCompanion(Biome biome,const detail::Site& site) {
+    return (biome==Biome::Grassland || biome==Biome::Alpine) &&
+           art::randomAt(site.x,site.y,415)<.18f;
+}
+inline detail::Site companion(detail::Site site) {
+    site.x+=24157;
+    site.y+=12707;
+    site.u=art::randomAt(site.x,site.y,410);
+    site.v=art::randomAt(site.x,site.y,411);
+    return site;
+}
+
+// Numeric values are shared with the instanced blade shader. The underlying
+// BladeStyle still determines the index list and the presence of petals.
+enum class GrassForm : unsigned { Original, Meadow, Fine, Seed, Bloom, Dormant, Crop };
+struct GrassSite {
+    float x,y,windX,windY;
+    float patch,canopy,edge,dormantScale;
+    bool field,extra;
+};
+struct Grass {
+    fp::BladeStyle style;
+    float height;
+    Vec root,tip;
+    float flowers,sway;
+    GrassForm form=GrassForm::Original;
+    float stretch=0;
+
+    void vary(Biome biome,const detail::Site& seed,const GrassSite& site,Vec ground);
+    unsigned bladeFlags(const detail::Site& seed,bool heads) const;
+    int tuftRow(const detail::Site& seed,int& variant) const;
+};
 } // namespace veg::planting

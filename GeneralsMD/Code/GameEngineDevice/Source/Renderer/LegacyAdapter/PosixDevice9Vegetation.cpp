@@ -23,9 +23,9 @@ struct Uniform {
     Float4 params,detail;
     float wind[fp::SWAY_TYPES+1][4];
     Float4 marks,fog,lightDir[SceneGrass::LightCount],diffuse[SceneGrass::LightCount],ambient;
-    Float4 bends[2],bendSizes;
+    Float4 bends[2],bendSizes,breeze;
 };
-static_assert(sizeof(Uniform)==29*16);
+static_assert(sizeof(Uniform)==30*16);
 static_assert(sizeof(MarkVertex)==16 && MaxRadiationZones==8);
 
 
@@ -198,6 +198,7 @@ public:
         Uniform u{};
         std::memcpy(u.clip,data.clip,sizeof(u.clip));
         std::memcpy(u.wind,data.wind,sizeof(u.wind));
+        u.breeze={data.breeze[0],data.breeze[1],data.breeze[2],data.breeze[3]};
         u.params={data.sunlight,data.spread,data.cutoff,data.lean};
         u.fog={data.shroud[0],data.shroud[1],data.shroud[2],data.shroud[3]};
         const auto fade=fp::GrassDetail::groundBlend(data.span);
