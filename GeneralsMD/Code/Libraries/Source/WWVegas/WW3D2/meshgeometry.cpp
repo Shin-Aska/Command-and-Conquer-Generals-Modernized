@@ -2012,8 +2012,13 @@ WW3DErrorType MeshGeometryClass::read_aabtree(ChunkLoadClass &cload)
 {
 	REF_PTR_RELEASE(CullTree);
 	CullTree = NEW_REF(AABTreeClass,());
-	CullTree->Load_W3D(cload);
-	CullTree->Set_Mesh(this);
+	if (CullTree->Load_W3D(cload, PolyCount)) {
+		CullTree->Set_Mesh(this);
+	} else {
+		// Treat a stale tree like an absent one. Both loaders build a fresh
+		// tree for collidable meshes, and other meshes test the triangles directly.
+		REF_PTR_RELEASE(CullTree);
+	}
 	return (WW3D_ERROR_OK);
 }
 

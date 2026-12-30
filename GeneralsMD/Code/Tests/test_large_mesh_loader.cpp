@@ -4,6 +4,7 @@
 #include "Platform/RenderTypes.h"
 #include "assetmgr.h"
 #include "chunkio.h"
+#include "coltest.h"
 #include "dx8wrapper.h"
 #include "meshmdl.h"
 #include "plane.h"
@@ -45,13 +46,21 @@ template<class T> using FixtureRef = std::unique_ptr<T, ReleaseFixtureRef>;
 // recomputing a plane also verifies that the CPU follows the full vertex index.
 enum class MeshFixtureError { None, BadVertex, BadCount, MissingInfluences };
 
+struct TreeFixture {
+	uint32 count = 0;
+	uint32 firstFace = 0;
+	uint32 leafStart = 0;
+	bool physical = false;
+};
+
 static WW3DErrorType load_triangle_stack(MeshModelClass &mesh, uint32 count,
-	MeshFixtureError error = MeshFixtureError::None, bool geometryOnly = false)
+	MeshFixtureError error = MeshFixtureError::None, bool geometryOnly = false, TreeFixture tree = {})
 {
 	W3dMeshHeader3Struct header = {};
 	header.Version = W3D_CURRENT_MESH_VERSION;
 	if (error == MeshFixtureError::MissingInfluences)
 		header.Attributes = W3D_MESH_FLAG_GEOMETRY_TYPE_SKIN;
+	if (tree.physical) header.Attributes |= W3D_MESH_FLAG_COLLISION_TYPE_PHYSICAL;
 	strcpy(header.MeshName, "TRISTACK");
 	header.NumTris = error == MeshFixtureError::BadCount ? 0xffffffffu : count;
 	header.NumVertices = 3 * count;
@@ -60,7 +69,9 @@ static WW3DErrorType load_triangle_stack(MeshModelClass &mesh, uint32 count,
 	header.Max.X = header.Max.Y = 1.0f;
 	header.Max.Z = float(count - 1);
 
-	const int bytes = int(4 * sizeof(ChunkHeader) + sizeof(header) +
+	const int treeBytes = tree.count ? int(4 * sizeof(ChunkHeader) + sizeof(W3dMeshAABTreeHeader) +
+		tree.count * sizeof(uint32) + sizeof(W3dMeshAABTreeNode)) : 0;
+	const int bytes = treeBytes + int(4 * sizeof(ChunkHeader) + sizeof(header) +
 		count * (3 * sizeof(W3dVectorStruct) + sizeof(W3dTriStruct)));
 	RAMFileClass file(NULL, bytes);
 	CHECK(file.Open(FileClass::WRITE));
@@ -88,6 +99,29 @@ static WW3DErrorType load_triangle_stack(MeshModelClass &mesh, uint32 count,
 		save.Write(&face, sizeof(face));
 	}
 	save.End_Chunk();
+	if (tree.count) {
+		W3dMeshAABTreeHeader info = {};
+		info.NodeCount = 1;
+		info.PolyCount = tree.count;
+		W3dMeshAABTreeNode leaf = {};
+		leaf.Max = header.Max;
+		leaf.FrontOrPoly0 = 0x80000000u | tree.leafStart;
+		leaf.BackOrPolyCount = tree.count;
+		save.Begin_Chunk(W3D_CHUNK_AABTREE);
+		save.Begin_Chunk(W3D_CHUNK_AABTREE_HEADER);
+		save.Write(&info, sizeof(info));
+		save.End_Chunk();
+		save.Begin_Chunk(W3D_CHUNK_AABTREE_POLYINDICES);
+		for (uint32 i = 0; i < tree.count; ++i) {
+			uint32 index = i ? i : tree.firstFace;
+			save.Write(&index, sizeof(index));
+		}
+		save.End_Chunk();
+		save.Begin_Chunk(W3D_CHUNK_AABTREE_NODES);
+		save.Write(&leaf, sizeof(leaf));
+		save.End_Chunk();
+		save.End_Chunk();
+	}
 	save.End_Chunk();
 	CHECK_EQ(file.Size(), bytes);
 	file.Close();
@@ -99,6 +133,28 @@ static WW3DErrorType load_triangle_stack(MeshModelClass &mesh, uint32 count,
 	const WW3DErrorType result = geometryOnly ? mesh.MeshGeometryClass::Load_W3D(load) : mesh.Load_W3D(load);
 	CHECK(load.Close_Chunk());
 	return result;
+}
+
+TEST(w3d_picking_falls_back_to_the_mesh_when_the_embedded_tree_is_stale)
+{
+	init_mesh_tests();
+	WW3DAssetManager manager;
+	for (bool geometryOnly : {false, true}) {
+		for (TreeFixture tree : {TreeFixture{12}, TreeFixture{34, 25}, TreeFixture{12, 25},
+				TreeFixture{12, 0, 1}, TreeFixture{34, 25, 0, true}}) {
+			FixtureRef<MeshModelClass> mesh(new MeshModelClass);
+			const auto result = load_triangle_stack(*mesh, 12, MeshFixtureError::None, geometryOnly, tree);
+			CHECK_EQ(result, WW3D_ERROR_OK);
+			if (result != WW3D_ERROR_OK) continue;
+			const bool valid = tree.count == 12 && tree.firstFace == 0 && tree.leafStart == 0;
+			CHECK_EQ(mesh->Has_Cull_Tree(), valid || tree.physical);
+			CastResultStruct hit;
+			LineSegClass line(Vector3(.25f,.25f,12.f), Vector3(.25f,.25f,10.f));
+			RayCollisionTestClass ray(line, &hit);
+			CHECK(mesh->Cast_Ray(ray));
+			CHECK_NEAR(hit.Fraction, .5f, .001f);
+		}
+	}
 }
 
 TEST(w3d_model_preserves_large_triangle_and_vertex_indices)
