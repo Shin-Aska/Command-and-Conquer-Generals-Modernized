@@ -140,9 +140,12 @@ Under **Options → Effects → Battlefield**, the following settings affect ful
 
 - **Ground Relief** uses sunlight to bring out stones, cracks and ridges.
 - **Ground Foliage** adds shrubs, twigs, pebbles and rocks on suitable ground.
+- **3D Grass** controls grass density and how far individual blades stay visible.
 - **Interactive Vegetation** lets vehicles leave tracks and explosions flatten grass.
 
-High enables Interactive Vegetation. Ultra enables all three.
+The Low, Medium, High and Ultra graphics presets set **3D Grass** to Off, Low,
+Medium and High, respectively. High and Ultra enable Interactive Vegetation.
+You can lower grass quality or turn it off while keeping tracks and blast effects.
 
 ### Weather
 
