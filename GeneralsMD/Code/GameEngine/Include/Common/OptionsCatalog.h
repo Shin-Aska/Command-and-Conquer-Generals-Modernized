@@ -152,6 +152,8 @@ enum { TEXTURE_FILTER_MODE_COUNT = 3, TEXTURE_FILTER_ANISOTROPIC = 2 };
 // stores the level; the thickness each level stands for is in OptionsCatalog.cpp.
 enum { SMOKE_LEVEL_COUNT = 3 };
 
+enum { GRASS_OFF, GRASS_LOW, GRASS_MEDIUM, GRASS_HIGH, GRASS_QUALITY_COUNT };
+
 // Classic is the original surface; Modern is the SDL wave and optical surface.
 enum { WATER_STYLE_COUNT = 2 };
 

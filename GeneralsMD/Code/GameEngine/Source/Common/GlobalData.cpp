@@ -866,7 +866,7 @@ GlobalData::GlobalData()
 	m_underwaterClarity = FALSE;
 	m_waterFoam = FALSE;
 	m_groundFoliage = FALSE;
-	m_enhancedGrass = FALSE;
+	m_grassQuality = GRASS_OFF;
 	m_interactiveVegetation = FALSE;
 	m_enhancedTrees = FALSE;
 	m_leafLightingMotion = FALSE;

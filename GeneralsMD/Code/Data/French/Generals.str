@@ -19442,23 +19442,39 @@ GUI:InteractiveVegetation
 END
 
 TOOLTIP:InteractiveVegetation
-"Remplace l’herbe 3D. Les véhicules couchent l’herbe, les explosions abattent les arbres et le feu brûle le sol. Ajoute des flammes et de la fumée volumétriques. Nécessite les graphismes modernes et le niveau de détail du terrain maximal."
+"Les véhicules couchent l’herbe, les explosions abattent les arbres et le feu brûle le sol. Ajoute des flammes et de la fumée volumétriques. Nécessite les graphismes modernes et le niveau de détail du terrain maximal."
 END
 
 OPTIONTIP:InteractiveVegetation
-"Les véhicules laissent des traces, les explosions abattent les arbres et le feu brûle le sol. Inclut l’herbe 3D et le feu volumétrique."
+"Les véhicules laissent des traces, les explosions abattent les arbres et le feu brûle le sol."
 END
 
 GUI:EnhancedGrass
 "Herbe 3D"
 END
 
+GUI:EnhancedGrass0
+"Désactivé"
+END
+
+GUI:EnhancedGrass1
+"Faible"
+END
+
+GUI:EnhancedGrass2
+"Moyen"
+END
+
+GUI:EnhancedGrass3
+"Élevé"
+END
+
 TOOLTIP:EnhancedGrass
-"Ajoute des brins d’herbe qui ondulent au vent et s’adaptent au terrain. Remplace les touffes de l’option Végétation. Nécessite le rendu moderne et le niveau de détail maximal du terrain."
+"Les niveaux élevés densifient l’herbe et gardent les brins visibles de plus loin. Nécessite les graphismes modernes et le niveau de détail maximal du terrain."
 END
 
 OPTIONTIP:EnhancedGrass
-"La couleur, la hauteur et la forme de l’herbe varient selon la texture du sol. Les unités peuvent la traverser."
+"Réduisez la qualité de l’herbe pour améliorer les performances, surtout en vue rapprochée."
 END
 
 GUI:GroundFoliage

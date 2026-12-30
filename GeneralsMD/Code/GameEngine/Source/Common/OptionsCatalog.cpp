@@ -212,7 +212,7 @@ OPTION_BOOL_ACCESSORS( m_teamGlow )
 OPTION_BOOL_ACCESSORS( m_waterFoam )
 OPTION_BOOL_ACCESSORS( m_underwaterClarity )
 OPTION_BOOL_ACCESSORS( m_groundFoliage )
-OPTION_BOOL_ACCESSORS( m_enhancedGrass )
+OPTION_INT_ACCESSORS( m_grassQuality )
 OPTION_BOOL_ACCESSORS( m_interactiveVegetation )
 OPTION_BOOL_ACCESSORS( m_enhancedTrees )
 OPTION_BOOL_ACCESSORS( m_leafLightingMotion )
@@ -948,9 +948,9 @@ const OptionDef TheOptionCatalog[] =
 		OPTION_BOOL, APPLY_LIVE, 0, 1,
 		get_m_groundFoliage, set_m_groundFoliage },
 
-	{ "EnhancedGrass",						OPT_WND( "CheckEnhancedGrass" ), "GUI:EnhancedGrass",
-		OPTION_BOOL, APPLY_LIVE, 0, 1,
-		get_m_enhancedGrass, set_m_enhancedGrass },
+	{ "EnhancedGrass",						OPT_WND( "ComboBoxEnhancedGrass" ), "GUI:EnhancedGrass",
+		OPTION_ENUM, APPLY_LIVE, GRASS_OFF, GRASS_QUALITY_COUNT - 1,
+		get_m_grassQuality, set_m_grassQuality },
 
 	{ "InteractiveVegetation",		OPT_WND( "CheckInteractiveVegetation" ), "GUI:InteractiveVegetation",
 		OPTION_BOOL, APPLY_LIVE, 0, 1,
@@ -1156,11 +1156,9 @@ const GraphicsQualityRow TheGraphicsQualityTable[] =
 	{ "CheckInternalHdr",				0.0f,  {    0,    0,    0,    0,    0,    0,    0,    0,    1,    1,    1 } },
 	{ "CheckHemiAmbient",				0.0f,  {    0,    0,    0,    0,    0,    0,    0,    0,    1,    1,    1 } },
 	{ "CheckStructureCollapse",	0.0f,  {    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    1 } },
-	// Interactive Vegetation supplies the grass from High up. Ultra also
-	// enables 3D Grass as a fallback if the interactive renderer is unavailable.
 	{ "CheckInteractiveVegetation",	0.0f,  {    0,    0,    0,    0,    0,    0,    0,    1,    1,    1,    1 } },
 	{ "CheckGroundFoliage",			0.0f,  {    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    1 } },
-	{ "CheckEnhancedGrass",			0.0f,  {    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    1 } },
+	{ "ComboBoxEnhancedGrass",		0.0f,  {    0,    0,    0,    0,    1,    1,    1,    2,    2,    2,    3 } },
 	{ "CheckEnhancedTrees",			0.0f,  {    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    1 } },
 	{ "CheckLeafLightingMotion",		0.0f,  {    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    1 } },
 	// a prototype of 2026-11-27, so above High until the owner has played it.  Scene GPU means, two
@@ -1302,24 +1300,46 @@ Int clampOptionValue( const OptionDef& def, Int value )
 	return value;
 }
 
+static Int savedGraphicsQualityStep( const UserPreferences &pref )
+{
+	const auto lod = pref.find("StaticGameLOD");
+	const Int level = lod == pref.end() ? STATIC_GAME_LOD_CUSTOM : GameLODManager::getStaticGameLODIndex(lod->second);
+	if( level >= STATIC_GAME_LOD_LOW && level < STATIC_GAME_LOD_CUSTOM )
+		return TheGraphicsQualityAnchors[level];
+	if( level == STATIC_GAME_LOD_CUSTOM && pref.find("GraphicsQuality") != pref.end() )
+		return clampOptionValue(*findOptionDef("GraphicsQuality"), pref.getInt("GraphicsQuality", 0));
+	return -1;
+}
+
 //-----------------------------------------------------------------------------
 /** Read one stored string.
 	*
 	* The option getters this replaces tested `strcasecmp(s, "yes") == 0` and called everything else
 	* false, so a hand-edited `ZoomToCursor = true` silently did nothing.  UserPreferences::getBool
 	* has always been the lenient one; the catalog follows it.  Writing still produces "yes"/"no". */
-static Int parseOptionValue( const OptionDef& def, const AsciiString& stored )
+static Int parseOptionValue( const OptionDef& def, const AsciiString& stored, const UserPreferences& pref )
 {
 	if( def.kind == OPTION_BOOL )
 	{
+		Int value = 0;
+		parseOptionText(def, stored.str(), &value);
+		return value;
+	}
+
+	if( strcmp(def.iniKey, "EnhancedGrass") == 0 )
+	{
+		// Only the old checkbox wrote words. Numeric 0 and 1 now mean Off and Low.
 		const char *s = stored.str();
-		const Bool on = strcasecmp( s, "yes" ) == 0
-									|| strcasecmp( s, "true" ) == 0
-									|| strcasecmp( s, "on" ) == 0
-									|| strcasecmp( s, "y" ) == 0
-									|| strcasecmp( s, "t" ) == 0
-									|| strcasecmp( s, "1" ) == 0;
-		return on ? 1 : 0;
+		if( !strcasecmp(s, "yes") || !strcasecmp(s, "true") || !strcasecmp(s, "on")
+			|| !strcasecmp(s, "y") || !strcasecmp(s, "t") ) return GRASS_HIGH;
+		if( !strcasecmp(s, "no") )
+		{
+			// High used to save "no" and supply grass through Interactive Vegetation.
+			const Int step = savedGraphicsQualityStep(pref);
+			const OptionDef &interactive = *findOptionDef("InteractiveVegetation");
+			const Int inherited = step < 0 ? 0 : inheritedQualityRow(interactive)->values[step];
+			return savedOptionValue(pref, interactive, inherited) ? GRASS_MEDIUM : GRASS_OFF;
+		}
 	}
 
 	if( strcmp( def.iniKey, "RenderScale" ) == 0 )
@@ -1493,7 +1513,8 @@ Bool upgradeGraphicsPreset( UserPreferences &pref )
 		const Int index = graphicsQualityOptionIndex(row);
 		if( index < 0 ) continue; // GameLODManager applies the named level's own fields.
 		const OptionDef &def = TheOptionCatalog[index];
-		if( strcmp(def.iniKey,"FloodPhysics") == 0 && pref.find(def.iniKey) != pref.end() ) continue;
+		if( (strcmp(def.iniKey,"FloodPhysics") == 0 || strcmp(def.iniKey,"EnhancedGrass") == 0)
+			&& pref.find(def.iniKey) != pref.end() ) continue;
 		const Int value = def.kind == OPTION_ENUM ? optionValueForEntry(def, entry) : entry;
 		def.set(value);
 		pref[def.iniKey] = formatOptionValue(def, value);
@@ -1530,7 +1551,7 @@ static const GraphicsQualityRow *graphicsQualityRowForOption( const OptionDef &d
 
 const GraphicsQualityRow *inheritedQualityRow( const OptionDef &def )
 {
-	if( strcmp(def.iniKey, "InteractiveVegetation") && strcmp(def.iniKey, "FloodPhysics") )
+	if( strcmp(def.iniKey, "InteractiveVegetation") && strcmp(def.iniKey, "EnhancedGrass") && strcmp(def.iniKey, "FloodPhysics") )
 		return NULL;
 	return graphicsQualityRowForOption(def);
 }
@@ -1571,7 +1592,7 @@ Bool graphicsQualityRowIsReforged( const GraphicsQualityRow &row )
 Int savedOptionValue( const UserPreferences &pref, const OptionDef &def, Int fallback )
 {
 	const auto value = pref.find( AsciiString( def.iniKey ) );
-	return value == pref.end() ? fallback : parseOptionValue( def, value->second );
+	return value == pref.end() ? fallback : parseOptionValue( def, value->second, pref );
 }
 
 Int savedModernOptionValue( const UserPreferences &pref, const OptionDef &def, Bool wasClassic )
@@ -1631,20 +1652,14 @@ void loadOptionsFromPreferences( UserPreferences& pref )
 		if( it == pref.end() )
 			continue;	// no key, so keep whatever GameData.ini's default put in GlobalData
 
-		def.set( parseOptionValue( def, it->second ) );
+		def.set( parseOptionValue( def, it->second, pref ) );
 	}
 	// Older profiles may lack individual effects. Use the same column as the
 	// menu, including Custom. Keep explicit choices independent of one another.
 	if( !TheGlobalData->m_classicGraphics )
 	{
-		const auto lod = pref.find("StaticGameLOD");
-		const Int level = lod == pref.end() ? STATIC_GAME_LOD_CUSTOM : GameLODManager::getStaticGameLODIndex(lod->second);
-		Int step = -1;
-		if( level >= STATIC_GAME_LOD_LOW && level < STATIC_GAME_LOD_CUSTOM )
-			step = TheGraphicsQualityAnchors[level];
-		else if( level == STATIC_GAME_LOD_CUSTOM && pref.find("GraphicsQuality") != pref.end() )
-			step = TheGlobalData->m_graphicsQuality;
-		if( step >= 0 && step < GRAPHICS_QUALITY_STEPS )
+		const Int step = savedGraphicsQualityStep(pref);
+		if( step >= 0 )
 		{
 			for( Int i = 0; i < TheOptionCatalogCount; ++i )
 			{
@@ -1661,7 +1676,7 @@ void loadOptionsFromPreferences( UserPreferences& pref )
 	if( heat != pref.end() )
 	{
 		const OptionDef &def = *findOptionDef( "HeatHaze" );
-		const Int legacyHeat = parseOptionValue( def, heat->second );
+		const Int legacyHeat = parseOptionValue( def, heat->second, pref );
 		if( legacyHeat || pref.find( AsciiString( "HeatHaze" ) ) == pref.end() )
 			def.set( legacyHeat );
 	}

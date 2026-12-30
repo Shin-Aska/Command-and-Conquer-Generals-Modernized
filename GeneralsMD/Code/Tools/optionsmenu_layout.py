@@ -274,7 +274,8 @@ NEW_CONTROLS = [
     (CHECK,  "CheckSmoothMotion",      "GUI:SmoothMotion"),
     (CHECK,  "CheckHeatHaze",          "GUI:HeatHaze"),
     (CHECK,  "CheckGroundFoliage",     "GUI:GroundFoliage"),
-    (CHECK,  "CheckEnhancedGrass",     "GUI:EnhancedGrass"),
+    (LABEL,  "LabelEnhancedGrass",     "GUI:EnhancedGrass"),
+    (COMBO,  "ComboBoxEnhancedGrass",  None),
     (CHECK,  "CheckInteractiveVegetation", "GUI:InteractiveVegetation"),
     (CHECK,  "CheckEnhancedTrees",     "GUI:EnhancedTrees"),
     (CHECK,  "CheckLeafLightingMotion","GUI:LeafLightingMotion"),
@@ -371,6 +372,7 @@ HEADING_TOP, CONTENT_TOP = 150, 182
 HEADING_PITCH, GROUP_GAP = CONTENT_TOP - HEADING_TOP, 16
 ROW_HEIGHT, SETTING_PITCH, CHECK_PITCH, BUTTON_PITCH = 24, 56, 28, 32
 READOUT_LEFT, READOUT_WIDTH = 144, 80
+INLINE_LABEL_WIDTH = 100
 # A static text draws its first glyph 6px inside its rectangle, so labels, headings and readouts start
 # 6px left of the edge the boxes and check glyphs share, and their text lands on it.  A readout still
 # sits a few pixels below its slider's bar - the bar is drawn in the top of the slider's rectangle -
@@ -455,9 +457,9 @@ GROUP_LAYOUT = [
             + [("check", name) for name in SHADOW_CHECKS]
             + [("check", "CheckVolumetricSmoke")]),
         ("GUI:OptionsGroupBattlefield", [
+            ("inline", "LabelEnhancedGrass", "ComboBoxEnhancedGrass"),
             ("check", "CheckShowProps"),
             ("check", "CheckGroundFoliage"),
-            ("check", "CheckEnhancedGrass"),
             ("check", "CheckInteractiveVegetation"),
             ("check", "CheckEnhancedTrees"),
             ("check", "CheckLeafLightingMotion"),
@@ -605,7 +607,7 @@ def item_height(item):
         return ROW_HEIGHT  # last row, no gap below it
     if item[0] == "note":
         return note_height(item[1]) + 4
-    return {"setting": SETTING_PITCH, "check": CHECK_PITCH, "button": BUTTON_PITCH}[item[0]]
+    return {"setting": SETTING_PITCH, "inline": ROW_HEIGHT + 4, "check": CHECK_PITCH, "button": BUTTON_PITCH}[item[0]]
 
 
 def group_height(group):
@@ -1049,10 +1051,11 @@ def build(layout):
                 # Keep the check boxes and hit areas inside the page even in
                 # the fourteen-row Battlefield column. The glyph itself is 18px.
                 pitch = CHECK_PITCH
-                if len(stack) == 1 and items and all(item[0] == "check" for item in items):
-                    bottom = PAGE[1] + PAGE[3]
-                    top = max(heading_top + ROW_HEIGHT, min(top, bottom - len(items) * ROW_HEIGHT))
-                    pitch = max(20, min(CHECK_PITCH, (bottom - top) // len(items)))
+                checks = sum(item[0] == "check" for item in items)
+                if len(stack) == 1 and checks and all(item[0] in ("check", "inline") for item in items):
+                    bottom = PAGE[1] + PAGE[3] - sum(item_height(item) for item in items if item[0] == "inline")
+                    top = max(heading_top + ROW_HEIGHT, min(top, bottom - checks * ROW_HEIGHT))
+                    pitch = max(20, min(CHECK_PITCH, (bottom - top) // checks))
                 for item in items:
                     kind = item[0]
                     if kind == "setting":
@@ -1063,6 +1066,9 @@ def build(layout):
                                 READOUT_WIDTH, ROW_HEIGHT, LABEL)
                         put(page_name, control, left, top + ROW_HEIGHT,
                             READOUT_LEFT - 8 if readout else COLUMN_WIDTH, ROW_HEIGHT)
+                    elif kind == "inline":
+                        put(page_name, item[1], left - TEXT_NUDGE, top, INLINE_LABEL_WIDTH, ROW_HEIGHT, LABEL)
+                        put(page_name, item[2], left + INLINE_LABEL_WIDTH, top, COLUMN_WIDTH - INLINE_LABEL_WIDTH, ROW_HEIGHT)
                     elif kind == "check":
                         put(page_name, item[1], left, top, COLUMN_WIDTH, min(pitch, ROW_HEIGHT), CHECK)
                     elif kind == "note":
@@ -1376,7 +1382,7 @@ def selfcheck():
     for page_name, column, names in (
         ("PageInterface", 1, ("LabelSelectionOutlines", "ComboBoxSelectionOutlines")),
         ("PageGraphics", 2, ("CheckHeatHaze", "CheckHemiAmbient", "CheckAmbientOcclusion", "CheckInternalHdr", "CheckFirelight")),
-        ("PageEffects", 1, ("CheckTerrainRelief", "CheckGroundFoliage", "CheckEnhancedGrass", "CheckInteractiveVegetation", "CheckEnhancedTrees", "CheckLeafLightingMotion", "CheckStructureCollapse", "CheckRagdoll")),
+        ("PageEffects", 1, ("CheckTerrainRelief", "CheckGroundFoliage", "LabelEnhancedGrass", "ComboBoxEnhancedGrass", "CheckInteractiveVegetation", "CheckEnhancedTrees", "CheckLeafLightingMotion", "CheckStructureCollapse", "CheckRagdoll")),
         ("PageEffects", 2, ("ComboBoxSmoke", "LabelCloudStyle", "ComboBoxCloudStyle", "CheckAircraftSurfaceEffects")),
         ("PageWater", 0, ("LabelWaterStyle", "ComboBoxWaterStyle", "CheckSmoothWater", "CheckWaterFoam", "CheckWaterSplashes", "CheckFloodPhysics")),
         ("PageWater", 1, ("CheckWaterShoreWaveTurning", "CheckWaterWaveFiltering",
@@ -1390,6 +1396,8 @@ def selfcheck():
         for name in names:
             control = layout.find(name)
             left = COLUMNS[column] - (TEXT_NUDGE if name.startswith("Label") else 0)
+            if name == "ComboBoxEnhancedGrass":
+                left += INLINE_LABEL_WIDTH
             if not page or control not in page.children or control.rect[0] != left or "HIDDEN" in (control.prop("STATUS") or ""):
                 problems.append("%s must be visible in column %d of %s" % (name, column + 1, page_name))
     water_label = layout.find("LabelWaterStyle")

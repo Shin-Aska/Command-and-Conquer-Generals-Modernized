@@ -26813,6 +26813,54 @@ TEST(older_modern_profiles_inherit_interactive_vegetation_until_the_player_choos
 	TheWritableGlobalData = saved;
 }
 
+TEST(grass_quality_presets_and_legacy_checkboxes)
+{
+	GlobalData *saved = TheWritableGlobalData;
+	TheWritableGlobalData = NEW GlobalData;
+	const auto *def = findOptionDef("EnhancedGrass");
+	const auto *row = findGraphicsQualityRow("ComboBoxEnhancedGrass");
+	CHECK(def && row && inheritedQualityRow(*def) == row);
+	CHECK_EQ(classicGraphicsValue(*def), GRASS_OFF);
+	CHECK(!graphicsOptionLockedInMatch(*def));
+	UserPreferences pref;
+	pref["ClassicGraphics"] = "no";
+	for (const char *name : {"Low", "Medium", "High", "Ultra"}) {
+		const int level = GameLODManager::getStaticGameLODIndex(name);
+		pref["StaticGameLOD"] = name;
+		loadOptionsFromPreferences(pref);
+		CHECK_EQ(def->get(), level);
+	}
+	pref["StaticGameLOD"] = "Custom";
+	for (int step = 0; step < GRAPHICS_QUALITY_STEPS; ++step) {
+		pref.setInt("GraphicsQuality", step);
+		loadOptionsFromPreferences(pref);
+		CHECK_EQ(def->get(), step < 4 ? GRASS_OFF : step < 7 ? GRASS_LOW : step < 10 ? GRASS_MEDIUM : GRASS_HIGH);
+	}
+	CHECK(pref.find("EnhancedGrass") == pref.end());
+	pref["EnhancedGrass"] = "no";
+	pref["InteractiveVegetation"] = "no";
+	loadOptionsFromPreferences(pref);
+	CHECK_EQ(def->get(), GRASS_OFF);
+	pref["InteractiveVegetation"] = "yes";
+	pref["StaticGameLOD"] = "High";
+	loadOptionsFromPreferences(pref);
+	CHECK_EQ(def->get(), GRASS_MEDIUM);
+	pref.erase(AsciiString("InteractiveVegetation"));
+	loadOptionsFromPreferences(pref);
+	CHECK_EQ(def->get(), GRASS_MEDIUM);
+	pref["EnhancedGrass"] = "yes";
+	loadOptionsFromPreferences(pref);
+	CHECK_EQ(def->get(), GRASS_HIGH);
+	pref["EnhancedGrass"] = "0";
+	loadOptionsFromPreferences(pref);
+	CHECK(upgradeGraphicsPreset(pref));
+	CHECK_EQ(def->get(), GRASS_OFF);
+	CHECK_EQ(savedOptionValue(pref, *def, -1), GRASS_OFF);
+	CHECK(TheGlobalData->m_interactiveVegetation);
+	delete TheWritableGlobalData;
+	TheWritableGlobalData = saved;
+}
+
 TEST(vegetation_layers_are_independent_live_options)
 {
 	const OptionDef *grass = findOptionDef( "EnhancedGrass" );
@@ -26822,9 +26870,11 @@ TEST(vegetation_layers_are_independent_live_options)
 	const OptionDef *props = findOptionDef( "GroundFoliage" );
 	CHECK( grass && interactive && trees && leaves && props );
 	if( !grass || !interactive || !trees || !leaves || !props ) return;
-	CHECK_EQ( (Int)grass->kind, (Int)OPTION_BOOL );
+	CHECK_EQ( (Int)grass->kind, (Int)OPTION_ENUM );
+	CHECK_EQ( grass->lo, GRASS_OFF );
+	CHECK_EQ( grass->hi, GRASS_HIGH );
 	CHECK_EQ( (Int)grass->apply, (Int)APPLY_LIVE );
-	CHECK_STR( grass->widgetName, "OptionsMenu.wnd:CheckEnhancedGrass" );
+	CHECK_STR( grass->widgetName, "OptionsMenu.wnd:ComboBoxEnhancedGrass" );
 	CHECK_EQ( (Int)interactive->kind, (Int)OPTION_BOOL );
 	CHECK_EQ( (Int)interactive->apply, (Int)APPLY_LIVE );
 	CHECK_STR( interactive->widgetName, "OptionsMenu.wnd:CheckInteractiveVegetation" );
@@ -26850,14 +26900,14 @@ TEST(vegetation_layers_are_independent_live_options)
 	CHECK_EQ( interactive->get(), 0 );
 	CHECK_EQ( trees->get(), 0 );
 	CHECK_EQ( leaves->get(), 0 );
-	for( Int state = 0; state < 32; ++state )
+	for( Int state = 0; state < 64; ++state )
 	{
 		UserPreferences pref;
 		props->set( state & 1 );
-		grass->set( (state >> 1) & 1 );
-		trees->set( (state >> 2) & 1 );
-		leaves->set( (state >> 3) & 1 );
-		interactive->set( state >> 4 );
+		grass->set( (state >> 1) & 3 );
+		trees->set( (state >> 3) & 1 );
+		leaves->set( (state >> 4) & 1 );
+		interactive->set( state >> 5 );
 		saveOptionsToPreferences( pref );
 		grass->set( 0 );
 		interactive->set( 0 );
@@ -26865,10 +26915,10 @@ TEST(vegetation_layers_are_independent_live_options)
 		leaves->set( 0 );
 		props->set( 0 );
 		loadOptionsFromPreferences( pref );
-		CHECK_EQ( grass->get(), (state >> 1) & 1 );
-		CHECK_EQ( trees->get(), (state >> 2) & 1 );
-		CHECK_EQ( leaves->get(), (state >> 3) & 1 );
-		CHECK_EQ( interactive->get(), state >> 4 );
+		CHECK_EQ( grass->get(), (state >> 1) & 3 );
+		CHECK_EQ( trees->get(), (state >> 3) & 1 );
+		CHECK_EQ( leaves->get(), (state >> 4) & 1 );
+		CHECK_EQ( interactive->get(), state >> 5 );
 		CHECK_EQ( props->get(), state & 1 );
 	}
 	delete TheWritableGlobalData;
@@ -26987,7 +27037,7 @@ TEST(graphics_quality_slider_only_ever_turns_settings_up)
 	// These Modern effects start above High and remain off in Classic.
 	static const char *const aboveHigh[] = { "CheckInternalHdr", "CheckHemiAmbient", "CheckGroundMarks", "CheckStructureCollapse",
 		"CheckWaterSplashes", "CheckAtmosphere", "CheckAmbientOcclusion", "CheckFirelight", "CheckWeather", "CheckGroundFoliage",
-		"CheckEnhancedGrass", "CheckEnhancedTrees", "CheckLeafLightingMotion" };
+		"CheckEnhancedTrees", "CheckLeafLightingMotion" };
 	for( Int i = 0; i < (Int)( sizeof( aboveHigh ) / sizeof( aboveHigh[ 0 ] ) ); ++i )
 	{
 		const GraphicsQualityRow *look = findGraphicsQualityRow( aboveHigh[ i ] );

@@ -301,7 +301,6 @@ WIDE_MATCH_RULE_LIMIT = 46
 # Only the matching 224px Options column, font and catalog entry get these limits.
 # The 20px Battlefield rows leave 204px for the caption after the checkbox.
 BATTLEFIELD_LABELS = {
-    "GUI:EnhancedGrass": ("CheckEnhancedGrass", "CHECKBOX", 14, 19),
     "GUI:InteractiveVegetation": ("CheckInteractiveVegetation", "CHECKBOX", 14, 24),
     "GUI:EnhancedTrees": ("CheckEnhancedTrees", "CHECKBOX", 14, 24),
     "GUI:LeafLightingMotion": ("CheckLeafLightingMotion", "CHECKBOX", 14, 24),

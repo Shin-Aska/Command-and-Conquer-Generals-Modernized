@@ -2587,23 +2587,39 @@ GUI:InteractiveVegetation
 END
 
 TOOLTIP:InteractiveVegetation
-"Replaces 3D Grass. Vehicles flatten grass, blasts knock down trees, and fire leaves scorch marks. Adds volumetric flames and smoke. Requires Modern graphics and full terrain detail."
+"Vehicles flatten grass, blasts knock down trees, and fire leaves scorch marks. Adds volumetric flames and smoke. Requires Modern graphics and full terrain detail."
 END
 
 OPTIONTIP:InteractiveVegetation
-"Vehicles leave tracks, trees react to blasts, and fire scorches the ground. Includes 3D grass and volumetric fire."
+"Vehicles leave tracks, blasts knock down trees, and fire scorches the ground."
 END
 
 GUI:EnhancedGrass
 "3D Grass"
 END
 
+GUI:EnhancedGrass0
+"Off"
+END
+
+GUI:EnhancedGrass1
+"Low"
+END
+
+GUI:EnhancedGrass2
+"Medium"
+END
+
+GUI:EnhancedGrass3
+"High"
+END
+
 TOOLTIP:EnhancedGrass
-"Adds swaying blades that match the terrain. Replaces grass tufts when Ground Foliage is on. Requires Modern graphics and full terrain detail."
+"Higher levels draw denser grass and keep individual blades visible farther out. Requires Modern graphics and full terrain detail."
 END
 
 OPTIONTIP:EnhancedGrass
-"Grass changes colour, height and shape with the ground texture. Units move through it freely."
+"Lower the grass quality to improve performance, especially when zoomed in."
 END
 
 GUI:GroundFoliage

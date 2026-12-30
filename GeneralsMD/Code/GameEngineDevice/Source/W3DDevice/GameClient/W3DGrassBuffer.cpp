@@ -38,6 +38,7 @@
 #include "Common/GameCommon.h"
 #include "Common/Geometry.h"
 #include "Common/GlobalData.h"
+#include "Common/OptionsCatalog.h"
 #if defined(ZH_RENDERER_SDL_GPU)
 #include "Common/GameEngine.h"
 #include "Common/file.h"
@@ -459,7 +460,7 @@ static bool interactiveGrassWanted()
 
 Bool W3DGrassBuffer::drawable(void) const
 {
-	return available() && (TheGlobalData->m_groundFoliage || TheGlobalData->m_enhancedGrass || interactiveGrassWanted())
+	return available() && (TheGlobalData->m_groundFoliage || TheGlobalData->m_grassQuality != GRASS_OFF || interactiveGrassWanted())
 		&& m_terrain != NULL && m_terrain->terrainSubdivided();
 }
 
@@ -2384,7 +2385,7 @@ void W3DGrassBuffer::drawGrass(CameraClass *camera, Int contentVersion, const Ma
 #endif
 	// A device that loses the native path keeps drawing the original 3D
 	// grass until the setting is toggled or a new map is loaded.
-	const Bool useGrass = TheGlobalData->m_enhancedGrass || interactiveGrassWanted();
+	const Bool useGrass = TheGlobalData->m_grassQuality != GRASS_OFF;
 	Bool blades = active && useGrass && !grassChunks().blades.empty();
 	if (!blades && m_white) {
 		for (Slot &slot : m_bladeSlots) releaseSlot(slot);
@@ -2448,7 +2449,10 @@ void W3DGrassBuffer::drawGrass(CameraClass *camera, Int contentVersion, const Ma
 		gatherCover(camera);
 	}
 #endif
-	GrassDetail::DenseLevel lod(span);
+	using GrassDetail::DenseLevel;
+	const auto budget = TheGlobalData->m_grassQuality == GRASS_HIGH ? DenseLevel::High :
+		TheGlobalData->m_grassQuality == GRASS_LOW ? DenseLevel::Low : DenseLevel::Medium;
+	DenseLevel lod(span, budget);
 	if (withProps) {
 		const Real detail = 1.f-GrassDetail::fade((span-150.f)/280.f);
 		drawChunks(camera, world, focus, PROPS, deadline, lod, detail);
@@ -2464,8 +2468,8 @@ void W3DGrassBuffer::drawGrass(CameraClass *camera, Int contentVersion, const Ma
 		m_instanceFailed = true;
 		m_instanced = false;
 		for (Slot &slot : m_slots) slot.key=-1;
-		lod=GrassDetail::DenseLevel(span);
-		blades=!grassChunks().blades.empty();
+		lod=DenseLevel(span, budget);
+		blades=useGrass && !grassChunks().blades.empty();
 		for (Slot &slot : m_bladeSlots) releaseSlot(slot);
 		for (Slot &slot : m_fieldSlots) releaseSlot(slot);
 		if (blades && m_white && m_tufts) {

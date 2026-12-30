@@ -1689,7 +1689,8 @@ static Bool readCatalogWidgets( OptionPreferences &out )
 		// These valid, supported controls may still have legacy keys on disk even when
 		// their selected values have not changed.
 		saveAcceptedWaterPreference( out, def, value );
-		if( firstChoice )
+		// Replace the old checkbox word even if the player changed only interaction.
+		if( firstChoice || strcmp(def.iniKey, "EnhancedGrass") == 0 )
 			out[def.iniKey] = formatOptionValue( def, value );
 		if( strcmp( def.iniKey, "HeatHaze" ) == 0 && out.erase( AsciiString( "HeatEffects" ) ) )
 			out[ AsciiString( def.iniKey ) ] = formatOptionValue( def, value );
@@ -3375,12 +3376,6 @@ static void refreshOptionsDependencies( void )
 			if( strcmp(def.iniKey, "WaterRefractionQuality") == 0 ) enabled = enabled && clarity;
 			if( strcmp(def.iniKey, "WaterReflection") == 0 || strcmp(def.iniKey, "WaterReflectionDetail") == 0 )
 				enabled = enabled && reflections;
-		}
-		else if( strcmp(def.iniKey, "EnhancedGrass") == 0 )
-		{
-			// Only a usable interactive renderer supersedes the saved 3D Grass choice.
-			GameWindow *interactive = findOptionWidget(*findOptionDef("InteractiveVegetation"));
-			enabled = enabled && (optionsControlLocked(interactive) || optionsControlValue(interactive) == 0);
 		}
 		else if( strcmp(def.iniKey, "UseShadowVolumesForSkins") == 0 )
 			enabled = enabled && check3DShadows && GadgetCheckBoxIsChecked(check3DShadows);

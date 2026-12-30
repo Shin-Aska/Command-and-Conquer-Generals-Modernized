@@ -17770,23 +17770,39 @@ GUI:InteractiveVegetation
 END
 
 TOOLTIP:InteractiveVegetation
-"Ersetzt 3D-Gras. Fahrzeuge drücken Gras flach, Explosionen werfen Bäume um und Feuer hinterlässt Brandspuren. Mit volumetrischen Flammen und Rauch. Benötigt moderne Grafik und volle Geländedetails."
+"Fahrzeuge drücken Gras flach, Explosionen werfen Bäume um und Feuer hinterlässt Brandspuren. Mit volumetrischen Flammen und Rauch. Benötigt moderne Grafik und volle Geländedetails."
 END
 
 OPTIONTIP:InteractiveVegetation
-"Fahrzeuge hinterlassen Spuren, Explosionen werfen Bäume um und Feuer versengt den Boden. Mit 3D-Gras und volumetrischem Feuer."
+"Fahrzeuge hinterlassen Spuren, Explosionen werfen Bäume um und Feuer versengt den Boden."
 END
 
 GUI:EnhancedGrass
 "3D-Gras"
 END
 
+GUI:EnhancedGrass0
+"Aus"
+END
+
+GUI:EnhancedGrass1
+"Niedrig"
+END
+
+GUI:EnhancedGrass2
+"Mittel"
+END
+
+GUI:EnhancedGrass3
+"Hoch"
+END
+
 TOOLTIP:EnhancedGrass
-"Fügt wogende Grashalme passend zum Gelände hinzu. Ersetzt die Grasbüschel des Bodenbewuchses. Erfordert moderne Grafik und volle Geländedetails."
+"Höhere Stufen verdichten das Gras und zeigen einzelne Halme auch aus größerer Entfernung. Erfordert moderne Grafik und volle Geländedetails."
 END
 
 OPTIONTIP:EnhancedGrass
-"Farbe, Höhe und Form des Grases passen sich der Bodentextur an. Einheiten bewegen sich frei hindurch."
+"Eine niedrigere Grasqualität verbessert die Leistung, besonders aus der Nähe."
 END
 
 GUI:GroundFoliage

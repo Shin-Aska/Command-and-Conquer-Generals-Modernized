@@ -5963,7 +5963,7 @@ Bool W3DDisplay::preloadRenderPipelines(RenderWarmupPhase phase, MapPipelineBatc
 	options.SmokeShadows = options.ShadowMap && TheGlobalData->m_volumetricSmokeShadows;
 	options.TerrainRelief = modern && TheGlobalData->m_terrainRelief;
 	options.TreeCanopy = modern && TheGlobalData->m_enhancedTrees;
-	options.EnhancedGrass = TheGlobalData->m_enhancedGrass && W3DGrassBuffer::available();
+	options.EnhancedGrass = TheGlobalData->m_grassQuality != GRASS_OFF && W3DGrassBuffer::available();
 	options.LeafLighting = modern && TheGlobalData->m_leafLightingMotion;
 	options.SmokeGlow = modern && TheGlobalData->m_smokeFireLighting;
 	DX11PostEffect chain[DX11_POST_CHAIN_LIMIT];

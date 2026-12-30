@@ -17065,23 +17065,39 @@ GUI:InteractiveVegetation
 END
 
 TOOLTIP:InteractiveVegetation
-"3B çimin yerini alır. Araçlar çimi ezer, patlamalar ağaçları devirir ve ateş yanık izleri bırakır. Hacimsel alev ve duman ekler. Modern grafikler ve tam arazi ayrıntısı gerektirir."
+"Araçlar çimi ezer, patlamalar ağaçları devirir ve ateş yanık izleri bırakır. Hacimsel alev ve duman ekler. Modern grafikler ve tam arazi ayrıntısı gerektirir."
 END
 
 OPTIONTIP:InteractiveVegetation
-"Araçlar iz bırakır, patlamalar ağaçları devirir ve ateş zemini yakar. 3B çim ve hacimsel ateş içerir."
+"Araçlar iz bırakır, patlamalar ağaçları devirir ve ateş zemini yakar."
 END
 
 GUI:EnhancedGrass
 "3B Çimen"
 END
 
+GUI:EnhancedGrass0
+"Kapalı"
+END
+
+GUI:EnhancedGrass1
+"Düşük"
+END
+
+GUI:EnhancedGrass2
+"Orta"
+END
+
+GUI:EnhancedGrass3
+"Yüksek"
+END
+
 TOOLTIP:EnhancedGrass
-"Araziye uygun, rüzgârda sallanan çimenler ekler. Bitki Örtüsü açıkken ot öbeklerinin yerini alır. Modern grafikler ve tam arazi ayrıntısı gerekir."
+"Yüksek ayarlarda çimenler sıklaşır ve tek tek çim yaprakları daha uzaktan görünür. Modern grafikler ve tam arazi ayrıntısı gerekir."
 END
 
 OPTIONTIP:EnhancedGrass
-"Çimenlerin rengi, boyu ve şekli zeminin dokusuna göre değişir. Birlikler içinden serbestçe geçer."
+"Özellikle yakın planda performansı artırmak için çimen kalitesini düşürün."
 END
 
 GUI:GroundFoliage
