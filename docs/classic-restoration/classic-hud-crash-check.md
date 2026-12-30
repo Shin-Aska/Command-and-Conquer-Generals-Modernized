@@ -1,10 +1,10 @@
 # Stock replay and observer regression checks
 
 The replay crash came from the custom strip requesting
-`ControlBar.wnd:ControlBarProBlockInputMoney`, absent from the stock control bar. The restored Reforged
-transport strip now anchors above the visible stock `ControlBarParent`, or at the screen bottom when
+`ControlBar.wnd:ControlBarProBlockInputMoney`, absent from the stock control bar. The replay strip
+now anchors above the visible stock `ControlBarParent`, or at the screen bottom when
 that window is unavailable. Its position is clamped to the display on every layout pass. It retains
-Reforged's dark background, gold active speed and timeline, Pause/Resume and five explicit speeds,
+Zero Hour Reforged's dark background, gold active speed and timeline, Pause/Resume and five explicit speeds,
 with exact Next Frame available while paused. Native transparent hit windows expose the painted
 controls. Seeking commits on release, right-click cancels it, and hover previews the target. The
 existing checkpoint path preserves pause state and speed; unfinished recordings retain their watched
@@ -23,7 +23,7 @@ original human player. The reference loops and stock fields are in
 
 Open a recorded skirmish through the original replay browser. The stock-skirmish fixture in
 `build-linux/classic-goal/evidence/integrated-replay` can also be used for playback.
-Capture the dark Reforged strip above the stock HUD before following a player. Check Pause/Resume,
+Capture the replay strip above the stock HUD before following a player. Check Pause/Resume,
 each speed from 0.5x through 8x, and Next Frame (one exact frame and still paused).
 Check running and paused forward/backward seeks,
 release-only scrubbing, right-click cancellation, hover preview and the visible gold timeline. Drag

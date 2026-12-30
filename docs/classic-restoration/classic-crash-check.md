@@ -20,7 +20,7 @@ lift and original destruction timer. Existing client-only crash FX/splash wrappe
 ## Reproduce
 
 Use a freshly staged executable/overlay and the development overlay containing
-`Scenarios/crasharea.txt`, with isolated user data as described in [linux.md](linux.md).
+`Scenarios/crasharea.txt`, with isolated user data as described in [linux.md](../linux.md).
 The authoring uses only stock object names and ordinary scenario commands.
 
 ```sh
@@ -52,4 +52,4 @@ need Vulkan, and rendered visual comparison should use the same scenario separat
 run of this new fixture was performed in the source-repair pass; integration build and runtime
 validation belong to the parent task.
 
-On the native Linux checkpoint with fingerprint `0x4616DE65`, a real aircraft collision at frame 188 damaged two power plants in the same physics update. Collider 289 reduced object 274 from 800 to 770 health on direct impact and object 273 from 800 to 770 as collateral. The probe reached frame 900 with checksum `0x6CCF01DA`. [Collision evidence](../build-linux/classic-goal/evidence/checkpoint-crash/area.log)
+On the native Linux checkpoint with fingerprint `0x4616DE65`, a real aircraft collision at frame 188 damaged two power plants in the same physics update. Collider 289 reduced object 274 from 800 to 770 health on direct impact and object 273 from 800 to 770 as collateral. The probe reached frame 900 with checksum `0x6CCF01DA`. [Collision evidence](../../build-linux/classic-goal/evidence/checkpoint-crash/area.log)

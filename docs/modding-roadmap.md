@@ -82,7 +82,7 @@ folder must reproduce the result with developer mode off.
 
 ## 4. Custom game modes
 
-Build on [recorded match rules](classic-match-rules.md). Let a mod register
+Build on [recorded match rules](classic-restoration/classic-match-rules.md). Let a mod register
 a skirmish mode, declare the map objects it needs and display objectives
 and timers. Expose ownership changes, game timers and victory conditions
 to Lua. Keep the mode optional and validate the map before starting.

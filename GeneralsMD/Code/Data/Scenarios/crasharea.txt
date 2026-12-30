@@ -1,5 +1,5 @@
 # Stock structure-collision area damage probe. No map INI or fork crash weapons are required.
-# Run on stock Twilight Flame with driverless human seats (see docs/classic-crash-check.md).
+# Run on stock Twilight Flame with driverless human seats (see docs/classic-restoration/classic-crash-check.md).
 # The Avenger laser can hit only the aircraft. Power plants and Hackers do not attack.
 # HEADLESS CRASH DAMAGE records health around each actual physics impact; require an impact
 # plus an eligible direct=0 victim within the effective stock radius before accepting a result.
