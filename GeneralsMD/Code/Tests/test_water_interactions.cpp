@@ -887,11 +887,22 @@ TEST(deep_water_lifts_heavy_warhead_spray_and_bounds_the_wave_by_its_spread) {
     CHECK(deep.height==shell.height && deep.duration==shell.duration);
 }
 
+TEST(artillery_spray_keeps_normal_flight_time_at_double_speed) {
+    const auto barrage=[](float speed) { return impactProfile(240,88,0,1,50,speed); };
+    const float normal=barrage(1).duration;
+    CHECK(barrage(.5f).duration==normal);
+    CHECK(std::abs(barrage(1.25f).duration-normal*1.08f)<1.e-5f);
+    CHECK(std::abs(barrage(1.5f).duration-normal*1.16f)<1.e-5f);
+    CHECK(barrage(2).duration*.5f==normal);
+    CHECK(impactProfile(450,120,100,1,100,2,1).duration<=2.4f);
+}
+
 TEST(spray_arc_returns_to_the_water_and_stays_readable_at_double_speed) {
     const auto normal=impactProfile(270,140,65,1,25,1);
     const auto fast=impactProfile(270,140,65,1,25,2);
     CHECK(normal.height==fast.height && normal.spread==fast.spread && normal.carry==fast.carry);
-    CHECK(fast.duration>normal.duration && fast.duration*.5f>=.5f);
+    CHECK(normal.waveRadius==fast.waveRadius);
+    CHECK(fast.duration*.5f==normal.duration);
     for(float fps:rates) for(const auto &shot:{normal,fast}) {
         float z=0,peak=0,velocity=shot.launch(fps)/fps;
         int ticks=0;

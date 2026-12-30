@@ -59,14 +59,15 @@ inline Impact impactProfile(float down,float horizontal,float drop,float mass,fl
     const float base=29.f+122.f*power;
     const float height=(std::min)(151.f,base*(1.f+.4f*lift));
     const float duration=(.78f+.64f*power)*std::sqrt(height/base);
-    // Stretch flight time alone at fast playback so the crest stays visible.
-    const float playback=std::clamp(.68f+.32f*speed,1.f,1.65f);
+    // At 2x keep the normal real-time arc, capped at 1.2 seconds for heavy rounds.
+    const float flight=speed>=2.f ? (std::min)(2.f*duration,2.4f)
+                                  : duration*(std::max)(1.f,.68f+.32f*speed);
     const float spread=23.f+52.f*power+12.f*skim;
     // In open water let a heavy round drive a full train of crests.
     // Bound the wave by the spray spread even for very large warheads.
     const float offshore=std::clamp(radius,.38f*spread,spread);
     const float waveRadius=.6f*spread+depthWeight*(offshore-.6f*spread);
-    return {height,spread,34.f*skim,duration*playback,waveRadius};
+    return {height,spread,34.f*skim,flight,waveRadius};
 }
 
 // A delayed detonation can be a different event even for the same object
