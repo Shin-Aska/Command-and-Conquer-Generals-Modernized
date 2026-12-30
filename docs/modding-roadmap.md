@@ -1,7 +1,7 @@
 # Generals Modernized — internal modding roadmap for 2027 and beyond
 
 This draft starts from [1.2.1](releases/v1.2.1-classic.md). The
-[ModDB article](moddb-2027-modding-roadmap.md) describes what authors
+[ModDB article](archive/moddb-2027-modding-roadmap.md) describes what authors
 could build. The phases below set implementation priorities and acceptance
 tests. They carry no release dates.
 
