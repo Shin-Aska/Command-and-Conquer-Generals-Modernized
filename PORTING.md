@@ -1,9 +1,9 @@
 # Command & Conquer Generals Modernized platform guide
 
 Generals Modernized ships Windows x64 and Linux x86_64 builds using SDL3 GPU and Vulkan.
-Start with the [README](README.md) for setup. See the [Linux validation guide](docs/linux.md),
-[Windows build instructions](#sdl-gpu-renderer-and-windows-x64-gcc-build) and
-[GitHub Actions release checks](#github-actions-builds-and-releases) for development.
+Start with the [README](README.md) for setup. The [Windows](docs/windows.md) and
+[Linux](docs/linux.md) guides cover building, running and testing the game.
+See [GitHub Actions release checks](#github-actions-builds-and-releases) for packaging.
 
 The macOS and ARM64 sections preserve work from [Zero Hour Reforged](https://github.com/olcayseygan/CnCGeneralsZH-Reforged),
 the upstream project. The [Windows impact log](docs/porting/windows-impact.md)
@@ -20,9 +20,11 @@ records the port's changes and verification history.
 | Windows x64 | native MinGW-w64 GCC 16, Ninja | SDL3 GPU on Vulkan | menu and stock skirmish verified with Original Graphics enabled and disabled |
 | Windows ARM64 | MSVC | native Direct3D 11 by default, or Direct3D 9 with `-d3d9` (Windows' Direct3D 9 on 12). The engine supplies the D3DX texture helpers and uses `d3dcompiler_47.dll` for shaders. | builds; the portable D3DX implementation was compared with the DLL on x64 using `ZH_D3DX_PORTABLE=1` |
 
-Also added: sound through miniaudio, text through FreeType, video through FFmpeg on every platform, LAN
-play between any of the platforms, a crash reporter off Windows, an optional smooth-motion mode that draws
-units between logic ticks, and about 80 new ctest tests.
+The port uses miniaudio for sound, FreeType for text and FFmpeg for video.
+Smooth motion interpolates unit positions between logic ticks.
+
+For LAN play, use the same build on every computer. See the
+[multiplayer notes](README.md#multiplayer) for the combinations tested.
 
 ## Building
 
@@ -144,9 +146,9 @@ checks use `ubuntu-24.04` runners with the target distributions in containers. I
 | A pushed Classic tag such as `v1.0.0-classic` | Validate the version, build and check packages, then publish them to the existing tag's GitHub Release. |
 
 Generals Modernized release tags use `vMAJOR.MINOR.PATCH-classic`. The numeric version comes
-from [`CLASSIC_VERSION`](CLASSIC_VERSION). The Linux portable package also records the
-upstream engine version. The tag workflow marks the Modernized release as Latest on GitHub.
-A manual run only builds artifacts.
+from [`CLASSIC_VERSION`](CLASSIC_VERSION). For branch builds, the workflow looks for
+`docs/releases/vMAJOR.MINOR.PATCH-classic.md` and stages the notes in `linux-release-metadata`.
+The upstream engine version recorded in the Linux package does not determine the release tag.
 
 The workflow has read-only repository permissions by default. Only the final release job receives
 `contents: write`; it runs after the required build, packaging and distribution-check jobs have passed.
@@ -258,9 +260,12 @@ own farm with its own user data folder.
 
 ### SDL GPU renderer and Windows x64 GCC build
 
+For the [Windows x64 build and launch steps](docs/windows.md#build-and-run-on-x64), see the Windows guide.
+It also covers [standalone packages](docs/windows.md#standalone-packages).
+
 `ZH_GAME_RENDERER` is `SDL_GPU` on Windows x64 and POSIX. Windows ARM64 defaults to
 `NATIVE_D3D`. The `game_renderer_config` interface target passes the selection to the engine
-and its renderer callers. Original and Modern both use the selected backend.
+and its renderer callers. Classic and Modern both use the selected backend.
 `ZH_BUILD_SDL_GPU` builds the reusable library and can also be enabled alongside the Windows game.
 `ZH_SDL_GPU_DRIVER` selects Vulkan by default on Linux and Windows, and Metal on macOS.
 
@@ -310,99 +315,6 @@ The native Windows ARM64 renderer loads D3D9 through `DX8Wrapper`. Its D3D11 pat
 window to the HWND created by WinMain. Win32GameEngine dispatches the native messages and
 the shared legacy adapter presents to that window. Windows install discovery, DirectInput,
 XAudio2 and FFmpeg remain in the Windows device layer.
-
-To build the default Vulkan game with native MinGW-w64 GCC 16.1.0, run these commands in
-PowerShell from the repository root. Put the compiler bin directory on PATH for the runtime
-DLLs and use a fresh build directory. `ZH_GAME_DATA` is a local path containing the
-`generals` and `zerohour` installation directories or junctions to them.
-
-```powershell
-$gccBin = 'C:/gcc/mingw64-gcc-16-1-0/bin'
-$ninja = "$env:LOCALAPPDATA/Programs/CLion/bin/ninja/win/x64/ninja.exe"
-$env:PATH = "$gccBin;$env:PATH"
-& GeneralsMD/Code/Tools/vendor.ps1 -SdlGpu -NoAddons
-cmake -S GeneralsMD/Code -B build-win-gcc16 -G Ninja -DCMAKE_BUILD_TYPE=Release `
-  "-DCMAKE_C_COMPILER=$gccBin/gcc.exe" "-DCMAKE_CXX_COMPILER=$gccBin/g++.exe" `
-  "-DCMAKE_MAKE_PROGRAM=$ninja" "-DZH_GAME_DATA=$env:ZH_GAME_DATA"
-cmake --build build-win-gcc16 --target generals --parallel 4
-```
-
-The Windows IDE commands stage builds in `$HOME/Games/GeneralsModernized`. They use
-`%LOCALAPPDATA%/GeneralsModernized/ide-profile` for new profiles and reuse an existing
-profile under the former project name if the new profile is absent. To override these
-paths or the build directory, create `windows-game.local.json` in the repository root.
-Publishing can create the package folder on first use.
-
-Windows checks for game data beside the executable, a saved folder choice, Steam libraries,
-registered installs and the standard locations under both Program Files directories, in that
-order. It chooses Generals and Zero Hour together. Steam can have the games in different
-libraries. The EA app can register one parent folder containing both games.
-
-Use `-chooseInstall` to choose between multiple detected installations for one launch.
-The list includes matching Windows Installed Apps entries. With only one usable installation
-the game starts directly. This choice leaves the saved folders unchanged.
-
-If detection fails, choose the Zero Hour folder containing `INIZH.big` or the EA collection
-folder. If prompted, choose the Generals folder containing `Textures.big`. Run with
-`-chooseData` to change the saved selection. For a single launch, use `-root "D:\Games\Zero Hour"`
-and optionally `-generalsRoot "E:\Games\Generals"`. Unattended runs never open a picker.
-Package overlays take precedence, and writes stay in the package or profile.
-The Windows engine uses ANSI filenames. When a library path contains characters outside the
-active code page, discovery uses its Windows short path if one exists.
-
-The local configuration file is gitignored. Relative paths resolve from
-the repository root. For example:
-
-```json
-{
-  "buildDir": "build-win-gcc16",
-  "runDir": "D:/Games/GeneralsModernized",
-  "profileDir": "D:/Games/GeneralsModernizedProfiles/development"
-}
-```
-
-The six Windows profiles are available in VS Code's **Run and Debug** menu, CLion's
-run configurations and Zed's **task: spawn** picker.
-Select **Windows: Publish and Play (thin executable)** to run
-`powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File .\windows-game.ps1 PublishAndPlay`.
-This incrementally builds the game with one Ninja job, refreshes the staged Windows overlays,
-strips a copy of the executable, and launches it. Windows and Linux share the same release
-overlay filter. Stock menus, gameplay rooms, and cursors come from the installed games. **Publish thin executable (only)** stops after
-publishing. **Play (no debugger)** and **AI skirmish (no debugger)** launch the staged executable
-with the same profile. **Build Release** builds the full executable in the configured tree.
-
-For a single file to share, run **Windows: Publish standalone executable**.
-VS Code also lists this profile under **Run Task**.
-The PowerShell equivalent is
-`powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File .\windows-game.ps1 PublishStandalone`.
-Publishing requires NSIS 3. Install it in its default location, add it to PATH, or set
-`nsisCompiler` in `windows-game.local.json` to the full path to `makensis.exe`. The publisher writes `GeneralsModernized.exe` with HD portraits and
-`GeneralsModernized-OriginalPortraits.exe` with the installed games' portraits in the `Standalone` folder under
-your configured `runDir`. Copy either file anywhere and double-click it on a Windows x64 machine with both games installed
-and a Vulkan-capable driver. It carries the Windows runtime DLLs and the Modernized overlay.
-
-Add `-PortableZip` to the publishing command to also create `GeneralsModernized-windows-x64.zip`.
-Extract the complete ZIP and open `Play.cmd` to start from that folder.
-
-The first launch of the standalone EXE extracts the runtime to `%LOCALAPPDATA%\GeneralsModernized\packages\<payload hash>`.
-Later launches reuse it. The game uses its normal Windows player
-profile. An explicit `ZH_USER_DATA_DIR` still overrides the profile. The launcher forwards game arguments and the game�s exit code. Players need only the EXE,
-the installed games and the graphics driver. With the game closed, you can delete an old
-payload hash directory to recover space. Launching that version again recreates its cache.
-
-The Windows Vulkan build uses the Linux Modernized hotkey defaults. In the Classic scheme,
-stock command buttons take their letters from the game labels. The in-game hotkey editor
-saves overrides in the player profile. Ctrl+Shift+W cycles water reflections during play
-and can be rebound there. These controls work with the stock Steam data alone.
-
-**Options → Graphics → More... → HD Portraits** controls the bundled portrait pack independently
-of graphics quality. It starts enabled, and accepted changes apply on the next launch. The smaller Original Portraits executable
-always uses the artwork from the installed games. To build the standalone water preview, run
-`cmake --build <build-dir> --target water_preview` in a Vulkan build.
-
-To migrate an existing x64 Ninja cache that selected native Direct3D, reconfigure with
-`-DZH_GAME_RENDERER=SDL_GPU -DZH_BUILD_SDL_GPU=ON`. To exercise the Vulkan device after building
-`sdlgpu_standalone_smoke`, run `ctest --test-dir build-win-gcc16 -R sdlgpu_vulkan_device_smoke --output-on-failure`.
 
 ### Build options
 
@@ -664,7 +576,7 @@ MSVC's own casts on Windows), `license-headers.py --check`, `fingerprint-manifes
   on Ubuntu also reproduced on Windows. Point-sampling the captured BC1 texture isolated the
   difference to NVIDIA's four-colour palette interpolation. The reference now models that palette
   when a native BC1 texture is bound on NVIDIA. The affected draw matched at all 4,096 pixels on
-  Windows. The earlier Linux run is recorded in [docs/linux.md](docs/linux.md#remaining-nvidia-comparison-failure).
+  Windows. See the [Linux comparison results](docs/linux.md#nvidia-capture-comparison).
 - **Metal's 27 pixel differences.** Metal on Apple silicon forms its 2x2 derivative quads across an edge that
   two triangles of one indexed draw share, so a pixel beside that edge can take its neighbour's mip level.
   All 27 of Metal's disagreements with FFReference on the captured draw sets (243 pixels, worst 51/255) are
@@ -676,8 +588,6 @@ MSVC's own casts on Windows), `license-headers.py --check`, `fingerprint-manifes
   `tree-check.ps1 -NewEnv ZH_D3DX_PORTABLE=1` against the same exe on the DLL. Where it parts from the DLL, no
   game path goes: a luminance destination, `D3DX_FILTER_TRIANGLE`, a box filter over more than 2:1, a DXT3 or
   DXT5 block whose colour end points are out of order decoded on the CPU, and loading an image file.
-- **Nothing installs the upscaled art on macOS or Linux yet.** The packages and the app play at the original
-  textures unless the `Reforged*.big` are copied into `ReforgedArt/` in the user data folder by hand.
 - **The Flatpak in the Steam Deck's Game Mode**: there is no folder dialog there, and `-root` names a folder the
   sandbox cannot see. Start it once in Desktop Mode to choose the folder, or grant it:
   `flatpak override --user --filesystem=<folder> io.github.shin_aska.GeneralsModernized`.

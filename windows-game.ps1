@@ -87,7 +87,7 @@ if ($Action -in 'Build','Publish','PublishAndPlay','PublishStandalone') {
     $buildDir = $config.buildDir
     $cacheFile = Join-Path $buildDir 'CMakeCache.txt'
     if (!(Test-Path -LiteralPath $cacheFile)) {
-        throw "Configure the Windows GCC Release build described in PORTING.md or set buildDir in $localFile."
+        throw "Configure the Windows GCC Release build described in docs/windows.md or set buildDir in $localFile."
     }
     $cache = @{}
     foreach ($line in Get-Content -LiteralPath $cacheFile) {

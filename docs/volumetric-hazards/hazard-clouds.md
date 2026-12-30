@@ -1,6 +1,6 @@
 # Volumetric hazard clouds
 
-The [Hazard Clouds setting](../linux.md#hazard-clouds) controls toxin and
+The [Hazard Clouds setting](../gameplay/settings.md#hazard-clouds) controls toxin and
 radiation effects independently of particle and smoke-shadow settings. **Original Graphics**
 uses stock clouds and puddles. **Heat Haze** controls the nuclear shimmer.
 

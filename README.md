@@ -115,10 +115,10 @@ Use the same build on every computer. In our Linux test, two copies stayed in sy
 
 ## Graphics and interface options
 
-- At the main menu, turn off **Options → Graphics → Image → Original Graphics** to enable Modern graphics and quality presets. See [water](docs/linux.md#modern-water-options), [weather](docs/linux.md#weather) and [ray tracing](docs/linux.md#hardware-ray-tracing-and-lighting).
+- At the main menu, turn off **Options → Graphics → Image → Original Graphics** to enable Modern graphics and quality presets. See [water](docs/gameplay/settings.md#modern-water-options), [weather](docs/gameplay/settings.md#weather) and [ray tracing](docs/gameplay/settings.md#hardware-ray-tracing-and-lighting).
 - Uncheck **Options → Interface → Menus → Original Main Menu** to use the Zero Hour menu.
 - Under **Options → Interface → HUD Placement**, **Centered** keeps the panels together. **Split** moves the minimap to the left in the base games. **Split (Unified)** gives supported factions a shared HUD and General Promotions layout. Adjust **HUD Scale** for size and **HUD Width** for spacing on wide screens.
-- To use the original portraits in the HD build, open **Options → Graphics → More...**, uncheck **HD Portraits**, press **Accept** and restart. See [portrait options](docs/linux.md#options-navigation).
+- To use the original portraits in the HD build, open **Options → Graphics → More...**, uncheck **HD Portraits**, press **Accept** and restart. See [portrait options](docs/gameplay/settings.md#options-navigation).
 
 ## Screenshots
 

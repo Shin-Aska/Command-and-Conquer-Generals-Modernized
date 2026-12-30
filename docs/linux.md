@@ -1,355 +1,137 @@
 # Generals Modernized on Linux
 
-This guide covers playing Generals Modernized and repeating its Linux validation checks.
-See the [platform guide](../PORTING.md) for other builds and the [changelog](../CHANGELOG.md)
-for release history.
-
-## Linux rendering
-
-Every rendered Linux run uses SDL3 GPU with **Vulkan**, for both Classic and Modern graphics.
-Startup prints SDL's actual GPU driver (`SDL GPU driver: vulkan`), including `-offscreen` runs.
-An optional ray-query or hardware RT request can fall back to ordinary Vulkan on unsupported
-hardware; it cannot select another renderer. A failure to create Vulkan stops startup with an
-explicit error. The GPU-driver environment hint cannot override this requirement.
-
-`-headless` simulation starts no SDL video or GPU device and remains independent of Vulkan.
-The existing W3D compatibility layer supplies the stock HUD and art under either graphics preset.
-New and existing profiles use the original archive HUD under either preset. Retired `HudLayout`
-values migrate to `2`; their incompatible layout selector is no longer offered.
-
 ## How to play
 
-Open a terminal in the repository root. After building with `./build-linux.sh Release`, launch:
+Choose a [Linux x86_64 download](../README.md#linux-x86_64) or [build from source](#build-and-run-on-x64).
+You need a Vulkan driver and the original files for both Generals and Zero Hour.
+
+Make the AppImage executable and launch it. For the portable archive, extract the
+whole folder and run `sh ./generals-modernized.sh` inside it. Native packages
+provide the `generals-modernized` command.
+
+## Finding game data
+
+The game checks saved paths, Steam libraries and `~/Games`. If prompted, select
+the Zero Hour folder containing `INIZH.big` and the Generals folder containing
+`Textures.big`. The game remembers your selections in `Registry.ini`.
+
+Use `-chooseInstall` to select an installation for one launch. This also checks
+common Wine prefixes. An explicit `-root "/path/to/Zero Hour"` takes precedence.
+For a portable setup or a Steam Deck, see [non-Steam copies](../README.md#non-steam-copies)
+and the [folder chooser instructions](../PORTING.md#running).
+
+## Saves and settings
+
+Settings, saves, replays and logs live in `~/.local/share/Command and Conquer Generals Zero Hour Data`.
+If `XDG_DATA_HOME` is set, it replaces `~/.local/share`. Set `ZH_USER_DATA_DIR` to
+override the whole profile path. If the game closes before a window appears,
+check `Logs/DebugLogFile.txt` in that profile.
+
+See [game settings](gameplay/settings.md) for graphics, hotkeys, water and simulation speed.
+
+## Build and run on x64
+
+Check the [Linux prerequisites](../PORTING.md#linux), then run these commands from the
+repository root.
 
 ```sh
+./build-linux.sh Release
 ./build-linux/GeneralsModernized/bin/generals
 ```
 
-If asked for game files, select the installed Zero Hour folder containing `INIZH.big`, with the
-original Generals available in `ZH_Generals/` or in its own install folder. In the main menu,
-choose **Solo Play → Skirmish**, select a map and your general, add an AI opponent, then click
-**Start**. [README.md](../README.md#play) has the complete build-and-play steps.
-
-For an existing development checkout with `build-linux/play-root` prepared, launch against that
-file-link farm:
+The build stages the executable and overlay together under `build-linux/GeneralsModernized/`.
+To build just the executable, run `./build-linux.sh Release generals`.
+If you prepared `build-linux/play-root` during [VS Code setup](#vs-code-launch-setup),
+you can also launch against that directory from a terminal.
 
 ```sh
 ./build-linux/GeneralsModernized/bin/generals -root "$PWD/build-linux/play-root"
 ```
 
-The `./build-linux/play.sh` helper, when present in a local checkout, wraps this command. It is
-not tracked by Git, so a fresh clone uses the staged executable directly. The gameplay commands
-above open a window for interactive play; the automated checks later in this guide use isolated
-user data and run without a visible window.
+## Development profiles
 
-## Options navigation
+The [VS Code profiles](../.vscode/launch.json), [CLion configurations](../.run/) and
+[Zed tasks](../.zed/tasks.json) include Release builds and launchers. The Linux build
+profiles use `gcc-16` and `g++-16`. **Publish thin executable (only)** updates
+`~/Games/GeneralsModernized/bin/generals` and its overlay. **Publish and Play (thin executable)**
+also launches it. For a different destination, pass its executable path to
+`bash GeneralsMD/Code/Tools/publish-linux-executable.sh --build`.
 
-Options has nine tabs across the top: Display, Graphics, Effects, Water, Audio, Controls,
-Interface, Network and Hotkeys. **More...** in the upper right opens additional settings on
-Graphics, Controls and Interface. **Back** returns to that tab’s first page.
-**Cancel** discards changes and **Accept** applies and saves them. Effects shows **Shadows**,
-**Battlefield**, and **Smoke & Particles** on one page. Water shows **Surface**, **Waves**, and
-**Reflections & Clarity**. The version line shows **Generals Modernized** and the release
-number from [`CLASSIC_VERSION`](../CLASSIC_VERSION).
+### VS Code launch setup
 
-**Graphics → More... → HD Portraits** controls the bundled portraits independently of Original
-Graphics and quality presets. It starts enabled for fresh and existing profiles. Press **Accept**
-to save a change for the next launch; **Cancel** preserves the saved choice and **Defaults** enables
-it. The Original Portraits AppImage and Windows executable use the installed games' portraits
-regardless of this setting. The other packages include the HD pack. Pictures missing from
-the pack keep their original game artwork. The original Generals and Zero Hour game data still
-comes from your own installation.
+Open the repository root in VS Code. The launch profiles expect `build-linux/play-root`.
+To prepare it on a fresh checkout, follow [Checks with game data](#checks-with-game-data)
+through the replay run with `--keep`. Copy the retained directory and its symbolic links
+using the path printed by the script. Run this only if the destination is new.
 
-## Simulation speed
+```sh
+cp -a /tmp/replay-check.REPLACE/root build-linux/play-root
+```
 
-In Skirmish, open **Advanced → Match rules** to set **Game Speed** and **Simulation ticks**
-independently. Speed choices are 0.5×, 1.0×, 1.25×, 1.5× and 2.0×. The tick rate ranges from 15 to
-60 updates per second. At the default 1.0× speed, a 10-second build takes 10 seconds at either
-30 or 60 ticks per second. The rendering frame limit is separate.
+Alternatively, set `-root` in [launch.json](../.vscode/launch.json) and
+[tasks.json](../.vscode/tasks.json) to your Zero Hour folder. Look in `command`
+for terminal launches and `args` for debugger profiles and process tasks.
 
-Campaign and Generals' Challenge use **Options → Interface → Game Speed in Missions**.
-Changes apply to the next mission.
+In **Run and Debug**, choose a profile and press **F5**.
 
-## Terrain and ground foliage
+| Generals Modernized profile | Result |
+| --- | --- |
+| **Play (no debugger)** | Skip the intro and background map while keeping menu animations. |
+| **AI skirmish (no debugger)** | Watch a seeded match with Brutal AI and a 12,000-frame limit. |
+| **Play (Linux)** or **AI skirmish (Linux)** | Run the corresponding profile under GDB with [Microsoft C/C++](https://code.visualstudio.com/docs/cpp/launch-json-reference). |
 
-Native SDL3/Vulkan now supplies the three newer upstream terrain features: height-derived sun
-lighting per pixel, subdivided terrain geometry and **Ground Foliage**. Full-detail terrain and its
-roads use the sampled heights for lighting; subdivision gives the ground a smoother surface.
-Original Graphics and the lower-detail terrain paths keep their existing geometry and vertex light.
+The first two profiles use the [built-in terminal launcher](https://github.com/microsoft/vscode-js-debug/blob/main/OPTIONS.md#node-terminal-launch).
+They are also available under **Terminal → Run Task** with the **Linux:** prefix.
+All four build Release before launching and keep settings, saves and replays under
+`build-linux/vscode-user`. For a Debug build, change the build task’s `Release` argument to `Debug`.
 
-**Options → Effects → Battlefield → Ground Relief** uses sunlight to bring out stones,
-cracks and ridges on full-detail terrain. Turn off **Options → Graphics → Original Graphics**
-to enable the checkbox. Ground Relief works with either water style and either main menu.
-The High preset leaves it off and Ultra turns it on. You can also set it by hand.
+## Standalone packages
 
-**Options → Effects → Battlefield → Ground Foliage** adds grass, shrubs, twigs, pebbles and rocks on eligible ground.
-It starts off for new profiles and is selected only by Ultra among the presets; the existing High
-preset remains unchanged. Foliage requires full-detail, subdivided terrain and is suppressed by
-Original Graphics and headless runs. Its native shader includes wind sway, distance folding and
-alpha-tested shadows. Feature availability queries the native providers.
+For a ZIP built against the current machine’s libraries, use **Linux: Make portable
+release zip (this machine)** in VS Code or Zed. To distribute across Linux systems,
+follow the [Linux package instructions](../PORTING.md#linux-packages).
+The [release workflow](../PORTING.md#github-actions-builds-and-releases) checks
+the portable build, both AppImage editions, DEB, RPM, Arch and Flatpak packages.
 
-The existing Linux enhancements remain: particles and lighting, model effects, HDR/AO/post effects,
-atmosphere and weather, heat and blast distortion, range overlays, battle marks, shared volumetric
-clouds, Classic-water foam and splashes, and Modern-water reflection modes. Underwater fire and tree
-sway handling, asset preloading, briefing audio and cinematic smoothing are carried through the merge.
-EA's four unit veterancy levels remain, and mod support stays removed; general talent ranks are separate.
-Classic water keeps sparkles and wakes without reflecting scene objects. Modern water retains Clean
-FFT and Legacy/SSR/Hybrid/Path Traced reflections. The overlay now includes the
-incoming loose audio and W3D models alongside textures, with INI CRLF conversion preserved.
+## Renderer checks
 
-## Menu appearance
+Every rendered Linux run uses SDL3 GPU with **Vulkan**, for both Classic and Modern graphics.
+Startup prints SDL's actual GPU driver (`SDL GPU driver: vulkan`), including `-offscreen` runs.
+An optional ray-query or hardware RT request can fall back to ordinary Vulkan on unsupported
+hardware. It cannot select another renderer. A failure to create Vulkan stops startup with an
+explicit error. The GPU-driver environment hint cannot override this requirement.
 
-**Options → Interface → Menus → Original Main Menu** selects the original C&C Generals
-menu, warm colours and menu music when its layout and artwork are installed. Files bundled in
-Zero Hour's `ZH_Generals` directory count too. Without a saved preference, the checkbox starts
-unchecked and the game uses the Zero Hour menu. If the original menu files are missing, the
-checkbox is disabled and the saved choice returns when the files are installed again.
-**Accept** applies the change immediately in menus or when you return to the main menu after
-a match. **Cancel** discards edits. **Defaults** clears the checkbox.
-With shell maps disabled or the optional original shell map
-missing, the original menu uses its static background and music. Explicit shell-map overrides
-keep their own scene and music. Each original USA, GLA and China campaign is offered only when
-all its configured mission maps are installed; Zero Hour campaigns, skirmish and Options remain
-available independently. The `UseOriginalMainMenu = yes/no` preference does not change graphics,
-HD Portraits or rules. Existing graphics preference keys and numeric option values keep their prior
-meaning; player-facing settings call the two looks **Original** and **Modern**.
+`-headless` simulation starts no SDL video or GPU device and remains independent of Vulkan.
 
-## Water reflections
+Build [Water Preview](water/water-preview.md) with
+`cmake --build build-linux --target water_preview`. See the [cloud renderer tests](volumetric-hazards/hazard-clouds.md#tests)
+for toxin and radiation checks.
 
-New profiles use Original Graphics and Original water. To play with modern rendering, turn off
-**Options → Graphics → Original Graphics** and restart. Select **Modern** under **Water → Surface → Water Style** for
-modern water and reflections. The original armies, rules, faction command bars and cursors work
-with either preset. Each multiplayer participant can choose their own graphics.
+### Compare the GPU self-checks
 
-Modern water always uses map-aware wave movement. The former **Water Movement Behavior**
-switch has been removed; old `WaterMovementBehavior` preferences are ignored and removed
-when you next Accept the options menu.
+Build the self-check and run it with a separate directory for the NVIDIA captures.
 
-**Options → Water → Reflections & Clarity → Reflection mode** selects **Legacy**, **SSR**,
-**Hybrid** or **Path Tracing**. **Accept** applies the choice during
-the current game and saves it for later sessions.
+```sh
+cmake --build build-linux --target ffref_capture_selfcheck
+mkdir -p build-linux/gpu-check/nvidia
+SDL_VIDEODRIVER=offscreen \
+VK_DRIVER_FILES=/usr/share/vulkan/icd.d/nvidia_icd.json \
+ZH_USER_DATA_DIR="$PWD/build-linux/gpu-check/nvidia" \
+  ./build-linux/ffref_capture_selfcheck
+```
 
-Hybrid is the default and combines the improved 1024×1024 planar capture with
-screen-space reflections. Legacy preserves the original 512×512 planar rendering.
-SSR uses only the current screen, so hidden or off-screen objects can be missing.
-Path tracing is a water-only experiment with approximate materials and incomplete
-scene coverage. A stationary view can accumulate up to 64 samples.
-See the [reflection guide](water/water-preview.md#reflections) for details and preview controls.
+On the tested machine, using `/usr/share/vulkan/icd.d/intel_icd.json` with a separate user-data
+directory selects the Intel GPU for comparison. Record the result for each driver separately.
 
-## Aircraft wash and crash effects
+### NVIDIA capture comparison
 
-**Options → Effects → Smoke & Particles → Air Wash/Crash** is one switch for aircraft
-wash over ground and water and aircraft crash visuals. It starts enabled, including for profiles
-created before the switch was added. It is available with **Original Graphics** enabled and with
-either water style. Press **Accept** to apply the choice to the current match and save
-`AircraftSurfaceEffects = yes/no` in Options.ini. Graphics quality presets leave this choice alone.
+The [October 2026 build](#verified-environment) reported two pixels outside tolerance on NVIDIA. The
+[platform guide](../PORTING.md#known-issues-and-limitations) explains the BC1 palette
+correction. With that correction, the Linux 1.3.0 development build passed all three
+comparable draws on an RTX 4060 and an Intel UHD 770. The reference renderer skipped a fourth
+draw because the river shader leaves color channels undefined.
 
-With Modern water, emitting rotor spray depresses the surface and sends waves toward nearby
-shores. Low jet passes leave a moving wake with spreading wave fronts and foam along the flight
-path. Aircraft impacts send out expanding rings. Ground wash includes helicopter dust and snow
-and jet runway effects. A viable wet rotor spray event drives both water pressure
-and fresh foam at the emitted patch. Up to sixteen spraying helicopters push
-water, while all spraying helicopters can build foam. Spray is full through
-altitude 20, thinned between 20 and 60, and absent from 60 or when particle
-admission suppresses it. Without spray, a helicopter claims no pressure slot
-and adds neither pressure nor foam. Existing waves and foam settle naturally.
-Qualifying jet surface effects keep their independent 140–220 envelope.
-
-**Options → Water → Surface → Water Splashes** is editable with **Original Graphics** off. High leaves
-it off and Ultra turns it on. With **Air Wash/Crash** enabled, this adds aircraft impact spray
-and foam on either water style, impact sprite rings on Original water, and spray from low jet
-passes on Modern water. Original water also shows shell and debris splashes even with
-**Air Wash/Crash** off.
-
-With **Water Splashes** off, helicopters can still kick up spray. Modern water still shows
-rotor and jet wakes, their surface foam, and crash rings. Turning off **Air Wash/Crash**
-suppresses aircraft wash and crash effects on both surfaces. Wreck models, normal flight
-contrails and exhaust remain. Aircraft movement, damage and combat results stay the same. Each
-player can choose their own visual setting.
-
-## Hardware ray tracing and lighting
-
-On Linux with SDL Vulkan, **Options → Graphics → More... → Detail → Hardware RT**
-starts off. Checking it tests the current graphics device. **Accept** saves a
-successful choice. A failed test clears the checkbox and shows a message. The
-game checks saved enables again when it starts.
-
-- **Sun shadows** use hardware ray queries for eligible static buildings when
-  mapped shadows are active. Other casters use the shadow map. With hardware ray
-  tracing off or unavailable, the full pass uses mapped shadows. The renderer reuses static building
-  geometry as the camera moves. To diagnose a hitch, set `ZH_HARDWARE_SUN_DIAGNOSTICS=1`
-  before launch to log scene builds, depth-cache reuse and shadow timings to stderr.
-  Capturing this verbose output can affect frame times.
-- **Modern water** uses hardware queries to speed up the screen-space search
-  in SSR and Hybrid. Hybrid also draws its planar reflection. **Path Tracing**
-  uses hardware ray queries when available and otherwise traces with software
-  shaders. See the [water reflection guide](water/water-preview.md#reflections).
-
-**Options → Graphics → More... → Lighting → Sun Shafts** offers **Off**, **Low** and **High**
-with Original Graphics off. The SDL renderer also softens fog-of-war edges
-automatically with Original Graphics off on supported devices. Both effects are
-independent of the hardware ray tracing checkbox. Fog smoothing affects only the
-picture. The game still uses the same visibility rules.
-
-## Weather
-
-**Options → Effects → Weather** adds rain, blowing sand or drifting snow according to the map, with gusts,
-ambient sound and atmospheric haze/sky lighting. Maps with built-in rain or snow use Modern effects
-with the map's timing and sounds. On Winding River, steady rain now splashes on land and leaves
-rings on water. Turning Weather off or Original Graphics on restores the original map effects.
-
-Rain added by terrain type comes in short spells with longer dry breaks and soft transitions.
-The match seed determines whether the map starts clear or rainy, so replays keep the same opening.
-Low blowing dust stays on dry ground.
-
-The option starts off for new profiles. Original Graphics suppresses it while retaining the saved preference.
-Only client presentation changes; other players may choose their own setting. The separate Heat Haze option
-is unchanged. See the [weather qualification guide](archive/research/weather/weather-enhancements-2026-11-15/README.md) for
-the implementation boundaries and current validation status.
-
-Warm Light's haze blends into a lighter tint over visible Modern water, using the
-drawn surface height rather than the submerged terrain. A gradual shoreline fade
-also follows China mission 3's moving flood mesh. The native Linux blend preserves
-fog of war and the rain transition, and works with AO and Atmosphere disabled.
-
-## Battle marks
-
-The native Linux renderer supports **Options → Effects → Battle Marks** when Original Graphics is off.
-The option starts off for new profiles. Accepting a change applies it to the current match and saves it
-as `GroundMarks = yes/no` in Options.ini.
-
-Shell and missile impacts leave burns, destroyed buildings leave stains and cracks, large blasts add
-a burnt ring, and tank treads keep their dark section for longer. Ground marks hold for about one
-minute and fade over the next three. Turning the option off removes the current ground marks;
-turning it back on allows new marks. Map-authored scorches keep their existing behavior.
-
-Battle marks use the shared terrain/scorch renderer. Linux requires an active SDL GPU device,
-including offscreen rendering; a headless run draws none. Windows retains its Direct3D 11 requirement.
-Original Graphics suppresses the feature while retaining the saved preference.
-
-Validation on 2026-11-14 used the native Vulkan executable and isolated game data. The option-off and
-Classic pictures matched the previous executable pixel for pixel. Paired scenes with marks on/off
-kept the same gameplay CRC, including a real tank attack and destroyed building. Captures verified
-the initial marks, reduced opacity during fading, and identical on/off pictures after expiry.
-Live console changes persisted and enabled new marks without restarting the match. A checkbox
-change saved through the real Options menu's Accept also passed in a private Xvfb window.
-Local commands, input fixtures, logs, executable hashes and screenshots are retained in
-`build-linux/battle-marks-evidence/`.
-
-## Fire below water
-
-Flame effects fade out as the local water rises over their emission point, disappearing
-two world units below the surface. The check uses the emitter's world transform, so a
-fire on a roof, bridge or vessel above flooded terrain remains visible. Water heights
-include both polygon water and the moving flood grid used by Generals' China mission 3.
-The visible flame billboards are also clipped against the water level beneath each
-particle. Clipping preserves texture coordinates, fire age, glow and the original soft
-fade width, and uses the same geometry in the main view and sorted reflections.
-
-An observed dry-to-wet crossing produces a brief white steam puff at the waterline.
-Nearby emitters share a cooldown, so a building's many flame bones do not stack clouds.
-First observations, including loading an already flooded save, establish the water
-contact state quietly. Steam is client-only, short-lived and excluded from saved effects.
-
-The particle renderer samples water before the logic/render overlap and shares the fade
-with the main view, reflections, Firelight, smoke illumination and heat haze. This applies
-to additive or emissive `FireLook` systems with either Classic or Modern water under
-enhanced graphics. Known combustion-smoke systems stop creating fresh puffs when their
-source is submerged, before either CPU or GPU allocation. Existing particles, including
-those restored from a save, disperse over their remaining lifetime. Dust, toxin clouds,
-exhaust and unknown mod systems keep their existing behavior. This is a visual change:
-burning damage, fire spreading, mission scripts and the save format are unchanged.
-
-## Tree sway below water
-
-Under enhanced graphics, batched tree vertices at or below the local water surface receive
-no wind sway. Movement eases smoothly to full strength over the first three world units
-above the surface, so exposed branches continue moving. Both Classic and Modern water use
-the same water snapshot, including China mission 3's moving flood grid. The tree's reflection,
-mapped sun shadow and projected silhouette share the same per-vertex weight. Projected
-shadows also follow the vertical component of branch movement.
-
-Water is sampled at the tree's position before logic/render overlap, and changes refresh
-the affected vertex data. Dry foliage keeps its original sway payload. Original Graphics
-and legacy Windows D3D9 retain their existing behavior; the cache is client-only and the
-save format is unchanged.
-
-The Linux Release build and three focused CTests passed on 2026-11-15. Native Vulkan
-readbacks checked submerged, partly exposed and dry geometry at opposite wind phases,
-including alpha gaps and matching mapped/projected shadows. A private China 3 save load
-confirmed the actual vertex weights and rendered with both water styles. Local captures,
-commands and vertex samples are under `build-linux/tree-water-evidence/`. Windows and
-Metal runtime qualification and performance measurements remain unrun.
-
-## Hazard clouds
-
-**Options → Effects → Smoke & Particles → Toxin & Radiation Clouds**, directly below **Smoke**, selects
-**Original** or **Volumetric**. Original is the default. To enable Volumetric clouds, turn off
-**Original Graphics** and restart first; the individual cloud-style selector then applies live and
-persists as `CloudStyle = 0` or `CloudStyle = 1` in the player's Options.ini.
-The Linux package uses the same renderer as the [isolated preview](volumetric-hazards/cloud-preview.md),
-including the approved green toxin, blue beta, purple gamma and amber nuclear colors.
-Their transparency defaults are 67%, 77%, 74% and 0%, respectively. These reduce
-optical thickness while preserving each hazard's footprint and timing; nuclear
-heat distortion and embers remain independent.
-
-The clouds read each live field's actual emission radius and remaining lifetime.
-Toxin billows build outward; nuclear haze fades into its full footprint with darker
-smoke, rising embers and heat distortion. Terrain samples keep the smoke close to
-hills, while elevated emitters stay at their deck height. Visible infantry stir
-the smoke without pushing units or changing damage, weapons, AI or simulation state.
-The appearance of blast, spray and attached model effects remains authored by their
-particle definitions.
-
-The client admits at most eight visible cloud layers within a 192 MiB cache budget.
-Fields outside that budget, unknown mod effects, or unavailable GPU resources retain
-their Classic hazard appearance. Smoke caches and wakes reset on map/device changes.
-The demo's color editor remains available for further tuning; its saved color file
-is independent of the normal game's approved defaults.
-
-Validation on 2026-10-18 used the real Linux executable with isolated profiles and
-real hazard objects. All four palettes, nuclear owner continuity, overlapping
-fields, hillside contact, Modern water, the eight-field budget and short-lived
-fallout passed. Live Classic/Volumetric switching persisted, active fields restored
-from a save, and the paired appearances produced the same gameplay-state CRC.
-The Graphics menu was checked visually at 1280×800. GPU validation reported no
-cloud shader or resource errors. These checks establish behavior and compatibility;
-they are not a crowded-battle FPS benchmark.
-The final approved transparency preset also passed 30 real-game checks covering
-all four palettes, Modern water and equal Classic/Volumetric gameplay CRCs. Those
-results are in `build-linux/cloud-preview/approved-transparency-game-check/`.
-
-Repeat the checks with
-[`hazard-cloud-check.py`](../GeneralsMD/Code/Tools/hazard-cloud-check.py); its
-[runtime check guide](volumetric-hazards/runtime-check.md)
-documents the fixtures. Its `--root` argument needs a prepared file-link root;
-[Checks with game data](#checks-with-game-data) explains how to retain one with
-`replay-check.sh --keep`. Substitute that path for the guide's local example.
-Local results are indexed by
-`build-linux/cloud-preview/production-validation-combined.json`, with exact
-executable hashes, logs and screenshots in the referenced per-case manifests.
-The published stripped executable and matching overlay also passed the four-palette
-fixture. Both the installed Linux launcher target and the development package were
-updated; their build IDs match the final build. The publisher retains the previous
-installed executable and managed overlay in a `.thin-publish-backup.*` directory
-inside the package and prints that recovery path after publishing.
-
-## Modern water options
-
-The Water page separates **Shore Turning** (waves turn toward shores) and
-**Wave filtering** (smooths distant waves and sun glints). Both start enabled.
-Each can be switched off independently; accepting changes applies them to the current map.
-**Wave detail** offers Low (64×64), Medium (128×128), and High (256×256), with High
-as the default. Lower detail reduces wave simulation work without changing the water mesh.
-
-`Options.ini` stores the switches as `WaterShoreWaveTurning = yes/no` and
-`WaterWaveFiltering = yes/no`, and `WaterFftResolution` as `64`, `128`, or `256`.
-Older wave-detail values `0` and `1` still load as 128 and 256. Older
-`WaterQuality` values migrate each missing switch: Low (`0`) disables both,
-Medium (`1`) enables shore turning only, and High (`2`) enables both. Explicit new
-switches take precedence, and the next save replaces the old quality key.
-Changing these controls keeps reflection and refraction choices independent;
-selecting a global graphics preset intentionally sets its water controls too.
+### Profile Modern water
 
 Modern water uses compute shaders for FFT waves by default on supported Linux Vulkan GPUs.
 Each workgroup transforms a full row or column at the selected wave resolution. The renderer
@@ -365,186 +147,11 @@ submissions. The CSV reports GPU completion intervals, recorded scope counts, an
 the number of missing scopes for each sampled frame. Use a separate unsynchronized
 run for frame-rate comparisons.
 
-## Boundary-aware water
-
-Modern FFT water uses terrain-fitted wave cages at exposed shores. The same incoming FFT
-phases drive the mesh and its lighting; fitted ellipsoids redirect motion along the bank.
-This adapts [Jeschke et al. (2020), Making Procedural Water Waves Boundary-Aware](https://visualcomputing.ist.ac.at/publications/2020/MPWWBa/)
-with equal tangential radii, bounded displacement, and a small material-based contact wash.
-It does not simulate overturning breakers or the paper's spray particles.
-
-Cages are enabled by default for supported projected water. Set `ZH_WATER_WAVE_CAGES=0`
-to compare with the previous shoreline damping. `ZH_WATER_DEBUG=wave-cage` displays support
-in red and the tangential/normal radii in green/blue; `ZH_WATER_DEBUG=cage-wash` displays
-wash coverage, contact proximity, and the incoming crest gate. Rivers, enclosed pools,
-and authored patch seams retain their existing wave treatment. Missing cage resources
-fall back to ordinary terrain damping.
-
-## VS Code launch setup
-
-The repository includes `.vscode/launch.json`, `.vscode/tasks.json` and an extension recommendation
-for [Microsoft C/C++](https://code.visualstudio.com/docs/cpp/launch-json-reference). GDB is the
-configured Linux debugger. The recommendation does not install the extension or debugger.
-The normal launch profiles use VS Code's [built-in terminal launcher](https://github.com/microsoft/vscode-js-debug/blob/main/OPTIONS.md#node-terminal-launch)
-to run the native executable directly. They need neither the C/C++ extension nor GDB; the
-JavaScript debugger bundled with VS Code supplies the terminal launcher.
-
-1. Open the repository root folder in VS Code.
-2. Prepare `build-linux/play-root` as described below or set `-root` to your game data folder.
-3. In **Run and Debug**, select **Generals Modernized: Play (no debugger)** and press **F5** or click the
-   green play button. Select **Generals Modernized: AI skirmish (no debugger)** to watch an AI match instead.
-4. For debugging, have the C/C++ extension and GDB available, then select **Generals Modernized: Play (Linux)**
-   in **Run and Debug** and press **F5**. **Generals Modernized: AI skirmish (Linux)** runs the AI match under GDB.
-
-The two normal launches are also available under **Terminal → Run Task** with the **Linux:** prefix.
-**Run and Debug** also lists the Linux Release builds and both thin-publish profiles by their CLion names.
-VS Code, CLion and Zed publish to `~/Games/GeneralsModernized/bin/generals`. Copies in other
-folders stay in place. To update an existing copy elsewhere, pass its executable path to
-`bash GeneralsMD/Code/Tools/publish-linux-executable.sh --build`.
-
-The Play and AI skirmish profiles and tasks run `CC=gcc-16 CXX=g++-16 ./build-linux.sh Release`
-before launching. The AI entries use seed 0, the `brutal` AI command-line setting, an observer
-camera and a 12,000-frame limit.
-The Play entries pass `-root`, `-nosizzle`, `-noshellmap` and `-multiInstance`: they skip the sizzle
-video and background map while keeping menu animations. The AI entries retain `-quickstart`, which
-also disables window animations. Both use the staged executable and overlay, and keep settings,
-saves and replays under `build-linux/vscode-user`.
-Edit the `-root` argument in both `launch.json` and `tasks.json` if your prepared farm is elsewhere.
-The normal profiles keep their arguments in `command`; the debugger profiles and process tasks
-use `args`.
-Release contains debug symbols on this build, with optimized code; for a Debug build, change the
-build task's `Release` argument to `Debug`.
-
-For a fresh clone, build first, then follow [Checks with game data](#checks-with-game-data) and
-run the replay harness with `--keep`. When `build-linux/play-root` does not exist yet, copy its
-kept file-link root into that location, replacing the example temporary path below:
-
-```sh
-cp -a /tmp/replay-check.REPLACE/root build-linux/play-root
-```
-
-This copies the directories and symbolic links, leaving the installed game archives where they
-are. A fresh clone does not contain those archives or the prepared root.
-
-## Verified environment
-
-
-Validation date: **2026-10-07**. Native Linux x86_64 build; no Wine or Proton.
-
-| Component | Tested version |
-|:--|:--|
-| Distribution | Ubuntu 26.04.1 LTS (Resolute Raccoon) |
-| C and C++ compiler | GCC/G++ 16.0.1 20260322, experimental snapshot |
-| Ubuntu compiler package | `16-20260322-1ubuntu1` |
-| CMake | 4.2.3 |
-| Ninja | 1.13.2 |
-| Graphics card | NVIDIA GeForce RTX 4060 |
-| NVIDIA driver | 595.91.07 |
-| Renderer | SDL3 GPU using Vulkan |
-| Secondary GPU comparison | Intel UHD 770, Mesa 26.0.8 |
-| Build configuration | Release |
-| Game data | Existing Steam install, including custom `.big` archives, with `ZH_Generals/` inside Zero Hour |
-
-This records one machine's results. See [README.md](../README.md#build) for prerequisites and the
-build command. Other drivers, distributions, GPUs and release packages need separate checks.
-
-## Build fixes
-
-- CMake now records the static-library dependencies needed by the allocator, platform CD factory
-  and renderer hooks. The renderer link probe includes all platform objects.
-- The bridge shadow depth-bias value uses the portable `uint32` type instead of the Windows-only
-  `DWORD` name. It passes the same 32-bit float representation to the render-state API.
-- Hotkey code and its tests use `u'A'`-style character literals, matching the engine's `char16_t` text type.
-  `widechar_check` requires `unifdef`; shader validation uses `spirv-val` from `spirv-tools`.
-
-## Validation results
-
-The source checks below were repeated after incorporating the fork's existing `main` at
-`45f18bd4` and applying the Linux fixes through `3aa1ee20`.
-
-| Check | Result |
-|:--|:--|
-| `CC=gcc-16 CXX=g++-16 ./build-linux.sh Release` | Passed; executable and overlay staged |
-| CTest, NVIDIA selected, `ZH_GAME_DATA` unset | 97 registered: 74 passed, 22 skipped, 1 failed |
-| `test_fontchars`, `test_gameengine`, `widechar_check`, `test_shader_sdl` | Passed |
-| `ffref_capture_selfcheck`, NVIDIA | Failed; two pixels outside tolerance in one draw |
-| `ffref_capture_selfcheck`, Intel | Passed; intentional error control detected |
-
-The 22 skipped checks need game data, packaging infrastructure or a platform-specific oracle.
-The separate gameplay checks below supplied the installed assets; they do not turn those skipped
-CTest checks into passes.
-
-| Check with installed assets | Result |
-|:--|:--|
-| Seed 0, two AI players, 12,000 frames; recording, replay and second run | Passed; all three ended at CRC `0xE9015ED3` |
-| AI activity in that match | 53 structures built after frame 0; both armies built units and fought |
-| RTX 4060 skirmish rendering | Screenshot at frame 900 inspected; exited successfully at frame 1,000 |
-| RTX 4060 main menu | Menu and button text inspected after the opening animation |
-| Original install integrity | Passed; 393 entries unchanged by sizes, times and content hashes |
-
-The replay CRC is an observation for this source and installed data, including its custom archives.
-It is not a universal expected checksum for other installs or versions.
-
-Test settings, saves and replays used separate user-data directories.
-
-### Remaining NVIDIA comparison failure
-
-`ffref_capture_selfcheck` compares captured draws with the independent, double-precision
-fixed-function reference renderer. On the RTX 4060 with driver 595.91.07, `draw_00001.cap` has
-**2 pixels outside tolerance out of 1,675 written pixels**. At the reported worst pixel `(33, 20)`,
-the GPU gives RGBA `(2, 50, 65, 255)` and the nominal reference gives `(3, 53, 65, 255)`.
-
-The mismatch repeats on NVIDIA. The same self-check passes on the Intel UHD 770 with Mesa 26.0.8;
-its deliberate error control also fails as expected. A subsequent Windows RTX 4060 run traced the
-same two pixels to native BC1 palette interpolation. With the measured NVIDIA palette in the
-reference, all 4,096 pixels matched in that draw on Windows. The original Linux test results above
-predate the reference correction.
-
-The NVIDIA test run reports this failure alongside successful menu and skirmish rendering. These
-checks cover the scenes and draws exercised, rather than every graphics feature.
-
-## Asset preloading
-
-Mission loading retains scripted sound effects, dialogue and music, the map drawables’ ambient
-and movement sounds, unit voices, and sounds named in loaded effect definitions in a bounded
-256 MiB cache. Mission audio and voices of units already on the map get the budget first, then
-voices from every loaded object template and voice-tagged audio events, then the wider effect
-library. This covers units built or reinforced later, all factions, inherited/reskinned voices,
-and `Voice...` entries in `UnitSpecificSounds`, including special and upgraded commands. Creation
-and fear responses are collected from their template slots even when they lack the voice flag.
-Each encoded file is limited to 16 MiB; missing files and files beyond
-those limits keep the normal loading path. Both action branches, grouped scripts and audio-wait
-conditions are scanned without executing scripts or selecting random sound variants. Effect
-definitions and object templates are inspected without playing effects, using their current map overrides. Localization
-and map audio overrides are resolved before caching. Streams receive independent RAM files, and
-the cache is released between missions. Sound-effect decompression still uses the existing sample
-cache; this change removes disk reads for cached sounds rather than pre-decoding every effect.
-
-Options > Interface > Preload Assets controls this cache and is enabled by default, including
-for existing Options.ini files without the new key. Changes apply to the next map. The setting
-also starts Vulkan shader and pipeline compilation after the map and its overrides are read.
-Workers prepare water, terrain, models, foliage, shadows and MSAA variants while the world loads.
-The renderer checks the final water geometry after restoring saved elevations and waits for all
-queued pipelines. In single-player games it also renders the loaded view behind the loading
-screen without advancing the simulation. Classic renders it once. Modern can retry up to
-five times in a 350 ms window if a pass takes longer than one simulation tick. On Linux,
-Modern also uses idle time during the campaign fade to keep the GPU from downclocking.
-`RENDER VIEW PRELOAD` reports pass counts and elapsed time.
-A cold driver cache can extend loading. Materials first encountered during play can still
-compile on demand. `RENDER PRELOAD BEGIN` and `RENDER PRELOAD` report pending jobs, unavailable
-combinations and time spent waiting.
-`ZH_RENDER_PRELOAD=0` disables only graphics warmup.
-For a timing comparison, `ZH_AUDIO_PRELOAD=0` forces it off regardless of the saved setting.
-`ZH_AUDIO_TIMING=1` reports stream opens and slow audio reads or sample
-loads to stderr, including filenames, to identify sounds not covered by the cache. `AUDIO PRELOAD` in the debug log reports the file count, resident size,
-skipped files and loading time. Background timing runs must still use isolated user data and a
-file-link install root; `ZH_ALLOW_AUDIO=1 ZH_AUDIO_BACKEND=null` exercises audio processing silently.
-
 ## Checks with game data
 
 Commands below run from the repository root. Keep proprietary game files outside Git. Create a
-data directory containing a `zerohour` link to your install; these links supply assets to the test
-harnesses and are not used directly as the engine's runtime root:
+data directory with a `zerohour` link to your install. The test tools use it to prepare
+an isolated copy of the directory layout.
 
 ```sh
 mkdir -p build-linux/game-data
@@ -555,7 +162,7 @@ For a Steam install, `zerohour/ZH_Generals/` provides the base game. If your bas
 separately, arrange a test install with its `ZH_Generals/` pointing to those files. Do not move or
 overwrite the original archives.
 
-Configure asset-dependent CTest checks:
+Point CTest at the directory and run the suite.
 
 ```sh
 cmake -S GeneralsMD/Code -B build-linux -DZH_GAME_DATA="$PWD/build-linux/game-data"
@@ -563,8 +170,8 @@ cmake --build build-linux
 ctest --test-dir build-linux --output-on-failure
 ```
 
-Asset-dependent checks include install loading, replays and networking. They may take considerably
-longer than the unit tests. Enabling them is not a claim that this session ran every such check.
+The checks that use game data cover install loading, replays and networking. They can
+take longer than the unit tests.
 
 ### Repeat a match and its replay
 
@@ -577,7 +184,7 @@ GeneralsMD/Code/Tools/replay-check.sh \
 
 The harness builds a temporary file-link farm of the install, records a two-player AI skirmish,
 plays its replay and repeats the seed. It compares the world checksum at the stopping frame and
-checks that the AI built something. It also hashes the real install before and after; `--keep`
+checks that the AI built something. It also hashes the real install before and after. `--keep`
 retains its logs, isolated user data and temporary root for inspection.
 
 A passing comparison demonstrates same-machine, same-build determinism. Agreement with Windows,
@@ -586,8 +193,8 @@ another CPU architecture or another version requires separate evidence.
 ### Render a frame on NVIDIA
 
 Use the temporary `root` path printed by the preceding `--keep` run. Set `play_root` below to that
-path, or another file-link farm with real directories and individually linked files, rather than
-the actual game install. The staged executable discovers its own overlay.
+path, or another test directory with real folders and individually linked files. Keep the
+actual game install separate. The staged executable discovers its own overlay.
 
 ```sh
 play_root=/tmp/replay-check.REPLACE/root
@@ -601,25 +208,28 @@ VK_DRIVER_FILES=/usr/share/vulkan/icd.d/nvidia_icd.json \
     -observer -autocamera 10 -screenshot 900 -maxframes 1000 -logPrefix rendercheck
 ```
 
-This was the NVIDIA ICD path on the tested Ubuntu install; other systems may use a different path.
+This was the NVIDIA ICD path on the tested Ubuntu install. Other systems may use a different path.
 The screenshot is written as `sshotNNN.bmp` in the isolated user-data directory. `-offscreen` renders
-through the GPU without opening a window; `-headless` runs the simulation without rendering.
+through the GPU without opening a window. `-headless` runs the simulation without rendering.
 
 For menu screenshots, `-screenshot` counts shell passes. Pace an offscreen menu with
 `ZH_OFFSCREEN_HZ=60` so its opening animation has time to finish before capture.
 
-### Compare the GPU self-checks
+### Check hazard clouds
 
-To reproduce the NVIDIA comparison with captures kept in a separate directory:
+Follow the [runtime check guide](volumetric-hazards/runtime-check.md) to test
+toxin and radiation clouds in a match. Pass the retained `root` from
+`replay-check.sh --keep` as `--root` to [`hazard-cloud-check.py`](../GeneralsMD/Code/Tools/hazard-cloud-check.py).
 
-```sh
-mkdir -p build-linux/gpu-check/nvidia
-SDL_VIDEODRIVER=offscreen \
-VK_DRIVER_FILES=/usr/share/vulkan/icd.d/nvidia_icd.json \
-ZH_USER_DATA_DIR="$PWD/build-linux/gpu-check/nvidia" \
-  ./build-linux/ffref_capture_selfcheck
-```
+### Check asset preloading
 
-On the tested machine, using `/usr/share/vulkan/icd.d/intel_icd.json` with a separate user-data
-directory selects the Intel GPU for comparison. Passing on Intel does not resolve the NVIDIA
-failure.
+See [asset preloading](gameplay/settings.md#asset-preloading) for the graphics
+and audio timing switches. For background runs, use an isolated profile and the retained
+test root. `ZH_ALLOW_AUDIO=1 ZH_AUDIO_BACKEND=null` exercises audio processing silently.
+
+### Verified environment
+
+The [earlier Linux validation run](https://github.com/Shin-Aska/Command-and-Conquer-Generals-Modernized/blob/02e7a76055fc8b3d292bc80132ff0afb37cfc878/docs/linux.md#verified-environment)
+used Ubuntu 26.04.1, GCC 16, an NVIDIA RTX 4060 and an Intel UHD 770.
+Its test counts and replay checksums describe the October 2026 build.
+See the [research archive](archive/research/README.md) for past experiments and benchmarks.

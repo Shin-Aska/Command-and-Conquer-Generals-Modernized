@@ -362,9 +362,9 @@ retains the previous target or tries 512×512 on initial allocation.
 The synthetic comparison renders separate 512 and 1024 targets. Existing scene banks
 keep their captured resolution and demonstrate the filtering change only.
 
-See [water reflections](../linux.md#water-reflections) for the in-game controls.
+See [water reflections](../gameplay/settings.md#water-reflections) for the in-game controls.
 The game stores the selected mode as `WaterReflection=0..3`. The shared
-[Hardware RT setting](../linux.md#hardware-ray-tracing-and-lighting) controls
+[Hardware RT setting](../gameplay/settings.md#hardware-ray-tracing-and-lighting) controls
 acceleration for Modern water and sun shadows.
 
 - **SSR and Hybrid** use Vulkan ray queries to skip empty stretches of the screen-space
