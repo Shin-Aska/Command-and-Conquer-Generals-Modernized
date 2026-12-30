@@ -1,206 +1,505 @@
-# Generals Modernized — internal modding roadmap for 2027 and beyond
+# Generals Modernized — proposed Lua mod architecture
 
-This draft starts from [1.2.1](releases/v1.2.1-classic.md). The
-[ModDB article](archive/moddb-2027-modding-roadmap.md) describes what authors
-could build. The phases below set implementation priorities and acceptance
-tests. They carry no release dates.
+**Draft for 2027.** The proposed loader reads `main.lua` first. A standalone
+mod would ship as a folder of Lua files and loose assets, with **no `.big`
+archives, INI files or retail game data**.
 
-Phases 1–3 are essential for authors to develop and test their own mods.
-Game modes and graphics can proceed independently after that. The AI work
-in phase 6 needs the objectives from phase 4. Packaging follows in phase 7.
-Modded multiplayer is a longer-term goal.
+```mermaid
+%%{init: {"flowchart": {"nodeSpacing": 24}}}%%
+flowchart LR
+    accTitle: Generals Modernized Lua mod structure
+    accDescr: The loader reads main.lua first. Skirmish uses the mod's own game definitions. Campaign, Challenge and visual overrides are optional.
+    loader["Mod loader"] --> main["main.lua<br/>Entry point"]
+    main --> menu["Menus<br/>Layout, style and actions"]
+    menu --> art["Animated background or<br/>images by screen size"]
+    menu --> skirmish["skirmish.lua<br/>Match setup and rules"]
+    menu -.-> campaign["campaign.lua<br/>Linear or branching missions"]
+    menu -.-> challenge["challenge.lua<br/>Opponent ladder"]
+    main --> content["Game content<br/>No .big required"]
+    content --> roster["Maps, factions, buildings,<br/>units and weapons"]
+    content --> orders["commands.lua<br/>Build and train orders"]
+    content -.-> players["ai.lua<br/>Engine AI profiles"]
+    content -.-> effects["effects.lua<br/>Named effects"]
+    main --> environment["Environment"]
+    environment -.-> vegetation["vegetation.lua<br/>3D grass and foliage"]
+    environment -.-> water["water.lua<br/>Classic and Modern water"]
+    classDef entry fill:#ddf5ec,stroke:#258269,color:#104b3b,stroke-width:2px
+    classDef module fill:#e8f0fc,stroke:#5279a9,color:#173b64
+    class main entry
+    class skirmish,campaign,challenge,orders,players,effects,vegetation,water module
+```
 
-Use **Coastal Control** as the example mod throughout. Start with one
-coastal gun and build up to a skirmish against an AI opponent. Someone
-outside the team should be able to recreate it from the public API
-reference and examples, without a dedicated adapter or private functions.
+Dotted lines mark optional extensions. The modder defines the menus,
+their appearance and each button's action. Without `campaign.lua` and
+`challenge.lua`, **Skirmish is the only play mode**. Showing that button
+only needs `main.lua`. Starting a match also needs a playable map, opposing
+players and the definitions their factions use.
 
-## Checks for every phase
+The [botting roadmap](botting-roadmap.md) covers autonomous opponents
+that players can install separately or mod authors can bundle.
 
-- Keep Vanilla defaults, existing INI-only mods and authored map scripts
-  working on Windows and Linux. Keep original archives and profiles intact.
-- Pair each adapter change with a test using the original mod and a small
-  independent example. Extend [test_modmanager](../GeneralsMD/Code/Tests/test_modmanager.cpp)
-  with synthetic packages so contributors can run checks without private mods.
-- For simulation changes, extend [test_mod_game](../GeneralsMD/Code/Tests/run_mod_check.py).
-  With a fixed seed, compare world checksums at the same tick in live play,
-  replay and a resumed save. Check that incompatible content produces a
-  useful error. Record the build, platform, inputs and any skipped tests.
+## Where the game gets its content
 
-## 1. Shared C++ functions and extended INI
+- **Standalone** (`base = "standalone"`) uses engine defaults and the mod's
+  own rules, units, maps, models, textures and sounds. A missing asset
+  produces an error. The loader never searches retail archives for it.
+- **With Zero Hour** (`base = "zero_hour"`), a mod can reuse installed
+  INI definitions and assets. Authors can still keep every edit loose.
+- **Without `main.lua`**, Vanilla and existing INI mods keep their current
+  loading path.
 
-Inventory the fields each adapter translates, approximates or drops. Start
-with [water obstacles](../GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/Water/W3DWater.cpp)
-and [Reborn Omega’s INI extensions](../GeneralsMD/Code/Mods/Reborn.cpp).
+## A standalone skirmish — Coastal Control
 
-- Let an object declare whether it obstructs waves. Map Zero Hour Enhanced’s
-  reflection surfaces and collision boxes to that setting. Keep movement,
-  building placement and collision rules independent.
-- Give weapon effects a shared way to query impact surface and owner
-  upgrades. Use it to honor Reborn’s skipped detonation effect override.
-- Generalize Reborn’s object inheritance and module overrides. Document
-  defaults and override order. Report unknown fields with the file and line.
+Start with a human and a computer playing the same faction on opposite
+teams. Each starts with a headquarters, a builder and 1,000 credits. Build
+a yard, train two mobile coastal guns and destroy the enemy headquarters.
+One faction is enough to test the whole match.
 
-**Done when** waves pass through `WaterBox4096` in unmodified Zero Hour
-Enhanced and through a new mod’s equivalent object with a different name.
-Solid obstacles must still block waves. Verify that Reborn’s Scud Storm
-changes effects after Anthrax Beta and that an INI-only mod can inherit
-an object and replace one module without changing its parent.
+```mermaid
+%%{init: {"flowchart": {"nodeSpacing": 26, "rankSpacing": 34}}}%%
+flowchart LR
+    accTitle: Files used by a Coastal Control skirmish
+    accDescr: The Breakwater skirmish uses the Harbor Guard faction and the Warden AI profile. Buildings and units share commands. The coastal gun uses DeckGun and an optional impact effect.
+    setup["skirmish.lua<br/>Rules and slots"] --> maps["maps.lua<br/>Breakwater"]
+    maps --> world["Loose .map file<br/>Terrain and starts"]
+    setup -->|AI slot| profile["ai.lua<br/>Warden profile"]
+    setup --> sides["factions.lua<br/>Harbor Guard"]
+    sides --> buildings["buildings.lua<br/>HQ and Yard"]
+    sides --> units["units.lua<br/>Builder and CoastalGun"]
+    buildings --> orders["commands.lua<br/>Build and train"]
+    units --> orders
+    profile --> orders
+    units --> weapons["weapons.lua<br/>DeckGun"]
+    weapons -.-> fx["effects.lua<br/>CoastalSpray"]
+    classDef shared fill:#ddf5ec,stroke:#258269,color:#104b3b
+    class setup,orders shared
+```
 
-## 2. Optional Lua scripting and API reference
+### The mod folder
 
-Build on the phase 1 queries. Extend the [importer](../GeneralsMD/Code/Mods/Import.cpp)
-to accept Lua source in declared mod paths. Bind an INI event to a named
-callback and publish the first versioned API with a working coastal gun.
+```text
+CoastalControl/
+  main.lua
+  skirmish.lua
+  maps.lua
+  factions.lua
+  buildings.lua
+  units.lua
+  commands.lua
+  weapons.lua
+  ai.lua
+  effects.lua
+  maps/breakwater/breakwater.map
+  terrain/shingle.tga
+  models/hq.w3d
+  models/yard.w3d
+  models/builder.w3d
+  models/gun.w3d
+  ui/coast.ttf
+  ui/tide.webm
+  ui/coast-wide.png
+  ui/coast-large.png
+  ui/coast.png
+  fx/spray.png
+  audio/splash.wav
+```
 
-- Restrict scripts to approved engine functions. Exclude native modules,
-  arbitrary file access, processes and networking. Limit memory and work
-  per callback and define how failures stop a faulty script.
-- Define event order, simulation ticks, seeded randomness and the script
-  state saved with a match. Include scripts and API versions in compatibility
-  checks. Keep cosmetic effects independent of simulation decisions.
+The first eight Lua files define the game. This match also uses
+`ai.lua` for the computer opponent. Dropping `onImpact` lets the author
+omit `effects.lua`, the spray texture and the splash sound. The mod
+supplies any assets referenced inside the models.
 
-**Done when** the example selects spray, dust or incendiary effects as
-documented. A missing callback, forbidden operation or runaway script
-produces a diagnostic without hanging the game or damaging a profile.
+Keep simple rules with the objects that use them. The HQ pays income,
+each unit defines its movement and all targets take full damage. This
+first match needs no separate economy, locomotor or armor files.
 
-## 3. Developer mode and debugging tools
+### How the files fit together
 
-Launch an offline test match from a working folder using an isolated
-profile and the same file precedence as an imported mod.
+1. Read `main.lua` to select the API version and data source. Each play
+   action maps to a file of the same name. Opening Skirmish reads
+   `skirmish.lua`. The loader finds the other game definitions by filename.
+2. Each file returns a table. Collect definitions by ID, then resolve
+   references. For example, `Builder` offers `BuildYard`, which targets
+   `Yard`. Units and buildings share one object namespace. Lists preserve
+   order for slots, buttons and waypoints. IDs and paths match case exactly.
+   Asset paths start at the mod root.
+3. Validate the selected match before enabling **Start**. A missing
+   reference should identify its owner, for example
+   `units.lua → CoastalGun.weapon → unknown weapon DeckGun`. Report a
+   malformed file with its path and line. An absent optional mode simply
+   hides its button.
+4. Build native game definitions once. Select one controller per occupied
+   slot. Validate orders the same way for every player.
 
-- Report missing assets, invalid references and script errors with the
-  source path and line. Show which file supplied a unit, weapon or effect.
-- Let authors spawn a target, inspect a unit and trace a callback. Reload
-  supported visual changes to INI and Lua in place. For gameplay edits,
-  offer to restart the scenario with the same map, factions and seed.
-- Expose repeatable headless skirmishes and report outcomes and script errors.
+### Lua definitions
 
-**Done when** an author can find a misspelled `FX_WaterPlume`, fix it
-and retest the shot without reimporting. A fresh import of the corrected
-folder must reproduce the result with developer mode off.
+<details>
+<summary>main.lua — menus and responsive backgrounds</summary>
 
-## 4. Custom game modes
+```lua
+-- main.lua
+return {
+  apiVersion = 1,
+  base = "standalone",
+  ruleset = { id = "coastal_control", version = "1.0.0" },
+  menus = {
+    main = {
+      layout = "left",
+      font = "ui/coast.ttf",
+      background = {
+        animation = "ui/tide.webm",
+        images = {
+          { minAspect = 21/9, src = "ui/coast-wide.png" },
+          { minWidth = 1920, src = "ui/coast-large.png" },
+          { src = "ui/coast.png" },
+        },
+      },
+      buttons = {
+        { label = "Skirmish", action = "skirmish" },
+        { label = "Campaign", action = "campaign" },
+        { label = "Challenge", action = "challenge" },
+      },
+    },
+  },
+}
+```
 
-Build on [recorded match rules](classic-restoration/classic-match-rules.md). Let a mod register
-a skirmish mode, declare the map objects it needs and display objectives
-and timers. Expose ownership changes, game timers and victory conditions
-to Lua. Keep the mode optional and validate the map before starting.
-For custom placement rules, use the same check for the build preview
-and the order itself so an invalid placement never charges the player.
+The `ruleset` ID and version identify the game across profile renames.
+Play the animation when enabled. Otherwise use the first image that
+matches the window, checking again on resize. Omit `animation` to use
+adaptive images alone.
 
-In Coastal Control, a player wins after holding at least two of three
-batteries continuously for 120 seconds. Reset the clock on loss of the
-majority. Changing from three batteries to two keeps the clock running.
+</details>
 
-**Done when** the same script works on two maps. Test a loss of control
-at 119 seconds, a save during the countdown and a replay through victory.
-An ordinary skirmish on either map must retain its usual victory rules.
+<details open>
+<summary>skirmish.lua — map, teams, starting credits and victory</summary>
 
-## 5. Scriptable Modern graphics
+```lua
+-- skirmish.lua
+return {
+  map = "Breakwater",
+  startingCredits = 1000,
+  victory = "last_base",
+  publicStarts = true,
+  slots = {
+    { team = 1, start = 1, faction = "HarborGuard", controller = "human" },
+    { team = 2, start = 2, faction = "HarborGuard", controller = "ai", ai = "Warden" },
+  },
+}
+```
 
-Let impact events request waves, foam and temporary grass displacement.
-Respect visibility, the player’s graphics choices and the renderer’s
-[existing water limits](releases/v1.2.1-classic.md#ship-wakes-and-wave-distortion).
-Provide a particle fallback for Classic graphics. Use the same approach
-later for wakes, weather and lighting transitions.
+These are the lobby defaults. `last_base` eliminates a player when they
+lose their last building marked `countsForVictory`. The last team left
+wins. Start locations are public here. Enemy units remain subject to fog
+of war.
 
-**Done when** a recorded barrage produces the intended effects on land
-and water without revealing hidden units. Compare frame times with effects
-on and off. Classic, Modern and headless runs must agree on world checksums
-even when the renderer drops an effect.
+</details>
 
-## 6. Programmable AI and campaign tools
+<details>
+<summary>maps.lua — a loose map, its terrain and two starting positions</summary>
 
-Use the phase 4 objectives to guide a computer player. Let Lua choose
-build orders, scouting targets, attacks and retreats using information
-available to that player. Submit normal game orders for validation,
-pathfinding and combat. Preserve [authored map AI](../GeneralsMD/Code/GameEngine/Source/GameLogic/Map/SidesList.cpp)
-unless the author explicitly selects a replacement.
+```lua
+-- maps.lua
+return {
+  Breakwater = {
+    label = "Breakwater",
+    file = "maps/breakwater/breakwater.map",
+    starts = { "Player_1_Start", "Player_2_Start" },
+    approaches = { "Quay", "Bluff" },
+    terrain = {
+      Shingle = { texture = "terrain/shingle.tga" },
+    },
+  },
+}
+```
 
-Reuse the objective and timer functions in missions. Let a campaign
-declare which outcomes carry into its next mission and store that
-progress in the mod profile.
+The mod's own `.map` supplies the heightfield, playable bounds, terrain
+names and waypoint coordinates. Use `Shingle` throughout this first map.
+Give each start room for the HQ, its exit and a yard. A slot's `start`
+indexes the waypoint list from 1. Each occupied slot needs a distinct
+start that exists on the map. Place `Quay` and `Bluff` on two different
+ground routes between the bases. Both waypoints are public. What guards
+them is hidden until spotted.
 
-**Done when** a seeded test shows the AI scouting a battery, sending
-infantry to capture it before the opponent wins and defending it once
-ahead. Verify that it cannot query unseen defenders. In a two-mission
-example, a captured battery must remain captured after saving, loading
-and advancing.
+</details>
 
-## 7. Mod dependencies and packaging
+<details>
+<summary>factions.lua — the playable side and its starting objects</summary>
 
-Extend the [mod manager](../GeneralsMD/Code/GameEngine/Include/Common/ModManager.h)
-with a manifest describing the mod ID, version, required API, dependencies,
-optional add-ons and settings. Show the mod’s settings in Options and
-keep existing single-mod imports working.
+```lua
+-- factions.lua
+return {
+  HarborGuard = {
+    label = "Harbor Guard",
+    startingBuilding = "HQ",
+    startingUnits = { "Builder" },
+  },
+}
+```
 
-- Resolve load order before launch. Explain missing versions, dependency
-  cycles and file conflicts, including which package supplies each override.
-- Export a distributable package from the development folder. Record the
-  active package versions, content digests, load order and gameplay settings
-  for saves and replays.
+Place the completed HQ on the assigned waypoint and the builder on free
+ground beside it. The faction's other objects become available through
+build and train commands. Player color belongs to the slot so the two
+Harbor Guard armies remain distinguishable.
 
-**Done when** another machine can import Coastal Control and an optional
-add-on, reproduce the author’s match and remove the add-on cleanly.
-An incompatible update must identify the mismatch before loading a save.
+</details>
 
-### Nested mods and legacy packages
+<details>
+<summary>buildings.lua — headquarters, income, production and exits</summary>
 
-Use [EPA's startup failures and idle AI](../PORTING.md#nested-mods-and-empire-of-the-pacific-alliance)
-as a regression case. Selecting the last submod should resolve the whole
-chain while keeping the parent profiles independently usable. Each package
-only needs to describe its immediate requirements.
+```lua
+-- buildings.lua
+return {
+  HQ = {
+    label = "Headquarters", model = "models/hq.w3d",
+    health = 1800, vision = 240, footprint = { 48, 48 }, exit = { 0, 40 },
+    countsForVictory = true,
+    income = { credits = 100, everySeconds = 10 },
+    commands = { "TrainBuilder" },
+  },
+  Yard = {
+    label = "Gun yard", model = "models/yard.w3d",
+    health = 1000, vision = 180, footprint = { 40, 40 }, exit = { 0, 36 },
+    cost = 400, buildSeconds = 10,
+    commands = { "TrainGun" },
+  },
+}
+```
 
-| Example package | Requires | Rule stored with this version |
-| --- | --- | --- |
-| ROTR 1.86 patch | ROTR 1.85 | Replace matching files and inherit the rest. |
-| ROTR 1.87 PB 2.0 | ROTR 1.86 | Exclude the inherited `!Rotr_AI.gib` and `!Rotr_INI.gib` for this branch only. |
-| EPA 1.0 | ROTR 1.87 PB 2.0 | Require EPA to supply `Data/Scripts/SkirmishScripts.scb` for standard skirmishes. |
+`footprint` gives width and depth in world units. `exit` is the local
+offset where a completed unit leaves the building. Only the HQ counts
+for victory. Its periodic income funds replacements without a supply
+network. The HQ is available at spawn only.
 
-1. Store each imported version once. An author manifest or a separate local
-   file describes the ordered requirements, version constraints, exclusions
-   and required file providers. For older mods, let the player choose an
-   installed parent, exclude inherited archives and preview the result in
-   **Options → Mods**. Save and share those rules without bundling assets.
-   Match legacy imports by content digest. A renamed download should still work.
-2. Resolve requirements recursively, parents first. Include a shared parent
-   once, pin exact versions and digests, and show the dependency chain on a
-   missing parent, incompatible versions or a cycle. Require explicit order
-   for conflicting siblings. Keep the last working selection on failure.
-3. Build one read-only `Mods::Mount`
-   for the selected profile. Apply exclusions to the named ancestor before
-   indexing its archives. Within each layer preserve existing loose-file and
-   archive precedence. Across layers the child wins. Use the same index for
-   file reads and directory listings. Retain the winning package, archive and
-   overridden candidates for each path. Keep the rules in data so adding a
-   submod requires no new `ModFamily` or filename checks in C++.
-4. Validate required providers again when the map and match rules are known.
-   Show which script will run and why. If a rule would bypass required AI
-   scripts, offer to turn that rule off before starting the match. Respect
-   authored map scripts and explain when they take precedence.
-5. Keep saves and settings under the selected profile. Fingerprint the ordered
-   versions, digests, exclusions, overrides and gameplay options for replays
-   and saves. On update or removal, list affected profiles and retain pinned
-   versions until the player accepts a replacement or removes the last reference.
+</details>
 
-Test with small synthetic archives in [test_modmanager](../GeneralsMD/Code/Tests/test_modmanager.cpp).
-Cover a parent, patch and two nested submods, a shared dependency, a stale
-object visible only through directory enumeration and a script supplied by
-the wrong layer. Verify that switching back restores the parent and that
-changing a provider invalidates the old replay. With private EPA files,
-check actual AI construction in [run_mod_check.py](../GeneralsMD/Code/Tests/run_mod_check.py)
-and verify that an incompatible match rule is caught before launch.
+<details>
+<summary>units.lua — a builder and a mobile gun</summary>
 
-## 8. Modded multiplayer
+```lua
+-- units.lua
+return {
+  Builder = {
+    label = "Builder", model = "models/builder.w3d",
+    health = 250, vision = 150, radius = 6,
+    movement = { surface = "ground", speed = 35 },
+    cost = 100, buildSeconds = 5,
+    commands = { "BuildYard" },
+  },
+  CoastalGun = {
+    label = "Coastal gun", model = "models/gun.w3d",
+    health = 800, vision = 450, radius = 8,
+    movement = { surface = "ground", speed = 25 },
+    cost = 300, buildSeconds = 5,
+    weapon = "DeckGun",
+  },
+}
+```
 
-Keep mods offline until the earlier phases demonstrate repeatable simulation
-and reliable content checks. Start with two machines on a LAN using the
-same build. Compare the build, map, resolved packages, script API and match
-rules before players can start. Disable developer commands and live reload.
+Speed is in world units per simulation second. The engine supplies move
+and stop for mobile units, plus attack and attack-move for armed units.
+The command list adds the actions specific to this object.
 
-**Done when** two independent peers finish the example match with matching
-checksums and can replay it. Test different local graphics settings and
-confirm that changing one script on one peer blocks the match with a useful
-message. Verify Windows, Linux and mixed-platform pairs separately before
-claiming support for each combination.
+</details>
+
+<details>
+<summary>commands.lua — the same build and train orders for players and AI</summary>
+
+```lua
+-- commands.lua
+return {
+  TrainBuilder = { kind = "train", target = "Builder", label = "Train builder" },
+  BuildYard    = { kind = "build", target = "Yard", label = "Build gun yard" },
+  TrainGun     = { kind = "train", target = "CoastalGun", label = "Train gun" },
+}
+```
+
+Select a builder and click **Build gun yard** to choose a site. Select
+the yard and click **Train gun** to queue a unit.
+Prices and durations come from the target definition. Validate ownership,
+availability, funds and placement before charging either player. One yard
+and two guns cost exactly the starting 1,000 credits.
+
+</details>
+
+<details>
+<summary>weapons.lua and effects.lua — damage, timing and optional presentation</summary>
+
+```lua
+-- weapons.lua
+return {
+  DeckGun = {
+    delivery = "instant", targets = { "ground" },
+    damage = 90, range = 400, reloadSeconds = 2,
+    onImpact = "CoastalSpray",
+  },
+}
+```
+
+```lua
+-- effects.lua
+return {
+  CoastalSpray = { texture = "fx/spray.png", sound = "audio/splash.wav" },
+}
+```
+
+`ground` includes buildings and ground units. An instant hit needs no
+projectile object. Two guns hitting the HQ for 90 damage each destroy it
+in ten volleys, even with effects disabled.
+
+An INI weapon in a mod using Zero Hour data can reference the same effect
+without `units.lua` or `weapons.lua`.
+
+```mermaid
+flowchart LR
+    accTitle: Two ways to use the same effect
+    accDescr: DeckGun and an INI weapon reference CoastalSpray, defined in effects.lua with loose texture and sound files.
+    unit["units.lua<br/>CoastalGun"] --> gun["weapons.lua<br/>DeckGun"]
+    gun -->|onImpact| effect["effects.lua<br/>CoastalSpray"]
+    ini["Optional INI weapon"] -.->|ProjectileDetonationFX| effect
+    effect --> assets["Loose texture<br/>and sound"]
+    classDef shared fill:#ddf5ec,stroke:#258269,color:#104b3b
+    class effect shared
+```
+
+```ini
+Weapon HarborCannon
+  ProjectileDetonationFX = CoastalSpray
+End
+```
+
+</details>
+
+### Engine AI profiles
+
+The second slot in `skirmish.lua` selects Warden from `ai.lua`.
+The mod sets the build plan, priorities and tactics. The engine chooses
+sites, assigns builders, assembles groups and handles combat. The profile
+is read once. It needs no frame callback.
+
+<details open>
+<summary>ai.lua — Warden's priorities and default tactics</summary>
+
+```lua
+-- ai.lua
+return {
+  Warden = {
+    priorities = { "defend_base", "rebuild", "attack" },
+    maintain = {
+      { actor = "HQ", command = "TrainBuilder", minimum = 1 },
+      { actor = "Builder", command = "BuildYard", minimum = 1, site = "near_start" },
+    },
+    production = { { actor = "Yard", command = "TrainGun" } },
+    attack = { unit = "CoastalGun", minimum = 2, target = "enemy_start" },
+    tactics = { focusFire = true, kite = true, retreatBelow = 0.5 },
+  },
+}
+```
+
+Warden counts the starting builder and pending orders toward each
+minimum. It rebuilds lost production, waits for funds and attacks with
+at least two guns when the base is safe. The engine decides which target
+to focus and whether a gun has time to move during a reload.
+
+</details>
+
+### Optional modes and graphics
+
+<details>
+<summary>campaign.lua and challenge.lua — independent play modes</summary>
+
+```lua
+-- campaign.lua
+return {
+  start = "harbor",
+  missions = {
+    harbor = { map = "maps/harbor.map", next = "ridge",
+               branches = { convoy_saved = "channel" } },
+    ridge = { map = "maps/ridge.map", next = "fort" },
+    channel = { map = "maps/channel.map", next = "fort" },
+    fort = { map = "maps/fort.map" },
+  },
+}
+```
+
+A victory at Harbor normally leads to Ridge. If the mission reports
+`convoy_saved`, the player takes the Channel route instead. Save that
+choice with campaign progress. Both routes end at Fort. Omit `branches`
+for a linear campaign.
+
+```lua
+-- challenge.lua
+return {
+  rounds = {
+    { opponent = "Admiral", map = "maps/harbor.map" },
+    { opponent = "Marshal", map = "maps/fort.map" },
+  },
+}
+```
+
+</details>
+
+<details>
+<summary>vegetation.lua and water.lua — visual overrides</summary>
+
+```lua
+-- vegetation.lua
+return {
+  grass = { model = "models/grass.w3d", density = 0.6 },
+  foliage = { model = "models/reeds.w3d", windStrength = 0.4 },
+}
+```
+
+```lua
+-- water.lua
+return {
+  classic = { scrollSpeed = 0.2 },
+  modern = { waveHeight = 0.5, foam = true },
+}
+```
+
+Omitted settings inherit the active graphics defaults. Changes to grass,
+foliage and waves leave movement and collision rules alone.
+
+</details>
+
+## What Generals Modernized needs to supply
+
+Today, [Windows](../GeneralsMD/Code/Main/WinMain.cpp) and
+[Linux](../GeneralsMD/Code/Main/PosixMain.cpp) look for the game installation
+before starting the mod manager. The [importer](../GeneralsMD/Code/Mods/Import.cpp)
+skips loose Lua files. Standalone launch needs to read `main.lua` before
+those checks. The following engine work is part of the proposal.
+
+| Area | What the standalone path needs |
+| --- | --- |
+| Startup | Run the declarations in a restricted Lua environment. Supply [game defaults](../GeneralsMD/Code/GameEngine/Source/Common/GameEngine.cpp) for timing, camera, fog and player colors. Load only the selected folder and engine resources. Skip the retail shell map. |
+| Players and map | Turn [factions](../GeneralsMD/Code/GameEngine/Source/Common/RTS/PlayerTemplate.cpp) into playable sides, supply neutral and observer slots, and use the [map starts](../GeneralsMD/Code/GameEngine/Source/GameLogic/System/GameLogic.cpp) to place each army. Register terrain textures from the mod. |
+| Objects and combat | Build [object templates](../GeneralsMD/Code/GameEngine/Source/Common/Thing/ThingTemplate.cpp) from the tables. Supply draw, health, collision, movement, construction, production and death behavior. Default armor takes full damage. No power, upgrades or research are required for this match. |
+| Controls | Provide a basic lobby, loading screen, HUD, selection, cursors, hotkeys and results screen without retail layouts, strings or icons. Turn [commands](../GeneralsMD/Code/GameEngine/Source/Common/System/CommandStore.cpp) into labeled buttons and use the same [placement checks](../GeneralsMD/Code/GameEngine/Source/Common/System/BuildAssistant.cpp) for players and AI. |
+| Computer players | Resolve the selected `ai.lua` profile for each engine-controlled [skirmish slot](../GeneralsMD/Code/GameEngine/Include/GameNetwork/GameInfo.h). The [current loader](../GeneralsMD/Code/GameEngine/Source/GameLogic/Map/SidesList.cpp) can require `SkirmishScripts.scb`. Let standalone matches run without it. |
+| Victory | Map `countsForVictory` to the [existing building check](../GeneralsMD/Code/GameEngine/Source/GameLogic/ScriptEngine/VictoryConditions.cpp). End the match when only one team has a qualifying building left. |
+
+## What to prove first
+
+**December 2026.** Start with four menu tests. Keep the example `main.lua`
+and its artwork fixed and change only the files beside it.
+
+| Optional mode files | Visible play buttons |
+| --- | --- |
+| Neither | Skirmish |
+| `campaign.lua` | Skirmish, Campaign |
+| `challenge.lua` | Skirmish, Challenge |
+| Both | Skirmish, Campaign, Challenge |
+
+**2027 priorities**
+
+1. Open the menu from a loose folder without Generals or Zero Hour
+   installed. Verify all four cases and resize the window to test the art.
+2. Start Breakwater without retail files. Play against Warden, build a
+   yard, train two guns and destroy the enemy HQ. Verify that losing the
+   yard alone leaves the player in the match.
+3. Test the shared effect in an INI mod and verify Classic and Modern
+   graphics give the same simulation result.
+4. Extend the [campaign manager](../GeneralsMD/Code/GameEngine/Source/GameClient/System/CampaignManager.cpp)
+   beyond one fixed `NextMission`. Save and resume both routes from Harbor.
