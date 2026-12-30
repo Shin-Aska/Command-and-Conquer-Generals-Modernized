@@ -234,8 +234,7 @@ UpdateSleepTime HeightDieUpdate::update( void )
 				ground.x = pos->x;
 				ground.y = pos->y;
 				ground.z = terrainHeightAtPos;
-				if (pos->z > ground.z)
-					WaterInteractions::beforeGroundSnap(*pos, ground.z);
+				WaterInteractions::beforeGroundImpact(*getObject(), ground.z);
 				getObject()->setPosition( &ground );
 
 			}

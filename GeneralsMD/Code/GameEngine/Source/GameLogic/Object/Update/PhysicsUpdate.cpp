@@ -957,7 +957,11 @@ UpdateSleepTime PhysicsBehavior::update()
 					max(-activeVelZ, prevPos.z-at.z) * LOGICFRAMES_PER_GAME_SECOND);
 		}
 		else
+		{
+			if (obj->isKindOf(KINDOF_PROJECTILE))
+				WaterInteractions::beforeGroundImpact(*obj, obj->getPosition()->z);
 			TheGameClient->splashInWater(obj->getPosition(), obj->getGeometryInfo().getBoundingCircleRadius());
+		}
 
 		// the normal always points straight down, though we could
 		// get the alignWithTerrain() normal if it proves interesting

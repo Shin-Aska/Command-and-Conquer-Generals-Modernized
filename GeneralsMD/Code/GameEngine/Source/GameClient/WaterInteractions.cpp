@@ -15,7 +15,10 @@
 #include "GameLogic/Module/AIUpdate.h"
 #include "GameLogic/Module/BodyModule.h"
 #include "GameLogic/Module/ContainModule.h"
+#include "GameLogic/Module/FireWeaponWhenDeadBehavior.h"
 #include "GameLogic/Module/HelicopterSlowDeathUpdate.h"
+#include "GameLogic/Module/MissileAIUpdate.h"
+#include "GameLogic/Module/NeutronBlastBehavior.h"
 #include "GameLogic/Module/SlowDeathBehavior.h"
 #include "GameLogic/Module/PhysicsUpdate.h"
 #include "GameLogic/Object.h"
@@ -43,14 +46,14 @@ bool navalTrace() {
 struct Entry {
     Point at;
     Impact shape;
-    float angle;
+    float angle,depthWeight;
     unsigned id;
     int tick;
     bool emitted,projectile;
     Point blast;
     int blastTick=-1;
 };
-struct Snap { Point ground; float height; int tick=-1; };
+struct Snap { Point ground; float height; bool projectile; int tick=-1; };
 
 struct State final : Snapshot {
     History history;
@@ -213,6 +216,17 @@ bool fieldContact(unsigned owner,Point center,float radius,Point &wet) {
     return found;
 }
 
+// Tint the lower spray on its private system, keeping the authored lighting
+// and the white foam and fine droplets above the column.
+void tintSpray(ParticleSystem &sys,float silt) {
+    if(silt<=0) return;
+    for(auto &key:sys.m_colorKey) {
+        key.color.red*=1.f-.08f*silt;
+        key.color.green*=1.f-.35f*silt;
+        key.color.blue*=1.f-.57f*silt;
+    }
+}
+
 void emit(Point wet,float scale,float velocity,bool steam,float vapor=0.f) {
     auto &s=state();
     if(s.sprayCount>=12 || !TheParticleSystemManager || !visible(wet)) return;
@@ -246,6 +260,8 @@ void emit(Point wet,float scale,float velocity,bool steam,float vapor=0.f) {
         }
     }
     if(!steam) {
+        const float depth=wet.z-TheTerrainLogic->getGroundHeight(wet.x,wet.y);
+        tintSpray(*sys,.7f*shallowSilt(depthFraction(depth)));
         // WaterSplashThrow grows for its entire life. Use a short falling
         // column here, leaving the long-lived white water to the surface.
         // Edit only this instance and keep the template's game-time units.
@@ -296,6 +312,8 @@ void throwEntry(const Entry &entry) {
     if(trace()) std::fprintf(stderr,"splash-plume: tick=%d id=%u height=%.1f duration=%.2f\n",
         state().history.tick,entry.id,shape.height,shape.duration);
     const float scale=.68f+shape.height*.005f;
+    const float deep=entry.depthWeight;
+    const float silt=entry.projectile ? shallowSilt(deep) : 0.f;
     const float fps=LOGICFRAMES_PER_GAME_SECOND_REAL;
     const float frames=shape.duration*RETAIL_LOGICFRAMES_PER_SECOND;
     const float vz=shape.launch(fps)/RETAIL_LOGICFRAMES_PER_SECOND;
@@ -309,18 +327,21 @@ void throwEntry(const Entry &entry) {
     for(Layer layer:{Crown,Column,Drops}) {
         const bool sheet=layer==Column;
         const bool crown=layer==Crown;
+        // A narrow core and finer drops keep neighbouring columns distinct.
+        const float size=sheet ? .83f-.16f*deep : crown ? .8f-.18f*deep : 1.04f-.52f*deep;
         auto *sys=waterSystem(sheet ? "ReforgedAircraftWaterSheet" : "ReforgedAircraftWaterPlume",
-                              at,scale*(sheet ? .83f : crown ? .8f : 1.04f),brightness);
+                              at,scale*size,brightness);
         if(!sys) continue;
         if(sys->m_emissionVelocityType!=ParticleSystem::ORTHO) { sys->destroy(); continue; }
+        if(crown || sheet) tintSpray(*sys,crown ? silt : .7f*silt);
         // Particle templates use 30 Hz authoring units. Solve the arc for
         // its height and duration, then let the particle system scale once.
-        const float spread=shape.spread/frames*(sheet ? .58f : crown ? 1.8f : 1.f);
+        const float spread=shape.spread/frames*(sheet ? .58f-.25f*deep : crown ? 1.8f : 1.f);
         auto &v=sys->m_emissionVelocity.ortho;
         v.x.raw().setRange(-spread*.8f,spread*.8f);
         v.y.raw().setRange(-spread,spread);
         if(crown) v.z.raw().setRange(.26f*vz,.52f*vz);
-        if(sheet) v.z.raw().setRange(.34f*vz,.94f*vz);
+        if(sheet) v.z.raw().setRange(.34f*vz,(.94f-.13f*deep)*vz);
         if(layer==Drops) v.z.raw().setRange(.64f*vz,vz);
         sys->m_velDamping.raw().setRange(1,1);
         sys->m_gravity.setRaw(shape.gravity()/sqr(float(RETAIL_LOGICFRAMES_PER_SECOND)));
@@ -671,16 +692,45 @@ void waterEntry(const Object &body,const Coord3D &from,const Coord3D &to,float d
     if(!waterCrossing({from.x,from.y,from.z},{to.x,to.y,to.z},wet,e.at)) return;
     const Coord3D at={e.at.x,e.at.y,e.at.z};
     if(TheTerrainLogic->findBridgeAt(&at)) return;
+    e.projectile=body.isKindOf(KINDOF_PROJECTILE) || body.getProjectileUpdateInterface();
+    if(e.projectile) {
+        e.depthWeight=depthFraction(at.z-TheTerrainLogic->getGroundHeight(at.x,at.y));
+        // A missile may enter on a physics step before it locks on. Use
+        // the same warhead size whichever movement path crossed first.
+        if(!weapon) {
+            static const NameKeyType key=NAMEKEY("MissileAIUpdate");
+            const auto *missile=static_cast<const MissileAIUpdate *>(body.findUpdateModule(key));
+            if(missile) weapon=missile->getDetonationWeapon();
+        }
+    }
     const float fps=LOGICFRAMES_PER_GAME_SECOND_REAL;
     const float down=(std::max)(from.z-to.z,downStep)*fps;
     const float dx=to.x-from.x,dy=to.y-from.y;
     const float horizontal=std::sqrt(dx*dx+dy*dy)*fps;
     const float mass=body.getPhysics() ? body.getPhysics()->getMass() : 1.f;
-    float radius=body.getGeometryInfo().getBoundingCircleRadius();
-    if(weapon) {
+    const float hull=body.getGeometryInfo().getBoundingCircleRadius();
+    float radius=hull;
+    auto includeWeapon=[&](const WeaponTemplate *payload) {
+        if(!payload) return;
         const WeaponBonus bonus;
-        radius=(std::max)({radius,weapon->getPrimaryDamageRadius(bonus),
-            weapon->getSecondaryDamageRadius(bonus),weapon->getShockWaveRadius()});
+        radius=(std::max)({radius,payload->getPrimaryDamageRadius(bonus),
+            payload->getSecondaryDamageRadius(bonus),payload->getShockWaveRadius()});
+    };
+    includeWeapon(weapon);
+    // SCUD Storm's launcher fires an inert carrier. Its active death
+    // weapon determines the size of the blast, including upgraded variants.
+    if(e.projectile && radius==hull) {
+        static const NameKeyType fire=NAMEKEY("FireWeaponWhenDeadBehavior");
+        for(auto **m=body.getBehaviorModules();m && *m;++m)
+            if((*m)->getModuleNameKey()==fire)
+                includeWeapon(static_cast<const FireWeaponWhenDeadBehavior *>(*m)->getActiveDeathWeapon());
+    }
+    // A neutron shell carries its main blast on the projectile. Its weapon
+    // describes only the small contact hit. Blend in the blast offshore.
+    if(e.depthWeight>0) {
+        static const NameKeyType key=NAMEKEY("NeutronBlastBehavior");
+        const auto *neutron=static_cast<const NeutronBlastBehavior *>(body.findUpdateModule(key));
+        if(neutron) radius+=e.depthWeight*(std::max)(0.f,neutron->getBlastRadius()-radius);
     }
     // Look back only on a confirmed crossing. A deflected shell may
     // never have flown the high point of the original planned curve.
@@ -688,10 +738,9 @@ void waterEntry(const Object &body,const Coord3D &from,const Coord3D &to,float d
     if(path) for(unsigned i=0;i<steps;++i) peak=(std::max)(peak,path[i].z);
     if(!std::isfinite(mass) || !std::isfinite(radius)) return;
     const float drop=path ? peak-e.at.z : 0.f;
-    e.shape=impactProfile(down,horizontal,drop,mass,radius,GAME_SPEED_PERCENT*.01f);
+    e.shape=impactProfile(down,horizontal,drop,mass,radius,GAME_SPEED_PERCENT*.01f,e.depthWeight);
     e.angle=std::atan2(dy,dx);
     e.id=body.getID();
-    e.projectile=body.isKindOf(KINDOF_PROJECTILE) || body.getProjectileUpdateInterface();
     LogicThread::callAfterTick([=]() mutable {
         e.tick=int(TheGameLogic->getFrame());
         if(!enabled() || !visible(e.at)) return;
@@ -701,17 +750,32 @@ void waterEntry(const Object &body,const Coord3D &from,const Coord3D &to,float d
             if(s.entries[i].id==e.id && e.tick-s.entries[i].tick<fps) return;
         if(s.entryCount==s.entries.size()) return;
         s.entries[s.entryCount++]=e;
-        h.add({e.at,e.shape.spread*.6f,e.tick,Pressure,true,true},fps);
+        h.add({e.at,e.shape.waveRadius,e.tick,Pressure,true,true},fps);
         if(trace()) std::fprintf(stderr,"splash-entry: tick=%d id=%u x=%.1f y=%.1f z=%.1f down=%.1f horizontal=%.1f drop=%.1f mass=%.2f radius=%.1f height=%.1f time=%.2f\n",
             e.tick,e.id,e.at.x,e.at.y,e.at.z,down,horizontal,drop,mass,radius,e.shape.height,e.shape.duration);
     });
 }
 
-void beforeGroundSnap(const Coord3D &at,float ground) {
+void beforeGroundImpact(const Object &body,float ground) {
     if(!enabled() || !TheTerrainLogic || !TheGameLogic) return;
+    const auto &at=*body.getPosition();
     float z;
-    if(!TheTerrainLogic->isUnderwater(at.x,at.y,&z) || at.z<=z) return;
-    Snap snap{{at.x,at.y,ground},at.z};
+    if(!TheTerrainLogic->isUnderwater(at.x,at.y,&z)) return;
+    const bool projectile=body.isKindOf(KINDOF_PROJECTILE) || body.getProjectileUpdateInterface();
+    if(at.z<=z) {
+        // Body impacts and death weapons may report damage before the FX
+        // list. Match them to the real crossing before the ID is lost.
+        if(!projectile) return;
+        const unsigned source=body.getID();
+        const Coord3D blast={at.x,at.y,ground};
+        LogicThread::callAfterTick([source,blast]() {
+            Coord3D surface;
+            blastOrigin(source,blast,surface);
+        });
+        return;
+    }
+    if(at.z<=ground) return;
+    Snap snap{{at.x,at.y,ground},at.z,projectile};
     LogicThread::callAfterTick([snap]() mutable {
         snap.tick=int(TheGameLogic->getFrame());
         if(trace()) std::fprintf(stderr,"splash-airburst: tick=%d x=%.2f y=%.2f ground=%.2f z=%.2f\n",
@@ -723,7 +787,7 @@ void beforeGroundSnap(const Coord3D &at,float ground) {
 }
 
 bool blastOrigin(unsigned source,const Coord3D &at,Coord3D &surface) {
-    if(!enabled() || !TheGlobalData->m_waterSplashes || !TheGameLogic || !TheTerrainLogic) return false;
+    if(!enabled() || !TheGameLogic || !TheTerrainLogic) return false;
     auto &s=state();
     const int now=int(TheGameLogic->getFrame());
     for(unsigned i=0;i<s.entryCount;++i) {
@@ -736,6 +800,7 @@ bool blastOrigin(unsigned source,const Coord3D &at,Coord3D &surface) {
         if(!TheTerrainLogic->isUnderwater(at.x,at.y,&level) || std::abs(level-e.at.z)>1.f ||
            !TheTerrainLogic->isUnderwater(e.at.x,e.at.y,&level) || std::abs(level-e.at.z)>1.f ||
            TheTerrainLogic->findBridgeAt(&at)) continue;
+        // The pressure wave still needs this match when extra spray is off.
         e.blast=blast;
         e.blastTick=now;
         surface={e.at.x,e.at.y,e.at.z};
@@ -804,19 +869,35 @@ void hit(const Coord3D &at,const VegetationEffects::Hit &hit,bool fallback) {
     // position snapped onto the bed. Neither proves a physical crossing.
     if(kind==Pressure) {
         float height=at.z;
+        bool airburst=false;
         for(const auto &snap:state().snaps)
-            if(snap.tick==tick && snap.ground.x==at.x && snap.ground.y==at.y && snap.ground.z==at.z)
+            if(snap.tick==tick && snap.ground.x==at.x && snap.ground.y==at.y && snap.ground.z==at.z) {
                 height=snap.height;
+                airburst=snap.projectile;
+            }
+        if(airburst && TheTerrainLogic->findBridgeAt(&at)) return;
         if(fallback || height!=at.z) {
             p.radius=projectedRadius(radius,height-wet.z);
             if(p.radius<=0 || distance2(p.at,wet)>p.radius*p.radius) return;
         }
-        p.emitted=true; // pressure only, the flown segment owns the plume
+        if(height<wet.z && wet.x==at.x && wet.y==at.y) {
+            p.radius=surfacePressure(p.radius,wet.z-height);
+            // Fold both the FX and damage bands into the entry already
+            // matched by projectile ID. Leave bank hits at the blast.
+            const auto &s=state();
+            for(unsigned i=0;i<s.entryCount;++i) {
+                const auto &e=s.entries[i];
+                if(anchorPressure(p,e.at,e.blast,e.blastTick,e.shape.waveRadius)) break;
+            }
+        }
+        // A real crossing owns its plume. An airburst that reaches the
+        // water throws a shorter crown from the pressure front instead.
+        p.emitted=!airburst;
     } else if(fallback && at.z>wet.z+10) return;
     p.at.z=wet.z;
     if(historyAt(tick).add(p,LOGICFRAMES_PER_GAME_SECOND_REAL) && trace())
         std::fprintf(stderr,"water-hit: tick=%d kind=%u x=%.1f y=%.1f z=%.1f radius=%.1f fx=%d\n",
-            tick,unsigned(kind),at.x,at.y,p.at.z,p.radius,int(fallback));
+            tick,unsigned(kind),p.at.x,p.at.y,p.at.z,p.radius,int(fallback));
 }
 
 void advanceUndrawnTick() {

@@ -523,7 +523,9 @@ UpdateSleepTime NeutronMissileUpdate::update( void )
 			// do nothing
 			break;
 	}
-	if (oldPosValid)
+	// HeightDie can start the blast while the missile's flight update keeps
+	// running for the duration of the slow death. Only live flight hits water.
+	if (oldPosValid && !getObject()->isEffectivelyDead())
 		WaterInteractions::waterEntry(*getObject(), oldPos, *getObject()->getPosition(), -m_vel.z);
 	if (m_noTurnDistLeft > 0.0f && oldPosValid)
 	{

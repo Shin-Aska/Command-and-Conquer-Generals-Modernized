@@ -1480,10 +1480,10 @@ RenderResult PosixDevice9::Gpu_Draw(const DrawCall &call, bool allowTerrainRelie
 	}
 	const bool modern_water_pixel=pixel_engine==ENGINE_SHADER_WATER_TRAPEZOID || pixel_engine==ENGINE_SHADER_WATER_RIVER;
     if(!Sdl_Draw_Uniform_Buffers_Supported(fft_water,modern_water_pixel,
-        vertex_program->UniformBuffers,pixel_program->UniformBuffers) && !retry_without_sprites() && !retry_without_model_look() && !retry_without_foam())
+        vertex_program->UniformBuffers,pixel_program->UniformBuffers,aircraftRipples) && !retry_without_sprites() && !retry_without_model_look() && !retry_without_foam())
         retry_without_sun("receiver uniform layout");
 	if(pixel_program->Shader == NULL || !Sdl_Draw_Uniform_Buffers_Supported(fft_water,modern_water_pixel,
-		vertex_program->UniformBuffers,pixel_program->UniformBuffers)) {
+		vertex_program->UniformBuffers,pixel_program->UniformBuffers,aircraftRipples)) {
 		Refuse_Draw("uniform blocks without an explicit draw binding");
 		return D3D_OK;
 	}
@@ -2253,7 +2253,6 @@ RenderResult PosixDevice9::Gpu_Draw(const DrawCall &call, bool allowTerrainRelie
 		draw.VertexConstants = Gpu->Constants(0, &vertex_constants, sizeof(vertex_constants));
 		draw.VertexConstantsSize = sizeof(vertex_constants);
 	}
-    uint32_t idleWaterConstants = 0, idleWaterConstantsSize = 0;
     float aircraftClipFromWorld[16] = {};
     const SdlTarget *scaledWater = water_draw && !SunActive && water_settings.shadingDivisor > 1
         && pixel_program->UniformBuffers != 0
@@ -2278,47 +2277,22 @@ RenderResult PosixDevice9::Gpu_Draw(const DrawCall &call, bool allowTerrainRelie
             SdlValidateWaterRayFilter(*Gpu, target, water_depth, waterRayView, water, waterRayAddresses);
         const auto uploadWaterConstants = [&](const auto &waterConstants) {
             using Layout = std::decay_t<decltype(waterConstants)>;
-            // The idle layout is exactly the original water block and ray-address tail.
-            struct IdleConstants {
+            // Active and idle draws now share the same common block.
+            struct Constants {
                 Layout Water;
                 WaterPathTracing::ProjectionRows HeldPathProjection;
                 uint32_t Addresses[4];
-            };
-            struct ActiveConstants {
-                Layout Water;
-                WaterPathTracing::ProjectionRows HeldPathProjection;
-                float AircraftRipples[WaterAircraftRipple::Registers][4];
-                uint32_t Addresses[4];
-            };
-            static_assert(offsetof(IdleConstants, HeldPathProjection) == sizeof(Layout), "idle water projection packing");
-            static_assert(offsetof(ActiveConstants, HeldPathProjection) == sizeof(Layout), "active water projection packing");
-            static_assert(offsetof(ActiveConstants, AircraftRipples) == sizeof(Layout)
-                + sizeof(WaterPathTracing::ProjectionRows), "water ripple packing");
-            const auto upload = [&](auto &constants) {
-                constants.Water = waterConstants;
-                if (water.MaterialParameters[3] > 2.5f)
-                    std::memcpy(constants.HeldPathProjection, PixelShaderConstants[WaterPathTracing::HeldProjectionRegister],
-                        sizeof(constants.HeldPathProjection));
-                if (waterRayLayout) std::memcpy(constants.Addresses, waterRayAddresses, sizeof(constants.Addresses));
-                const size_t bytes = waterRayLayout ? sizeof(constants) : offsetof(std::decay_t<decltype(constants)>, Addresses);
-                draw.PixelConstants = Gpu->Constants(1, &constants, bytes);
-                draw.PixelConstantsSize = bytes;
-            };
-            if (aircraftRipples) {
-                if (aircraftSplitEligible) {
-                    IdleConstants idle = {};
-                    upload(idle);
-                    idleWaterConstants = draw.PixelConstants;
-                    idleWaterConstantsSize = draw.PixelConstantsSize;
-                }
-                ActiveConstants constants = {};
-                if (hasAircraftEvents)
-                    std::memcpy(constants.AircraftRipples, PixelShaderConstants[WaterAircraftRipple::Register], sizeof(constants.AircraftRipples));
-                upload(constants);
-            } else {
-                IdleConstants constants = {};
-                upload(constants);
-            }
+            } constants{};
+            static_assert(offsetof(Constants, HeldPathProjection) == sizeof(Layout), "water projection packing");
+            static_assert(sizeof(Constants) <= 4096, "SDL Vulkan uniform range");
+            constants.Water = waterConstants;
+            if (water.MaterialParameters[3] > 2.5f)
+                std::memcpy(constants.HeldPathProjection, PixelShaderConstants[WaterPathTracing::HeldProjectionRegister],
+                    sizeof(constants.HeldPathProjection));
+            if (waterRayLayout) std::memcpy(constants.Addresses, waterRayAddresses, sizeof(constants.Addresses));
+            const size_t bytes = waterRayLayout ? sizeof(constants) : offsetof(Constants, Addresses);
+            draw.PixelConstants = Gpu->Constants(1, &constants, bytes);
+            draw.PixelConstantsSize = bytes;
         };
 		if (combiner.ShadowReceiving) {
 			SdlEnginePixelConstants sun={};Build_Sun_Constants(sun);
@@ -2378,29 +2352,51 @@ RenderResult PosixDevice9::Gpu_Draw(const DrawCall &call, bool allowTerrainRelie
 				}
 			}
 		}
-		if(pixel_program->UniformBuffers==4) {
-			SdlWaterVisualPixelConstants visual;
-			Build_Water_Visual_Constants(water,visual);
-            if(!WaterTuning::Enabled()) {
-                uploadWaterConstants(visual);
+        // The ripple registers already follow the hulls in the emulated bank.
+        // Upload them together in b3, or alone in b1 when meshes are disabled.
+        static_assert(WaterHullVisualLayout::PixelRegisterCount == WaterAircraftRipple::Register,
+            "ripples follow the last hull");
+        static_assert(WaterHullVisualLayout::Block2Registers + WaterAircraftRipple::Registers <= 256,
+            "hulls and ripples must fit one SDL Vulkan uniform range");
+        const bool hullMeshes = pixel_program->UniformBuffers == 4;
+        const auto uploadBlock = [&](unsigned block, unsigned first, unsigned registers, bool withRipples) {
+            const unsigned hullBytes = registers * 16;
+            if (withRipples) registers += WaterAircraftRipple::Registers;
+            const unsigned bytes = registers * 16;
+            if (withRipples && !hasAircraftEvents) {
+                // While the idle pipeline compiles, the active shader can
+                // draw empty water. Leave its event count at zero.
+                float idle[WaterHullVisualLayout::Block2Registers + WaterAircraftRipple::Registers][4]{};
+                std::memcpy(idle, PixelShaderConstants[first], hullBytes);
+                draw.PixelWaterConstants[block] = Gpu->Constants(1, idle, bytes, block + 1);
+            } else {
+                draw.PixelWaterConstants[block] = Gpu->Constants(1, PixelShaderConstants[first], bytes, block + 1);
             }
-			for(unsigned block=0;block<WaterHullVisualLayout::BlockCount;++block) {
-				const unsigned first=WaterHullVisualLayout::PacketRegister+WaterHullVisualLayout::BlockOffset(block);
-				const unsigned bytes=WaterHullVisualLayout::BlockRegisters(block)*16;
-				draw.PixelWaterConstants[block]=Gpu->Constants(1,PixelShaderConstants[first],bytes,block+1);
-				draw.PixelWaterConstantsSize[block]=bytes;
-			}
-		} else if(!WaterTuning::Enabled()) {
-            uploadWaterConstants(water);
-		}
+            draw.PixelWaterConstantsSize[block] = bytes;
+        };
+        if (hullMeshes) {
+            for (unsigned block = 0; block < WaterHullVisualLayout::BlockCount; ++block) {
+                const unsigned first = WaterHullVisualLayout::PacketRegister + WaterHullVisualLayout::BlockOffset(block);
+                uploadBlock(block, first, WaterHullVisualLayout::BlockRegisters(block),
+                    aircraftRipples && block + 1 == WaterHullVisualLayout::BlockCount);
+            }
+        } else if (aircraftRipples && pixel_program->UniformBuffers == 2) {
+            uploadBlock(0, WaterAircraftRipple::Register, 0, true);
+        }
         if(WaterTuning::Enabled()) {
             SdlWaterTunedVisualPixelConstants tuned{};
             tuned.Water.Water=water;
             tuned.Water.Tuning=Water_Tuning_Constants(WaterPerformanceSettings::Applied().activeFftResolution);
             if(water.HullParameters[0]>0)
                 memcpy(tuned.VisualHullMeta,PixelShaderConstants[WaterHullVisualLayout::MetadataRegister],sizeof(tuned.VisualHullMeta));
-            if (pixel_program->UniformBuffers == 4) uploadWaterConstants(tuned);
+            if (hullMeshes) uploadWaterConstants(tuned);
             else uploadWaterConstants(tuned.Water);
+        } else if (hullMeshes) {
+            SdlWaterVisualPixelConstants visual;
+            Build_Water_Visual_Constants(water,visual);
+            uploadWaterConstants(visual);
+        } else {
+            uploadWaterConstants(water);
         }
 		if (fft_water) {
 			// The generated water vertex program reads precisely the same per-draw hulls and
@@ -2516,7 +2512,7 @@ RenderResult PosixDevice9::Gpu_Draw(const DrawCall &call, bool allowTerrainRelie
 		draw.BlendConstants[3] = 1.0f;
 	}
     bool splitAircraft = false;
-    if (aircraftSplitEligible && idleWaterConstantsSize) {
+    if (aircraftSplitEligible && draw.PixelConstantsSize) {
         using WaterAircraftScissor::Rect;
         const Rect full = {draw.Scissor[0], draw.Scissor[1], draw.Scissor[2], draw.Scissor[3]};
         Rect affected{};
@@ -2528,7 +2524,7 @@ RenderResult PosixDevice9::Gpu_Draw(const DrawCall &call, bool allowTerrainRelie
             // Ray-query fallback must match the texture/address layout already captured above.
             if (idleProgram.Shader && idleProgram.WaterRayFilter == waterRayLayout
                 && idleProgram.SamplerSlots == pixel_program->SamplerSlots
-                && idleProgram.UniformBuffers == pixel_program->UniformBuffers) {
+                && idleProgram.UniformBuffers == (pixel_program->UniformBuffers == 2 ? 1u : pixel_program->UniformBuffers)) {
                 SdlPipelineKey idleKey = key;
                 idleKey.PixelShader = idleProgram.Shader;
                 SDL_GPUGraphicsPipeline *idlePipeline = Pipelines->Supports_Background_Compilation() ?
@@ -2537,8 +2533,7 @@ RenderResult PosixDevice9::Gpu_Draw(const DrawCall &call, bool allowTerrainRelie
                 if (idlePipeline) {
                     SdlRecordedDraw idle = draw;
                     idle.Pipeline = idlePipeline;
-                    idle.PixelConstants = idleWaterConstants;
-                    idle.PixelConstantsSize = idleWaterConstantsSize;
+                    if (idleProgram.UniformBuffers == 1) idle.PixelWaterConstantsSize[0] = 0;
                     const auto recordRect = [&](int x, int y, int w, int h) {
                         if (w <= 0 || h <= 0) return;
                         idle.Scissor[0] = x;

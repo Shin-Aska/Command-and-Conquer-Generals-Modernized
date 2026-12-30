@@ -502,9 +502,16 @@ void checkCompiledWaterUniformLayout(const std::string &source, bool vertex,
     CHECK(reflected);
     if (!reflected) return;
 
-    const spvc_reflected_resource *block = NULL;
-    for (size_t i = 0; i < blockCount; ++i)
+    const spvc_reflected_resource *block = NULL, *ripples = NULL;
+    for (size_t i = 0; i < blockCount; ++i) {
+        const auto layout = spvc_compiler_get_type_handle(compiler, blocks[i].base_type_id);
+        size_t bytes = 0;
+        CHECK(spvc_compiler_get_declared_struct_size(compiler, layout, &bytes) == SPVC_SUCCESS);
+        CHECK(bytes <= 4096); // SDL Vulkan binds only the first 4 KiB per slot.
         if (strcmp(blocks[i].name, blockName) == 0) block = &blocks[i];
+        if (strcmp(blocks[i].name, visual ? "WaterVisualBlock2" : "WaterRippleBlock") == 0)
+            ripples = &blocks[i];
+    }
     CHECK(block != NULL);
     if (!block) return;
 
@@ -515,12 +522,27 @@ void checkCompiledWaterUniformLayout(const std::string &source, bool vertex,
     const size_t waterBytes = tuning ? (visual?sizeof(SdlWaterTunedVisualPixelConstants):sizeof(SdlWaterTunedPixelConstants))
         : (visual?sizeof(SdlWaterVisualPixelConstants):sizeof(SdlWaterPixelConstants));
     const WaterUniformMember projection = {"HeldPathProjection",waterBytes,sizeof(WaterPathTracing::ProjectionRows)};
-    const WaterUniformMember rippleHeader = {"AircraftRippleHeader",waterBytes+projection.size,
-        WaterAircraftRipple::HeaderRegisters*16};
-    const WaterUniformMember rippleEvents = {"AircraftRippleEvents",rippleHeader.offset+rippleHeader.size,
-        WaterAircraftRipple::MaxEvents*WaterAircraftRipple::EventRegisters*16};
     const bool activeRipples=!vertex && source.find("float4 AircraftRippleHeader[2];")!=std::string::npos;
-    const WaterUniformMember addresses = {"SsrRayAddresses",activeRipples?rippleEvents.offset+rippleEvents.size:waterBytes+projection.size,16};
+    if (activeRipples) {
+        CHECK(ripples != NULL);
+        if (!ripples) return;
+        const auto layout = spvc_compiler_get_type_handle(compiler, ripples->base_type_id);
+        const unsigned first = visual ? 1u : 0u;
+        CHECK_EQ(spvc_type_get_num_member_types(layout), first+2u);
+        unsigned offset = visual ? WaterHullVisualLayout::Block2Registers*16u : 0u;
+        for (unsigned i=0; i<2; ++i) {
+            const char *name = spvc_compiler_get_member_name(compiler, ripples->base_type_id, first+i);
+            CHECK(strcmp(name, i ? "AircraftRippleEvents" : "AircraftRippleHeader")==0);
+            unsigned actual = 0;
+            CHECK(spvc_compiler_type_struct_member_offset(compiler, layout, first+i, &actual)==SPVC_SUCCESS);
+            CHECK_EQ(actual, offset);
+            offset+=WaterAircraftRipple::HeaderRegisters*16;
+        }
+        size_t bytes = 0;
+        CHECK(spvc_compiler_get_declared_struct_size(compiler, layout, &bytes)==SPVC_SUCCESS);
+        CHECK_EQ(bytes, ((visual ? WaterHullVisualLayout::Block2Registers : 0u)+WaterAircraftRipple::Registers)*16u);
+    }
+    const WaterUniformMember addresses = {"SsrRayAddresses",waterBytes+projection.size,16};
     const bool rayFilter=!vertex && source.find("uint4 SsrRayAddresses;")!=std::string::npos;
     CHECK_EQ(blockSize, vertex ? waterBytes : addresses.offset+(rayFilter?addresses.size:0));
     const unsigned commonMembers = sizeof(WaterUniformMembers) / sizeof(WaterUniformMembers[0]);
@@ -535,7 +557,7 @@ void checkCompiledWaterUniformLayout(const std::string &source, bool vertex,
         {"WaterTuningHeading",sizeof(SdlWaterPixelConstants)+offsetof(SdlWaterTuningConstants,WaterTuningHeading),16}};
     const unsigned tuningCount=tuning?7:0;
     const unsigned projectionIndex = commonMembers + tuningCount + (visual ? 1u : 0u);
-    CHECK_EQ(memberCount, projectionIndex + (vertex ? 0u : 1u+(activeRipples?2u:0u)+(rayFilter?1u:0u)));
+    CHECK_EQ(memberCount, projectionIndex + (vertex ? 0u : 1u+(rayFilter?1u:0u)));
     for (unsigned i = 0; i < memberCount; ++i) {
         const WaterUniformMember metadata = { "VisualHullMeta",
             tuning?offsetof(SdlWaterTunedVisualPixelConstants,VisualHullMeta):offsetof(SdlWaterVisualPixelConstants, VisualHullMeta),
@@ -543,9 +565,7 @@ void checkCompiledWaterUniformLayout(const std::string &source, bool vertex,
         const WaterUniformMember &expected=i<commonMembers?WaterUniformMembers[i]
             : i<commonMembers+tuningCount?tuningMembers[i-commonMembers]
             : i<projectionIndex?metadata
-            : i==projectionIndex?projection
-            : activeRipples && i==projectionIndex+1?rippleHeader
-            : activeRipples && i==projectionIndex+2?rippleEvents:addresses;
+            : i==projectionIndex?projection:addresses;
         const char *name = spvc_compiler_get_member_name(compiler, block->base_type_id, i);
         unsigned offset = 0;
         size_t size = 0;

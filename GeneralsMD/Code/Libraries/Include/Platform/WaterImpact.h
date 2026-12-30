@@ -28,7 +28,7 @@ bool waterCrossing(Point from,Point to,Water water,Point &at) {
 }
 
 struct Impact {
-    float height,spread,carry,duration;
+    float height,spread,carry,duration,waveRadius;
 
     // The particle integrator applies gravity before moving. Compensate
     // for that half-step so the crest and return agree across tick rates.
@@ -40,7 +40,8 @@ struct Impact {
 // kinetic energy for the column. Grazing fire carries more water forward.
 // For scripted arcs blend a little of the measured fall into the estimate
 // instead of adding a second full gravity term to the terminal speed.
-inline Impact impactProfile(float down,float horizontal,float drop,float mass,float radius,float speed) {
+inline Impact impactProfile(float down,float horizontal,float drop,float mass,float radius,float speed,
+                            float depthWeight=0) {
     const float v=std::clamp(down,0.f,1200.f)/240.f;
     const float lateral=std::clamp(horizontal,0.f,1500.f)/450.f;
     const float fall=std::clamp(drop/150.f,0.f,4.f);
@@ -52,10 +53,20 @@ inline Impact impactProfile(float down,float horizontal,float drop,float mass,fl
     const float size=std::clamp(radius/70.f,0.f,1.f);
     const float power=.6f*force+.4f*size;
     const float skim=lateral/(.5f+v+lateral);
-    // Keep the crest visible after the flash at fast playback. Stretch
-    // flight time alone: the same shot must reach the same height at 2x.
-    const float duration=(.78f+.64f*power)*std::clamp(.68f+.32f*speed,1.f,1.65f);
-    return {29.f+122.f*power,23.f+52.f*power+12.f*skim,34.f*skim,duration};
+    // Let spray from a large warhead clear the blast in deep water.
+    // Scale flight time with sqrt(height) to preserve the fall acceleration.
+    const float lift=depthWeight*std::clamp((radius-50.f)/12.f,0.f,1.f);
+    const float base=29.f+122.f*power;
+    const float height=(std::min)(151.f,base*(1.f+.4f*lift));
+    const float duration=(.78f+.64f*power)*std::sqrt(height/base);
+    // Stretch flight time alone at fast playback so the crest stays visible.
+    const float playback=std::clamp(.68f+.32f*speed,1.f,1.65f);
+    const float spread=23.f+52.f*power+12.f*skim;
+    // In open water let a heavy round drive a full train of crests.
+    // Bound the wave by the spray spread even for very large warheads.
+    const float offshore=std::clamp(radius,.38f*spread,spread);
+    const float waveRadius=.6f*spread+depthWeight*(offshore-.6f*spread);
+    return {height,spread,34.f*skim,duration*playback,waveRadius};
 }
 
 // A delayed detonation can be a different event even for the same object
@@ -83,9 +94,32 @@ inline float depthFraction(float depth) {
     return std::isfinite(depth) ? std::clamp(depth/16.f,0.f,1.f) : 0.f;
 }
 
+// The wave starts where the projectile entered. A nearby detonation below
+// it reinforces that wave less as the charge sinks relative to its radius.
+inline float surfacePressure(float radius,float depth) {
+    if(!(radius>0)) return 0;
+    return radius/(1.f+2.5f*(std::max)(depth,0.f)/radius);
+}
+
+// FX and damage use the same detonation position. Even in a tight salvo,
+// don't move a neighbouring round or a later blast to this entry.
+inline bool anchorPressure(Pulse &p,Point entry,Point blast,int blastTick,float waveRadius) {
+    if(p.start!=blastTick || p.at.x!=blast.x || p.at.y!=blast.y || p.at.z!=blast.z) return false;
+    p.at=entry;
+    // A weaker blast on the bed cannot shrink a wave already in motion.
+    p.radius=(std::max)(p.radius,waveRadius);
+    return true;
+}
+
 inline float transition(float age,float start,float finish) {
     const float t=std::clamp((age-start)/(finish-start),0.f,1.f);
     return t*t*(3.f-2.f*t);
+}
+
+// Match the water shader's shallowSilt fade using the spray's depth weight.
+inline float shallowSilt(float depthWeight) {
+    if(!(depthWeight>0)) return 0;
+    return 1.f-transition(depthWeight,depthFraction(4.f),depthFraction(12.f));
 }
 
 struct Quench {

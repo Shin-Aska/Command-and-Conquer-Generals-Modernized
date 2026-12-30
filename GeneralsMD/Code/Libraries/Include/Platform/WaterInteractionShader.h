@@ -10,6 +10,7 @@ struct SurfaceReaction {
     float foam;
     float hullFoam;
     float trough;
+    float silt;
     float boil;
     float clock;
     float4 stain;
@@ -262,7 +263,8 @@ float3 waterBedReaction(float3 scene,float2 p,float level,float depth,float terr
     return lerp(scene,bed,visibility);
 }
 void waterReaction(inout SurfaceReaction r,float2 p,float2 delta,float radius,float2 crestShape,
-                   float age,float life,float strength,float kind,float wet,float footprint,float fieldShoreFade)
+                   float age,float life,float strength,float kind,float wet,float footprint,float fieldShoreFade,
+                   float shallow)
 {
     float d2=dot(delta,delta);
     if(wet<=0.0 || d2>=radius*radius) return;
@@ -275,6 +277,14 @@ void waterReaction(inout SurfaceReaction r,float2 p,float2 delta,float radius,fl
         float t=saturate(age/max(life,0.01));
         float width=max(crestShape.y,0.01);
         float x=(d-crestShape.x)/width;
+        // Sediment trails behind the crest, even after it has left this pixel.
+        // Overlapping shells stir the same bed, so keep the strongest cloud.
+        if(kind==3.0 && shallow>0.0 && q<0.46) {
+            float spread=0.10+0.36*smoothstep(0.0,0.62,t);
+            float suspended=smoothstep(0.0,0.10,t)*(1.0-smoothstep(0.38,0.96,t));
+            float cloud=suspended*(1.0-smoothstep(0.04,spread,q));
+            r.silt=max(r.silt,shallow*saturate(1.45*gain)*cloud);
+        }
         // Falling wreckage keeps churning inside the expanding wave while
         // the stock vertical spray falls back. No oil slick or bed stain.
         if(kind==12.0) {

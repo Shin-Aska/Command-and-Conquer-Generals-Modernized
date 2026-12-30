@@ -1523,6 +1523,8 @@ float4 main(Input input) : SV_Target
         // Some canals are only two units deep all the way across. Use bank distance
         // for the shore fade and depth only for the last thin film of water.
         float rotorWet=smoothstep(0.10,1.7,min(depth,rotorBedDepth))*smoothstep(0.5,12.0,rotorShoreDistance);
+        // Use the bed depth so a submerged object cannot turn deep water muddy.
+        float shallowSilt=1.0-smoothstep(4.0,12.0,rotorBedDepth);
         [loop] for(int ai=0;ai<(int)AircraftRippleHeader[0].x && ai<aircraftRippleMaxEvents;++ai) {
             int eventIndex=ai*aircraftRippleEventRegisters;
             float4 a=AircraftRippleEvents[eventIndex], b=AircraftRippleEvents[eventIndex+1];
@@ -1560,7 +1562,7 @@ float4 main(Input input) : SV_Target
                     float gain=paired ? (second ? c.w : c.z) : b.z;
                     float2 profile=paired ? pressureProfile(reach,age) : b.xy;
                     waterReaction(reaction,world.xy,offset,reach,profile,age,paired ? 1.0 : c.y,
-                                  gain,c.x,wet,footprint,fieldShoreFade);
+                                  gain,c.x,wet,footprint,fieldShoreFade,shallowSilt);
                 }
                 continue;
             }
@@ -2372,6 +2374,12 @@ float4 main(Input input) : SV_Target
     foam=max(foam,reaction.foam);
     foamWithoutShore=max(foamWithoutShore,reaction.foam);
     body*=1.0-0.31*reaction.trough;
+    // Break up the suspended sediment once per pixel, beneath fields and foam.
+    if(reaction.silt>0.0) {
+        float drift=oceanNoise(world.xy*0.065+float2(0.11,-0.08)*time);
+        float3 mud=float3(0.28,0.153,0.063)*(0.17+0.83*daylight*sunVisible);
+        body=lerp(body,mud,reaction.silt*(0.37+0.38*drift));
+    }
     body=lerp(body,reaction.stain.rgb*(0.17+0.83*daylight*sunVisible),reaction.stain.a);
 )HLSL";
 	if(coastalSurf) hlsl+="    float gpuCoastPrevious=foam;\n    foam=max(foam,gpuCoastFoam);\n";

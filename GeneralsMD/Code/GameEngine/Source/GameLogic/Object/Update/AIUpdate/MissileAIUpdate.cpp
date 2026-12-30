@@ -50,6 +50,7 @@
 #include "GameClient/Drawable.h"
 #include "GameClient/FXList.h"
 #include "GameClient/ParticleSys.h"
+#include "GameClient/WaterInteractions.h"
 
 const Real BIGNUM = 99999.0f;
 
@@ -1100,6 +1101,12 @@ UpdateSleepTime MissileAIUpdate::update()
 
 	updateChaseOffset();
 	/*UpdateSleepTime ret =*/ AIUpdateInterface::update();
+
+	// On final approach the locomotor moves a locked projectile directly.
+	// Physics skips that step, so it cannot see the shell cross the surface.
+	const Coord3D &at = *getObject()->getPosition();
+	if (at.z < newPos.z && m_state != DEAD && m_state != KILL_SELF && !getObject()->isContained())
+		WaterInteractions::waterEntry(*getObject(), newPos, at, newPos.z - at.z, m_detonationWeaponTmpl);
 
 #if 1
 	// srj sez: doh, why was this never in place? I guess 'cuz so few "smart" missiles ever go in

@@ -23,7 +23,7 @@ void resumeWreckEmitter(ParticleSystem &system,unsigned age);
 // Logic entry points copy the object's dimensions and defer all client work.
 void waterEntry(const Object &body,const Coord3D &from,const Coord3D &to,float downStep,
                 const WeaponTemplate *weapon=nullptr,const Coord3D *path=nullptr,unsigned steps=0);
-void beforeGroundSnap(const Coord3D &at,float ground);
+void beforeGroundImpact(const Object &body,float ground);
 void damBreak(const Object &dam,bool fromSave=false);
 void flooded(const Object &object);
 void vesselDeath(const Object &ship);

@@ -84,6 +84,7 @@ public:
 
 	static Int getInterfaceMask() { return UpdateModule::getInterfaceMask() | MODULEINTERFACE_DIE; }
 	virtual DieModuleInterface* getDie() { return this; }
+	Real getBlastRadius() const { return getNeutronBlastBehaviorModuleData()->m_blastRadius; }
 
 	
 	virtual UpdateSleepTime update();

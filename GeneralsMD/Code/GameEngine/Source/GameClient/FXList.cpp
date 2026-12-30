@@ -1118,7 +1118,8 @@ void FXList::doFXPosNow(const Coord3D *primary, const Matrix3D* primaryMtx, cons
 	// Keep sound, camera shake, marks and the physical disturbance at the
 	// actual blast. Only its visible components share the water entry.
 	Coord3D surface;
-	const bool wet = !aircraftCrash && source != INVALID_ID && WaterInteractions::blastOrigin(source, *primary, surface);
+	const bool wet = !aircraftCrash && source != INVALID_ID &&
+		WaterInteractions::blastOrigin(source, *primary, surface) && TheGlobalData->m_waterSplashes;
 	Matrix3D surfaceMtx;
 	if (wet && primaryMtx) surfaceMtx = waterBlastTransform(*primaryMtx, surface);
 	const bool sameTarget = wet && secondary && secondary->x == primary->x &&
@@ -1243,8 +1244,13 @@ void FXList::doFXObjNow(const FXObjectView* primary, const FXObjectView* seconda
 
 	// Some projectiles put their blast in a death FX list instead of the weapon.
 	Coord3D surface;
-	const bool wetProjectile = primary && !aircraftCrash && !aircraftImpact &&
+	const bool hitWater = primary && !aircraftCrash && !aircraftImpact &&
 		WaterInteractions::blastOrigin(primary->id, primary->position, surface);
+	const bool wetProjectile = hitWater && TheGlobalData->m_waterSplashes;
+	// A neighbouring shell can destroy a round after it enters the water.
+	// Keep its death sound without lifting the airburst fireball through the spray.
+	const bool submergedMissileDeath = hitWater && primary->position.z < surface.z - 1.0f &&
+		TheFXListStore && this == TheFXListStore->findFXList("FX_GenericMissileDeath");
 	FXObjectView visual;
 	if (wetProjectile)
 	{
@@ -1257,6 +1263,7 @@ void FXList::doFXObjNow(const FXObjectView* primary, const FXObjectView* seconda
 	{
 		if (aircraftCrash && !AircraftEffects_surfaceEffectsEnabled() && (*it)->isVisual()) continue;
 		if (wetImpact && (*it)->isDryGroundVisual(!emitSplash)) continue;
+		if (submergedMissileDeath && (*it)->isVisual()) continue;
 
 		// HERE THE PRIMARY IS THE GUY RECEIVING THE FX, AND SECONDARY MIGHT BE THE GUY DEALING IT
 		const bool atSurface = wetProjectile && (*it)->isVisual() && !(*it)->isDryGroundVisual();

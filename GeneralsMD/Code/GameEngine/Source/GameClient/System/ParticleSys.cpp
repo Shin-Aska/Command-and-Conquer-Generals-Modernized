@@ -2324,11 +2324,14 @@ Particle *ParticleSystem::createParticle( const ParticleInfo *info,
 		// Refuse fresh combustion smoke before either the CPU allocation or the GPU pool.
 		// Keep the forced save-load path above intact: existing puffs still age and disperse.
 		// Slave particles carry their master's world emitter position in ParticleInfo too.
+		// A missile can travel several more ticks to the lake bed. End its
+		// exhaust at entry and let the part already in the air dissipate.
+		const bool trail = priority == WEAPON_TRAIL && isUsingStreak() && hasRiddenObject() && WaterInteractions::enabled();
 		if (!TheGlobalData->m_classicGraphics && TheTerrainLogic && m_shaderType == ALPHA
-				&& FireSmokePolicy::knownSource(m_template->getName().str()))
+				&& (trail || FireSmokePolicy::knownSource(m_template->getName().str())))
 		{
 			Real waterZ = 0.0f;
-			const Coord3D &emitter = info->m_emitterPos;
+			const Coord3D &emitter = trail ? info->m_pos : info->m_emitterPos;
 			const Bool hasWater = TheTerrainLogic->isUnderwater(emitter.x, emitter.y, &waterZ);
 			if (FireSmokePolicy::submerged(hasWater, emitter.z, waterZ))
 				return NULL;

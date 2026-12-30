@@ -143,13 +143,13 @@ struct SdlWaterTunedVisualPixelConstants {
 };
 static_assert(sizeof(SdlWaterTuningConstants)==15*16,"tuning tail packing");
 
-// A generator adding a block must have an explicit recording/binding path. The mesh packet
-// is the only four-block fragment layout; ordinary shaders cannot silently inherit its data.
+// The ripple packet shares the last mesh block, or occupies b1 on its own.
+// Ordinary draws cannot inherit either binding from a previous water draw.
 inline bool Sdl_Draw_Uniform_Buffers_Supported(bool water_vertex, bool water_pixel,
-	unsigned vertex_buffers, unsigned pixel_buffers)
+	unsigned vertex_buffers, unsigned pixel_buffers, bool water_ripples)
 {
 	return vertex_buffers<=(water_vertex?2u:1u)
-		&& (pixel_buffers<=1u || (water_pixel && pixel_buffers==4u));
+		&& (pixel_buffers<=1u || (water_pixel && (pixel_buffers==4u || (water_ripples && pixel_buffers==2u))));
 }
 
 /// Shared engine/generated receiver b0 layout. Normal-map and sky fields remain zero;

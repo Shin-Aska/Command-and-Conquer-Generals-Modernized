@@ -479,8 +479,10 @@ static void check_constants(PosixDevice9 *device)
 	CHECK(device->SetPixelShaderConstantF(176,visualMeta[0],8)==D3D_OK);
 	// Sparse unsupported layouts cannot read bindings left behind by a different draw.
 	for(unsigned vs=0;vs<5;++vs)for(unsigned ps=0;ps<6;++ps)for(unsigned wv=0;wv<2;++wv)for(unsigned wp=0;wp<2;++wp) {
-		const bool expected=(vs<=1 || (wv && vs==2)) && (ps<=1 || (wp && ps==4));
-		CHECK(Sdl_Draw_Uniform_Buffers_Supported(wv,wp,vs,ps)==expected);
+		for (bool ripples : {false,true}) {
+			const bool expected=(vs<=1 || (wv && vs==2)) && (ps<=1 || (wp && (ps==4 || (ripples && ps==2))));
+			CHECK(Sdl_Draw_Uniform_Buffers_Supported(wv,wp,vs,ps,ripples)==expected);
+		}
 	}
 
 	// Missing/failed contact geometry is uploaded as a complete zero block. A reused uniform

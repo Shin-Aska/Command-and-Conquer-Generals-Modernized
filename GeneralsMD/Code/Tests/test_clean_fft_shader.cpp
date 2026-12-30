@@ -63,6 +63,8 @@ TEST(clean_shader_stages_compile_with_split_cache_bindings) {
         CHECK(pixel.find("surface=lerp(surface,reaction.film.rgb")!=std::string::npos);
         CHECK(pixel.find("waterBedReaction(scene,bottom.xy,baseLevel,baseLevel-bottom.z,terrainMask")!=std::string::npos);
         CHECK(pixel.find("foam=max(foam,reaction.foam)")!=std::string::npos);
+        CHECK(pixel.find("shallowSilt=1.0-smoothstep(4.0,12.0,rotorBedDepth)")!=std::string::npos);
+        CHECK(pixel.find("body=lerp(body,mud,reaction.silt")<pixel.find("body=lerp(body,reaction.stain.rgb"));
         CHECK(pixel.find("body=lerp(body,reaction.stain.rgb")!=std::string::npos);
         CHECK(pixel.find("bubbleTime=2.7*reaction.clock")!=std::string::npos);
         CHECK(pixel.find("all(world.xy>=AircraftRippleHeader[1].xy)")!=std::string::npos);
@@ -96,7 +98,7 @@ TEST(clean_shader_stages_compile_with_split_cache_bindings) {
             CHECK(compiled);if(!compiled)continue;
             unsigned samplers=0,buffers=0;SDL3_Shader_Slots(spirv,isVertex,samplers,buffers);
             CHECK(samplers>0 && samplers<=16);
-            CHECK_EQ(buffers,isVertex?2u:(WaterHullVisual::Enabled()?4u:1u));
+            CHECK_EQ(buffers,isVertex?2u:(WaterHullVisual::Enabled()?4u:2u));
             CHECK(SDL3_Translate_SPIRV_To_MSL(spirv,isVertex,msl,log));
         }
       }

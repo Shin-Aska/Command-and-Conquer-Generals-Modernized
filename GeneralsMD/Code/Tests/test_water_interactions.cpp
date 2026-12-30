@@ -661,6 +661,107 @@ TEST(airburst_pressure_stops_at_the_edge_of_the_blast) {
     CHECK(projectedRadius(50,-25)==50);
 }
 
+TEST(nuclear_airburst_projects_one_front_without_a_missile_entry) {
+    const auto water=[](float,float,float &z) { z=37; return true; };
+    Point entry;
+    for(float altitude:{126.91f,98.30f}) {
+        CHECK(!waterCrossing({640,640,160},{640,640,altitude},water,entry));
+        const float radius=projectedRadius(150,altitude-37);
+        CHECK(radius>120 && radius<138);
+        History h;
+        h.advance(173,0,30);
+        CHECK(h.add({{640,640,37},radius,173,Pressure,true},30));
+        h.pulses[0].emitted=true;
+        CHECK(!h.add({{640,640,37},radius,173,Pressure,true},30));
+        CHECK(h.count==1 && h.pulses[0].emitted);
+    }
+}
+
+TEST(scud_storm_death_weapon_reinforces_each_missile_at_the_surface) {
+    const auto carrier=impactProfile(310,96,0,500,7,1,1);
+    const auto armed=impactProfile(310,96,0,500,200,1,1);
+    CHECK(armed.height>carrier.height && armed.height<=151);
+    CHECK(armed.waveRadius>carrier.waveRadius && armed.waveRadius<=armed.spread);
+    History h;
+    for(int i=0;i<9;++i) {
+        const int tick=306+12*i;
+        const Point entry{560.f+70*(i%3),580.f+70*(i/3),37};
+        const Point blast{entry.x+7,entry.y+1,5};
+        h.advance(tick,0,30);
+        CHECK(h.add({entry,armed.waveRadius,tick,Pressure,true,true},30));
+        h.advance(tick+2,0,30);
+        Pulse hit{blast,surfacePressure(60.75f,32),tick+2,Pressure};
+        CHECK(anchorPressure(hit,entry,blast,tick+2,armed.waveRadius));
+        CHECK(h.add(hit,30));
+        CHECK(h.count==unsigned(i+1));
+        CHECK(h.pulses[i].start==tick && h.pulses[i].emitted);
+        CHECK(h.pulses[i].radius==armed.waveRadius && distance2(h.pulses[i].at,entry)==0);
+    }
+}
+
+TEST(submerged_pressure_weakens_with_depth_relative_to_the_blast) {
+    constexpr float radius=52.5f;
+    CHECK(surfacePressure(0,0)==0);
+    CHECK(surfacePressure(radius,-5)==radius);
+    CHECK(surfacePressure(radius,0)==radius);
+    const float deep=surfacePressure(radius,32);
+    CHECK(deep>0 && deep<radius*.5f);
+    CHECK(surfacePressure(radius,2)>deep);
+    CHECK(surfacePressure(radius*2,32)>deep*2);
+    CHECK(surfacePressure(radius*2,64)==deep*2);
+}
+
+TEST(barrage_entry_and_submerged_detonation_share_one_surface_wave) {
+    const Point entry{611,620,37},blast{618,629,5};
+    const auto shape=impactProfile(241,85,0,1,50,1,depthFraction(entry.z-blast.z));
+    const float radius=shape.waveRadius;
+    CHECK(radius>impactProfile(241,85,0,1,50,1).waveRadius);
+    for(float fps:rates) {
+        History h;
+        h.advance(100,0,fps);
+        CHECK(h.add({entry,radius,100,Pressure,true,true},fps));
+        const int tick=100+int(std::round(.14f*fps));
+        h.advance(tick,0,fps);
+        Pulse damage{blast,surfacePressure(52.5f,entry.z-blast.z),tick,Pressure};
+        CHECK(!anchorPressure(damage,entry,blast,tick-1,radius));
+        CHECK(!anchorPressure(damage,entry,{618.5f,629,5},tick,radius));
+        CHECK(!anchorPressure(damage,entry,{618,629,6},tick,radius));
+        CHECK(damage.radius<radius);
+        CHECK(anchorPressure(damage,entry,blast,tick,radius));
+        CHECK(h.add(damage,fps));
+        CHECK(h.count==1);
+        const auto &wave=h.pulses.front();
+        CHECK(wave.start==100 && wave.emitted && !wave.fallback);
+        CHECK(distance2(wave.at,entry)==0 && wave.at.z==entry.z);
+        CHECK(wave.radius==radius && wave.reach()>140 && wave.reach()<160);
+        CHECK(wave.lifetime()>3.7f && wave.lifetime()<4.1f);
+        h.advance(100+int(3*fps),0,fps);
+        CHECK(h.count==1);
+        h.advance(100+int(std::ceil(4.1f*fps)),0,fps);
+        CHECK(h.count==0);
+    }
+}
+
+TEST(ballistic_landing_damage_and_late_fx_reinforce_the_water_entry) {
+    const Point entry{525.8f,640,37},blast{540,640,5};
+    const auto shape=impactProfile(305,145,105,.01f,60,1,1);
+    History h;
+    h.advance(186,0,30);
+    CHECK(h.add({entry,shape.waveRadius,186,Pressure,true,true},30));
+    h.advance(189,0,30);
+    auto hit=[&](float radius,bool fallback) {
+        Pulse p{blast,surfacePressure(radius,entry.z-blast.z),189,Pressure,fallback,true};
+        CHECK(anchorPressure(p,entry,blast,189,shape.waveRadius));
+        return h.add(p,30);
+    };
+    CHECK(!hit(1,true));   // body landing
+    CHECK(hit(56,false));  // weapon damage
+    CHECK(!hit(70,true));  // delayed drawable FX
+    CHECK(h.count==1 && h.pulses[0].start==186 && h.pulses[0].emitted);
+    CHECK(h.pulses[0].radius==shape.waveRadius);
+    CHECK(distance2(h.pulses[0].at,entry)==0 && h.pulses[0].at.z==entry.z);
+}
+
 TEST(merging_pressure_cannot_restart_spray_or_suppress_steam) {
     History h;
     const Point at{100,50,10};
@@ -687,6 +788,14 @@ TEST(water_visuals_keep_only_the_local_blast_and_its_new_field) {
     CHECK(!sameField(7,7,blast,{12,18,11},.04f));
     CHECK(!sameField(7,7,blast,{10,18,14},.04f));
     CHECK(!sameField(7,7,blast,blast,.3f));
+}
+
+TEST(impact_silt_fades_out_before_deep_water) {
+    for(float depth:{-1.f,0.f,12.f,16.f,32.f,std::numeric_limits<float>::quiet_NaN()})
+        CHECK(shallowSilt(depthFraction(depth))==0);
+    CHECK(shallowSilt(depthFraction(3.25f))==1);
+    CHECK(shallowSilt(depthFraction(4.f))==1);
+    CHECK(shallowSilt(depthFraction(8.f))==.5f);
 }
 
 TEST(water_fire_hands_off_to_steam_once_in_game_time) {
@@ -760,8 +869,22 @@ TEST(water_spray_uses_measured_speed_drop_and_inertia_with_bounded_mod_inputs) {
     CHECK(low.carry>fast.carry);
     CHECK(impactProfile(300,0,120,1,15,1).carry==0);
     CHECK(impactProfile(50,400,5,1,15,1).height<impactProfile(400,50,5,1,15,1).height);
-    const auto huge=impactProfile(1.e8f,1.e8f,1.e8f,1.e8f,1.e8f,8);
+    const auto huge=impactProfile(1.e8f,1.e8f,1.e8f,1.e8f,1.e8f,8,1);
     CHECK(huge.height<155 && huge.spread<90 && huge.duration<2.5f);
+}
+
+TEST(deep_water_lifts_heavy_warhead_spray_and_bounds_the_wave_by_its_spread) {
+    for(float radius:{60.f,100.f}) {
+        const auto shallow=impactProfile(182,107,0,1,radius,1);
+        const auto deep=impactProfile(182,107,0,1,radius,1,1);
+        CHECK(deep.height>shallow.height && deep.height<=151);
+        CHECK(deep.duration>shallow.duration && std::abs(deep.gravity()-shallow.gravity())<.01f);
+        CHECK(deep.spread==shallow.spread && deep.carry==shallow.carry);
+        CHECK(deep.waveRadius>shallow.waveRadius && deep.waveRadius<=deep.spread);
+    }
+    const auto shell=impactProfile(241,85,0,1,50,1);
+    const auto deep=impactProfile(241,85,0,1,50,1,1);
+    CHECK(deep.height==shell.height && deep.duration==shell.duration);
 }
 
 TEST(spray_arc_returns_to_the_water_and_stays_readable_at_double_speed) {
