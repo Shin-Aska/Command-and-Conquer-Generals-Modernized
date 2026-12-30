@@ -67,10 +67,11 @@ second cloud drawn until 4436).
 ## What Volumetric draws
 
 Approved green toxin, blue beta, purple gamma and amber nuclear palettes use transparency defaults
-of 86%, 86%, 86% and 0%. Effects read their actual emission radius and hazard lifetime. Toxin
-billows form outward; nuclear haze fades into its full footprint. Formation is capped to one quarter
-of short hazard lifetimes. Toxin Tractor contamination uses volumetric ground clouds while firing,
-including Anthrax Beta and Gamma, as well as for the lingering field after firing stops.
+of 86%, 86%, 86% and 0%. Clouds fade inside the outermost damaging weapon radius,
+including secondary damage. The stock Toxin Tractor uses 10 units for a direct hit,
+75 around each Contaminate impact and 80 for the lingering field. Toxin billows form
+outward and nuclear haze fades into its full footprint. Formation is capped to one
+quarter of short hazard lifetimes.
 Normal toxin impacts also use their green, beta or gamma volume, including the brief gamma splash.
 The Tractor's attached continuous puddles and the damaged decorative GLA toxin tank's attached
 leak use their actual world-space particle support. The tank leak remains a visual effect; it

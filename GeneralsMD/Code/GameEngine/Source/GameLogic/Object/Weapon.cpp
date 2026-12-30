@@ -1115,6 +1115,15 @@ UnsignedInt WeaponTemplate::fireWeaponTemplate
 			|| isPlayFXWhenStealthed()													// or a weapon marked to playwhenstealthed
 			)
 		{
+			// Snapshot the damaging bands for the visual at impact. A projectile's
+			// muzzle FX (including the Tractor's nozzle) has no damage area here.
+			FXRadii radii(getPrimaryDamageRadius(bonus));
+			if ((isProjectileDetonation || !getProjectileTemplate()) && inflictDamage &&
+				(getDamageType() == DAMAGE_POISON || getDamageType() == DAMAGE_RADIATION))
+			{
+				radii.hazard = VegetationEffects::Area{VegetationEffects::Effect::Auto,
+					getPrimaryDamage(bonus), radii.caller, getSecondaryDamage(bonus), getSecondaryDamageRadius(bonus)}.reach();
+			}
 			// the barrel's FX bone, or the drawable's (the victim's for a contact weapon) when it has none
 			sourceObj->getDrawable()->handleWeaponFireFX(wslot,
 																										specificBarrelToUse,
@@ -1123,7 +1132,7 @@ UnsignedInt WeaponTemplate::fireWeaponTemplate
 																										reAngle,
 																										reDir,
 																										&targetPos,
-																										getPrimaryDamageRadius(bonus),
+																										radii,
 																										isContactWeapon()
 																										);
 		}

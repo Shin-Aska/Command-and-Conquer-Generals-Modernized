@@ -54,6 +54,7 @@ class ThingTemplate;
 class Particle;
 class DisplayString;
 class FXList;
+struct FXRadii;
 class DrawModule;
 class ClientUpdateModule;
 class View;
@@ -692,7 +693,7 @@ public:
 							Real recoilAmount,
 							Real recoilAngle,
 							const Coord3D* victimPos,
-							Real damageRadius,
+							FXRadii radii,
 							Bool fxAtVictim
 							);
 

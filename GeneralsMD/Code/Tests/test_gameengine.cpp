@@ -33786,7 +33786,7 @@ public:
 	Bool visual = TRUE;
 	const FXList *nested = NULL;
 	virtual Bool isVisual() const { return visual; }
-	virtual void doFXPos(const Coord3D *, const Matrix3D *, Real, const Coord3D *, Real) const
+	void doFXPos(const Coord3D *, const Matrix3D *, Real, const Coord3D *, FXRadii) const override
 	{
 		if (count) ++*count;
 		if (nested) FXList::doFXObj(nested, NULL);

@@ -372,8 +372,10 @@ def prepare(args, name, case, style=1, live=False, user=None, load=None):
     elif (args.overlay / "Maps").exists():
         (overlay / "Maps").symlink_to(args.overlay / "Maps", target_is_directory=True)
     prefix = log_prefix(name)
+    # Fixture actions are in retail frames. Diagnostic windows below use 60 Hz.
     command = [str(args.generals), "-root", str(args.root), "-overlay", str(overlay),
                "-offscreen", "-multiInstance", "-noaudio", "-win", "-xres", "1280", "-yres", "800",
+               "-fps", "60", "-gamespeed", "100",
                "-msaa", "0", "-quickstart", "-noshellmap", "-nologo", "-novideo", "-noFPSLimit", "-noshroud",
                "-camera", *map(str, case["camera"]), "-logPrefix", prefix]
     if load:
@@ -572,6 +574,22 @@ def assert_clouds(check, manifest, case, style):
         check("Classic retains the original hazard path", expected <= classic_palettes)
         return
     check("all requested palettes reached the production renderer", expected <= {r.get("palette") for r in active})
+    check("only the decorative tank leak can extend beyond its source radius", all(
+        r.get("fringe") == 0 or r.get("template") == "ToxinTankPuddle" for r in active))
+    if case.get("tractor"):
+        pulses = [r for r in active if r.get("template", "").endswith("PuddleLarge")]
+        fields = [r for r in active if r.get("owner")]
+        check("Contaminate pulses use the secondary damage radius", bool(pulses)
+              and all(r["radius"] == 75 for r in pulses))
+        check("spent spray clouds clear the lingering field's perimeter", not any(
+            r["frame"] >= tractor["stopped"] + 120 and r["density"] > 0 for r in pulses))
+        check("lingering contamination uses the field weapon radius", bool(fields)
+              and all(r["radius"] == 80 for r in fields))
+    if any(effect.get("grouped") for effect in case.get("effects", [])):
+        check("direct toxin hits use the shot radius", bool(active) and all(r["radius"] == 10 for r in active))
+    if manifest["case"] == "palettes":
+        check("medium radiation and toxin match their field weapons", bool(active)
+              and all(r["radius"] == (50 if r["palette"] == 1 else 80) for r in active))
     check("fields are finite and bounded", bool(active) and all(
         all(math.isfinite(r.get(k, math.nan)) for k in ("radius", "fringe", "age", "left", "density", "formation"))
         and r["radius"] > 0 and r["fringe"] >= 0 and 0 <= r["density"] <= 1 and 0 <= r["formation"] <= 1
@@ -842,7 +860,7 @@ def main():
         parser.add_argument("--" + name, type=Path, required=True)
     parser.add_argument("--case", choices=list(CASES), action="append", help="repeat to select cases; default all")
     parser.add_argument("--live", action="store_true", help="also test live Classic switching and save/reload")
-    parser.add_argument("--crc-pair", action="store_true", help="repeat palettes and selected toxin-effect cases in Classic and require equal game-state CRC")
+    parser.add_argument("--crc-pair", action="store_true", help="repeat palettes and selected nuclear and toxin-effect cases in Classic and require equal game-state CRC")
     parser.add_argument("--gpu-debug", action="store_true")
     parser.add_argument("--timing", action="store_true", help="retain whole-engine CSV/statistics for 128-owner and primary toxin-attack cases")
     parser.add_argument("--prepare-only", action="store_true")
@@ -864,7 +882,7 @@ def main():
     for name in dict.fromkeys(args.case or CASES):
         results.append(run_case(args, name, CASES[name]))
     if args.crc_pair:
-        paired = [r for r in results if r["case"] == "palettes" or CASES[r["case"]].get("effects")]
+        paired = [r for r in results if r["case"] in ("palettes", "nuclear") or CASES[r["case"]].get("effects")]
         if not any(r["case"] == "palettes" for r in paired):
             palettes = run_case(args, "palettes", CASES["palettes"])
             paired.append(palettes)

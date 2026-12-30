@@ -71,9 +71,8 @@ Charcoal patches are baked into the existing nuclear lighting cache, retaining t
 amber coverage veil and the source's formation and dissipation. Each active nuclear
 field adds 24–96 GPU-generated ember billboards with small glowing cores, short tails,
 upward drift, and gradual fading. Evenly spaced, slightly jittered anchors fill the
-whole circular footprint, including its visual fringe, with a gentle fade at the
-outermost edge. Counts scale with visible area: 64 in comparison, 96 for the
-missile, and 24 for cannon/reactor fallout. Formation controls their opacity without
+whole circular footprint and fade just inside the field radius. Counts scale
+with visible area. Formation controls their opacity without
 contracting their radius. They rise above the smoke to at most 2.76 times
 its height, respect opaque scene depth, and require no new texture assets or
 gameplay particle objects. Cleared fields and original mode draw no embers.
@@ -326,20 +325,9 @@ The final shader also ran with GPU validation enabled and health stayed 720/720.
 
 ## Field footprint
 
-The field radius is the retail hazard radius listed below, or 115 units in the
-comparison scene. It remains fixed during formation, lingering, and dissipation.
-The original ground renderer scatters textured puddles within that radius; each
-puddle can visibly extend beyond its centre. The volumetric renderer therefore uses
-a separate soft fringe to cover that visible reach without changing the reference
-hazard radius.
-
-The fringe comes from the loaded particle template, including INI overlays and
-frame-rate conversion. It follows the original ground renderer's half-life puddle
-size and adds `sqrt(2) × 1.04 × puddle half-size` beyond the field radius. This accounts
-for the rotated square's diagonal and its maximum four-percent breathing expansion.
-It is a conservative visual extent, not an increase in gameplay coverage. The veil
-fades through that fringe, and billows soften toward it. The cloud's maximum height
-stays tied to the infantry model independently of the horizontal footprint.
+The veil and billows fade inside the hazard radius listed below, or 115 units in
+the comparison scene. Infantry wakes stay inside the same boundary. The Classic
+comparison keeps the original textured puddles, which can extend beyond it.
 
 ## Source scenes
 

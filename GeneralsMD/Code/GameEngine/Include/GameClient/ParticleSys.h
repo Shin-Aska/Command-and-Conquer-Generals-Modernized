@@ -936,6 +936,10 @@ public:
 	inline ObjectID getAttachedObject( void ) { return m_attachedToObjectID; }
 	inline DrawableID getAttachedDrawable( void ) { return m_attachedToDrawableID; }
 
+	// Visual footprint supplied at detonation, independent of the particle emission volume.
+	void setHazardRadius(Real radius) { m_hazardRadius = radius; }
+	Real getHazardRadius() const { return m_hazardRadius; }
+
 	// Access to dynamically changing part of a particle system.
 	void setEmissionVolumeSphereRadius( Real newRadius ) { if (m_emissionVolumeType == SPHERE) m_emissionVolume.sphere.radius = newRadius; }
 	void setEmissionVolumeCylinderRadius( Real newRadius ) { if (m_emissionVolumeType == CYLINDER) m_emissionVolume.cylinder.radius = newRadius; }
@@ -1063,6 +1067,7 @@ protected:
 	Coord3D						m_attachWindOffset;							///< what Particle::doWindMotion adds to the system's place
 	ObjectID					m_attachedDrawableObjectForDraw;	///< the attached drawable's object, for the frame view's owner
 	ObjectID m_fireWallLauncher = INVALID_ID;	///< visual source captured before the projectile disappears
+	Real m_hazardRadius = 0.f;
 	Real m_waterFireDepth = 0.f;	///< keep the last flame cards quenched even after the field detaches
 
 	Matrix3D					m_localTransform;								///< local orientation & position of system

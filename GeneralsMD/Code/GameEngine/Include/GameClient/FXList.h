@@ -47,6 +47,15 @@ class FXListStore;
 class INI;
 class Object;
 
+// UseCallersRadius controls particle placement. A cloud can have a different
+// damaging radius (including secondary-only damage) even in the same FX list.
+struct FXRadii
+{
+	Real caller, hazard;
+	FXRadii(Real callerRadius = 0.f, Real hazardRadius = 0.f)
+		: caller(callerRadius), hazard(hazardRadius) {}
+};
+
 //-------------------------------------------------------------------------------------------------
 /**
 	What an FX nugget reads of an object, taken when the FX was asked for.  An FX logic plays inside
@@ -109,7 +118,7 @@ public:
 		The main guts of the system: actually perform the sound and/or video effects
 		needed. Note that primary and/or secondary can be null, so you must check for this.
 	*/
-	virtual void doFXPos(const Coord3D *primary, const Matrix3D* primaryMtx = NULL, const Real primarySpeed = 0.0f, const Coord3D *secondary = NULL, const Real overrideRadius = 0.0f) const = 0;
+	virtual void doFXPos(const Coord3D *primary, const Matrix3D* primaryMtx = NULL, const Real primarySpeed = 0.0f, const Coord3D *secondary = NULL, FXRadii radii = {}) const = 0;
 
 	/**
 		the object-based version... by default, just call the location-based implementation.
@@ -195,9 +204,9 @@ public:
 	Real getSplashRadius() const { return m_splashRadius; }
 
 	/// inline convenience method to avoid having to check for null.
-	inline static void doFXPos(const FXList* fx, const Coord3D *primary, const Matrix3D* primaryMtx = NULL, const Real primarySpeed = 0.0f, const Coord3D *secondary = NULL, const Real overrideRadius = 0.0f, ObjectID source = INVALID_ID)
+	inline static void doFXPos(const FXList* fx, const Coord3D *primary, const Matrix3D* primaryMtx = NULL, const Real primarySpeed = 0.0f, const Coord3D *secondary = NULL, FXRadii radii = {}, ObjectID source = INVALID_ID)
 	{
-		if (fx) fx->doFXPos(primary, primaryMtx, primarySpeed, secondary, overrideRadius, FALSE, source);
+		if (fx) fx->doFXPos(primary, primaryMtx, primarySpeed, secondary, radii, FALSE, source);
 	}
 
 	/// inline convenience method to avoid having to check for null.
@@ -239,7 +248,7 @@ protected:
 		The main guts of the system: actually perform the sound and/or video effects
 		needed. Note that primary and/or secondary can be null, so you must check for this.
 	*/
-	void doFXPos(const Coord3D *primary, const Matrix3D* primaryMtx = NULL, const Real primarySpeed = 0.0f, const Coord3D *secondary = NULL, const Real overrideRadius = 0.0f, Bool aircraftCrash = FALSE, ObjectID source = INVALID_ID) const;
+	void doFXPos(const Coord3D *primary, const Matrix3D* primaryMtx = NULL, const Real primarySpeed = 0.0f, const Coord3D *secondary = NULL, FXRadii radii = {}, Bool aircraftCrash = FALSE, ObjectID source = INVALID_ID) const;
 
 	/**
 		the object-based version... by default, just call the location-based implementation.
@@ -251,7 +260,7 @@ protected:
 private:
 
 	/// what the two above do, at once outside a tick and after it for one a tick asked for
-	void doFXPosNow(const Coord3D *primary, const Matrix3D* primaryMtx, const Real primarySpeed, const Coord3D *secondary, const Real overrideRadius, Bool aircraftCrash, ObjectID source) const;
+	void doFXPosNow(const Coord3D *primary, const Matrix3D* primaryMtx, const Real primarySpeed, const Coord3D *secondary, FXRadii radii, Bool aircraftCrash, ObjectID source) const;
 	void doFXObjNow(const FXObjectView* primary, const FXObjectView* secondary, const Object* primaryObject, Bool aircraftImpact, Bool emitSplash, Bool aircraftCrash) const;
 	void leaveBlastMark(const Coord3D *at) const;
 

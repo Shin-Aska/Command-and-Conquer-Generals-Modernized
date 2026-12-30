@@ -5285,7 +5285,7 @@ Int W3DModelDraw::getBarrelCount(WeaponSlotType wslot) const
 }
 
 //-------------------------------------------------------------------------------------------------
-Bool W3DModelDraw::handleWeaponFireFX(WeaponSlotType wslot, Int specificBarrelToUse, const FXList* fxl, Real weaponSpeed, const Coord3D* victimPos, Real damageRadius)
+Bool W3DModelDraw::handleWeaponFireFX(WeaponSlotType wslot, Int specificBarrelToUse, const FXList* fxl, Real weaponSpeed, const Coord3D* victimPos, FXRadii radii)
 {
 	DEBUG_ASSERTCRASH(specificBarrelToUse >= 0, ("specificBarrelToUse should now always be explicit"));
 
@@ -5321,7 +5321,7 @@ Bool W3DModelDraw::handleWeaponFireFX(WeaponSlotType wslot, Int specificBarrelTo
 				pos.x = mtx.Get_X_Translation();
 				pos.y = mtx.Get_Y_Translation();
 				pos.z = mtx.Get_Z_Translation();
-				FXList::doFXPos(fxl, &pos, &mtx, weaponSpeed, victimPos, damageRadius, logicObject ? logicObject->getID() : INVALID_ID);
+				FXList::doFXPos(fxl, &pos, &mtx, weaponSpeed, victimPos, radii, logicObject ? logicObject->getID() : INVALID_ID);
 			}
 			else
 			{
@@ -5336,7 +5336,7 @@ Bool W3DModelDraw::handleWeaponFireFX(WeaponSlotType wslot, Int specificBarrelTo
 				// In that case, tracers will have to be rewritten to be "point towards secondary" instead of 
 				// "point straight ahead" which assumes we are facing the target.
 				*/
-				FXList::doFXPos(fxl, &pos, mtx, weaponSpeed, victimPos, damageRadius, logicObject->getID());
+				FXList::doFXPos(fxl, &pos, mtx, weaponSpeed, victimPos, radii, logicObject->getID());
 			}
 
 			handled = true;

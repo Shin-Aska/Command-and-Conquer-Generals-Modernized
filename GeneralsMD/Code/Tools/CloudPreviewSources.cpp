@@ -16,8 +16,6 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
-#include <map>
-#include <string>
 #include <strings.h>
 #include <vector>
 
@@ -43,9 +41,6 @@ const Definition definitions[] = {
     {"Nuclear cannon", "NVNukeCn", nullptr, "RadiationFieldMedium", 50, 1, 3, 10, 6},
     {"Nuclear reactor destruction", "NBPwrPlant", "NBPwrPlant_E", "RadiationFieldMedium", 50, 1, 3, 12, 7}
 };
-float sourceFringes[sizeof(definitions) / sizeof(definitions[0])] = {};
-float comparisonFringes[2] = {};
-std::map<std::string, float> templateFringes;
 Scenario scenario = Scenario::Comparison;
 Coord3D centre = {};
 float fullHeight = 18.0f, age = 0, nextSpray = 0;
@@ -62,44 +57,6 @@ void fail(const char *reason, const char *asset)
 {
     if (healthy) std::fprintf(stderr, "cloud-preview: source FAIL: %s: %s\n", reason, asset);
     healthy = false;
-}
-
-float cacheTemplateFringe(const char *name)
-{
-    const auto cached = templateFringes.find(name);
-    if (cached != templateFringes.end()) return cached->second;
-    const ParticleSystemTemplate *tmpl = TheParticleSystemManager
-        ? TheParticleSystemManager->findTemplate(name) : nullptr;
-    if (!tmpl) { fail("footprint particle template missing", name); return 0; }
-    // The template's info base is protected. A temporary unstarted instance
-    // exposes the same loaded values without changing the engine's public API.
-    ParticleSystem *sample = TheParticleSystemManager->createParticleSystem(tmpl, FALSE);
-    if (!sample) { fail("footprint particle descriptor creation failed", name); return 0; }
-    sample->stop();
-    const auto midpoint = [](const GameClientRandomVariable &value) {
-        return 0.5f * (value.getMinimumValue() + value.getMaximumValue());
-    };
-    // Match collectGroundFields' half-life puddle size, using the loaded values
-    // after INI overlays and frame-rate conversion. Each scattered centre can
-    // reach the hazard radius; its rotated square extends sqrt(2) half-sizes
-    // farther, including the renderer's maximum 4% breathing expansion. This
-    // conservative visual fringe is separate from the unchanged hazard radius.
-    const float halfLife = 0.5f * midpoint(sample->m_lifetime);
-    const float rate = midpoint(sample->m_sizeRate);
-    const float damping = midpoint(sample->m_sizeRateDamping);
-    const float growth = damping < 1.0f
-        ? rate * (1.0f - std::pow(damping, halfLife)) / (1.0f - damping) : rate * halfLife;
-    const float halfSize = std::max(midpoint(sample->m_startSize) + growth, 1.0f);
-    sample->deleteInstance();
-    const float fringe = std::sqrt(2.0f) * 1.04f * halfSize;
-    if (!std::isfinite(fringe) || fringe < 0) {
-        fail("invalid original particle footprint", name);
-        return 0;
-    }
-    templateFringes.emplace(name, fringe);
-    std::fprintf(stderr, "cloud-preview: footprint template=%s puddle-half-size=%.2f fringe=%.2f\n",
-        name, halfSize, fringe);
-    return fringe;
 }
 
 void removeProp(RenderObjClass *&object)
@@ -292,7 +249,6 @@ void updateVolume()
             state[i].ground = centre; state[i].ground.x += i ? 155 : -155;
             state[i].radius = 115; state[i].height = fullHeight;
             state[i].density = state[i].formation = 1; state[i].palette = float(i);
-            state[i].fringe = comparisonFringes[i];
             fields[i] = {state[i], i ? "RadiationFieldLarge" : "PoisonFieldLarge", 115, 60};
         }
         fieldCount = 2;
@@ -309,7 +265,6 @@ void updateVolume()
     state[0].density = smooth(t / .6f) * (1 - decay);
     state[0].palette = d.palette; state[0].formation = formation;
     state[0].release = t >= 0 && t < d.buildup ? 1 - 0.65f * formation : 0;
-    state[0].fringe = sourceFringes[static_cast<unsigned>(scenario)];
     fields[0] = {state[0], d.particleTemplate, d.radius,
         std::max(0.0f, Arrival + d.buildup + d.linger + d.dissipate - age)};
     if (d.palette >= 0.5f && d.palette < 1.5f) {
@@ -335,12 +290,6 @@ unsigned getFields(Field *out, unsigned capacity)
 bool initialize(const Coord3D &position, float height)
 {
     centre = position; fullHeight = height; ready = true; healthy = true;
-    templateFringes.clear();
-    comparisonFringes[0] = cacheTemplateFringe("PoisonFieldLarge");
-    comparisonFringes[1] = cacheTemplateFringe("RadiationFieldLarge");
-    for (unsigned i = 1; i < sizeof(definitions) / sizeof(definitions[0]); ++i)
-        sourceFringes[i] = cacheTemplateFringe(definitions[i].particleTemplate);
-    if (!healthy) { ready = false; return false; }
     replay();
     return healthy;
 }

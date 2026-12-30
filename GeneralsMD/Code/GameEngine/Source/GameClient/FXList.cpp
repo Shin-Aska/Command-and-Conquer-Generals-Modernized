@@ -137,7 +137,7 @@ public:
 	virtual Bool isVisual() const { return FALSE; }
 	virtual AsciiString getAudioEventName() const { return m_soundName; }
 
-	virtual void doFXPos(const Coord3D *primary, const Matrix3D* /*primaryMtx*/, const Real /*primarySpeed*/, const Coord3D * /*secondary*/, const Real /*overrideRadius*/ ) const
+	virtual void doFXPos(const Coord3D *primary, const Matrix3D* /*primaryMtx*/, const Real /*primarySpeed*/, const Coord3D * /*secondary*/, FXRadii /*radii*/ ) const
 	{
 		AudioEventRTS sound(m_soundName);
 		
@@ -207,7 +207,7 @@ public:
 		m_probability = 1.0f;
 	}
 
-	virtual void doFXPos(const Coord3D *primary, const Matrix3D* primaryMtx, const Real primarySpeed, const Coord3D *secondary, const Real /*overrideRadius*/ ) const
+	virtual void doFXPos(const Coord3D *primary, const Matrix3D* primaryMtx, const Real primarySpeed, const Coord3D *secondary, FXRadii /*radii*/ ) const
 	{
 		if (m_probability <= GameClientRandomValueReal(0, 1))
 			return;
@@ -305,7 +305,7 @@ public:
 		m_secondaryOffset.x = m_secondaryOffset.y = m_secondaryOffset.z = 0;
 	}
 
-	virtual void doFXPos(const Coord3D *primary, const Matrix3D* /*primaryMtx*/, const Real /*primarySpeed*/, const Coord3D * secondary, const Real /*overrideRadius*/ ) const
+	virtual void doFXPos(const Coord3D *primary, const Matrix3D* /*primaryMtx*/, const Real /*primarySpeed*/, const Coord3D * secondary, FXRadii /*radii*/ ) const
 	{
 		const ThingTemplate* tmpl = TheThingFactory->findTemplate(m_templateName);
 		DEBUG_ASSERTCRASH(tmpl, ("RayEffect %s not found\n",m_templateName.str()));
@@ -379,7 +379,7 @@ public:
 		}
 	}
 
-	virtual void doFXPos(const Coord3D *primary, const Matrix3D* /*primaryMtx*/, const Real /*primarySpeed*/, const Coord3D * /*secondary*/, const Real /*overrideRadius*/ ) const
+	virtual void doFXPos(const Coord3D *primary, const Matrix3D* /*primaryMtx*/, const Real /*primarySpeed*/, const Coord3D * /*secondary*/, FXRadii /*radii*/ ) const
 	{
 		if (primary)
 		{
@@ -440,7 +440,7 @@ public:
 		}
 	}
 
-	virtual void doFXPos(const Coord3D *primary, const Matrix3D* /*primaryMtx*/, const Real /*primarySpeed*/, const Coord3D * /*secondary*/, const Real /*overrideRadius*/ ) const
+	virtual void doFXPos(const Coord3D *primary, const Matrix3D* /*primaryMtx*/, const Real /*primarySpeed*/, const Coord3D * /*secondary*/, FXRadii /*radii*/ ) const
 	{
 		if (primary)
 		{
@@ -508,7 +508,7 @@ public:
 		m_info.m_waveWidth = 0.0f;
 	}
 
-	virtual void doFXPos(const Coord3D *primary, const Matrix3D* /*primaryMtx*/, const Real /*primarySpeed*/, const Coord3D * /*secondary*/, const Real /*overrideRadius*/ ) const
+	virtual void doFXPos(const Coord3D *primary, const Matrix3D* /*primaryMtx*/, const Real /*primarySpeed*/, const Coord3D * /*secondary*/, FXRadii /*radii*/ ) const
 	{
 		if (TheTacticalView)
 			TheTacticalView->addScreenDistortion(primary, m_info);
@@ -550,7 +550,7 @@ public:
 	virtual Real blastMarkRadius() const { return -max(m_radius, 1.0f); }
 	virtual Bool isDryGroundVisual(Bool = FALSE) const { return TRUE; }
 
-	virtual void doFXPos(const Coord3D *primary, const Matrix3D* /*primaryMtx*/, const Real /*primarySpeed*/, const Coord3D * /*secondary*/, const Real /*overrideRadius*/ ) const
+	virtual void doFXPos(const Coord3D *primary, const Matrix3D* /*primaryMtx*/, const Real /*primarySpeed*/, const Coord3D * /*secondary*/, FXRadii /*radii*/ ) const
 	{
 		if (primary)
 		{
@@ -660,7 +660,7 @@ public:
 		m_footprintBox = 0.0f;
 	}
 
-	virtual void doFXPos(const Coord3D *primary, const Matrix3D* primaryMtx, const Real /*primarySpeed*/, const Coord3D *secondary, const Real overrideRadius ) const
+	virtual void doFXPos(const Coord3D *primary, const Matrix3D* primaryMtx, const Real /*primarySpeed*/, const Coord3D *secondary, FXRadii radii ) const
 	{
 		// AtTarget plays the system where the shot lands rather than at the muzzle: a FireFX is
 		// played with the victim's position as its secondary, the same point a Tracer flies to,
@@ -668,11 +668,11 @@ public:
 		if (m_atTarget)
 		{
 			DEBUG_ASSERTCRASH(secondary, ("ParticleSystem %s is AtTarget but the FX has no target\n", m_name.str()));
-			reallyDoFX(secondary, NULL, INVALID_ID, overrideRadius);
+			reallyDoFX(secondary, NULL, INVALID_ID, radii);
 		}
 		else if (primary)
 		{
-			reallyDoFX(primary, primaryMtx, INVALID_ID, overrideRadius);
+			reallyDoFX(primary, primaryMtx, INVALID_ID, radii);
 		}
 		else
 		{
@@ -743,7 +743,7 @@ public:
 
 protected:
 
-	void reallyDoFX(const Coord3D *primary, const Matrix3D* mtx, ObjectID thingToAttachTo, Real overrideRadius, const Coord2D *footprint = NULL ) const
+	void reallyDoFX(const Coord3D *primary, const Matrix3D* mtx, ObjectID thingToAttachTo, FXRadii radii, const Coord2D *footprint = NULL ) const
 	{
 		// Prefer a travelling wave at each splash bone. Keep the vertical
 		// spray and fall back to the authored decals away from water.
@@ -839,14 +839,15 @@ protected:
 						sys->setInitialDelay(delayInFrames);
 					}
 
-					if( m_useCallersRadius  &&  overrideRadius )
+					sys->setHazardRadius(radii.hazard);
+					if( m_useCallersRadius && radii.caller )
 					{
 						ParticleSystemInfo::EmissionVolumeType type = sys->getEmisionVolumeType();
 
 						if( type == ParticleSystemInfo::EmissionVolumeType::SPHERE )
-							sys->setEmissionVolumeSphereRadius( overrideRadius );
+							sys->setEmissionVolumeSphereRadius( radii.caller );
 						else if( type == ParticleSystemInfo::EmissionVolumeType::CYLINDER )
-							sys->setEmissionVolumeCylinderRadius( overrideRadius );
+							sys->setEmissionVolumeCylinderRadius( radii.caller );
 					}
 				}
 			}
@@ -889,7 +890,7 @@ public:
     m_orientToBone = true;
 	}
 
-	virtual void doFXPos(const Coord3D *primary, const Matrix3D* primaryMtx, const Real /*primarySpeed*/, const Coord3D * /*secondary*/, const Real /*overrideRadius*/ ) const
+	virtual void doFXPos(const Coord3D *primary, const Matrix3D* primaryMtx, const Real /*primarySpeed*/, const Coord3D * /*secondary*/, FXRadii /*radii*/ ) const
 	{
 		DEBUG_CRASH(("You must use the object form for this effect"));
 	}
@@ -1075,12 +1076,12 @@ void FXList::leaveBlastMark(const Coord3D *at) const
 }
 
 //-------------------------------------------------------------------------------------------------
-void FXList::doFXPos(const Coord3D *primary, const Matrix3D* primaryMtx, const Real primarySpeed, const Coord3D *secondary, const Real overrideRadius, Bool aircraftCrash, ObjectID source ) const
+void FXList::doFXPos(const Coord3D *primary, const Matrix3D* primaryMtx, const Real primarySpeed, const Coord3D *secondary, FXRadii radii, Bool aircraftCrash, ObjectID source ) const
 {
 	aircraftCrash = aircraftCrash || theAircraftCrashFX;
 	if (!LogicThread::defersEffects())
 	{
-		doFXPosNow(primary, primaryMtx, primarySpeed, secondary, overrideRadius, aircraftCrash, source);
+		doFXPosNow(primary, primaryMtx, primarySpeed, secondary, radii, aircraftCrash, source);
 		return;
 	}
 
@@ -1091,8 +1092,8 @@ void FXList::doFXPos(const Coord3D *primary, const Matrix3D* primaryMtx, const R
 	const Matrix3D mtx = hasMtx ? *primaryMtx : Matrix3D(1);
 	const Bool hasSecondary = secondary != NULL;
 	const Coord3D s = hasSecondary ? *secondary : p;
-	LogicThread::callAfterTick( [this, p, hasMtx, mtx, primarySpeed, hasSecondary, s, overrideRadius, aircraftCrash, source]() {
-		doFXPosNow(&p, hasMtx ? &mtx : NULL, primarySpeed, hasSecondary ? &s : NULL, overrideRadius, aircraftCrash, source);
+	LogicThread::callAfterTick( [this, p, hasMtx, mtx, primarySpeed, hasSecondary, s, radii, aircraftCrash, source]() {
+		doFXPosNow(&p, hasMtx ? &mtx : NULL, primarySpeed, hasSecondary ? &s : NULL, radii, aircraftCrash, source);
 	} );
 }
 
@@ -1108,7 +1109,7 @@ static Matrix3D waterBlastTransform(const Matrix3D &shot, const Coord3D &surface
 	return result;
 }
 
-void FXList::doFXPosNow(const Coord3D *primary, const Matrix3D* primaryMtx, const Real primarySpeed, const Coord3D *secondary, const Real overrideRadius, Bool aircraftCrash, ObjectID source ) const
+void FXList::doFXPosNow(const Coord3D *primary, const Matrix3D* primaryMtx, const Real primarySpeed, const Coord3D *secondary, FXRadii radii, Bool aircraftCrash, ObjectID source ) const
 {
 	AircraftCrashFXScope crashScope(aircraftCrash);
 	LOGIC_CENSUS( CENSUS_FXLIST );
@@ -1130,10 +1131,10 @@ void FXList::doFXPosNow(const Coord3D *primary, const Matrix3D* primaryMtx, cons
 		if (wet && (*it)->isVisual() && !(*it)->isDryGroundVisual())
 		{
 			// AtTarget systems may use the same detonation as their secondary.
-			(*it)->doFXPos(&surface, primaryMtx ? &surfaceMtx : NULL, primarySpeed, sameTarget ? &surface : secondary, overrideRadius);
+			(*it)->doFXPos(&surface, primaryMtx ? &surfaceMtx : NULL, primarySpeed, sameTarget ? &surface : secondary, radii);
 		}
 		else
-			(*it)->doFXPos(primary, primaryMtx, primarySpeed, secondary, overrideRadius);
+			(*it)->doFXPos(primary, primaryMtx, primarySpeed, secondary, radii);
 	}
 	if (aircraftCrash && !AircraftEffects_surfaceEffectsEnabled()) return;
 	leaveBlastMark(primary);

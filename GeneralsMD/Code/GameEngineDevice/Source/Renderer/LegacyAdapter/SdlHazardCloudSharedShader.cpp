@@ -71,15 +71,15 @@ float volumeGround(float2 world, float4 field, float4 shape, float fringe, float
     replaceOnce(prefix,
         "    float2 displacement = volumeInteraction(world.xy).xy;\n"
         "    displacement *= min(1.0, max(FlowSettings.y, 0.0) / max(length(displacement), 0.0001));\n", "");
-    // Broad noise only changes the veil outside the footprint. Folds and fine
+    // Broad noise only changes the veil at the rim. Folds and fine
     // noise still erode the bulk, so retain their original evaluations.
     replaceOnce(prefix, "    float broad = volumeNoise(at);",
         "    float broad = 0.0;\n"
-        "    [branch] if (hasVeil && outside > 0.0) broad = volumeNoise(at);");
+        "    [branch] if (hasVeil && rim > 0.0) broad = volumeNoise(at);");
     replaceOnce(prefix,
-        "    coverage *= lerp(1.0, 0.20 + 0.80 * smoothstep(0.20, 0.80, detail), outside);",
-        "    if (hasVeil && outside > 0.0)\n"
-        "        coverage *= lerp(1.0, 0.20 + 0.80 * smoothstep(0.20, 0.80, detail), outside);");
+        "    coverage *= lerp(1.0, 0.20 + 0.80 * smoothstep(0.20, 0.80, detail), rim);",
+        "    if (hasVeil && rim > 0.0)\n"
+        "        coverage *= lerp(1.0, 0.20 + 0.80 * smoothstep(0.20, 0.80, detail), rim);");
     replaceOnce(prefix,
         "            float body = saturate(1.0 - dot(q, q) - z * z + erosion);\n",
         "            float body = saturate(1.0 - dot(q, q) - z * z + erosion);\n"

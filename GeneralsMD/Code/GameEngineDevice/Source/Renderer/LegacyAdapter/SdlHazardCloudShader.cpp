@@ -198,8 +198,8 @@ float volumeBillows(float2 p, float h, float erosion)
     return largest * 0.55 + total * 0.45;
 }
 
-// The hazard radius controls readable coverage. The separate soft fringe matches
-// the original renderer's textured puddles, which extend beyond their centres.
+// The stationary mask bounds both the ground veil and the moving billows.
+// Gameplay hazards have zero fringe. Decorative emitters may add particle spread.
 float volumeDensity(float3 world, float4 field, float4 shape, float4 source, float fringe, float identity)
 {
     if (field.w <= 0.001 || shape.y <= 0.00001) return 0.0;
@@ -210,7 +210,7 @@ float volumeDensity(float3 world, float4 field, float4 shape, float4 source, flo
     float2 local = world.xy - field.xy;
     float radius = length(local);
     float outerRadius = field.w + fringe;
-    if (radius >= outerRadius + FlowSettings.y) return 0.0;
+    if (radius >= outerRadius) return 0.0;
 
     float heightWeight = 1.0 - 0.65 * smoothstep(0.40, 1.0, h);
     float2 displacement = volumeInteraction(world.xy).xy;
@@ -218,19 +218,20 @@ float volumeDensity(float3 world, float4 field, float4 shape, float4 source, flo
     float2 advected = local - displacement * heightWeight;
     float movingRadius = length(advected);
 
-    // These masks are independent of procedural detail. Reject only exactly
-    // zero contributions, retaining the full veil and the original billow math.
-    float coverage = 1.0 - smoothstep(field.w, max(field.w + 1.0, outerRadius), radius);
-    float outside = smoothstep(field.w * 0.95, max(field.w + 1.0, outerRadius), radius);
+    // Fade inside the damage boundary. A wake can move detail up to the
+    // rim, but the displacement allowance is only for the simulation grid.
+    float fadeStart = field.w - min(0.12 * field.w, 12.0);
+    float coverage = 1.0 - smoothstep(fadeStart, outerRadius, radius);
+    float rim = smoothstep(field.w * 0.82, outerRadius, radius);
     float veil = 0.70 * (1.0 - smoothstep(0.18, 0.55, h));
-    float bulkEdge = 1.0 - smoothstep(field.w * 0.78, field.w + fringe * 0.68, movingRadius);
+    float bulkEdge = coverage * (1.0 - smoothstep(field.w * 0.78, field.w + fringe * 0.68, movingRadius));
     float front = field.w * lerp(0.12, 1.0, sqrt(saturate(shape.w))) + fringe * 0.68 * shape.w;
     float formation = 1.0 - smoothstep(max(0.0, front - 18.0), front + 12.0, movingRadius);
     float topFade = 1.0 - smoothstep(0.90, 1.0, h);
     bool hasBulk = bulkEdge > 0.0 && formation > 0.0 && topFade > 0.0;
     bool hasVeil = coverage > 0.0 && veil > 0.0;
     if (!hasBulk && !hasVeil) return 0.0;
-    if (!hasBulk && outside == 0.0) {
+    if (!hasBulk && rim == 0.0) {
         // Inside the footprint, the veil has no procedural modulation.
         float density = (coverage * veil) * shape.y;
         density *= smoothstep(0.0, 0.045, h);
@@ -260,7 +261,7 @@ float volumeDensity(float3 world, float4 field, float4 shape, float4 source, flo
     // A shallow continuous veil makes the whole hazard legible, even between
     // billows or while they are forming. Infantry advect the curls, not this
     // coverage mask, so their wakes cannot suggest a safe hole in the hazard.
-    coverage *= lerp(1.0, 0.20 + 0.80 * smoothstep(0.20, 0.80, detail), outside);
+    coverage *= lerp(1.0, 0.20 + 0.80 * smoothstep(0.20, 0.80, detail), rim);
 
     // Volume height is independent of the horizontal footprint. Individual
     // rolling tops replace the old ellipsoid and its shrinking ground contact.

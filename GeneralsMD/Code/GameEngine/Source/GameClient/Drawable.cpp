@@ -7089,7 +7089,7 @@ void Drawable::reactToGeometryChange()
 } 
 
 //-------------------------------------------------------------------------------------------------
-void Drawable::handleWeaponFireFX(WeaponSlotType wslot, Int specificBarrelToUse, const FXList* fxl, Real weaponSpeed, Real recoilAmount, Real recoilAngle, const Coord3D* victimPos, Real damageRadius, Bool fxAtVictim)
+void Drawable::handleWeaponFireFX(WeaponSlotType wslot, Int specificBarrelToUse, const FXList* fxl, Real weaponSpeed, Real recoilAmount, Real recoilAngle, const Coord3D* victimPos, FXRadii radii, Bool fxAtVictim)
 {
 	// adjust recoil from absolute to relative, against the way the object faced when it fired
 	if (recoilAmount != 0.0f && getObject())
@@ -7123,13 +7123,13 @@ void Drawable::handleWeaponFireFX(WeaponSlotType wslot, Int specificBarrelToUse,
 		for (DrawModule** dm = getDrawModulesNonDirty(); *dm; ++dm)
 		{
 			ObjectDrawInterface* di = (*dm)->getObjectDrawInterface();
-			if (di && di->handleWeaponFireFX(wslot, specificBarrelToUse, fxl, weaponSpeed, &victim, damageRadius))
+			if (di && di->handleWeaponFireFX(wslot, specificBarrelToUse, fxl, weaponSpeed, &victim, radii))
 				return;
 		}
 
 		// bah. just play it at the drawable's pos.
 		if (fxl)
-			FXList::doFXPos(fxl, fxAtVictim ? &victim : getPosition(), getTransformMatrix(), weaponSpeed, &victim, damageRadius, sourceID);
+			FXList::doFXPos(fxl, fxAtVictim ? &victim : getPosition(), getTransformMatrix(), weaponSpeed, &victim, radii, sourceID);
 	}, WORK_AFTER_FLUSH, TRUE );
 }
 
