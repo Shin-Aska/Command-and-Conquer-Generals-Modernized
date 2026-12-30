@@ -1,11 +1,11 @@
 # Production hazard cloud checks
 
-`../hazard-cloud-check.py` runs the actual `generals` executable against real
+[`hazard-cloud-check.py`](../../GeneralsMD/Code/Tools/hazard-cloud-check.py) runs the actual `generals` executable against real
 hazard objects. It needs an existing executable, prepared retail data root, and
 runtime overlay. It installs nothing and uses a separate profile and overlay
 for each case. It does not alter the retail root or the normal player profile.
 Prepare the game-data root using the replay harness's `--keep` option in
-[Checks with game data](../../../../docs/linux.md#checks-with-game-data), then
+[Checks with game data](../linux.md#checks-with-game-data), then
 use its retained `root` directory below. The example's `build-linux/water-validation/root`
 is an existing local fixture, not a directory created by the build.
 

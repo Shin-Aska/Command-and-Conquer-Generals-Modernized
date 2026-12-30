@@ -1,10 +1,11 @@
 # Volumetric hazard clouds
 
-**Options → Effects → Smoke & Particles → Toxin & Radiation Clouds** selects **Original** or **Volumetric**.
-Original uses the stock toxin and radiation ground effects by default. Switching applies live
-and persists as `CloudStyle = 0` or `CloudStyle = 1` in Options.ini. The choice is independent of
-the particle and smoke-shadow settings. **Original Graphics** uses the stock clouds and puddles.
-The heat effects option takes the nuclear shimmer off.
+The [Hazard Clouds setting](../linux.md#hazard-clouds) controls toxin and
+radiation effects independently of particle and smoke-shadow settings. **Original Graphics**
+uses stock clouds and puddles. **Heat Haze** controls the nuclear shimmer.
+
+Use the [isolated preview](cloud-preview.md) to inspect the clouds and the
+[production checks](runtime-check.md) to test them in a match.
 
 ## How it is split
 
@@ -19,16 +20,17 @@ The heat effects option takes the nuclear shimmer off.
   shader constants and when the atlases rebake) and `HazardCloudShader.cpp` (the HLSL text of the
   cloud passes and the nuclear embers). A backend derives from `LayerCore` and supplies the device
   half: `initialize`, `render`, `estimatedCacheBytes` and `shutdown`.
-- **Shared SDL volume**, Linux and macOS: `Platform/HazardCloudShared.h`,
+- **Shared SDL volume** on Windows x64, Linux and macOS uses `Platform/HazardCloudShared.h`,
   `Platform/HazardCloudSharedModel.h`, `HazardCloudSharedModel.cpp` and
   `Renderer/LegacyAdapter/SdlHazardCloudShared*.cpp`. Gameplay and `cloud_stress_preview`
   use the same renderer. Source snapshots and variable-length spatial bins have no eight-field
   admission limit. `Platform/HazardCloudBake.h` bounds injection to eight slices per render.
-- **SDL GPU backend**, built where the SDL GPU renderer is (Linux and macOS):
-  `Renderer/LegacyAdapter/SdlHazardCloud*.cpp`. `Supported()` is true when the device in use is the SDL
+- **SDL GPU backend** uses `Renderer/LegacyAdapter/SdlHazardCloud*.cpp`.
+  `Supported()` is true when the device in use is the SDL
   GPU device and it provides a sampleable scene depth plus the R16F/RGBA16F/RGBA32F formats the
   clouds use. Its shaders go through `SDL3_Create_Shader`, so Metal gets them transpiled from SPIR-V.
-- **Direct3D 11 backend**, Windows: `W3DDevice/GameClient/DX11HazardCloud.cpp`. `Supported()` is
+- **Direct3D 11 backend** in native Direct3D builds uses
+  `W3DDevice/GameClient/DX11HazardCloud.cpp`. `Supported()` is
   true while the Direct3D 11 frame presents (not under `-d3d9` or `-headless`) on a feature level
   11 device that renders and samples R16F and RGBA16F and samples RGBA32F and R32F. The same HLSL
   is compiled at shader model 5 without SDL's register spaces, through
@@ -52,9 +54,9 @@ by height and owner, owner binding for nuclear pulses, the sparse-emitter grace 
 systems still in their initial delay) runs only with a backend and the Volumetric style. The device
 is asked once and the answer cached; the mode is decided at the sync point only, and when it changes
 the field tables are cleared before their key ordering changes. The first sync point with Volumetric
-on (or a new device) also initializes the shared SDL renderer, or a throwaway layer on Windows
-which builds the programs every layer shares: built by the first hazard, a program missing from the shader cache froze that frame for 3.6
-to 5.5 s on Direct3D 11.
+on (or a new device) also initializes the shared SDL renderer. Direct3D 11 builds a temporary
+layer to compile the shared programs. Compiling them on the first hazard used to freeze
+that frame for 3.6 to 5.5 seconds.
 
 A field's object fires its weapon on the frame it dies, so one last system turns up with no living
 owner. It joins the bound field already standing at the same place and palette, the dead owner's,
@@ -106,8 +108,8 @@ ray march and depth-aware composite draw the shared clouds. Nuclear heat and emb
 separate effects. Visible moving infantry receive the wake solver's existing 32-body allowance.
 
 The Direct3D 11 backend still uses independent field atlases, conservative per-layer screen
-bounds, an eight-layer limit and a 192 MiB cache budget. Those Windows limits can produce Classic
-overflow; they are not used by the SDL shared path. The old SDL Layer backend remains available
+bounds, an eight-layer limit and a 192 MiB cache budget. Fields beyond these limits use
+Classic effects. The shared SDL path has no such limit. The old SDL Layer backend remains available
 for the two-field reference preview. Unknown effect templates and unavailable GPU resources
 retain Classic coverage. Fully faded recognized fields stay invisible. Clouds draw after opaque
 geometry and water in the main scene; reflection and custom passes leave the main-view state
@@ -119,7 +121,7 @@ dedicated fixture or automatic geometry fallback: one height per XY sample canno
 several support surfaces within a field. Exactly coincident owners of the same palette cannot be
 told apart by position.
 
-`HAZARDCLOUD:` in the Windows log says when a layer first draws on Direct3D 11, and why the clouds
+`HAZARDCLOUD:` in the Direct3D 11 log says when a layer first draws, and why the clouds
 stopped if a program or a texture was refused.
 
 Set `ZH_CLOUD_REPORT=1` to report cloud draws and Classic fallbacks to stderr. SDL also emits
@@ -135,7 +137,8 @@ cmake --build build-linux --target generals test_hazard_cloud_policy test_cloud_
 ctest --test-dir build-linux --output-on-failure -R '^(test_hazard_cloud_policy|test_cloud_stress_model|test_cloud_stress_bake|test_gameengine|sdl_gpu_frame_selfcheck)$'
 ```
 
-On Windows `build.bat Release test` runs `test_hazard_cloud_policy` and `test_dx11backend`.
+The Windows x64 Vulkan build also includes `test_hazard_cloud_policy`.
+Native Direct3D builds include `test_dx11backend`.
 `Scenarios/toxinslope.txt` puts a Scud Storm field on the mound at 1075, 3775 on Twilight Flame;
 with `ClassicGraphics = no` and `CloudStyle = 1` in the run's Options.ini, `-camera 1075 3775 -turbo -screenshot 2200` shows
 it.
@@ -212,8 +215,7 @@ None of these 720 samples exceeded 33.33 ms. This does not promise a locked fram
 battle: source overlap still increases injection work, and fixed-grid detail decreases over a
 larger visible domain. Local manifests, logs, captures and timings are consolidated in
 `build-linux/cloud-integration-check/results.json`; `128-fields.png` shows the six load captures.
-The normal Volumetric setting now uses this renderer on SDL. Windows retains its independent
-layer backend; macOS shares the SDL code but was not run on this Linux host.
+These results cover the Linux SDL build. The run did not cover Windows or macOS.
 
 ### Screen-bounds validation, 2026-11-01
 

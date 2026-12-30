@@ -287,7 +287,7 @@ Metal runtime qualification and performance measurements remain unrun.
 **Original** or **Volumetric**. Original is the default. To enable Volumetric clouds, turn off
 **Original Graphics** and restart first; the individual cloud-style selector then applies live and
 persists as `CloudStyle = 0` or `CloudStyle = 1` in the player's Options.ini.
-The Linux package uses the same renderer as the [isolated preview](cloud-preview.md),
+The Linux package uses the same renderer as the [isolated preview](volumetric-hazards/cloud-preview.md),
 including the approved green toxin, blue beta, purple gamma and amber nuclear colors.
 Their transparency defaults are 67%, 77%, 74% and 0%, respectively. These reduce
 optical thickness while preserving each hazard's footprint and timing; nuclear
@@ -321,7 +321,7 @@ results are in `build-linux/cloud-preview/approved-transparency-game-check/`.
 
 Repeat the checks with
 [`hazard-cloud-check.py`](../GeneralsMD/Code/Tools/hazard-cloud-check.py); its
-[runtime check guide](../GeneralsMD/Code/Tools/cloud_preview/runtime-check.md)
+[runtime check guide](volumetric-hazards/runtime-check.md)
 documents the fixtures. Its `--root` argument needs a prepared file-link root;
 [Checks with game data](#checks-with-game-data) explains how to retain one with
 `replay-check.sh --keep`. Substitute that path for the guide's local example.
