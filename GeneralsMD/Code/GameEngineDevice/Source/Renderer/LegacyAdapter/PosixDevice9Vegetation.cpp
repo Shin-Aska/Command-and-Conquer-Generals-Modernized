@@ -62,15 +62,18 @@ class SceneRenderer : public PlantBuffer {
     struct Prototype {
         Buffer vertices,indices;
         unsigned body=0,count=0;
+        artwork::CoverDetail detail;
     };
-    std::array<Prototype,artwork::Fern-artwork::Bush+1> cover;
+    std::array<Prototype,2*(artwork::Fern-artwork::Bush+1)> cover;
     Texture leaves;
     Prototype& prototype(unsigned shape) {
         const auto type=artwork::coverModel(shape);
-        auto& model=cover.at(type-artwork::Bush);
+        const bool alternate=artwork::alternateForm(shape);
+        auto& model=cover.at(2*(type-artwork::Bush)+alternate);
         if(!leaves) leaves=texture(artwork::ShrubSide,artwork::ShrubSide,artwork::shrubAtlas(),6);
         if(!model.count) {
-            const Mesh mesh=type==artwork::Fern?artwork::fern():artwork::shrub(type,model.body);
+            const Mesh mesh=type==artwork::Fern?artwork::fern():
+                artwork::shrub(type,model.body,alternate,&model.detail);
             uint64_t bytes=0;
             model.vertices=copy(mesh.vertices,SDL_GPU_BUFFERUSAGE_VERTEX,1,bytes);
             model.indices=copy(mesh.indices,SDL_GPU_BUFFERUSAGE_INDEX,1,bytes);
@@ -246,7 +249,9 @@ public:
                     auto& model=prototype(shape);
                     draw.VertexBuffer=model.vertices.get();
                     draw.IndexBuffer=model.indices.get();
-                    draw.Count=artwork::shrubIndices(model.body,model.count,data.span);
+                    const auto range=model.detail.select(data.span);
+                    draw.First=range.first;
+                    draw.Count=range.count?range.count:artwork::shrubIndices(model.body,model.count,data.span);
                     draw.SamplerCount=1;
                     draw.Textures[0]=leaves.get();draw.Samplers[0]=sampler.get();
                     bushes+=stream.count(shape);

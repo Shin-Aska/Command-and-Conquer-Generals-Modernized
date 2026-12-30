@@ -74,6 +74,8 @@
 #include "Platform/FireSmokePolicy.h"
 #include "GameClient/TerrainVisual.h"
 #if defined(ZH_RENDERER_SDL_GPU)
+#include "Common/GameLOD.h"
+#include "Common/OptionsCatalog.h"
 #include "W3DDevice/GameClient/W3DGrassBuffer.h"
 #endif
 #include <map>
@@ -3799,6 +3801,7 @@ void W3DParticleSystemManager::drawVegetationFire(RenderInfoClass &rinfo, const 
         site.append(sources,int(pulse.owner),seconds,.86f*fade,wind);
         winter |= pulse.snow;
     }
+    const bool fullRadiation = TheGlobalData->m_graphicsQuality >= TheGraphicsQualityAnchors[STATIC_GAME_LOD_ULTRA];
     for (const auto &zone : field->radiationZones) {
         if (!zone.active || field->tick>=zone.expires) continue;
         const float age=(field->tick-zone.born)/LOGICFRAMES_PER_GAME_SECOND_REAL;
@@ -3806,7 +3809,7 @@ void W3DParticleSystemManager::drawVegetationFire(RenderInfoClass &rinfo, const 
         for (const auto &site : zone.sites) {
             if (!site.visible || std::fabs(bbox.Center.X-site.root.x)>bbox.Extent.X+55.f ||
                     std::fabs(bbox.Center.Y-site.root.y)>bbox.Extent.Y+55.f) continue;
-            if (site.append(sources,zone.center,zone.radius,seconds,age,fade,wind,grass.lushCover()))
+            if (site.append(sources,zone.center,zone.radius,seconds,age,fade,wind,fullRadiation))
                 winter |= site.snow;
         }
     }

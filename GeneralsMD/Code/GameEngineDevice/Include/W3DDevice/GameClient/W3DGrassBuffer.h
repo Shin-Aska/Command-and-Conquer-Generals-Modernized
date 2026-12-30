@@ -40,6 +40,7 @@
 #include "W3DDevice/GameClient/GrassDetail.h"
 #if defined(ZH_RENDERER_SDL_GPU)
 #include "Vegetation/VegetationEvents.h"
+#include "Vegetation/VegetationPlanting.h"
 #include "Platform/WeaponMark.h"
 #include "Vegetation/VegetationDraw.h"
 #include <memory>
@@ -95,7 +96,6 @@ public:
 	veg::Battlefield *interactions() const { return m_field.get(); }
 	bool snowy(float x, float y) const;
 	bool fireGround(float x,float y,float radius) const;
-	bool lushCover() const { return m_lush; }
 #endif
 	void takeBreezeForDraw(void);
 	/// Draw visible ground cover. contentVersion is the terrain's: a change rebakes the chunks.
@@ -193,27 +193,19 @@ private:
 	std::vector<GrassPatch> m_bladeChunks;
 	std::vector<GrassPatch> m_fieldChunks;
 #if defined(ZH_RENDERER_SDL_GPU)
-	// Additional sites never enter the legacy patch census. A toggle can
-	// reuse the immutable terrain classification without rereading game logic.
-	struct CoverCell {
-		uint16_t crowns = 0; // one bit per neighbouring shrub, including self
-		uint8_t u = 0, v = 0, radius = 0;
-		bool extra = false, foliage = false;
-	};
 	// A much tighter frustum test than the tall tree and rock chunks.
 	static constexpr Int COVER_CELLS = 8;
 	struct CoverChunk {
 		GrassPatch bounds;
 		std::vector<veg::Plant> roots, visible;
+		float largest=0;
 		uint64_t revision = 0;
 		bool dirty = true;
 	};
-	std::vector<UnsignedByte> m_steppeTiles;
-	std::vector<CoverCell> m_coverCells;
+	veg::planting::Biome m_biome = veg::planting::Biome::Grassland;
+	std::vector<UnsignedByte> m_coverCells; ///< existing roots which can bend under a passing unit
 	std::vector<CoverChunk> m_coverChunks;
-	std::vector<GrassPatch> m_denseCover, m_fieldCover;
 	uint64_t m_coverRevision = 0;
-	bool m_lush = false;
 	void prepareCover(WorldHeightMap *map);
 	void gatherCover(CameraClass *camera);
 #endif
@@ -292,7 +284,7 @@ private:
 	Bool addBush(const FoliagePlacement::ShrubSite &site, Bool arid, UnsignedInt light);
 	void appendShrubLeaves(Slot &slot);
 	Bool addTreeMesh(const FoliagePlacement::TreeMesh &mesh, Real x, Real y, Real yaw, Real height,
-		const Vector3 &tint, const Vector3 &woodTint, Real dark);
+		const Vector3 &tint, const Vector3 &woodTint, Real dark, Real branchWidth = 1.f);
 	void releaseSlot(Slot &slot);	///< its buffers gone, the slot free
 	Bool addRock(Real x, Real y, Real yaw, Real radius, Real stretch, Int variant, Int atlasCell,
 		Bool detailed, Real sink, const Vector3 &tint);

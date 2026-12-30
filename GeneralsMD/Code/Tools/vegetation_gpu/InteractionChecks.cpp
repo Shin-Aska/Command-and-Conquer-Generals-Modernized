@@ -41,7 +41,8 @@ void verifyInteractions() {
             for(const auto& v:mesh.vertices)
                 require(v.u>=0 && v.u<=1 && v.v>=0 && v.v<=1 &&
                         std::isfinite(dot(v.position,v.position)),"shrub leaf bounds");
-            if(type==Fern) continue;
+            // The paired-leaf detail rule belongs to the original shoots only.
+            if(type>=SeaOats) continue;
             const unsigned total=unsigned(mesh.indices.size());
             require(body && total>body && shrubIndices(body,total,35)==total &&
                     shrubIndices(body,total,500)==body && (shrubIndices(body,total,250)-body)%12==0,

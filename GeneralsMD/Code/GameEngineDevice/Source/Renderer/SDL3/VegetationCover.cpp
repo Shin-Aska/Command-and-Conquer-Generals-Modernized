@@ -122,11 +122,20 @@ Mesh fern() {
     return {std::move(frond.vertices),std::move(frond.indices)};
 }
 
-Mesh shrub(Model type,unsigned& permanent) {
+Mesh regionalPlant(Model type,bool alternate,CoverDetail* detail);
+
+Mesh shrub(Model type,unsigned& permanent,bool alternate,CoverDetail* detail) {
+    if(detail) *detail={};
+    if(type>=SeaOats && type<Fern) {
+        Mesh mesh=regionalPlant(type,alternate,detail);
+        permanent=detail && detail->ranges[0].count ? detail->ranges[0].count : unsigned(mesh.indices.size());
+        return mesh;
+    }
+
     // Fixed sites in the original generator give a mix of habits, from low
     // spreading shrubs to upright stems. Actual roots and yaw come from the map.
     constexpr int seeds[]={0,4,21,10,7,1,3,2,8};
-    static_assert(std::size(seeds)==Fern-Bush);
+    static_assert(std::size(seeds)==SeaOats-Bush);
     const bool arid=type>=Brush;
     unsigned char cell[fp::CELL_BYTES]={};
     fp::ShrubSite site(seeds[type-Bush],3,cell);

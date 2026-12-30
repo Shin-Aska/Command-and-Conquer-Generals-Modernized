@@ -76,6 +76,8 @@ function(zh_add_sdl_gpu_renderer)
   # This is the single native implementation source list, shared with target-only builds.
   add_library(sdlgpu STATIC
     ${_sdl_native}/VegetationCover.cpp "${shrub_tiles}"
+    ${_sdl_native}/VegetationPlants.cpp
+    ${_sdl_native}/VegetationPlanting.cpp
     ${_sdl_native}/VegetationEvents.cpp
     ${_sdl_native}/VegetationGpu.cpp
     ${_sdl_native}/FireVolume.cpp

@@ -5,6 +5,7 @@
 #include "Platform/HazardCloud.h"
 #include "Vegetation/VegetationDraw.h"
 #include "Vegetation/VegetationCover.h"
+#include "Vegetation/VegetationPlanting.h"
 #include "Vegetation/CoverRules.h"
 #include "Vegetation/VegetationEvents.h"
 #include "Vegetation/VegetationGpu.h"
@@ -552,6 +553,92 @@ static void check_wall_growth()
     }
 }
 
+static void check_regional_planting()
+{
+    using namespace veg;
+    using namespace veg::artwork;
+    using namespace veg::planting;
+    auto biome=[](const char* paint,fp::BladeStyle style,unsigned water=0) {
+        Landscape land;
+        land.paint(paint,style,100);
+        land.water=water;
+        return land.classify();
+    };
+    CHECK(biome("Snow",fp::NO_BLADES,50)==Biome::Snow);
+    CHECK(biome("SnowGrass",fp::NO_BLADES)==Biome::Winter);
+    CHECK(biome("RedSand",fp::NO_BLADES)==Biome::Desert);
+    CHECK(biome("RedSand",fp::NO_BLADES,10)==Biome::Oasis);
+    CHECK(biome("RedSand",fp::NO_BLADES,30)==Biome::Coast);
+    CHECK(biome("Grass",fp::TURF)==Biome::Grassland);
+    CHECK(biome("Grass",fp::TURF,20)==Biome::Wetland);
+    CHECK(biome("GrassLeaves",fp::WOODLAND)==Biome::Autumn);
+    CHECK(biome("Wheat",fp::TALL_FIELD)==Biome::Farmland);
+    Landscape pasture;
+    pasture.paint("Grass",fp::TURF,88);
+    pasture.paint("GrassMediumType21",fp::TALL_FIELD,12);
+    CHECK(pasture.classify()==Biome::Grassland);
+    Landscape coast;
+    coast.paint("BeachSand",fp::NO_BLADES,40);
+    coast.paint("Grass",fp::TURF,60);
+    coast.water=15;
+    CHECK(coast.classify()==Biome::Coast);
+    Landscape alpine;
+    alpine.paint("Snow",fp::NO_BLADES,10);
+    alpine.paint("Grass",fp::WOODLAND,90);
+    CHECK(alpine.classify()==Biome::Alpine);
+
+    // Two independent slots can share a cell. A different map or changed
+    // border must fall back to the automatic palette, without stale entries.
+    Plan plan;
+    const char data[]="; tests\r\n[Example Map.map]\r\nGrassland 64 65 8\r\n"
+                      "4 17 S 0 8.25\r\n4 17 F 5 6.5\r\n[Other.map]\r\nDesert 10 10 1\r\n";
+    CHECK(plan.read(data,"maps\\Example Map\\EXAMPLE MAP.MAP",64,65,8));
+    unsigned char cell[fp::CELL_BYTES]={};
+    cell[fp::BYTE_GRASS]=255;
+    const fp::ShrubSite site(4,17,cell);
+    const auto shrub=plan.choose(site,cell,fp::TURF,false,site.tuft,101,false);
+    const auto fern=plan.choose(site,cell,fp::TURF,true,site.tuft,101,false);
+    CHECK(shrub.model==Hazel && !shrub.alternate && shrub.size==8.25f);
+    CHECK(fern.model==BlueLupine && fern.alternate && fern.size==6.5f);
+    CHECK(!plan.read(data,"Example Map.map",64,65,9) && !plan.authored());
+    CHECK(!plan.read(data,"maps/missing.map",64,65,8));
+    CHECK(!plan.read("[Test.map]\nSnow 11 11 1\n4 3 S 6 9\n","Test.map",11,11,1));
+    CHECK(!plan.read("[Test.map]\nSnow 11 11 1\n9 3 F 0 9\n","Test.map",11,11,1));
+    CHECK(!plan.read("[Test.map]\nSnow 11 11 1\n1 1 S 0 9\n1 1 S 2 8\n","Test.map",11,11,1));
+    CHECK(!plan.read("[Test.map]\nSnow 11 11 1\n1 1 S 0 9oops\n","Test.map",11,11,1));
+    CHECK(!plan.authored());
+    CHECK(frost(Biome::Snow,WindBentPine,false,40));
+    CHECK(!frost(Biome::Snow,Cottongrass,true,255));
+    CHECK(!frost(Biome::Winter,Winterberry,true,255));
+    CHECK(!frost(Biome::Alpine,Heather,true,100));
+
+    // Every biome can select all three local species without an authored map.
+    // Wetland and oasis plants stay on the bank, and grain companions in fields.
+    bool seen[Models]={};
+    cell[fp::BYTE_CANOPY]=1;
+    cell[fp::BYTE_FLAGS]=fp::CF_EDGE;
+    for(int i=0;i<=int(Biome::Autumn);++i) {
+        plan.biome=Biome(i);
+        for(int y=0;y<160;++y) for(int x=0;x<160;++x) {
+            const fp::ShrubSite root(x,y,cell);
+            if(!fp::piecePresent(x,y,fp::PIECE_SHRUB,cell)) continue;
+            auto choose=[&](int water2,bool field) {
+                return plan.choose(root,cell,fp::TURF,false,root.tuft,water2,field);
+            };
+            const bool grain=plan.biome==Biome::Farmland;
+            const auto a=choose(9,grain),b=choose(9,grain);
+            CHECK(a.model==b.model && a.alternate==b.alternate && a.size==b.size);
+            CHECK(a.size>0 && a.size<13 && a.model>=Bush && a.model<=Fern);
+            seen[a.model]=true;
+            if(plan.biome==Biome::Wetland || plan.biome==Biome::Oasis || plan.biome==Biome::Farmland) {
+                const auto inland=choose(101,false);
+                CHECK(inland.model<SeaGrape || inland.model==Fern);
+            }
+        }
+    }
+    for(int m=SeaGrape;m<Fern;++m) CHECK(seen[m]);
+}
+
 static void check_cover_and_radiation()
 {
     using namespace veg;
@@ -561,18 +648,48 @@ static void check_cover_and_radiation()
     CHECK(coverSpan(450,false)==450 && coverSpan(450,true)<355);
     CHECK(coverBudget(true)==3*coverBudget(false));
     CHECK(!artwork::isCover(0));
-    for(int m=artwork::Bush;m<=artwork::Fern;++m) {
+    for(int m=artwork::Bush;m<=artwork::Fern;++m) for(bool alternate:{false,true}) {
+        if(alternate && (m<artwork::SeaGrape || m==artwork::Fern)) continue;
         const auto model=artwork::Model(m);
-        const auto shape=artwork::coverShape(model);
+        const auto shape=artwork::coverShape(model,alternate);
         CHECK(shape<Shapes && artwork::isCover(shape) && artwork::coverModel(shape)==model);
+        CHECK(artwork::alternateForm(shape)==alternate);
         unsigned body=0;
-        const Mesh mesh=model==artwork::Fern ? artwork::fern() : artwork::shrub(model,body);
+        const Mesh mesh=model==artwork::Fern ? artwork::fern() : artwork::shrub(model,body,alternate);
         CHECK(!mesh.vertices.empty() && !mesh.indices.empty());
+        CHECK(mesh.vertices.size()<=65535 && mesh.indices.size()%3==0);
+        for(const auto& v:mesh.vertices) {
+            CHECK(std::isfinite(v.position.x+v.position.y+v.position.z));
+            CHECK(v.position.z<artwork::CrownHeight && v.position.z>-1.f);
+            CHECK(std::hypot(v.position.x,v.position.y)+.133f*v.position.z*v.position.z<artwork::CrownRadius);
+            CHECK(std::isfinite(v.attrib.x+v.attrib.y+v.attrib.z+v.u+v.v));
+        }
         for(const auto index:mesh.indices) CHECK(index<mesh.vertices.size());
         if(model!=artwork::Fern) {
             CHECK(body!=0 && body<=mesh.indices.size());
             CHECK(artwork::shrubIndices(body,mesh.indices.size(),100)==mesh.indices.size());
             CHECK(artwork::shrubIndices(body,mesh.indices.size(),400)==body);
+        }
+        if(model>=artwork::SeaOats && model<artwork::Fern) {
+            artwork::CoverDetail detail;
+            const Mesh lod=artwork::shrub(model,body,alternate,&detail);
+            CHECK(lod.vertices.size()==mesh.vertices.size() && body==mesh.indices.size());
+            for(auto index:lod.indices) CHECK(index<lod.vertices.size());
+            if(model==artwork::CopperFern) {
+                CHECK(detail.select(800).count==0 && mesh.indices==lod.indices);
+                continue;
+            }
+            CHECK(detail.select(250).first==0 && detail.select(250).count==body);
+            unsigned first=0,previous=body;
+            for(const auto range:detail.ranges) {
+                CHECK(range.first>=first && range.first%3==0);
+                CHECK(range.count && range.count<=previous && range.count%3==0);
+                CHECK(range.first+range.count<=lod.indices.size());
+                first=range.first;
+                previous=range.count;
+            }
+            CHECK(detail.select(800).count==previous && first+previous==lod.indices.size());
+            if(model==artwork::Hazel || model==artwork::BlueLupine) CHECK(previous<body/2);
         }
     }
     for(int i=fp::WOODLAND;i<=fp::DRY_GRASS;++i)
@@ -923,6 +1040,7 @@ static void check_cpu()
     check_vegetation_motion();
     check_wall_spacing();
     check_wall_growth();
+    check_regional_planting();
     check_cover_and_radiation();
     check_vegetation_effects();
     check_weapon_marks();
@@ -1130,6 +1248,27 @@ static void check_vegetation_gpu(PosixDevice9 *device, SdlGpuFrame &frame)
     grass.marks=nullptr;
     grass.clip[0]=.18f; grass.clip[3]=-3.6f;
     grass.clip[5]=0; grass.clip[6]=.36f; grass.clip[7]=-.85f;
+    // Both forms share a species but use distinct cached meshes. Switching
+    // the range in either direction must leave the resident slot unchanged.
+    {
+        Battlefield patch(12,12,0,{},0);
+        grass.surface=&patch.surface;
+        Plant hazel{{20,20,0},4,0xffffffffu,0,13,artwork::coverShape(artwork::Hazel)};
+        grass.batches={{&hazel,0,1,1}};
+        grass.span=265;
+        const auto small=capture();
+        hazel.flags=artwork::coverShape(artwork::Hazel,true);
+        ++grass.batches.front().revision;
+        const auto full=capture();
+        CHECK(full!=small);
+        grass.span=800;
+        const auto far=capture();
+        grass.span=265;
+        CHECK(capture()==full);
+        grass.span=800;
+        CHECK(capture()==far);
+        grass.span=265;
+    }
     Plant fern{{20,20,0},5,0xffffffffu,0,13,artwork::coverShape(artwork::Fern)};
     Plant large=cover;
     large.height=8;
