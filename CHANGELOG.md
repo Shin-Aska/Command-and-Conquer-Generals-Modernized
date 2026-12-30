@@ -1,6 +1,6 @@
 # Command & Conquer Generals Modernized changelog
 
-[Windows and Linux releases](https://github.com/Shin-Aska/Command-and-Conquer-Generals-Modernized/releases) · [Earlier Zero Hour Reforged Linux releases and development history](docs/upstream-status.md)
+[Windows and Linux releases](https://github.com/Shin-Aska/Command-and-Conquer-Generals-Modernized/releases) · [Earlier Zero Hour Reforged Linux releases and development history](docs/archive/upstream-status.md)
 
 ---
 

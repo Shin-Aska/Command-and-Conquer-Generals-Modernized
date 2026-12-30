@@ -204,7 +204,7 @@ Low blowing dust stays on dry ground.
 
 The option starts off for new profiles. Original Graphics suppresses it while retaining the saved preference.
 Only client presentation changes; other players may choose their own setting. The separate Heat Haze option
-is unchanged. See the [weather qualification guide](reference/weather-enhancements-2026-11-15/README.md) for
+is unchanged. See the [weather qualification guide](archive/research/weather/weather-enhancements-2026-11-15/README.md) for
 the implementation boundaries and current validation status.
 
 Warm Light's haze blends into a lighter tint over visible Modern water, using the

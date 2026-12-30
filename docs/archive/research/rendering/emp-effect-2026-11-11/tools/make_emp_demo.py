@@ -28,7 +28,7 @@ import importlib.util
 import struct
 import sys
 
-REPO = Path(__file__).resolve().parents[4]
+REPO = next(p for p in Path(__file__).resolve().parents if (p / "GeneralsMD/Code").is_dir())
 GENERATOR = REPO / "GeneralsMD/Code/Tools/cloud_preview/generate_map.py"
 
 spec = importlib.util.spec_from_file_location("generate_map", GENERATOR)

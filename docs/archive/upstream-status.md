@@ -2,8 +2,8 @@
 
 The `feat/reforged-linux` branch preserves the earlier Linux port of
 [Zero Hour Reforged](https://github.com/olcayseygan/CnCGeneralsZH-Reforged) through 4.5.2.
-Generals Modernized starts at [1.0.0](releases/v1.0.0-classic.md).
-See the [changelog](../CHANGELOG.md) for Windows and Linux releases.
+Generals Modernized starts at [1.0.0](../releases/v1.0.0-classic.md).
+See the [changelog](../../CHANGELOG.md) for Windows and Linux releases.
 
 ## Earlier releases
 

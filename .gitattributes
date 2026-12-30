@@ -32,9 +32,10 @@ GeneralsMD/Code/Data/dx11shaders.shipped -text
 GeneralsMD/Code/Data/INI/** text eol=crlf
 
 # The EMP demo generator writes this map INI as CRLF; keep its checksum stable in every checkout.
-docs/reference/emp-effect-2026-11-11/map/Maps/EMPDemo/map.ini text eol=crlf
+docs/archive/research/rendering/emp-effect-2026-11-11/map/Maps/EMPDemo/map.ini text eol=crlf
 
 # Frozen evidence and pinned reproducers are verified by raw-byte hashes; preserve their Git blob bytes.
-docs/reference/weather-enhancements-2026-11-15/** -text
-docs/reference/weather-rain-startup-2026-11-15/** -text
-docs/reference/linux-renderer-parity-2026-11-15/** -text
+docs/archive/research/water/performance/water-benchmark-2026-11-11/tools/ModernWater-v342-clarity-off.ini -text
+docs/archive/research/weather/weather-enhancements-2026-11-15/** -text
+docs/archive/research/weather/weather-rain-startup-2026-11-15/** -text
+docs/archive/research/rendering/linux-renderer-parity-2026-11-15/** -text

@@ -1,6 +1,6 @@
 # Optional weather: local upstream preparation
 
-The weather source is committed locally on `main` as `0529ecef` (audio), `e12ff8b8` (weather) and `f91069a2` (haze/lighting). No push or public pull request has been made. Existing upstream history in [`../../upstream-status.md`](../../upstream-status.md) is retained. The protected campaign handoff is unchanged.
+The weather source is committed locally on `main` as `0529ecef` (audio), `e12ff8b8` (weather) and `f91069a2` (haze/lighting). No push or public pull request has been made. Existing upstream history in [the Linux port history](../../../upstream-status.md) is retained. The protected campaign handoff is unchanged.
 
 The problem addressed is continuous added rain and uniform weather motion, plus low blowing dust and weather haze that could cover water. The proposed behavior is optional gusting weather, intermittent enhanced rain with long dry breaks, layered snow, dry-ground dust, surface rain contacts and coupled ambient/atmospheric presentation. A map's authored precipitation retains its existing behavior. The Weather preference and default-off/Classic/provider gates remain.
 

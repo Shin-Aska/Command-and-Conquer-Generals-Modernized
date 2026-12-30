@@ -153,7 +153,7 @@ An identical output copy is at `/tmp/modern-water-clean-fft-report.md`; detailed
 
 Added 2026-11-10 in the same worktree and branch. Enable both `ZH_WATER_CLEAN=1`
 and `ZH_WATER_TUNING=1`; start `python3 Tools/water-tuner/water_tuner.py` and open
-<http://127.0.0.1:8765>. See [the tuner README](../Tools/water-tuner/README.md) for
+<http://127.0.0.1:8765>. See [the tuner README](../../../../../../Tools/water-tuner/README.md) for
 windowed launch commands and explicit file paths. No packages were installed.
 
 `WaterTuning.h` holds the shared C++ definitions, bounded parser, previous-value

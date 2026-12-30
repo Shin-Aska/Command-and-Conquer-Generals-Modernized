@@ -7,7 +7,7 @@ The archive has two uses: verify the completed measurements without launching th
 From the repository root, with existing Python 3:
 
 ```sh
-python3 docs/reference/weather-enhancements-2026-11-15/reproduction/check_export.py
+python3 docs/archive/research/weather/weather-enhancements-2026-11-15/reproduction/check_export.py
 ```
 
 This requires no game, retail assets, GPU, network access or installation. It verifies the evidence inventory, original admission/collector/source identities, all 27 artifact-labelled pairs, profile/log/CSV hashes, 253,800 consecutive finite rows and the exact 72 exported distributions. It uses the archived production-helper phase series, not a second implementation of the rain schedule. Mean uses all values, median uses the central value(s), and p95 uses nearest rank `ceil(.95*n)`. No outlier is removed. The [all-repeat table](../evidence/summary/all-repeats.md) and explicit `artifact_label` column distinguish baseline-on from enhanced-on even though both have Weather on.
@@ -16,12 +16,12 @@ To regenerate the phase series from production code with an existing C++17 compi
 
 ```sh
 c++ -std=c++17 -O2 \
-  -Idocs/reference/weather-enhancements-2026-11-15/evidence/source-snapshot \
-  docs/reference/weather-enhancements-2026-11-15/reproduction/rain_series.cpp \
+  -Idocs/archive/research/weather/weather-enhancements-2026-11-15/evidence/source-snapshot \
+  docs/archive/research/weather/weather-enhancements-2026-11-15/reproduction/rain_series.cpp \
   -o /tmp/weather-rain-series
 /tmp/weather-rain-series 1 25200 2096055520 > /tmp/weather-rain-phase-series.csv
 cmp /tmp/weather-rain-phase-series.csv \
-  docs/reference/weather-enhancements-2026-11-15/evidence/summary/rain-phase-series.csv
+  docs/archive/research/weather/weather-enhancements-2026-11-15/evidence/summary/rain-phase-series.csv
 ```
 
 The frozen measured-v4 production header is SHA `9cffe39d0a62a874acd3499c908cc02483859b0b9bb31777fae05d36bcd23d82`. It is retained under `evidence/source-snapshot` so verification survives later schedule changes. A different compiler can produce a different ELF hash while still producing the identical schedule CSV. The original-host strict summarizer intentionally requires the originally admitted helper hashes; it is not made permissive to accommodate that difference. A new collection needs a new admission inventory with its actual helper hashes.
@@ -33,7 +33,7 @@ The current production window helper is built by the existing CMake target `test
 Use your own read-only retail root and an existing built package overlay. Do not use the installed game's writable preferences or alter its retail data. Set paths explicitly; the runner refuses an existing output directory.
 
 ```sh
-REPRO="$PWD/docs/reference/weather-enhancements-2026-11-15/reproduction"
+REPRO="$PWD/docs/archive/research/weather/weather-enhancements-2026-11-15/reproduction"
 GEN_BIN="$PWD/build-linux/weather-enhancements-evidence/candidate-v4/generals"
 GAME_ROOT='/path/to/your/Command & Conquer Generals - Zero Hour'
 BASE_OVERLAY="$PWD/build-linux/weather-enhancements-evidence/candidate-v4/overlay"

@@ -33,7 +33,7 @@ The full timing matrix was **not repeated** for this startup-only change. Those 
 Use the [existing private-fixture preparation command](../weather-enhancements-2026-11-15/reproduction/README.md#prepare-an-isolated-actual-game-check) with the new executable and without `--run`. For these checks, use `--shot 60 --last 240 --width 1280 --height 720`; retain `--audio --idle-ai` and the documented camera/ICD. Set the retail root and output directory to your own existing paths. Then run:
 
 ```sh
-python3 docs/reference/weather-rain-startup-2026-11-15/reproduction/check_startup.py \
+python3 docs/archive/research/weather/weather-rain-startup-2026-11-15/reproduction/check_startup.py \
   /absolute/path/to/prepared-private-fixture --seed 7
 ```
 

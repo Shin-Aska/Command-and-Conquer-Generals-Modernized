@@ -338,7 +338,7 @@ view on an RTX 4060 at 1280×720, the original Path traced implementation averag
 over logic frames 106000–107000. Both ran offscreen with a 60 Hz cap. These are
 whole-game timings during a live battle, not isolated GPU timings or a guarantee
 for other maps. They predate the close-up material and camera-resolution fixes; see
-[the current validation report](modern-water-visual-and-audio-fixes.md). This remains
+[the archived reflection tests](archive/research/water/modern-water-visual-and-audio-fixes.md). This remains
 an experimental reflection mode.
 
 Run the synthetic test with:
@@ -543,7 +543,7 @@ and depth captures, synthetic planar renders, path preparations and bank injecti
 Compare runs with the same scene, camera, resolution, time, frame count and device.
 Keep screenshots, Vulkan validation and external profilers separate from ordinary
 timing runs. The complete environment and comparison protocol is in
-[modern-water-performance-validation.md](modern-water-performance-validation.md).
+[the water performance report](archive/research/water/performance/modern-water-performance-validation.md).
 
 ## Banked scenes
 
