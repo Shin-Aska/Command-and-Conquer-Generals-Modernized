@@ -278,10 +278,7 @@ void emit(Point wet,float scale,float velocity,bool steam,float vapor=0.f) {
     const auto &sun=TheGlobalData->m_terrainLighting[TheGlobalData->m_timeOfDay][0];
     const float brightness=std::clamp(.3f*(sun.ambient.red+sun.diffuse.red)+
         .59f*(sun.ambient.green+sun.diffuse.green)+.11f*(sun.ambient.blue+sun.diffuse.blue),.12f,1.f);
-    for(int i=0;i<MAX_KEYFRAMES;++i) {
-        auto &c=sys->m_colorKey[i].color;
-        c.red*=brightness; c.green*=brightness; c.blue*=brightness;
-    }
+    sys->applyWaterLighting(brightness,steam);
 }
 
 // Use the existing ballistic water particles. Only their private instances
@@ -294,11 +291,7 @@ ParticleSystem *waterSystem(const char *name,const Coord3D &at,float scale,float
     sys->setSaveable(FALSE);
     sys->setPosition(&at);
     sys->setSizeMultiplier(scale);
-    for(auto &key:sys->m_colorKey) {
-        key.color.red*=brightness;
-        key.color.green*=brightness;
-        key.color.blue*=brightness;
-    }
+    sys->applyWaterLighting(brightness);
     return sys;
 }
 

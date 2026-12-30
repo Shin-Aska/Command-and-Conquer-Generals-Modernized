@@ -831,6 +831,9 @@ public:
 	void setRotorWaterSpray(const AircraftSurfacePolicy::RotorSpray &spray) { m_rotorWaterSpray = spray; }
 	Bool isAircraftSurfaceEffect() const { return m_aircraftSurfaceEffect; }
 	Bool isWaterImpactSpray() const { return m_aircraftWaterImpact && !m_aircraftSurfaceEffect; }
+	/// Water splashes and foam already carry the lighting sampled at impact.
+	void applyWaterLighting(Real brightness, Bool steam = FALSE);
+	Bool usesSmokeTint() const { return m_shaderType == ALPHA && !m_template->isEmissive() && !m_waterSplashLit; }
 
 	/// Crash and impact spray inherit world velocity and end each drop at water return.
 	/// Birth-time clipping works identically on CPU/GPU particles, without a per-frame collision path.
@@ -1078,6 +1081,7 @@ protected:
 	Bool m_aircraftSurfaceEffect;	///< cosmetic ownership, never inferred from shared particle names
 	AircraftSurfacePolicy::RotorSpray m_rotorWaterSpray; ///< transient, never xfered; cleared on first viable birth
 	Bool m_aircraftWaterImpact;	///< transient, non-saveable ballistic spray
+	Bool m_waterSplashLit = FALSE;	///< transient, per emitter even when aircraft use the same template
 	Real m_aircraftWaterLevel;
 	Real m_aircraftWaterFoamRadius;
 	UnsignedInt m_aircraftWaterFoamFrame;
@@ -1143,8 +1147,7 @@ public:
 	ParticleSystemManager( void );
 	virtual ~ParticleSystemManager();
 
-	/** A multiply over the colour of every smoke and dust particle drawn (ALPHA, not emissive), white
-		  for none: the Apocalypse map's red air.  Client only, read as the particles are drawn. */
+	/// Client-side colour multiplier for smoke and dust. White leaves the colour unchanged.
 	void setSmokeTint( const RGBColor &tint ) { m_smokeTint = tint; }
 	const RGBColor &getSmokeTint( void ) const { return m_smokeTint; }
 

@@ -951,13 +951,11 @@ static RGBColor managerSmokeTint( void )
 	return tint;
 }
 
-/** The tint the manager puts over smoke and dust (ParticleSystemManager::setSmokeTint), white for
-	* anything that glows: additive systems and emissive alpha ones keep their own colour. */
 static RGBColor smokeTintFor( ParticleSystem *sys )
 {
 	RGBColor tint;
 	tint.red = tint.green = tint.blue = 1.0f;
-	if (TheParticleSystemManager != NULL && sys->getShaderType() == ParticleSystemInfo::ALPHA && !sys->getTemplate()->isEmissive())
+	if (TheParticleSystemManager != NULL && sys->usesSmokeTint())
 		tint = managerSmokeTint();
 	return tint;
 }
@@ -4543,7 +4541,7 @@ UnsignedInt W3DParticleSystemManager::gpuSlotFor( ParticleSystem *system )
 		entry.m_drift[ 1 ] = drift.y;
 		entry.m_textureSlice = slice;
 		entry.m_flags = PARTICLE_GPU_ALIVE | ( system->isGpuGroundClamped() ? PARTICLE_GPU_GROUND_CLAMPED : 0u )
-			| ( system->getShaderType() == ParticleSystemInfo::ALPHA && !system->getTemplate()->isEmissive() ? PARTICLE_GPU_SMOKE : 0u );
+			| ( system->usesSmokeTint() ? PARTICLE_GPU_SMOKE : 0u );
 		// the fade is taken at the sync point (refreshGpuSystems), which runs before the next draw
 		m_gpuFades[ slot ] = 1.0f;
 		m_gpuFadesDirty = TRUE;

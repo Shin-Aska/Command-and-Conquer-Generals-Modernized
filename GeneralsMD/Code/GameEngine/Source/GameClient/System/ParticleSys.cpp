@@ -1810,6 +1810,17 @@ void ParticleSystem::setAircraftSurfaceEffect()
 	if (m_slaveSystem) m_slaveSystem->setAircraftSurfaceEffect();
 }
 
+void ParticleSystem::applyWaterLighting(Real brightness, Bool steam)
+{
+	m_waterSplashLit = !steam;
+	for (auto &key : m_colorKey)
+	{
+		key.color.red *= brightness;
+		key.color.green *= brightness;
+		key.color.blue *= brightness;
+	}
+}
+
 // ------------------------------------------------------------------------------------------------
 // ------------------------------------------------------------------------------------------------
 void ParticleSystem::setSaveable(Bool b)
