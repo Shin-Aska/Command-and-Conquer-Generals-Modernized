@@ -134,7 +134,7 @@ screen-space reflections. Legacy preserves the original 512×512 planar renderin
 SSR uses only the current screen, so hidden or off-screen objects can be missing.
 Path tracing is a water-only experiment with approximate materials and incomplete
 scene coverage. A stationary view can accumulate up to 64 samples.
-See the [reflection guide](water-preview.md#reflections) for details and preview controls.
+See the [reflection guide](water/water-preview.md#reflections) for details and preview controls.
 
 ## Aircraft wash and crash effects
 
@@ -183,7 +183,7 @@ game checks saved enables again when it starts.
 - **Modern water** uses hardware queries to speed up the screen-space search
   in SSR and Hybrid. Hybrid also draws its planar reflection. **Path Tracing**
   uses hardware ray queries when available and otherwise traces with software
-  shaders. See the [water reflection guide](water-preview.md#reflections).
+  shaders. See the [water reflection guide](water/water-preview.md#reflections).
 
 **Options → Graphics → More... → Lighting → Sun Shafts** offers **Off**, **Low** and **High**
 with Original Graphics off. The SDL renderer also softens fog-of-war edges

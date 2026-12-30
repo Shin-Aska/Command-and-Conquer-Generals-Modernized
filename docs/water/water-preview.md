@@ -6,11 +6,9 @@ the game. The default synthetic scene prepares the game's current main-water dep
 direction and rotation fields; it requires no game assets, save or running match.
 `--scene` also replays a locally banked game view for reflection comparisons.
 
-The game enables Modern water on Linux's SDL GPU renderer and on Windows when Direct3D 11
-presents the frame. macOS, Windows Direct3D 9 and headless runs retain Classic water.
-Linux retains the selectable Legacy, SSR, Hybrid and experimental Path traced reflection
-modes described below; Windows uses the Modern planar reflection. The native preview
-and scene-bank reflection comparisons use the SDL renderer.
+The Windows x64 and Linux builds of Generals Modernized use SDL3 GPU with Vulkan.
+Both support the [four reflection modes](#reflections) for Modern water.
+The native preview and scene comparisons use the same renderer.
 
 ## Configuration and matching
 
@@ -338,7 +336,7 @@ view on an RTX 4060 at 1280×720, the original Path traced implementation averag
 over logic frames 106000–107000. Both ran offscreen with a 60 Hz cap. These are
 whole-game timings during a live battle, not isolated GPU timings or a guarantee
 for other maps. They predate the close-up material and camera-resolution fixes; see
-[the archived reflection tests](archive/research/water/modern-water-visual-and-audio-fixes.md). This remains
+[the archived reflection tests](../archive/research/water/modern-water-visual-and-audio-fixes.md). This remains
 an experimental reflection mode.
 
 Run the synthetic test with:
@@ -364,15 +362,10 @@ retains the previous target or tries 512×512 on initial allocation.
 The synthetic comparison renders separate 512 and 1024 targets. Existing scene banks
 keep their captured resolution and demonstrate the filtering change only.
 
-In the Linux game, turn off **Options → Graphics → Original Graphics** and restart, then select
-**Modern** under **Water → Surface → Water Style**. **Water → Reflections & Clarity → Reflection mode** selects
-Legacy, SSR, Hybrid or **Path Tracing**. **Accept** applies the change live and saves
-`WaterReflection=0..3`. Hybrid remains the default. These reflection modes require the Modern SDL renderer.
-
-**Graphics → Image → Hardware RT** also controls acceleration for Modern water.
-Checking it tests the active Vulkan device. **Accept** applies a successful choice.
-See [Linux hardware ray tracing and lighting](linux.md#hardware-ray-tracing-and-lighting)
-for the shared setting and sun shadows.
+See [water reflections](../linux.md#water-reflections) for the in-game controls.
+The game stores the selected mode as `WaterReflection=0..3`. The shared
+[Hardware RT setting](../linux.md#hardware-ray-tracing-and-lighting) controls
+acceleration for Modern water and sun shadows.
 
 - **SSR and Hybrid** use Vulkan ray queries to skip empty stretches of the screen-space
   search when hardware acceleration is available. Hybrid also combines those results
@@ -543,7 +536,7 @@ and depth captures, synthetic planar renders, path preparations and bank injecti
 Compare runs with the same scene, camera, resolution, time, frame count and device.
 Keep screenshots, Vulkan validation and external profilers separate from ordinary
 timing runs. The complete environment and comparison protocol is in
-[the water performance report](archive/research/water/performance/modern-water-performance-validation.md).
+[the water performance report](../archive/research/water/performance/modern-water-performance-validation.md).
 
 ## Banked scenes
 

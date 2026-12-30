@@ -3,7 +3,7 @@
 These reports cover work on Generals Modernized and the earlier Zero Hour Reforged Linux port.
 Build names, settings, timings and local paths refer to the versions tested.
 For current instructions, see the [platform guide](../../../PORTING.md) and
-[water preview](../../water-preview.md). The [Linux port history](../upstream-status.md)
+[water preview](../../water/water-preview.md). The [Linux port history](../upstream-status.md)
 links to the original proposals and releases.
 
 ## Water

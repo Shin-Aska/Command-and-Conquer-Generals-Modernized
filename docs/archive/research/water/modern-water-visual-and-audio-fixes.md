@@ -202,7 +202,7 @@ Close-up material-fix executable SHA-256:
 The comparison executable is the previous visual-fix build, SHA-256
 `45a5d323634cddc25d734d9242b432e86d2d2889f773321707f25df30336b239`.
 Temporary backend probes were removed. The four developer-only Path attribution
-views remain documented in [Water Preview](../../../water-preview.md). No installed game, source save,
+views remain documented in [Water Preview](../../../water/water-preview.md). No installed game, source save,
 profile or audio implementation was changed.
 
 ## High-detail Path capture at 512×512
