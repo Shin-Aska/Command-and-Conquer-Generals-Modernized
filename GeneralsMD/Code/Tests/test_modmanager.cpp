@@ -972,23 +972,28 @@ void noSpace(const fs::path &root)
     put(root/"space-patch/Data/INI/Keep.ini","changed bytes");
     const auto committed=get(library.root()/"Mods.ini");
     setenv("GM_MOD_TEST_ENOSPC","1",1);
-    bool cloneFailed=false, patchFailed=false;
+    bool cloneFailed=false, patchFailed=false, moveFailed=false;
     try { library.clone(original.id,"Cancelled low-space clone",p); }
     catch (const std::exception &e) {cloneFailed=std::string(e.what()).find("Not enough free space")!=std::string::npos;}
     try { library.applyPatch(first.id,root/"space-patch",p); }
     catch (const std::exception &e) {patchFailed=std::string(e.what()).find("Not enough free space")!=std::string::npos;}
+    try { library.moveMod(original.id,root,p); }
+    catch (const std::exception &e) {moveFailed=std::string(e.what()).find("Not enough free space")!=std::string::npos;}
     unsetenv("GM_MOD_TEST_ENOSPC");
-    expect(std::getenv("GM_MOD_TEST_SPACE_SEEN") && cloneFailed && patchFailed,"Filesystem space failure was not exercised.");
+    expect(std::getenv("GM_MOD_TEST_SPACE_SEEN") && cloneFailed && patchFailed && moveFailed,
+           "Filesystem space failure was not exercised.");
     expect(get(library.root()/"Mods.ini")==committed && library.read().mods.size()==3 &&
+           !fs::exists(root/("generals-modernized-"+original.id)) &&
+           get(library.root()/"profiles"/original.id/"Options.ini")=="source preferences" &&
            inspect(library.content(original.id)).digest==original.digest &&
            inspect(library.content(first.id)).digest==original.digest && inspect(library.content(second.id)).digest==original.digest &&
            get(library.profile(first.id)/"Options.ini")=="source preferences",
-           "A low-space clone/patch changed a committed profile or sibling.");
+           "A low-space clone, patch or move changed a committed profile or sibling.");
     for (const auto &entry:fs::directory_iterator(library.root())) {
         const auto name=entry.path().filename().string();
         expect(name.find("stage-")!=0 && name.find("clone-")!=0,"Low-space operation leaked partial staging/profile state.");
     }
-    std::cout<<"ENOSPC clone and patch rollback PASS: three profiles and settings unchanged.\n";
+    std::cout<<"ENOSPC clone, patch and move rollback PASS: three profiles and settings unchanged.\n";
     setenv("GM_MOD_TEST_MARKER_REMOVE_FAIL","1",1);
     const auto committedClone=library.clone(original.id,"Committed despite marker cleanup",p);
     unsetenv("GM_MOD_TEST_MARKER_REMOVE_FAIL");
@@ -1102,6 +1107,282 @@ void legacyRemoval(const fs::path &root)
     expect(inspect(library.packageContent(mod.digest)).digest==mod.digest &&
            get(library.profile(mod.id)/"Save/Kept.sav")=="history probe" && !fs::exists(library.content(mod.id)),
            "Legacy profile removal discarded its only referenced package version.");
+}
+
+void restoreDeletedMod(const fs::path &root)
+{
+    using Deleted = Manager::DeletedMod;
+    const auto home=root/"restore-library", vanilla=root/"restore-vanilla";
+    Manager library(home,vanilla);
+    Progress p;
+    const auto source=root/"restore-source", patch=root/"restore-patch", parent=root/"restore-parent";
+    put(source/"Data/INI/Base.ini","original");
+    put(patch/"Data/INI/Update.ini",std::string(8192,'u'));
+    put(parent/"Data/INI/Parent.ini","parent");
+    const auto first=library.importMod(source,p);
+    const auto mod=library.applyPatch(first.id,patch,p);
+    const auto other=library.importMod(parent,p);
+    auto rules=library.profileRules(mod.id);
+    rules.requirements={library.pin(other.id)};
+    library.configure(mod.id,rules);
+    library.rename(mod.id,"My profile");
+    library.select(mod.id,FilePriority::Game,WaterRendering::Preserve,CloudRendering::Preserve);
+    const auto digest=library.preview(mod.id).mount.digest;
+    const auto versions=library.history(mod.id).size();
+    const auto user=library.profile(mod.id);
+    put(user/"Options.ini","settings");
+    put(user/"Save/Keep.sav","save");
+    put(user/"ArchivedReplays/Keep.rep","replay");
+    rejected([&]{library.restoreDeleted(mod.id,p);});
+    rejected([&]{library.restoreDeleted("",p);});
+    library.remove(mod.id,true,mod.id);
+    auto rows=library.deletedMods();
+    expect(rows.size()==1 && rows[0].state==Deleted::PendingRemoval,"Cannot undo a queued removal.");
+    library.restoreDeleted(mod.id,p);
+    expect(library.read().pendingRemoval.empty() && !library.read().deleteProfile &&
+           library.read().selected==mod.id && library.deletedMods().empty() &&
+           get(user/"Save/Keep.sav")=="save","Undo left a pending profile deletion.");
+    library.select(other.id);
+    library.remove(mod.id,false,{});
+    fs::remove_all(source);
+    fs::remove_all(patch);
+    Manager reopened(home,vanilla);
+    rows=reopened.deletedMods();
+    const auto plan=reopened.reclaimable();
+    const auto original=get(home/"Mods.ini");
+    expect(rows.size()==1 && rows[0].id==mod.id && rows[0].name=="My profile" &&
+           rows[0].state==Deleted::WithProfile && plan.bytes,"Missing retained profile.");
+    p.cancel=true;
+    rejected([&]{reopened.restoreDeleted(mod.id,p);});
+    p.cancel=false;
+    put(home/"Mods.ini.tmp"/"blocked","keep");
+    rejected([&]{reopened.restoreDeleted(mod.id,p);});
+    fs::remove_all(home/"Mods.ini.tmp");
+    const auto file=reopened.packageContent(mod.digest)/"Data/INI/Update.ini";
+    put(file,"changed");
+    rejected([&]{reopened.restoreDeleted(mod.id,p);});
+    expect(get(home/"Mods.ini")==original && !fs::exists(reopened.content(mod.id)) && get(file)=="changed" &&
+           get(user/"Save/Keep.sav")=="save","Failed restore changed the library, snapshot or saves.");
+    put(file,std::string(8192,'u'));
+    const auto restored=reopened.restoreDeleted(mod.id,p);
+    expect(restored.id==mod.id && restored.installed && restored.label()=="My profile" &&
+           restored.priority==FilePriority::Game && restored.water==WaterRendering::Preserve &&
+           restored.clouds==CloudRendering::Preserve && reopened.history(mod.id).size()==versions &&
+           reopened.preview(mod.id).mount.digest==digest && reopened.read().selected==other.id &&
+           reopened.deletedMods().empty() && !reopened.reclaimable().bytes &&
+           get(user/"Options.ini")=="settings" && get(user/"Save/Keep.sav")=="save" &&
+           get(user/"ArchivedReplays/Keep.rep")=="replay","Restore lost profile identity, files or choices.");
+    rejected([&]{reopened.reclaim(plan);});
+    const auto clone=reopened.clone(mod.id,"Shared files",p);
+    reopened.remove(clone.id,true,{});
+    expect(!reopened.reclaimable().bytes && reopened.deletedMods().at(0).state==Deleted::ModOnly,
+           "A deleted clone with shared files was hidden or promised a deleted profile.");
+    reopened.restoreDeleted(clone.id,p);
+    expect(reopened.read().find(mod.id) && reopened.read().find(clone.id) && !fs::exists(reopened.profile(clone.id)),
+           "Restored the wrong clone or recreated deleted user files.");
+    reopened.remove(clone.id,false,{});
+    reopened.remove(mod.id,false,{});
+    reopened.reclaim(reopened.reclaimable());
+    expect(reopened.deletedMods().empty(),"Reclaimed content was offered for recovery.");
+    rejected([&]{reopened.restoreDeleted(mod.id,p);});
+    expect(get(user/"Save/Keep.sav")=="save","Restoring a reclaimed mod changed the retained saves.");
+}
+
+void reclaimSpace(const fs::path &root)
+{
+    Manager library(root/"reclaim-library",root/"reclaim-vanilla");
+    Progress p;
+    const auto source = root/"reclaim-source";
+    const auto asset = "Data/INI/Original.ini";
+    const std::string data(65536,'a');
+    put(source/asset,data);
+    auto mod = library.importMod(source,p);
+    mod = library.rename(mod.id,"Original");
+    const auto profile = library.profile(mod.id);
+    put(profile/"Save/Kept.sav","save");
+    put(profile/"ArchivedReplays/Kept.rep","replay");
+    put(profile/"Options.ini","settings");
+    const auto clone = library.clone(mod.id,"Clone",p);
+    const auto original = library.packageContent(mod.digest);
+    library.remove(clone.id,true,{});
+    expect(!library.reclaimable().bytes,"Offered to delete an installed clone's files.");
+
+    // The old package now belongs only to a removed clone and the installed
+    // profile's history. The new package shares the unchanged original file.
+    put(root/"reclaim-patch/Data/INI/New.ini",std::string(32768,'b'));
+    const auto patched = library.applyPatch(mod.id,root/"reclaim-patch",p);
+    const auto latest = library.packageContent(patched.digest);
+    expect(!library.reclaimable().bytes,"Offered to delete a restorable version.");
+    library.remove(mod.id,false,mod.id);
+    expect(!library.reclaimable().bytes,"Offered to delete a mounted version before restart.");
+    std::string active;
+    library.launch(false,active);
+    const auto unrelated = library.root()/"packages"/std::string(64,'f')/"personal.txt";
+    put(unrelated,"unknown");
+    const auto catalog = get(library.root()/"Mods.ini");
+    p.cancel = true;
+    rejected([&]{library.reclaimable(&p);});
+    p.cancel = false;
+    auto plan = library.reclaimable();
+    expect(plan.bytes && plan.profiles==std::vector<std::string>{"Original","Clone"} &&
+           get(original/asset)==data && get(latest/asset)==data,"Preview missed a removed version or changed files.");
+    if (fs::equivalent(original/asset,latest/asset)) {
+        const auto external = root/"still-linked.ini";
+        fs::create_hard_link(original/asset,external);
+        const auto shared = library.reclaimable();
+        expect(shared.bytes < plan.bytes && shared.bytes>0,"Incorrect accounting for shared package files.");
+        rejected([&]{library.reclaim(plan);});
+        fs::remove(external);
+    }
+#ifndef _WIN32
+    fs::create_directory_symlink(profile,latest/"link");
+    rejected([&]{library.reclaim(plan);});
+    fs::remove(latest/"link");
+#endif
+    expect(fs::exists(original) && fs::exists(latest),"A failed check partially deleted the preview.");
+    library.reclaim(plan);
+    expect(!fs::exists(original) && !fs::exists(latest) && !library.reclaimable().bytes &&
+           get(library.root()/"Mods.ini")==catalog && get(unrelated)=="unknown" && get(source/asset)==data &&
+           get(profile/"Save/Kept.sav")=="save" && get(profile/"ArchivedReplays/Kept.rep")=="replay" &&
+           get(profile/"Options.ini")=="settings","Cleanup crossed the package boundary or left unused versions.");
+    put(root/"reclaim-patch"/asset,data);
+    const auto restored = library.importMod(root/"reclaim-patch",p);
+    expect(restored.id==mod.id && restored.digest==patched.digest && get(profile/"Save/Kept.sav")=="save",
+           "Reimport after cleanup did not reconnect the retained profile.");
+    library.remove(restored.id,false,{});
+    plan = library.reclaimable();
+    library.importMod(root/"reclaim-patch",p);
+    rejected([&]{library.reclaim(plan);});
+    expect(fs::exists(latest),"Stale preview removed a reinstalled mod.");
+}
+
+void reclaimDependencies(const fs::path &root)
+{
+    Manager library(root/"reclaim-deps",root/"reclaim-deps-base");
+    Progress p;
+    auto add = [&](const std::string &name) {
+        const auto source = root/"reclaim-inputs"/name;
+        put(source/"Data/INI"/(name+".ini"),std::string(8192,name.front()));
+        return library.importMod(source,p);
+    };
+    const auto a=add("a"), b=add("b"), mid=add("mid"), top=add("top"), unused=add("unused");
+    auto require = [&](const Mod &child, const Mod &parent) {
+        auto rules=library.profileRules(child.id);
+        rules.requirements={library.pin(parent.id)};
+        library.configure(child.id,rules);
+    };
+    require(mid,a);
+    require(top,mid);
+    const auto first=library.preview(top.id).mount.digest;
+    require(mid,b);
+    require(top,mid);
+    for (const auto &mod : {a,b,mid,unused}) library.remove(mod.id,true,{});
+    const auto plan=library.reclaimable();
+    expect(plan.profiles==std::vector<std::string>{"unused"},"Missed a pinned dependency in a current or saved version.");
+    library.reclaim(plan);
+    expect(library.preview(top.id).order.front().digest==b.digest,"Cleanup broke a transitive dependency.");
+    library.restore(top.id,first,p);
+    expect(library.preview(top.id).order.front().digest==a.digest,"Cleanup broke a historical dependency revision.");
+}
+
+void moveProfile(const fs::path &root)
+{
+    const auto home=root/"move-library", vanilla=root/"move-vanilla";
+    Manager library(home,vanilla);
+    Progress p;
+    const auto source=root/"move-original", patch=root/"move-patch", other=root/"move-other";
+    const std::string data(65536,'a');
+    put(source/"Data/INI/Base.ini",data);
+    put(patch/"Data/INI/Extra.ini",std::string(8192,'b'));
+    put(other/"Data/INI/Other.ini","unrelated");
+    const auto base=library.importMod(source,p);
+    const auto original=library.content(base.id), profile=library.profile(base.id);
+    const auto mod=library.applyPatch(base.id,patch,p);
+    const auto sibling=library.importMod(other,p);
+    library.rename(mod.id,"My version");
+    put(profile/"Options.ini","settings");
+    put(profile/"Save/Move.sav","save");
+    put(profile/"ArchivedReplays/Move.rep","replay");
+    fs::create_directories(profile/"Maps");
+    library.select(mod.id);
+    const auto catalog=get(home/"Mods.ini");
+    const auto disk=root/"Other disk";
+    fs::create_directory(disk);
+    const auto marker=home/"locations"/(mod.id+".ini");
+    rejected([&]{library.moveMod("",disk,p);});
+    rejected([&]{library.moveMod(mod.id,original,p);});
+    put(root/"move-game/INIZH.big","game");
+    rejected([&]{library.moveMod(mod.id,root/"move-game",p);});
+    p.cancel=true;
+    rejected([&]{library.moveMod(mod.id,disk,p);});
+    p.cancel=false;
+#ifndef _WIN32
+    fs::create_directory_symlink(other,profile/"link");
+    rejected([&]{library.moveMod(mod.id,disk,p);});
+    fs::remove(profile/"link");
+#endif
+    // Block the last atomic write, after copying and verifying every file.
+    put(home/"locations"/(mod.id+".ini.tmp")/"blocked","keep");
+    rejected([&]{library.moveMod(mod.id,disk,p);});
+    expect(!fs::exists(marker) && fs::is_empty(disk) && get(profile/"Save/Move.sav")=="save" &&
+           get(original/"Data/INI/Base.ini")==data && get(home/"Mods.ini")==catalog,
+           "Failed move changed the original profile or published an incomplete copy.");
+    fs::remove_all(home/"locations"/(mod.id+".ini.tmp"));
+
+    expect(library.moveMod(mod.id,disk,p),"Could not clean up the old mod.");
+    Manager reopened(home,vanilla);
+    const auto moved=reopened.content(mod.id), user=reopened.profile(mod.id);
+    const auto location=moved.parent_path().parent_path();
+    expect(location.parent_path()==fs::canonical(disk) && user==location/"profiles"/mod.id &&
+           get(user/"Options.ini")=="settings" && get(user/"Save/Move.sav")=="save" &&
+           get(user/"ArchivedReplays/Move.rep")=="replay" && fs::is_directory(user/"Maps") &&
+           get(moved/"Data/INI/Base.ini")==data && !fs::exists(original) && !fs::exists(profile) &&
+           !fs::exists(home/"packages"/mod.digest) && !fs::exists(home/"packages"/base.digest) &&
+           get(home/"Mods.ini")==catalog && get(source/"Data/INI/Base.ini")==data,
+           "Move lost profile data, changed identity or left private package files behind.");
+    rejected([&]{reopened.moveMod(mod.id,disk,p);});
+    std::string active;
+    expect(reopened.launch(false,active).digest==mod.digest && active==mod.id,"Moved mod did not launch after restart.");
+    reopened.ready();
+    fs::rename(location,disk/"disconnected");
+    rejected([&]{reopened.profile(mod.id);});
+    rejected([&]{reopened.remove(mod.id,true,{});});
+    expect(!fs::exists(location) && get(home/"Mods.ini")==catalog,"Missing drive triggered a destructive fallback.");
+    reopened.select(sibling.id);
+    expect(reopened.launch(false,active).digest==sibling.digest && reopened.content(sibling.id)==home/"mods"/sibling.id,
+           "Offline storage prevented launching an unrelated profile.");
+    reopened.ready();
+    fs::rename(disk/"disconnected",location);
+    reopened.restore(mod.id,base.digest,p);
+    expect(reopened.applyPatch(mod.id,patch,p).digest==mod.digest && reopened.content(mod.id)==moved,
+           "Restore or patch moved the profile back to local storage.");
+    reopened.importMod(source,p,mod.id);
+    expect(reopened.moveMod(mod.id,root,p) && !fs::exists(location),"Moving a mod a second time left its old location.");
+    const auto newPath=reopened.content(mod.id);
+    reopened.remove(mod.id,false,{});
+    const auto transferred=newPath.parent_path().parent_path();
+    fs::rename(transferred,disk/"unplugged");
+    expect(reopened.deletedMods().at(0).state==Manager::DeletedMod::Unavailable,"Missing drive offered recovery.");
+    rejected([&]{reopened.restoreDeleted(mod.id,p);});
+    fs::rename(disk/"unplugged",transferred);
+    reopened.restoreDeleted(mod.id,p);
+    expect(reopened.content(mod.id)==newPath && fs::is_directory(newPath) &&
+           get(reopened.profile(mod.id)/"Save/Move.sav")=="save","Recovery ignored the moved mod's disk.");
+    reopened.remove(mod.id,false,{});
+    reopened.reclaim(reopened.reclaimable());
+    rejected([&]{reopened.packageContent(base.digest);});
+    expect(reopened.importMod(source,p).id==mod.id && reopened.content(mod.id)==newPath &&
+           get(reopened.profile(mod.id)/"Save/Move.sav")=="save","Reimport lost the selected disk or profile.");
+
+    const auto copy=reopened.clone(sibling.id,"Independent",p);
+    const auto shared=reopened.packageContent(sibling.digest);
+    expect(reopened.moveMod(copy.id,disk,p) && fs::is_directory(shared) &&
+           reopened.preview(sibling.id).mount.digest==sibling.digest && reopened.content(copy.id)!=newPath,
+           "Moving one clone changed another profile or removed shared files.");
+    put(home/"Mods.ini","damaged");
+    rejected([&]{reopened.launch(false,active);});
+    expect(reopened.read().find(mod.id) && reopened.read().find(copy.id) && reopened.read().selected.empty() &&
+           reopened.content(mod.id)==newPath,"Catalog recovery lost a moved mod or selected it automatically.");
 }
 
 void inheritedBlockers(const fs::path &root)
@@ -2431,7 +2712,7 @@ int main(int argc, char **argv)
             if (std::string(argv[1])=="--profile-fixtures") {
                 if (!realProfileChain(temp.path,directory)) return 77;
             } else if (!realPackages(temp.path,directory,std::string(argv[1])=="--direct-fixtures")) return 77;
-        } else if (argc==4 && std::string(argv[1])=="--prepare-game-test") {
+        } else if ((argc==4 || argc==5) && std::string(argv[1])=="--prepare-game-test") {
             // Only accept an empty, newly allocated test profile.
             fs::path user = argv[2];
             expect(fs::is_directory(user) && fs::is_empty(user),"Game test requires an empty directory.");
@@ -2439,6 +2720,10 @@ int main(int argc, char **argv)
             Progress progress;
             auto game = manager.importMod(argv[3],progress);
             manager.select(game.id);
+            if (argc==5) {
+                const auto removed = manager.importMod(argv[4],progress);
+                manager.remove(removed.id,false,{});
+            }
             std::cout << game.id << '\n';
         } else {
             packageFormats(temp.path/"formats");
@@ -2448,6 +2733,10 @@ int main(int argc, char **argv)
             pinnedRecipes(temp.path);
             inheritedBlockers(temp.path);
             legacyRemoval(temp.path);
+            restoreDeletedMod(temp.path);
+            reclaimSpace(temp.path);
+            reclaimDependencies(temp.path);
+            moveProfile(temp.path);
             unicodeProfiles(temp.path);
             selectionVerification(temp.path);
             cloneTransactions(temp.path);

@@ -2,6 +2,7 @@
 #include "Common/ModManager.h"
 #include "Common/ModProfile.h"
 #include "Package.h"
+#include "Storage.h"
 #include "sha256.h"
 #include <algorithm>
 #include <cstdlib>
@@ -37,15 +38,7 @@ bool hex(const std::string &id, size_t n = 24)
     return id.size() == n && id.find_first_not_of("0123456789abcdef") == id.npos;
 }
 
-void plain(const fs::path &path)
-{
-    check(!fs::is_symlink(fs::symlink_status(path)), "Mod storage cannot use a link.");
-#ifdef _WIN32
-    auto flags = GetFileAttributesW(path.c_str());
-    check(flags == INVALID_FILE_ATTRIBUTES || !(flags & FILE_ATTRIBUTE_REPARSE_POINT),
-          "Mod storage cannot use a junction.");
-#endif
-}
+using Storage::plain;
 
 void folder(const fs::path &path)
 {
@@ -59,6 +52,29 @@ bool installedGame(const fs::path &path)
     return fs::exists(path/"INIZH.big") || fs::exists(path/"INI.big") ||
            fs::exists(path/"TexturesZH.big") || fs::exists(path/"Textures.big") ||
            fs::exists(path/"inizh.big") || fs::exists(path/"ini.big") || fs::exists(path/"textures.big");
+}
+
+std::string readLocation(const fs::path &file)
+{
+    plain(file);
+    check(fs::is_regular_file(file) && fs::file_size(file)<=4096,
+          "Mod storage is unavailable. Reconnect the drive and try again.");
+    std::ifstream in(file,std::ios::binary);
+    check(bool(in), "Cannot read the mod storage location.");
+    return std::string(std::istreambuf_iterator<char>(in),{});
+}
+
+std::string storageName(const std::string &id) { return "generals-modernized-"+id; }
+
+fs::path storedPackage(const std::vector<fs::path> &stores, const std::string &digest)
+{
+    for (const auto &root : stores) {
+        const auto path = root/"packages"/digest;
+        plain(path.parent_path());
+        plain(path);
+        if (fs::is_directory(path)) return path;
+    }
+    return {};
 }
 
 void atomicWrite(const fs::path &file, const std::string &text)
@@ -226,6 +242,18 @@ void shareFiles(const fs::path &source, const fs::path &dest, Progress &progress
     }
 }
 
+// A patch or clone can share files with several snapshots. Count an allocation
+// once, and only when this cleanup would unlink its last directory entry.
+struct ReclaimSize {
+    std::map<Storage::FileId,uint64_t> links;
+
+    uint64_t add(const fs::path &file)
+    {
+        const auto info = Storage::fileInfo(file);
+        return info.links==1 || ++links[info.id]==info.links ? info.allocated : 0;
+    }
+};
+
 std::set<std::string> archiveNames(const Mount &data)
 {
     std::set<std::string> names;
@@ -314,8 +342,7 @@ void Manager::prepare() const
 
 fs::path Manager::content(const std::string &id) const
 {
-    check(hex(id), "Invalid mod ID.");
-    auto path = directory/"mods"/id;
+    auto path = storage(id)/"mods"/id;
     plain(path.parent_path());
     plain(path);
     return path;
@@ -323,11 +350,49 @@ fs::path Manager::content(const std::string &id) const
 
 fs::path Manager::profile(const std::string &id) const
 {
-    check(hex(id), "Invalid profile ID.");
-    auto path = directory/"profiles"/id;
+    auto path = storage(id)/"profiles"/id;
     plain(path.parent_path());
     plain(path);
     return path;
+}
+
+// Keep the catalog and recipes local. A missing drive must never redirect
+// writes to a new, empty profile or to a different disk at the same mount.
+fs::path Manager::storage(const std::string &id) const
+{
+    check(hex(id), "Invalid mod ID.");
+    const auto file = directory/"locations"/(id+".ini");
+    plain(file.parent_path());
+    plain(file);
+    if (!fs::exists(file)) return directory;
+    const auto record = readLocation(file);
+    check(record.size()>25 && hex(record.substr(0,24)) && record[24]=='\n' &&
+          record.find('\0')==record.npos, "Invalid mod storage record.");
+    const auto root = fs::u8path(record.substr(25));
+    check(root.is_absolute() && root.lexically_normal()==root && root.filename()==storageName(id),
+          "Invalid mod storage path.");
+    plain(root);
+    check(readLocation(root/"Storage.id")==record && fs::canonical(root)==root,
+          "This drive does not contain the expected mod. Reconnect the original drive.");
+    for (const auto *name : {"mods","profiles","packages"}) {
+        plain(root/name);
+        check(fs::is_directory(root/name), "The mod storage folder is incomplete.");
+    }
+    return root;
+}
+
+std::vector<fs::path> Manager::packageStores(const Library &catalog) const
+{
+    std::vector<fs::path> stores{directory};
+    for (const auto &mod : catalog.mods) {
+        try {
+            const auto root = storage(mod.id);
+            if (root!=directory) stores.push_back(root);
+        } catch (const std::runtime_error &) {
+            // An offline profile must not block unrelated mods or cleanup.
+        }
+    }
+    return stores;
 }
 
 Library Manager::read() const
@@ -419,7 +484,8 @@ Mod Manager::importMod(const fs::path &file, Progress &progress, const std::stri
 {
     prepare();
     auto catalog = read();
-    Staging stage(directory,file);
+    const auto work = replace.empty() ? directory : storage(replace);
+    Staging stage(work,file);
     extract(file,stage.path,progress);
     auto data = inspect(stage.path,&progress);
     if (!fs::exists(directory/"package-rules"/(data.digest+".ini"))) {
@@ -439,7 +505,7 @@ Mod Manager::importMod(const fs::path &file, Progress &progress, const std::stri
             match = candidate;
         }
         if (match) {
-            Staging canonical(directory,{});
+            Staging canonical(work,{});
             std::map<std::string,std::string> remaining = data.fileDigests;
             std::map<std::string,fs::path> paths;
             for (const auto &entry : fs::recursive_directory_iterator(stage.path)) if (entry.is_regular_file())
@@ -643,12 +709,10 @@ std::string Manager::exportRules(const PackageRules &rootRules) const
 fs::path Manager::packageContent(const std::string &digest) const
 {
     check(hex(digest,64), "Invalid package digest.");
-    const auto path = directory/"packages"/digest;
-    plain(path.parent_path());
-    plain(path);
-    if (fs::is_directory(path)) return path;
-    // Upgrade an existing library lazily; original profile folders remain valid.
     const auto catalog = read();
+    const auto path = storedPackage(packageStores(catalog),digest);
+    if (!path.empty()) return path;
+    // Upgrade an existing library lazily; original profile folders remain valid.
     for (const auto &m : catalog.mods) if (m.installed && m.digest == digest) return content(m.id);
     throw std::runtime_error("Missing package " + digest);
 }
@@ -967,10 +1031,13 @@ void Manager::configure(const std::string &id, const PackageRules &rules, Progre
     // Retain all referenced versions before a profile can depend on them.
     Progress localProgress;
     auto &operation = progress ? *progress : localProgress;
+    const auto local = storage(id);
     for (const auto &version : checked.order) {
-        const auto target = directory/"packages"/version.digest;
+        // Shared parents stay available even when a removable disk is offline.
+        const auto &root = version.digest==rules.digest ? local : directory;
+        const auto target = root/"packages"/version.digest;
         if (fs::exists(target)) continue;
-        Staging stage(directory,{});
+        Staging stage(root,{});
         shareFiles(packageContent(version.digest),stage.path,operation);
         fs::rename(stage.path,target);
     }
@@ -1077,7 +1144,7 @@ Mod Manager::restore(const std::string &id, const std::string &fingerprint, Prog
     const auto resolved=resolve(next,source,version->rules,false,&progress);
     check(resolved.conflicts.empty(), "Pinned package choices have unresolved conflicts.");
     check(effectiveFingerprint(resolved.mount.digest,next.priority)==fingerprint, "Pinned package rules changed.");
-    Staging stage(directory,{});
+    Staging stage(storage(id),{});
     shareFiles(source,stage.path,progress);
     publish(catalog,next,stage.path,true,progress,&version->rules);
     return *read().find(next.id);
@@ -1152,7 +1219,7 @@ Mod Manager::applyPatch(const std::string &id, const fs::path &file, Progress &p
     check(installed && id != catalog.pendingRemoval, "Select an installed mod to patch.");
     check(id != activeId, "Switch to Vanilla and restart before patching this mod.");
     const auto original = content(id);
-    Staging stage(directory,file);
+    Staging stage(storage(id),file);
     extract(file,stage.path,progress);
     auto rules=profileRules(id);
     std::set<std::string> omitted;
@@ -1212,13 +1279,22 @@ Mod Manager::applyPatch(const std::string &id, const fs::path &file, Progress &p
     return *read().find(next.id);
 }
 
-void Manager::publish(Library &catalog, const Mod &next, const fs::path &stage, bool replace, Progress &progress, const PackageRules *nextRules) const
+void Manager::publish(Library &catalog, const Mod &next, const fs::path &input, bool replace, Progress &progress, const PackageRules *nextRules) const
 {
     auto target = content(next.id);
+    const auto root = storage(next.id);
+    // A repair or reimport only discovers the profile after extraction. The
+    // final rename and its rollback must stay on the destination filesystem.
+    std::optional<Staging> relocated;
+    if (input.parent_path()!=root) {
+        relocated.emplace(root,fs::path{});
+        shareFiles(input,relocated->path,progress);
+    }
+    const auto &stage = relocated ? relocated->path : input;
     // A version survives profile updates/removal. All copies share read-only
     // file contents; publication always replaces directory entries.
     auto retain = [&](const fs::path &source, const std::string &digest) {
-        const auto version = directory/"packages"/digest;
+        const auto version = root/"packages"/digest;
         plain(version);
         if (fs::exists(version)) {
             bool intact = false;
@@ -1230,7 +1306,7 @@ void Manager::publish(Library &catalog, const Mod &next, const fs::path &stage, 
             plain(version);
             fs::remove_all(version);
         }
-        Staging snapshot(directory,{});
+        Staging snapshot(root,{});
         shareFiles(source,snapshot.path,progress);
         fs::rename(snapshot.path,version);
     };
@@ -1243,10 +1319,16 @@ void Manager::publish(Library &catalog, const Mod &next, const fs::path &stage, 
         if (intact) retain(target,previous->digest);
     }
     retain(stage,next.digest);
-    auto backup = directory/("backup-" + next.id);
     check(!progress.cancel, "Import cancelled.");
     Mod published=next;
     if (nextRules) published.ruleStamp=storeRules(*nextRules);
+    commitContent(catalog,published,stage,replace);
+}
+
+void Manager::commitContent(Library &catalog, const Mod &published, const fs::path &stage, bool replace) const
+{
+    const auto target = content(published.id);
+    const auto backup = stage.parent_path()/("backup-" + published.id);
     bool exists = fs::exists(target);
     if (exists) {
         check(replace && !fs::exists(backup), "Mod folder already exists.");
@@ -1254,7 +1336,7 @@ void Manager::publish(Library &catalog, const Mod &next, const fs::path &stage, 
     }
     try {
         fs::rename(stage,target);
-        auto it = std::find_if(catalog.mods.begin(), catalog.mods.end(),[&](const Mod &m){return m.id==next.id;});
+        auto it = std::find_if(catalog.mods.begin(), catalog.mods.end(),[&](const Mod &m){return m.id==published.id;});
         if (it == catalog.mods.end()) catalog.mods.push_back(published);
         else *it = published;
         save(catalog);
@@ -1345,11 +1427,12 @@ void Manager::remove(const std::string &id, bool eraseProfile, const std::string
     // Older libraries predate the shared version pool. Removing such a
     // profile must not discard the only assets referenced by its recordings.
     const auto *previous=catalog.find(id);
-    const auto version=directory/"packages"/previous->digest;
+    const auto root=storage(id);
+    const auto version=root/"packages"/previous->digest;
     plain(version);
     if (!fs::exists(version) && fs::is_directory(files)) {
         Progress progress;
-        Staging snapshot(directory,{});
+        Staging snapshot(root,{});
         shareFiles(files,snapshot.path,progress);
         fs::rename(snapshot.path,version);
     }
@@ -1360,21 +1443,233 @@ void Manager::remove(const std::string &id, bool eraseProfile, const std::string
     if (eraseProfile) fs::remove_all(user);
 }
 
+std::vector<Manager::DeletedMod> Manager::deletedMods(Progress *progress) const
+{
+    const auto catalog = read();
+    const auto stores = packageStores(catalog);
+    std::vector<DeletedMod> result;
+    for (const auto &mod : catalog.mods) {
+        Package::poll(progress);
+        if (mod.id==catalog.pendingRemoval) {
+            result.push_back({mod.id,mod.label(),DeletedMod::PendingRemoval});
+        } else if (!mod.installed) {
+            try {
+                const auto user = profile(mod.id);
+                // Reclaim keeps catalog rows for later reimport. Only offer
+                // recovery when the actual installed version is still stored.
+                if (storedPackage(stores,mod.digest).empty()) continue;
+                result.push_back({mod.id,mod.label(),fs::is_directory(user) ?
+                                  DeletedMod::WithProfile : DeletedMod::ModOnly});
+            } catch (const std::runtime_error &) {
+                result.push_back({mod.id,mod.label(),DeletedMod::Unavailable});
+            }
+        }
+    }
+    return result;
+}
+
+Mod Manager::restoreDeleted(const std::string &id, Progress &progress)
+{
+    prepare();
+    const auto revision = catalogRevision(directory);
+    auto catalog = read();
+    const auto it = std::find_if(catalog.mods.begin(),catalog.mods.end(),[&](const Mod &m){return m.id==id;});
+    check(it!=catalog.mods.end() && (!it->installed || id==catalog.pendingRemoval), "Select a deleted mod.");
+    Package::poll(&progress);
+    if (id==catalog.pendingRemoval) {
+        // The running profile and its saves are still intact until restart.
+        catalog.pendingRemoval.clear();
+        catalog.deleteProfile=false;
+        if (catalog.selected.empty()) catalog.selected=id;
+        save(catalog);
+        return *it;
+    }
+
+    const auto root = storage(id);
+    const auto user = profile(id);
+    check(!fs::exists(user) || fs::is_directory(user), "The mod profile folder is unavailable.");
+    check(!fs::exists(content(id)), "The mod folder already exists. Check its files before restoring.");
+    // Prefer the profile's own disk so shared files can be linked in place.
+    auto source = storedPackage({root},it->digest);
+    if (source.empty()) source = storedPackage(packageStores(catalog),it->digest);
+    check(!source.empty(), "The mod files are no longer available. Reimport this version.");
+    Staging stage(root,{});
+    shareFiles(source,stage.path,progress);
+    Mod restored = *it;
+    restored.installed = true;
+    // Verify the staged bytes and the exact dependency choices. Leave the
+    // retained snapshot, profile and next-launch selection untouched.
+    const auto checked = resolve(restored,stage.path,savedRules(restored),false,&progress);
+    if (!checked.conflicts.empty()) throw std::runtime_error(checked.conflicts.front());
+    restored.blocker = checked.mount.blocker;
+    Package::poll(&progress);
+    check(catalogRevision(directory)==revision && storage(id)==root, "Mods changed during recovery. Try again.");
+    commitContent(catalog,restored,stage.path,false);
+    return restored;
+}
+
+std::set<std::string> Manager::requiredPackages(const Library &catalog, const std::string &except,
+                                                Progress *progress) const
+{
+    std::set<std::string> keep;
+    std::set<std::pair<std::string,std::string>> visited;
+    std::vector<PackageRequirement> parents;
+    auto protect = [&](const PackageRules &rules) {
+        keep.insert(rules.digest);
+        for (const auto &parent : rules.requirements)
+            if (visited.emplace(parent.digest,parent.ruleStamp).second) parents.push_back(parent);
+    };
+    for (const auto &mod : catalog.mods) {
+        Package::poll(progress);
+        if (!mod.installed || mod.id==except) continue;
+        // Includes the running profile while its removal awaits restart.
+        protect(savedRules(mod));
+        for (const auto &version : history(mod.id)) protect(version.rules);
+    }
+    // Different revisions of a shared parent may pin different ancestors.
+    while (!parents.empty()) {
+        Package::poll(progress);
+        const auto parent = std::move(parents.back());
+        parents.pop_back();
+        protect(packageRules(parent.digest,parent.ruleStamp));
+    }
+    return keep;
+}
+
+bool Manager::moveMod(const std::string &id, const fs::path &parent, Progress &progress)
+{
+    prepare();
+    const auto revision = catalogRevision(directory);
+    const auto catalog = read();
+    const auto *mod = catalog.find(id);
+    check(mod && id!=catalog.pendingRemoval, "Select an installed mod to move.");
+    check(id!=activeId, "Switch to Vanilla and restart before moving the running mod.");
+    const auto source = storage(id);
+    check(fs::is_directory(content(id)), "The installed mod folder is missing.");
+    plain(parent);
+    check(fs::is_directory(parent), "Choose an existing folder for this mod.");
+    const auto chosen = fs::canonical(parent);
+    for (auto p=chosen; ; p=p.parent_path()) {
+        check(!fs::equivalent(p,directory) && !fs::exists(p/"Storage.id") && !installedGame(p),
+              "Choose a folder outside the game and existing mod storage.");
+        if (p==p.root_path()) break;
+    }
+    const auto destination = chosen/storageName(id);
+    plain(destination);
+    check(!fs::exists(destination), "This folder already contains the mod. Choose a different folder.");
+    check((destination/"profiles"/id).string().size()+1<1024, "Choose a shorter mod storage path.");
+
+    // A shared snapshot in the local library must stay there for other
+    // profiles. Private snapshots move with their owner, including old patches.
+    const auto keep = requiredPackages(catalog,id,&progress);
+    std::set<std::string> versions{mod->digest};
+    for (const auto &version : history(id)) versions.insert(version.rules.digest);
+    std::vector<fs::path> trees{fs::path("mods")/id,fs::path("profiles")/id};
+    for (const auto &digest : versions) {
+        if (source==directory && keep.count(digest)) continue;
+        const auto tree = fs::path("packages")/digest;
+        if (!activeId.empty() && keep.count(digest)) {
+            const auto uses = affectedProfiles(digest);
+            check(std::find(uses.begin(),uses.end(),activeId)==uses.end() || !fs::exists(source/tree),
+                  "Switch to Vanilla and restart before moving files used by the running mod.");
+        }
+        trees.push_back(tree);
+    }
+    const auto location = directory/"locations"/(id+".ini");
+    folder(location.parent_path());
+    const auto record = freshId({})+"\n"+destination.u8string();
+    const bool clean = Storage::transfer(source,destination,trees,progress,[&] {
+        check(catalogRevision(directory)==revision && storage(id)==source,
+              "The mod library changed during the move. Try again.");
+        atomicWrite(destination/"Storage.id",record);
+        // This single replacement switches content, profile and snapshots
+        // together. Until it succeeds the entire old tree is still usable.
+        atomicWrite(location,record);
+    });
+    if (source!=directory && clean) {
+        std::error_code error;
+        for (const auto *name : {"mods","profiles","packages","Storage.id"}) fs::remove(source/name,error);
+        fs::remove(source,error);
+        if (error) return false;
+    }
+    return clean;
+}
+
+Manager::ReclaimPlan Manager::reclaimable(Progress *progress) const
+{
+    ReclaimPlan plan;
+    plan.origin = directory;
+    plan.revision = catalogRevision(directory);
+    const auto catalog = read();
+    const auto keep = requiredPackages(catalog,{},progress);
+
+    // Only consider versions belonging to known, removed profiles. A missing
+    // catalog or an unrecognized folder is never evidence that files are unused.
+    std::map<std::string,std::set<std::string>> removed;
+    for (const auto &mod : catalog.mods) if (!mod.installed) {
+        removed[mod.digest].insert(mod.id);
+        for (const auto &version : history(mod.id)) removed[version.rules.digest].insert(mod.id);
+    }
+
+    ReclaimSize size;
+    std::set<std::string> affected;
+    for (const auto &root : packageStores(catalog)) for (const auto &[digest,ids] : removed) {
+        if (keep.count(digest)) continue;
+        const auto path = root/"packages"/digest;
+        plain(path.parent_path());
+        plain(path);
+        if (!fs::is_directory(path)) continue;
+        for (const auto &entry : fs::recursive_directory_iterator(path)) {
+            Package::poll(progress);
+            plain(entry.path());
+            if (entry.is_directory()) continue;
+            check(entry.is_regular_file(), "Unsupported file in managed content.");
+            plan.bytes += size.add(entry.path());
+            ++plan.files;
+        }
+        plan.packages.push_back(path);
+        affected.insert(ids.begin(),ids.end());
+    }
+    for (const auto &mod : catalog.mods)
+        if (affected.count(mod.id)) plan.profiles.push_back(mod.label());
+    check(catalogRevision(directory)==plan.revision, "Mods changed during the scan. Check again.");
+    return plan;
+}
+
+void Manager::reclaim(const ReclaimPlan &plan) const
+{
+    // Confirmation can sit open while the library changes. Resolve every
+    // reference again and delete only the package directories we just checked.
+    const auto current = reclaimable();
+    check(current.bytes && current.origin==plan.origin && current.revision==plan.revision &&
+          current.packages==plan.packages && current.profiles==plan.profiles &&
+          current.files==plan.files && current.bytes==plan.bytes,
+          "Mod files changed. Check reclaimable space again.");
+    for (const auto &path : current.packages) {
+        plain(path.parent_path());
+        plain(path);
+        fs::remove_all(path);
+    }
+}
+
 Mount Manager::launch(bool vanillaOnly, std::string &id)
 {
     id.clear();
     if (vanillaOnly || !fs::exists(directory)) return {};
-    if (!fs::exists(directory/"Mods.ini") && !fs::exists(directory/"mods")) return {};
+    if (!fs::exists(directory/"Mods.ini") && !fs::exists(directory/"mods") && !fs::exists(directory/"locations")) return {};
     prepare();
     // The launch lock is held and no import worker has been started yet.
     // Only the manager's numeric staging directories may be discarded.
-    for (const auto &entry : fs::directory_iterator(directory)) {
-        auto name = entry.path().filename().u8string();
-        if (name.compare(0,6,"stage-") || name.size() <= 6 || name.size() > 16 ||
-            name.find_first_not_of("0123456789",6) != name.npos || !entry.is_directory()) continue;
-        plain(entry.path());
-        fs::remove_all(entry.path());
-    }
+    auto clearStaging = [](const fs::path &root) {
+        for (const auto &entry : fs::directory_iterator(root)) {
+            auto name = entry.path().filename().u8string();
+            if (name.compare(0,6,"stage-") || name.size() <= 6 || name.size() > 16 ||
+                name.find_first_not_of("0123456789",6) != name.npos || !entry.is_directory()) continue;
+            plain(entry.path());
+            fs::remove_all(entry.path());
+        }
+    };
+    clearStaging(directory);
     Library catalog;
     bool corrupt = false;
     try {
@@ -1413,32 +1708,45 @@ Mount Manager::launch(bool vanillaOnly, std::string &id)
     // A crash between rename and publication can leave a complete copy
     // without a catalog row. Re-index it, never auto-select recovered data.
     bool changed = corrupt;
-    for (const auto &entry : fs::directory_iterator(directory/"mods")) {
-        auto key = entry.path().filename().u8string();
+    auto recover = [&](const std::string &key) {
         if (!hex(key) || std::any_of(catalog.mods.begin(), catalog.mods.end(),
-            [&](const Mod &m) { return m.id == key; })) continue;
+            [&](const Mod &m) { return m.id == key; })) return;
         try {
             auto data = inspect(content(key));
-
             catalog.mods.push_back({key,data.title.empty() ? "Recovered " + key.substr(0,8) : data.title,
                                     data.digest,data.blocker});
             changed = true;
         } catch (const std::runtime_error &) {
             // An invalid orphan must not prevent use of the other mods.
         }
-    }
+    };
+    for (const auto &entry : fs::directory_iterator(directory/"mods")) recover(entry.path().filename().u8string());
+    const auto locations = directory/"locations";
+    plain(locations);
+    if (fs::is_directory(locations)) for (const auto &entry : fs::directory_iterator(locations))
+        if (entry.path().extension()==".ini") recover(entry.path().stem().u8string());
     if (changed) save(catalog);
     if (corrupt) {
         ready();
         throw std::runtime_error("Damaged Mods.ini backed up. Check the recovered mods before selecting one.");
     }
     if (!catalog.pendingRemoval.empty()) {
-        remove(catalog.pendingRemoval,catalog.deleteProfile,{});
-        catalog = read();
+        bool online = true;
+        try { storage(catalog.pendingRemoval); }
+        catch (const std::runtime_error &) { online = false; }
+        if (online) {
+            remove(catalog.pendingRemoval,catalog.deleteProfile,{});
+            catalog = read();
+        }
     }
     for (const auto &item : catalog.mods) {
-        auto backup = directory/("backup-"+item.id);
-        if (!item.installed || !fs::exists(backup)) continue;
+        if (!item.installed) continue;
+        fs::path root;
+        try { root = storage(item.id); }
+        catch (const std::runtime_error &) { continue; } // Offline. Activation reports the missing drive.
+        if (root!=directory) clearStaging(root);
+        auto backup = root/("backup-"+item.id);
+        if (!fs::exists(backup)) continue;
         plain(backup);
         auto path = content(item.id);
         auto matches = [&](const fs::path &dir) {

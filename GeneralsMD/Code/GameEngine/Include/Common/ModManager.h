@@ -6,6 +6,7 @@
 #include <functional>
 #include <map>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -133,6 +134,21 @@ struct PackagePreview {
 };
 class Manager {
 public:
+    struct DeletedMod {
+        enum State { WithProfile, ModOnly, PendingRemoval, Unavailable };
+        std::string id, name;
+        State state;
+    };
+    struct ReclaimPlan {
+        uint64_t bytes = 0;
+        std::vector<std::string> profiles;
+    private:
+        friend class Manager;
+        fs::path origin;
+        std::string revision;
+        std::vector<fs::path> packages;
+        size_t files = 0;
+    };
     class Selection {
         friend class Manager;
         Selection() = default;
@@ -178,10 +194,19 @@ public:
     void select(const std::string &id, std::optional<FilePriority> priority = {},
                 std::optional<WaterRendering> water = {}, std::optional<CloudRendering> clouds = {});
     void remove(const std::string &id, bool eraseProfile, const std::string &running);
+    std::vector<DeletedMod> deletedMods(Progress *progress = nullptr) const;
+    Mod restoreDeleted(const std::string &id, Progress &progress);
+    // False means the verified destination is live but some old files remain.
+    bool moveMod(const std::string &id, const fs::path &parent, Progress &progress);
+    ReclaimPlan reclaimable(Progress *progress = nullptr) const;
+    void reclaim(const ReclaimPlan &plan) const;
     Mount launch(bool vanillaOnly, std::string &id);
     void ready();
 private:
     fs::path directory, base;
+    fs::path storage(const std::string &id) const;
+    std::vector<fs::path> packageStores(const Library &catalog) const;
+    std::set<std::string> requiredPackages(const Library &catalog, const std::string &except, Progress *progress) const;
     void prepare() const;
     void save(const Library &catalog) const;
     PackageRules savedRules(const Mod &mod) const;
@@ -190,6 +215,7 @@ private:
     void remember(const Mod &mod, const PackageRules &rules, const Mount &mount) const;
     void publish(Library &catalog, const Mod &next, const fs::path &stage, bool replace, Progress &progress,
                  const PackageRules *nextRules = nullptr) const;
+    void commitContent(Library &catalog, const Mod &published, const fs::path &stage, bool replace) const;
 };
 
 // File changes affect the next process. Render-only preferences can change on Accept.
