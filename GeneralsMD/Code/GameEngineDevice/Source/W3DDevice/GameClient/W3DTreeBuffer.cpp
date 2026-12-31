@@ -64,6 +64,8 @@ enum
 #include "W3DDevice/GameClient/W3DWater.h"
 
 #include <algorithm>
+#include <cstdlib>
+#include <cstdio>
 #include <climits>
 #include <stdio.h>
 #include <string.h>
@@ -151,20 +153,20 @@ W3DTreeBuffer::W3DTreeTextureClass::W3DTreeTextureClass(unsigned width, unsigned
 
 // Classify each mesh once while the CPU still has the top mip of the atlas.
 // Tree instances reuse the mask on refills, including live option changes.
-static void markLeafCards(TTreeType &tree, const D3DLOCKED_RECT &atlas, int width, int height)
+static void markLeafCards(TTreeType &tree, MeshModelClass *model, std::vector<unsigned char> &mask,
+	const D3DLOCKED_RECT &atlas, int width, int height)
 {
 	using namespace FoliagePlacement;
-	tree.m_leafMask.clear();
-	if (!tree.m_mesh || tree.m_tileWidth <= 0 || nameHas(tree.m_data->m_modelName.str(), "bush")) return;
+	mask.clear();
+	if (!model || tree.m_tileWidth <= 0 || nameHas(tree.m_data->m_modelName.str(), "bush")) return;
 	const int size = tree.m_tileWidth*TILE_PIXEL_EXTENT / (tree.m_halfTile ? 2 : 1);
 	const int x = tree.m_textureOrigin.x, y = tree.m_textureOrigin.y + (tree.m_halfTile ? TILE_PIXEL_EXTENT/2 : 0);
 	if (x < 0 || y < 0 || x+size > width || y+size > height) return;
-	auto *model = tree.m_mesh->Peek_Model();
 	const Vector3 *vertices = model->Get_Vertex_Array();
 	const Vector2 *uv = model->Get_UV_Array_By_Index(0);
 	const TriIndex *tris = model->Get_Polygon_Array();
 	if (!vertices || !uv || !tris) return;
-	tree.m_leafMask.resize(model->Get_Vertex_Count(),0);
+	mask.resize(model->Get_Vertex_Count(),0);
 	const auto corner = [&](unsigned i) -> Leaves::Corner {
 		return {WWMath::Clamp(uv[i].U,0.f,1.f),WWMath::Clamp(uv[i].V,0.f,1.f),
 			(vertices[i].Z-tree.m_minZ)*tree.m_invHeight};
@@ -176,9 +178,9 @@ static void markLeafCards(TTreeType &tree, const D3DLOCKED_RECT &atlas, int widt
 	};
 	for (int i=0; i<model->Get_Polygon_Count(); ++i) {
 		const unsigned a=tris[i].I, b=tris[i].J, c=tris[i].K;
-		if (a>=tree.m_leafMask.size() || b>=tree.m_leafMask.size() || c>=tree.m_leafMask.size()) continue;
+		if (a>=mask.size() || b>=mask.size() || c>=mask.size()) continue;
 		if (Leaves::cutout(corner(a),corner(b),corner(c),gap))
-			tree.m_leafMask[a]=tree.m_leafMask[b]=tree.m_leafMask[c]=1;
+			mask[a]=mask[b]=mask[c]=1;
 	}
 }
 
@@ -252,8 +254,24 @@ int W3DTreeBuffer::W3DTreeTextureClass::update(W3DTreeBuffer *buffer)
 
 		// The tile data goes away after upload. Inspect it once now so even a
 		// mid-match toggle can reuse the mask without a GPU readback.
-		for (int type=0; type<buffer->m_numTreeTypes; ++type)
-			markLeafCards(buffer->m_treeTypes[type],locked_rect,surface_desc.Width,surface_desc.Height);
+		for (int type=0; type<buffer->m_numTreeTypes; ++type) {
+			auto &tree=buffer->m_treeTypes[type];
+			if (!tree.m_mesh) continue;
+			markLeafCards(tree,tree.m_mesh->Peek_Model(),tree.m_leafMask,locked_rect,surface_desc.Width,surface_desc.Height);
+			if (!tree.m_canopy && !tree.m_leafMask.empty() && !buffer->m_alwaysVisible) {
+				tree.m_canopy=tree.m_mesh->Build_Tree_Canopy(tree.m_data->m_modelName.str(),tree.m_leafMask.data());
+				if (tree.m_canopy) {
+					// Keep gameplay bounds unchanged. Only the view needs room for projecting branches.
+					const auto *v=tree.m_canopy->Get_Vertex_Array();
+					for (int i=0; i<tree.m_canopy->Get_Vertex_Count(); ++i) {
+						const float extra=(v[i]+tree.m_offset-tree.m_bounds.Center).Length()-tree.m_bounds.Radius;
+						tree.m_canopyExtraRadius=max(tree.m_canopyExtraRadius,extra);
+					}
+				}
+			}
+			if (tree.m_canopy)
+				markLeafCards(tree,tree.m_canopy,tree.m_canopyLeafMask,locked_rect,surface_desc.Width,surface_desc.Height);
+		}
 	}
 	DX8_ErrorCode(surface_level->UnlockRect());
 	surface_level->Release();
@@ -538,6 +556,7 @@ void W3DTreeBuffer::cull(const CameraClass * camera, const CameraClass *sunCamer
 				stretchX, stretchY);
 		// Keep one shared buffer for both views. A tree outside the screen can still
 		// cast onto it; reculling to just the screen would also rebuild it twice a frame.
+		m_trees[curTree].sunOnly = !visible;
 		if (!visible && sunCamera && type >= 0 && m_treeTypes[type].m_mesh != 0
 			&& !sunCamera->Cull_Sphere(bounds)) {
 			const Int vertices = m_treeTypes[type].m_mesh->Peek_Model()->Get_Vertex_Count();
@@ -962,35 +981,38 @@ round every drawn size grows by the jitter's share of the radius and of the midd
 the foot.  Off, the bounds as they always were. */
 SphereClass W3DTreeBuffer::cullBounds(const TTree &tree) const
 {
+	SphereClass base=tree.bounds;
+	if (tree.treeType>=0 && TheGlobalData->m_enhancedTrees && !TheGlobalData->m_classicGraphics)
+		base.Radius+=m_treeTypes[tree.treeType].m_canopyExtraRadius*tree.scale;
 	if (tree.flood == FloodPhysics::TreeState::Floating) {
 		if (const auto *pose = FloodPhysics::treePose(tree.drawableID)) {
-			SphereClass bounds = tree.bounds;
+			SphereClass bounds = base;
 			bounds.Center = pose->Get_Translation();
-			bounds.Radius = (tree.bounds.Radius + (tree.bounds.Center-tree.location).Length()) * 1.62f;
+			bounds.Radius = (base.Radius + (base.Center-tree.location).Length()) * 1.62f;
 			return bounds;
 		}
 	}
 #if defined(ZH_RENDERER_SDL_GPU)
 	if (const auto *pose = reaction(tree); pose && pose->start >= 0) {
-		SphereClass bounds = tree.bounds;
+		SphereClass bounds = base;
 		bounds.Center = tree.location;
-		bounds.Radius = (tree.bounds.Radius + (tree.bounds.Center-tree.location).Length()) * 1.62f;
+		bounds.Radius = (base.Radius + (base.Center-tree.location).Length()) * 1.62f;
 		return bounds;
 	}
 #endif
 	// Culling precedes the refill. Use the requested geometry when an option change
 	// invalidates the buffers, including when the sun pass is first this frame.
 	if (!W3DGrassBuffer::wanted()) {
-		return tree.bounds;
+		return base;
 	}
 	// Across, the size alone: 0.8 to 1.2 about the foot.  Up, the size and the height together: 0.64
 	// to 1.62 about the foot, so the middle goes up to 1.13 of its height over the foot.  Round that
 	// middle every drawn point lies within the radius times the largest stretch (1.62, up) plus how
 	// far the stretches can move the sphere's own middle: 0.2 of its offset across, 0.49 of it up.
-	const Vector3 offset = tree.bounds.Center - tree.location;
-	SphereClass grown = tree.bounds;
+	const Vector3 offset = base.Center - tree.location;
+	SphereClass grown = base;
 	grown.Center.Z = tree.location.Z + offset.Z * 1.13f;
-	grown.Radius = tree.bounds.Radius * 1.62f
+	grown.Radius = base.Radius * 1.62f
 		+ sqrtf(0.04f * (offset.X * offset.X + offset.Y * offset.Y) + 0.2401f * offset.Z * offset.Z);
 	return grown;
 }
@@ -1043,6 +1065,12 @@ Bool W3DTreeBuffer::getTreeForFoliage(Int i, Vector3 *location, Bool *conifer) c
 	return TRUE;
 }
 
+// One choice per filled slot, shared by colour, shadows, reflections and in-place motion.
+static MeshModelClass *treeDrawModel(const TTree &tree, const TTreeType &type)
+{
+	return tree.compact ? type.m_canopy : type.m_mesh->Peek_Model();
+}
+
 //=============================================================================
 // W3DTreeBuffer::loadTreesInVertexAndIndexBuffers
 //=============================================================================
@@ -1077,12 +1105,72 @@ void W3DTreeBuffer::loadTreesInVertexAndIndexBuffers(RefRenderObjListIterator *p
 	Int curTree=0;
 	Int bNdx;
 	for (bNdx=0; bNdx<MAX_BUFFERS; ++bNdx) m_shadowRanges[bNdx].clear();
-	// A slot is only a tree's while this fill gives it one: updateVertexBuffer writes a moved tree
-	// into its slot alone, and a slot left over from an older fill now holds some other tree.
-	// The fill writes every tree it takes in as it stands, so nothing moved is left to write.
-	for (curTree=0; curTree<m_numTrees; curTree++) {
-		m_trees[curTree].bufferNdx = -1;
-		m_trees[curTree].moved = false;
+	// Reserve all admitted source trees first, including shadow casters.
+	// Leave the same buffer of slack as cull() for partially filled tails.
+	long long vertices=(MAX_BUFFERS-1)*MAX_TREE_VERTEX, indices=(MAX_BUFFERS-1)*MAX_TREE_INDEX;
+	struct Candidate { TTree *tree; Int extraVertices, extraIndices; };
+	std::vector<Candidate> candidates;
+	long long wantedVertices=0, wantedIndices=0;
+	for (curTree=0; curTree<m_numTrees; ++curTree) {
+		// A stale slot would let a moved tree overwrite another tree's vertices.
+		auto &tree=m_trees[curTree];
+		tree.bufferNdx=-1;
+		tree.moved=false;
+		tree.compact=false;
+		if (!m_enhancedTreesBaked || m_alwaysVisible || !tree.visible || tree.treeType<0) continue;
+		const auto &type=m_treeTypes[tree.treeType];
+		if (!type.m_mesh) continue;
+		auto *source=type.m_mesh->Peek_Model();
+		vertices-=source->Get_Vertex_Count();
+		indices-=3*source->Get_Polygon_Count();
+		if (type.m_canopy) {
+			Int dv=type.m_canopy->Get_Vertex_Count()-source->Get_Vertex_Count();
+			Int di=3*(type.m_canopy->Get_Polygon_Count()-source->Get_Polygon_Count());
+			if (dv<=0 && di<=0) {
+				tree.compact=true;
+				vertices-=dv;
+				indices-=di;
+			} else {
+				candidates.push_back({&tree,dv,di});
+				wantedVertices+=max(0,dv);
+				wantedIndices+=max(0,di);
+			}
+		}
+	}
+	if (wantedVertices>vertices || wantedIndices>indices) {
+		std::sort(candidates.begin(),candidates.end(),[](const Candidate &first,const Candidate &second) {
+			const auto *a=first.tree, *b=second.tree;
+			if (a->sunOnly!=b->sunOnly) return !a->sunOnly;
+			return a->sortKey==b->sortKey ? a<b : a->sortKey<b->sortKey;
+		});
+	}
+	for (const auto &c : candidates) {
+		if (c.extraVertices<=vertices && c.extraIndices<=indices) {
+			c.tree->compact=true;
+			vertices-=c.extraVertices;
+			indices-=c.extraIndices;
+		}
+	}
+	// Unusually large mod meshes can waste more than one buffer between
+	// batches. Verify exact packing before expanding any tree in a busy view.
+	if (!candidates.empty() && (vertices<MAX_TREE_VERTEX || indices<MAX_TREE_INDEX)) {
+		Int buffers=1, usedVertices=0, usedIndices=0;
+		for (int i=0; i<m_numTrees; ++i) {
+			const auto &t=m_trees[i];
+			if (!t.visible || t.treeType<0 || !m_treeTypes[t.treeType].m_mesh) continue;
+			const auto *model=treeDrawModel(t,m_treeTypes[t.treeType]);
+			const Int nv=model->Get_Vertex_Count(), ni=3*model->Get_Polygon_Count();
+			if (nv+2>=MAX_TREE_VERTEX || ni+6>=MAX_TREE_INDEX) continue;
+			if (usedVertices+nv+2>=MAX_TREE_VERTEX || usedIndices+ni+6>=MAX_TREE_INDEX) {
+				if (++buffers>MAX_BUFFERS) {
+					for (const auto &c : candidates) c.tree->compact=false;
+					break;
+				}
+				usedVertices=usedIndices=0;
+			}
+			usedVertices+=nv;
+			usedIndices+=ni;
+		}
 	}
 	m_movedTrees.clear();
 	curTree = 0;
@@ -1174,13 +1262,14 @@ void W3DTreeBuffer::loadTreesInVertexAndIndexBuffers(RefRenderObjListIterator *p
 
 			Int startVertex = m_curNumTreeVertices[bNdx];
 			Int i;
-			Int numVertex = m_treeTypes[type].m_mesh->Peek_Model()->Get_Vertex_Count();
-			Vector3 *pVert = m_treeTypes[type].m_mesh->Peek_Model()->Get_Vertex_Array();
+			auto *model=treeDrawModel(m_trees[curTree],m_treeTypes[type]);
+			Int numVertex = model->Get_Vertex_Count();
+			Vector3 *pVert = model->Get_Vertex_Array();
 
 
 
 			// A tree that cannot fit even an empty buffer must not block all following trees.
-			Int numIndex = m_treeTypes[type].m_mesh->Peek_Model()->Get_Polygon_Count();
+			Int numIndex = model->Get_Polygon_Count();
 			if (numVertex+2 >= MAX_TREE_VERTEX || 3*numIndex+6 >= MAX_TREE_INDEX) {
 				continue;
 			}
@@ -1189,7 +1278,7 @@ void W3DTreeBuffer::loadTreesInVertexAndIndexBuffers(RefRenderObjListIterator *p
 					bNdx, m_curNumTreeVertices[bNdx], curTree, m_numTrees));
 				break;
 			}
-			const TriIndex *pPoly = m_treeTypes[type].m_mesh->Peek_Model()->Get_Polygon_Array();
+			const TriIndex *pPoly = model->Get_Polygon_Array();
 			if (m_curNumTreeIndices[bNdx]+3*numIndex+6 >= MAX_TREE_INDEX) {
 				DEBUG_LOG(("TREEBUDGET buffer %d full at %d indices, tree %d of %d\n",
 					bNdx, m_curNumTreeIndices[bNdx], curTree, m_numTrees));
@@ -1198,13 +1287,13 @@ void W3DTreeBuffer::loadTreesInVertexAndIndexBuffers(RefRenderObjListIterator *p
 			m_trees[curTree].firstIndex = startVertex;
 			m_trees[curTree].bufferNdx = bNdx;
 
-			const Vector2*uvs=m_treeTypes[type].m_mesh->Peek_Model()->Get_UV_Array_By_Index(0);
-			const auto &leafMask = m_treeTypes[type].m_leafMask;
+			const Vector2*uvs=model->Get_UV_Array_By_Index(0);
+			const auto &leafMask = m_trees[curTree].compact ? m_treeTypes[type].m_canopyLeafMask : m_treeTypes[type].m_leafMask;
 			const bool leaves = m_leavesBaked && leafMask.size() == (size_t)numVertex;
 			const bool needles = leaves && FoliagePlacement::coniferName(m_treeTypes[type].m_data->m_modelName.str());
 			
-			const Vector3*normals = m_treeTypes[type].m_mesh->Peek_Model()->Get_Vertex_Normal_Array();
-			const unsigned *vecDiffuse = m_treeTypes[type].m_mesh->Peek_Model()->Get_Color_Array(0, false);
+			const Vector3*normals = model->Get_Vertex_Normal_Array();
+			const unsigned *vecDiffuse = model->Get_Color_Array(0, false);
 
 			UnsignedInt diffuse = 0;
 			Real sunExposure = 0;
@@ -1402,6 +1491,17 @@ void W3DTreeBuffer::loadTreesInVertexAndIndexBuffers(RefRenderObjListIterator *p
 			}
 		}
 	}
+	static const bool profile=std::getenv("ZH_TREE_PROFILE")!=nullptr;
+	if (profile) {
+		int visible=0, drawn=0, compact=0;
+		for (int i=0; i<m_numTrees; ++i) {
+			const auto &tree=m_trees[i];
+			if (!tree.visible || tree.treeType<0) continue;
+			++visible;
+			if (tree.bufferNdx>=0) { ++drawn; compact+=tree.compact; }
+		}
+		std::fprintf(stderr,"[tree-buffer] visible=%d drawn=%d compact=%d\n",visible,drawn,compact);
+	}
 }
 //=============================================================================
 // W3DTreeBuffer::updateVertexBuffer
@@ -1433,7 +1533,7 @@ void W3DTreeBuffer::updateVertexBuffer(void)
 			tree.moved = false;
 			continue;
 		}
-		const Int end = tree.firstIndex + m_treeTypes[tree.treeType].m_mesh->Peek_Model()->Get_Vertex_Count();
+		const Int end = tree.firstIndex + treeDrawModel(tree,m_treeTypes[tree.treeType])->Get_Vertex_Count();
 		if (tree.firstIndex < lo[tree.bufferNdx]) lo[tree.bufferNdx] = tree.firstIndex;
 		if (end > hi[tree.bufferNdx]) hi[tree.bufferNdx] = end;
 		m_movedTrees[kept++] = m_movedTrees[n];
@@ -1458,8 +1558,9 @@ void W3DTreeBuffer::updateVertexBuffer(void)
 			}
 			tree.moved = false;
 			const Int type = tree.treeType;
-			const Int numVertex = m_treeTypes[type].m_mesh->Peek_Model()->Get_Vertex_Count();
-			const Vector3 *pVert = m_treeTypes[type].m_mesh->Peek_Model()->Get_Vertex_Array();
+			auto *model=treeDrawModel(tree,m_treeTypes[type]);
+			const Int numVertex = model->Get_Vertex_Count();
+			const Vector3 *pVert = model->Get_Vertex_Array();
 			VertexFormatXYZNDUV1 *curVb = vb + (tree.firstIndex - lo[bNdx]);
 
 #if defined(ZH_RENDERER_SDL_GPU)
@@ -1546,6 +1647,8 @@ W3DTreeBuffer::~W3DTreeBuffer(void)
 	REF_PTR_RELEASE(m_treeTexture);
 	Int i;
 	for (i=0; i<MAX_TYPES; i++) {
+		REF_PTR_RELEASE(m_treeTypes[i].m_canopy);
+		m_treeTypes[i].m_canopyExtraRadius=0;
 		REF_PTR_RELEASE(m_treeTypes[i].m_mesh);
 	}
 	if (m_shadow) {
@@ -1784,6 +1887,8 @@ void W3DTreeBuffer::clearAllTrees(void)
 	m_anythingChanged = true;
 	Int i;
 	for (i=0; i<MAX_TYPES; i++) {
+		REF_PTR_RELEASE(m_treeTypes[i].m_canopy);
+		m_treeTypes[i].m_canopyExtraRadius=0;
 		REF_PTR_RELEASE(m_treeTypes[i].m_mesh);
 	}
 	for (i=0; i<PARTITION_WIDTH_HEIGHT*PARTITION_WIDTH_HEIGHT; i++) {
@@ -2050,6 +2155,8 @@ Int W3DTreeBuffer::insertTree(DrawableID id, Coord3D location, Real scale, Real 
 	m_trees[m_numTrees].visible = false;
 	m_trees[m_numTrees].drawableID = id;
 
+	m_trees[m_numTrees].sunOnly = false;
+	m_trees[m_numTrees].compact = false;
 	m_trees[m_numTrees].firstIndex = 0;
 	m_trees[m_numTrees].bufferNdx = -1;
 	m_trees[m_numTrees].moved = false;
@@ -2371,7 +2478,7 @@ void W3DTreeBuffer::drawModelShadows(CameraClass *camera, Real stretchX, Real st
 				if (m_modelShadows[i].texNdx[k] != t) {
 					continue;
 				}
-				MeshModelClass *model = m_modelShadows[i].mesh[k]->Peek_Model();
+				MeshModelClass *model = m_modelShadows[i].mesh[k]->Peek_Draw_Model();
 				if (numVertex + model->Get_Vertex_Count() > MAX_SHADOW_BATCH_VERTEX) {
 					continue;
 				}
@@ -2405,7 +2512,7 @@ void W3DTreeBuffer::drawModelShadows(CameraClass *camera, Real stretchX, Real st
 					if (m_modelShadows[i].texNdx[k] != t) {
 						continue;
 					}
-					MeshModelClass *model = m_modelShadows[i].mesh[k]->Peek_Model();
+					MeshModelClass *model = m_modelShadows[i].mesh[k]->Peek_Draw_Model();
 					Int meshVerts = model->Get_Vertex_Count();
 					Int meshPolys = model->Get_Polygon_Count();
 					if (meshVerts < 3 || meshPolys <= 0 || curVertex + meshVerts > numVertex) {
@@ -2904,7 +3011,7 @@ void W3DTreeBuffer::drawTrees(CameraClass * camera, RefRenderObjListIterator *pD
 	// A tree that came or went since the last cull drops the sun pass's key, whichever pass sees the
 	// change first.  A moved one only matters to a cull asked to redo the sort keys: a sinking tree's
 	// key follows its height.
-	// Either live toggle invalidates the baked colours. Only Ground Foliage changes bounds.
+	// Ground foliage and enhanced crowns can both change the visible bounds.
 	if (m_varietyBaked != W3DGrassBuffer::wanted() ||
 			m_enhancedTreesBaked != (TheGlobalData->m_enhancedTrees && !TheGlobalData->m_classicGraphics) ||
 			m_leavesBaked != (TheGlobalData->m_leafLightingMotion && !TheGlobalData->m_classicGraphics)) {

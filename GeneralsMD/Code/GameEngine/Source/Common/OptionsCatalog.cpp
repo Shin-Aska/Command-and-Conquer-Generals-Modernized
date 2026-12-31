@@ -1154,7 +1154,7 @@ const GraphicsQualityRow TheGraphicsQualityTable[] =
 	{ "CheckInteractiveVegetation",	0.0f,  {    0,    0,    0,    0,    0,    0,    0,    1,    1,    1,    1 } },
 	{ "CheckGroundFoliage",			0.0f,  {    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    1 } },
 	{ "ComboBoxEnhancedGrass",		0.0f,  {    0,    0,    0,    0,    1,    1,    1,    2,    2,    2,    3 } },
-	{ "CheckEnhancedTrees",			0.0f,  {    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    1 } },
+	{ "CheckEnhancedTrees",			0.0f,  {    0,    0,    0,    0,    0,    0,    0,    1,    1,    1,    1 } },
 	{ "CheckLeafLightingMotion",		0.0f,  {    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    1 } },
 	// a prototype of 2026-11-27, so above High until the owner has played it.  Scene GPU means, two
 	// pairs at 1920x1080 windowed -noFPSLimit, RTX 2060: Golden Oasis 1.445 off, 1.372 on; Alpine
@@ -1469,7 +1469,7 @@ static Int graphicsQualityOptionIndex( const GraphicsQualityRow &row )
 }
 
 // Version the preset definitions independently of game releases.
-static const Int GRAPHICS_PRESET_VERSION = 1;
+static const Int GRAPHICS_PRESET_VERSION = 2;
 
 void markGraphicsPresetCurrent( UserPreferences &pref )
 {
@@ -1479,7 +1479,8 @@ void markGraphicsPresetCurrent( UserPreferences &pref )
 
 Bool upgradeGraphicsPreset( UserPreferences &pref )
 {
-	if( TheGlobalData->m_classicGraphics || pref.getInt("GraphicsPresetVersion", 0) >= GRAPHICS_PRESET_VERSION )
+	const Int version = pref.getInt("GraphicsPresetVersion", 0);
+	if( TheGlobalData->m_classicGraphics || version >= GRAPHICS_PRESET_VERSION )
 		return FALSE;
 
 	// Only the saved selection opts in. A Custom profile can have the same slider
@@ -1490,6 +1491,18 @@ Bool upgradeGraphicsPreset( UserPreferences &pref )
 	if( level != STATIC_GAME_LOD_HIGH && level != STATIC_GAME_LOD_ULTRA ) return FALSE;
 
 	const Int step = TheGraphicsQualityAnchors[level];
+	// Version 2 only changes High's trees. Preserve every other saved choice.
+	if( version == 1 )
+	{
+		if( level != STATIC_GAME_LOD_HIGH ) return FALSE;
+		const OptionDef &trees = *findOptionDef("EnhancedTrees");
+		const Int value = findGraphicsQualityRow("CheckEnhancedTrees")->values[step];
+		trees.set(value);
+		pref[trees.iniKey] = formatOptionValue(trees, value);
+		markGraphicsPresetCurrent(pref);
+		return TRUE;
+	}
+
 	const auto sampling = graphicsPresetSampling(step, TheGlobalData->m_xResolution, TheGlobalData->m_yResolution, FALSE);
 	for( Int i = 0; i < TheGraphicsQualityTableCount; ++i )
 	{

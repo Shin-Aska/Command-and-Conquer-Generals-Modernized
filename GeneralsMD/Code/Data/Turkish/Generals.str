@@ -17049,15 +17049,15 @@ OPTIONTIP:LeafLightingMotion
 END
 
 GUI:EnhancedTrees
-"Ağaç Tacı Aydınlatması"
+"Gelişmiş Ağaçlar"
 END
 
 TOOLTIP:EnhancedTrees
-"Alt dalları gölgeler ve güneşe bakan ağaç tepelerini aydınlatır. MSAA yaprak kenarlarını yumuşatır. Modern grafikler gerektirir."
+"Uyumlu ağaçların taçlarını sıklaştırır ve dalları aldıkları güneş ışığına göre aydınlatır. Modern grafikler gerektirir."
 END
 
 OPTIONTIP:EnhancedTrees
-"Ağaçların renk tonlarını çeşitlendirir ve alt dalları koyulaştırır. 3B çimen ve yer bitki örtüsünden bağımsız çalışır."
+"Haritadaki ağaç modelleri ve dokularıyla daha dolgun taçlar oluşturur. Ağaçların renk tonlarını çeşitlendirir ve alt dalları gölgeler."
 END
 
 GUI:InteractiveVegetation

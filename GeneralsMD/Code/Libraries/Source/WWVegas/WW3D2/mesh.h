@@ -144,6 +144,11 @@ public:
 	void								Get_Deformed_Vertices(Vector3 *dst_vert);
 
 	// Selection affects only queued draws. Picking, bones and decals retain Model.
+	// The caller owns the terrain copy. Scenery objects share a cached copy
+	// across instances and opt in individually when used as scenery.
+	MeshModelClass *Build_Tree_Canopy(const char *name, const unsigned char *cutout, MeshModelClass *coarse = nullptr);
+	static void Prepare_Scenery_Tree(RenderObjClass *object, const char *name);
+	static void Enable_Tree_Canopies(bool enabled);
 	void Prepare_Detail(bool visible=false);
 	void Select_Detail(float pixelsPerUnit, int quality);
 	MeshModelClass *Peek_Draw_Model() const;
@@ -216,6 +221,8 @@ protected:
 	unsigned							MeshDebugId;
 	bool								IsDisabledByDebugger;
 	unsigned char					HiddenMaterialPasses = 0;
+	bool CanopyPart = false;
+	static bool CanopiesEnabled;
 	float DetailPosition = 0;
 	int DetailTarget = 0;
 	unsigned DetailFrame = ~0u;

@@ -856,6 +856,7 @@ void RTS3DScene::Visibility_Check(CameraClass * camera)
 	}
 	else
 	{
+		MeshClass::Enable_Tree_Canopies(TheGlobalData->m_enhancedTrees && !TheGlobalData->m_classicGraphics);
 		HLodClass::Begin_Detail_View();
 		const Real displayPixels = TheDisplay ? Real(TheDisplay->getWidth()) * TheDisplay->getHeight() : 0.0f;
 		// whether this frame can draw an own unit's glass, which an enemy fading into its cloak needs too

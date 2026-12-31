@@ -22,6 +22,10 @@
   to keep every model at full detail. Players who had Distant Detail on
   keep that setting automatically.
 
+- **Enhanced Trees** gives compatible trees fuller crowns using each
+  map's models and textures. The High and Ultra presets enable it in
+  Modern graphics.
+
 - Switching windows no longer skips campaign movies. Briefings and
   mission loading continue in the background. Hold Escape for one second
   to skip a movie. A bar below the prompt shows how long to hold.

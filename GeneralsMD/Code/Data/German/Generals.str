@@ -17754,15 +17754,15 @@ OPTIONTIP:LeafLightingMotion
 END
 
 GUI:EnhancedTrees
-"Baumkronenlicht"
+"Verbesserte Bäume"
 END
 
 TOOLTIP:EnhancedTrees
-"Schattiert untere Äste und beleuchtet der Sonne zugewandte Baumkronen. MSAA glättet Blattränder. Benötigt moderne Grafik."
+"Verdichtet die Kronen geeigneter Bäume und beleuchtet die Äste je nach Sonneneinstrahlung. Benötigt moderne Grafik."
 END
 
 OPTIONTIP:EnhancedTrees
-"Variiert die Baumfarben und verdunkelt die unteren Äste. Funktioniert unabhängig von 3D-Gras und Bodenbewuchs."
+"Nutzt die Modelle und Texturen der Karte für dichtere Baumkronen. Variiert die Baumfarben und schattiert die unteren Äste."
 END
 
 GUI:InteractiveVegetation

@@ -19426,15 +19426,15 @@ OPTIONTIP:LeafLightingMotion
 END
 
 GUI:EnhancedTrees
-"Éclairage du feuillage"
+"Arbres améliorés"
 END
 
 TOOLTIP:EnhancedTrees
-"Assombrit les branches basses et éclaire les cimes exposées au soleil. Le MSAA lisse les bords des feuilles. Nécessite les graphismes modernes."
+"Étoffe les cimes des arbres compatibles et éclaire les branches selon leur exposition au soleil. Nécessite les graphismes modernes."
 END
 
 OPTIONTIP:EnhancedTrees
-"Varie les teintes des arbres et assombrit les branches basses. Fonctionne indépendamment de l’herbe 3D et de la végétation au sol."
+"Utilise les modèles et les textures de la carte pour étoffer les cimes. Varie les teintes des arbres et assombrit les branches basses."
 END
 
 GUI:InteractiveVegetation

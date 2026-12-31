@@ -75,6 +75,7 @@
 //           Forward References
 //-----------------------------------------------------------------------------
 class MeshClass;
+class MeshModelClass;
 class W3DTreeBuffer; 
 class TileData;
 class W3DTreeDrawModuleData;
@@ -139,6 +140,8 @@ typedef struct {
 	Bool hasWaterForDraw;			///< Client-only water snapshot; not saved or used by simulation.
 	Real waterHeightForDraw;
 
+	Bool        compact;                    ///< Last fill chose the canopy geometry for this slot.
+	Bool        sunOnly;                    ///< Shadows outside the view get spare geometry last.
 	Int			firstIndex;				///< First index in the vertex buffer for this tree.
 	Int     bufferNdx;				///< Which vertex buffer this is in, -1 when the last fill left it out.
 	Bool		moved;						///< Its vertices changed since updateVertexBuffer last wrote them.
@@ -159,6 +162,9 @@ typedef struct {
 
 /// The individual data for a tree type.
 typedef struct {
+	MeshModelClass *m_canopy = nullptr;
+	Real m_canopyExtraRadius = 0;
+	std::vector<unsigned char> m_canopyLeafMask;
 	MeshClass * m_mesh = NULL;	///< Mesh for this kind of tree.
 	SphereClass m_bounds;		///< Bounding boxes for the base tree models.
 	const W3DTreeDrawModuleData *m_data;

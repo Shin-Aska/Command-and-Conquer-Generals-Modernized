@@ -35,6 +35,8 @@ struct MeshModelClass::DetailData {
 
 void MeshModelClass::Discard_Detail()
 {
+	REF_PTR_RELEASE(CanopyModel);
+	CanopyChecked=false;
 	delete Detail;
 	Detail=nullptr;
 }
@@ -315,6 +317,7 @@ void MeshClass::Select_Detail(float pixelsPerUnit,int quality)
 
 MeshModelClass *MeshClass::Peek_Draw_Model() const
 {
+	if (CanopyPart && CanopiesEnabled && Model && Model->CanopyModel) return Model->CanopyModel;
 	if (DetailPosition<=0 || !Model || !Model->Detail || !AutoMeshLOD::enabled()) return Model;
 	const unsigned level=unsigned(DetailPosition);
 	const bool dynamic=Is_Morphing() && !Model->Get_Flag(MeshGeometryClass::SKIN);

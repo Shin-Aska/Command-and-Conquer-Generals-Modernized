@@ -2591,15 +2591,15 @@ OPTIONTIP:LeafLightingMotion
 END
 
 GUI:EnhancedTrees
-"Tree Canopy Lighting"
+"Enhanced Trees"
 END
 
 TOOLTIP:EnhancedTrees
-"Shades lower branches and lights treetops facing the sun. MSAA smooths leaf edges. Requires Modern graphics."
+"Adds fuller crowns to compatible trees and lights branches according to sun exposure. Requires Modern graphics."
 END
 
 OPTIONTIP:EnhancedTrees
-"Varies colour between trees and darkens the lower canopy. Works independently of 3D Grass and Ground Foliage."
+"Builds fuller crowns from the map's tree models and textures. Varies tree colour and shades lower branches."
 END
 
 GUI:InteractiveVegetation

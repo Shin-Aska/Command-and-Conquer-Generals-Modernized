@@ -640,6 +640,7 @@ target_link_libraries(wwsaveload PRIVATE wwdebug wwlib wwmath)
 # (the native Direct3D 11 backend's switchboard). SDL callers dispatch through their adapter
 # directly, without linking placeholder Direct3D 11 implementations.
 set(ZH_WW3D2_SOURCES
+  ${WW}/WW3D2/treecanopy.cpp ${WW}/WW3D2/treecanopyw3d.cpp
   ${WW}/WW3D2/automeshlod.cpp ${WW}/WW3D2/automeshlodcache.cpp ${WW}/WW3D2/meshdetail.cpp
   ${WW}/WW3D2/aabtree.cpp ${WW}/WW3D2/aabtreebuilder.cpp ${WW}/WW3D2/agg_def.cpp
   ${WW}/WW3D2/animatedsoundmgr.cpp ${WW}/WW3D2/animobj.cpp ${WW}/WW3D2/assetmgr.cpp
@@ -2877,6 +2878,9 @@ target_include_directories(test_terrain_skirt PRIVATE ${CMAKE_CURRENT_SOURCE_DIR
 # W3DDevice/GameClient/FractureCore.h: the pre-fractured structures' files and the holes a hit knocks in.
 add_lib_test(test_fracture)
 target_include_directories(test_fracture PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/GameEngineDevice/Include)
+add_lib_test(test_tree_canopy)
+target_include_directories(test_tree_canopy PRIVATE ${WW}/WW3D2)
+target_sources(test_tree_canopy PRIVATE ${WW}/WW3D2/treecanopy.cpp)
 # W3DDevice/GameClient/FoliagePlacement.h: where the GroundFoliage option's grass tufts stand.
 add_lib_test(test_foliage_placement)
 target_include_directories(test_foliage_placement PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/GameEngineDevice/Include)

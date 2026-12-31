@@ -25815,6 +25815,8 @@ TEST(graphics_quality_slider_upgrades_saved_modern_high_and_ultra_once)
         data->m_yResolution = profile.height;
         CHECK(upgradeGraphicsPreset(pref));
         CHECK_EQ(data->m_graphicsQuality, profile.step);
+        CHECK(data->m_enhancedTrees);
+        CHECK_STR(pref["EnhancedTrees"].str(), "yes");
         CHECK_EQ(data->m_msaaLevel, profile.aa);
         CHECK_EQ(data->m_waterShadingResolution, profile.water);
         CHECK_EQ(data->m_waterReflection, 2);
@@ -25846,6 +25848,34 @@ TEST(graphics_quality_slider_upgrades_saved_modern_high_and_ultra_once)
         CHECK(pref == before);
     }
     delete data;
+    TheWritableGlobalData = saved;
+}
+
+TEST(graphics_quality_upgrades_only_trees_on_version_one_modern_high)
+{
+    GlobalData *saved = TheWritableGlobalData;
+    TheWritableGlobalData = NEW GlobalData;
+    for (const char *name : {"High", "Ultra", "Custom", "Medium", "Low"}) {
+        UserPreferences pref;
+        pref["StaticGameLOD"] = name;
+        pref["ClassicGraphics"] = "no";
+        pref["GraphicsPresetVersion"] = "1";
+        pref["GraphicsQuality"] = "7";
+        pref["EnhancedTrees"] = "no";
+        pref["MSAA"] = "3";
+        loadOptionsFromPreferences(pref);
+        UserPreferences expected = pref;
+        const bool high = strcmp(name, "High") == 0;
+        if (high) {
+            expected["EnhancedTrees"] = "yes";
+            markGraphicsPresetCurrent(expected);
+        }
+        CHECK_EQ(upgradeGraphicsPreset(pref), high);
+        CHECK_EQ(TheGlobalData->m_enhancedTrees, high);
+        CHECK(pref == expected);
+        CHECK(!upgradeGraphicsPreset(pref));
+    }
+    delete TheWritableGlobalData;
     TheWritableGlobalData = saved;
 }
 
@@ -26907,15 +26937,16 @@ TEST(vegetation_layers_are_independent_live_options)
 	CHECK_EQ( (Int)interactive->kind, (Int)OPTION_BOOL );
 	CHECK_EQ( (Int)interactive->apply, (Int)APPLY_LIVE );
 	CHECK_STR( interactive->widgetName, "OptionsMenu.wnd:CheckInteractiveVegetation" );
-	const GraphicsQualityRow *quality = findGraphicsQualityRow( "CheckInteractiveVegetation" );
-	CHECK( quality != NULL );
-	if( quality )
+	for( const auto *option : { interactive, trees } )
 	{
+		const auto *quality = findGraphicsQualityRow( option == trees ? "CheckEnhancedTrees" : "CheckInteractiveVegetation" );
+		CHECK( quality != NULL );
+		if( !quality ) continue;
 		const Int high = TheGraphicsQualityAnchors[STATIC_GAME_LOD_HIGH];
 		for( Int step = 0; step < GRAPHICS_QUALITY_STEPS; ++step )
 			CHECK_EQ( quality->values[step], step >= high ? 1 : 0 );
 		CHECK( graphicsQualityRowIsReforged( *quality ) );
-		CHECK_EQ( classicGraphicsValue( *interactive ), 0 );
+		CHECK_EQ( classicGraphicsValue( *option ), 0 );
 	}
 	CHECK_EQ( (Int)trees->kind, (Int)OPTION_BOOL );
 	CHECK_EQ( (Int)trees->apply, (Int)APPLY_LIVE );
@@ -27067,7 +27098,7 @@ TEST(graphics_quality_slider_only_ever_turns_settings_up)
 	// These Modern effects start above High and remain off in Classic.
 	static const char *const aboveHigh[] = { "CheckInternalHdr", "CheckHemiAmbient", "CheckGroundMarks", "CheckStructureCollapse",
 		"CheckWaterSplashes", "CheckAtmosphere", "CheckAmbientOcclusion", "CheckFirelight", "CheckWeather", "CheckGroundFoliage",
-		"CheckEnhancedTrees", "CheckLeafLightingMotion" };
+		"CheckLeafLightingMotion" };
 	for( Int i = 0; i < (Int)( sizeof( aboveHigh ) / sizeof( aboveHigh[ 0 ] ) ); ++i )
 	{
 		const GraphicsQualityRow *look = findGraphicsQualityRow( aboveHigh[ i ] );

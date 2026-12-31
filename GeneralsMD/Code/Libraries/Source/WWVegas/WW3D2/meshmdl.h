@@ -353,6 +353,8 @@ protected:
 	unsigned													ShadowCasterPass;
 	int														ShadowCasterGroup;
 
+	MeshModelClass *CanopyModel = nullptr;
+	bool CanopyChecked = false;
 	struct DetailData;
 	DetailData *Detail = nullptr;
 	void Discard_Detail();

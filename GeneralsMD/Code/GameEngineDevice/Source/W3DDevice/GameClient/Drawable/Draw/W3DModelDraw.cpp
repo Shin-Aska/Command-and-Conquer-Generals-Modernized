@@ -93,6 +93,7 @@
 #include "WW3D2/dynamesh.h"
 #include "WW3D2/htree.h"
 #include "WW3D2/rendobj.h"
+#include "W3DDevice/GameClient/FoliagePlacement.h"
 #include "WW3D2/mesh.h"
 #include "WW3D2/meshmdl.h"
 #include "WW3D2/ww3d.h"
@@ -4549,6 +4550,11 @@ void W3DModelDraw::setModelState(const ModelConditionInfo* newState)
 			if (draw && m_trackRenderObject)
 				m_trackRenderObject->setOwnerDrawable(draw);
 		}
+
+		// Some mods use ordinary objects for trees and omit the shrubbery flag.
+		if (m_renderObject && draw->isKindOf(KINDOF_IMMOBILE) && (draw->isKindOf(KINDOF_SHRUBBERY) ||
+			(tmplate && FoliagePlacement::nameHas(tmplate->getName().str(), "tree"))))
+			MeshClass::Prepare_Scenery_Tree(m_renderObject, newState->m_modelName.str());
 
 		// A tree the buffer casts for us wants no decal of its own under it.
 		if (!registerModelShadow())
