@@ -1435,7 +1435,7 @@ void StreakRendererClass::RenderStreak
 ** do: it is written after the colours were copied, so EA's streak ends in a square cut.  Width,
 ** colour and the texture's V (EA's odd/even personality) run straight between two particles.
 */
-#define STREAK_SMOOTH_STEPS				4			// curve samples a particle segment
+#define STREAK_SMOOTH_STEPS				SortingRendererClass::MAX_STREAK_STEPS
 #define STREAK_SMOOTH_MAX_SAMPLES	2048		// 4096 vertices, well inside a 16-bit index
 #define STREAK_SMOOTH_MIN_GAP2		1.0e-4f	// squared: closer points have no direction, the newer stands for both
 
@@ -1637,17 +1637,7 @@ void StreakRendererClass::RenderSmoothStreak
 	DynamicIBAccessClass ib_access((sorting?BUFFER_TYPE_DYNAMIC_SORTING:BUFFER_TYPE_DYNAMIC_DX8),triangles*3);
 	{
 		DynamicIBAccessClass::WriteLockClass lock(&ib_access);
-		unsigned short* inds = lock.Get_Index_Array();
-		for (unsigned int i = 0; i + 1 < m; ++i)
-		{
-			const unsigned short top = (unsigned short)(i * 2);
-			*inds++ = top;
-			*inds++ = top + 1;
-			*inds++ = top + 2;
-			*inds++ = top + 1;
-			*inds++ = top + 3;
-			*inds++ = top + 2;
-		}
+		SortingRendererClass::_Write_Streak_Indices(lock.Get_Index_Array(),0,m-1);
 	}
 
 	DX8Wrapper::Set_Index_Buffer(ib_access,0);
@@ -1656,7 +1646,7 @@ void StreakRendererClass::RenderSmoothStreak
 	DX8Wrapper::Set_Shader(shader);
 
 	if (sorting)
-		SortingRendererClass::Insert_Triangles(obj_sphere,0,triangles,0,vnum);
+		SortingRendererClass::Insert_Triangles(obj_sphere,0,triangles,0,vnum,steps);
 	else
 		DX8Wrapper::Draw_Triangles(0,triangles,0,vnum);
 

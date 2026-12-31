@@ -83,7 +83,9 @@ void SortingRendererClass::SetMinVertexBufferSize( unsigned val )
 // Entries address the original mesh until the final copy into bounded 16-bit batches.
 // Vertex 65535 is a valid triangle corner. UINT_MAX cannot be a zero-based vertex
 // index, even in a source buffer with the maximum representable vertex count.
-static constexpr unsigned QUAD_ENTRY=UINT_MAX;
+// For consecutive vertices, i is the first and j is zero for a billboard or the
+// number of curved steps for a streak. This leaves every valid mesh index free.
+static constexpr unsigned CONTIGUOUS_ENTRY=UINT_MAX;
 struct TempIndexStruct
 {
 	struct { unsigned i, j, k; } tri;
@@ -156,6 +158,11 @@ public:
 	unsigned polygon_count;			// Polygon count to process (3 indices = one polygon)
 	unsigned min_vertex_index;		// First index used in the vb
 	unsigned vertex_count;			// Number of vertices used in vb
+	unsigned streak_steps;			// Subdivisions per particle segment, zero for ordinary draws
+	unsigned Entry_Count() const {
+		if (streak_steps) return polygon_count/(2*streak_steps);
+		return quads ? polygon_count/2 : polygon_count;
+	}
 	bool quads;									// four vertices a quad, in order from min_vertex_index; the ib is not read
 	bool glow;									// the normals hold a fire's glow (Insert_Quads)
 	bool fire;									// a fire system's quads, age and seed in v2 (Insert_Quads)
@@ -251,7 +258,8 @@ void SortingRendererClass::Insert_Triangles(
 	unsigned start_index,
 	unsigned polygon_count,
 	unsigned min_vertex_index,
-	unsigned vertex_count)
+	unsigned vertex_count,
+	unsigned streak_steps)
 {
 	if (!WW3D::Is_Sorting_Enabled()) {
 		DX8Wrapper::Draw_Triangles(start_index,polygon_count,min_vertex_index,vertex_count);
@@ -280,6 +288,7 @@ void SortingRendererClass::Insert_Triangles(
 	state->polygon_count=polygon_count;
 	state->min_vertex_index=min_vertex_index;
 	state->vertex_count=vertex_count;
+	state->streak_steps=_Streak_Steps(polygon_count,vertex_count,streak_steps);
 	state->quads=false;
 	state->glow=false;
 	state->fire=false;
@@ -383,6 +392,7 @@ void SortingRendererClass::Insert_Quads(
 	state->polygon_count=polygon_count;
 	state->min_vertex_index=min_vertex_index;
 	state->vertex_count=vertex_count;
+	state->streak_steps=0;
 	state->quads=true;
 	state->glow=glow;
 	state->fire=fire;
@@ -415,7 +425,7 @@ void Release_Refs(SortingNodeStruct* state)
 }
 
 static unsigned overlapping_node_count;
-static unsigned overlapping_entry_count;	// sort entries: a triangle each, or a quad each for a quad node
+static unsigned overlapping_entry_count;	// one per triangle, billboard or smooth streak segment
 // One batch of the flush: a 16 bit index names 65535 vertices, and the index buffer holds 65535.
 static const unsigned MAX_BATCH_VERTICES=65535;
 static const unsigned MAX_BATCH_INDICES=65535;
@@ -531,7 +541,7 @@ void SortingRendererClass::Insert_To_Sorting_Pool(SortingNodeStruct* state)
 		Return_To_Clean_List(state);
 		return;
 	}
-	const unsigned entries = state->quads ? state->polygon_count/2 : state->polygon_count;
+	const unsigned entries = state->Entry_Count();
 	try {
 		// The job API takes a signed count, and entry offsets use unsigned arithmetic. Never
 		// narrow either count or partially flush: all accepted nodes need one global depth sort.
@@ -728,19 +738,21 @@ static void Classify_Nodes(unsigned node_count,unsigned* states)
 
 // ----------------------------------------------------------------------------
 
-static inline bool Entry_Is_Quad(const TempIndexStruct& entry)
+static inline bool Entry_Is_Streak(const TempIndexStruct& entry)
 {
-	return entry.tri.k==QUAD_ENTRY;
+	return entry.tri.k==CONTIGUOUS_ENTRY && entry.tri.j!=0;
 }
 
 static inline unsigned Entry_Vertex_Count(const TempIndexStruct& entry)
 {
-	return Entry_Is_Quad(entry) ? 4 : 3;
+	if (entry.tri.k!=CONTIGUOUS_ENTRY) return 3;
+	return entry.tri.j ? 2*entry.tri.j+2 : 4;
 }
 
 static inline unsigned Entry_Index_Count(const TempIndexStruct& entry)
 {
-	return Entry_Is_Quad(entry) ? 6 : 3;
+	if (entry.tri.k!=CONTIGUOUS_ENTRY) return 3;
+	return entry.tri.j ? 6*entry.tri.j : 6;
 }
 
 // Where each entry of a batch writes its vertices and indices.  Worked out in order on the render
@@ -791,7 +803,10 @@ static void Copy_Batch_Vertices(int chunk,void* context)
 		const TempIndexStruct& entry=job->entries[e];
 		const VertexFormatXYZNDUV2* src_verts=overlapping_node_vertices[entry.idx];
 		VertexFormatXYZNDUV2* dest_verts=job->vertices+job->offsets[e].vertex;
-		if (Entry_Is_Quad(entry)) {
+		if (Entry_Is_Streak(entry)) {
+			memcpy(dest_verts,src_verts+entry.tri.i,sizeof(*dest_verts)*Entry_Vertex_Count(entry));
+		}
+		else if (entry.tri.k==CONTIGUOUS_ENTRY) {
 			const VertexFormatXYZNDUV2* quad=src_verts+entry.tri.i;
 			memcpy(dest_verts,quad,sizeof(VertexFormatXYZNDUV2)*4);
 			// The billboard's half width, the longest its soft fade may take (SOFT_PARTICLE_SAMPLING):
@@ -825,7 +840,11 @@ static void Write_Batch_Indices(int chunk,void* context)
 	for (unsigned e=first;e<last;++e) {
 		const unsigned short vertex=(unsigned short)job->offsets[e].vertex;
 		unsigned short* index_array=job->indices+job->offsets[e].index;
-		if (Entry_Is_Quad(job->entries[e])) {
+		const TempIndexStruct& entry=job->entries[e];
+		if (Entry_Is_Streak(entry)) {
+			SortingRendererClass::_Write_Streak_Indices(index_array,vertex,entry.tri.j);
+		}
+		else if (entry.tri.k==CONTIGUOUS_ENTRY) {
 			index_array[0]=vertex;
 			index_array[1]=vertex+1;
 			index_array[2]=vertex+2;
@@ -971,13 +990,13 @@ static void Find_Entry_Tiles(int chunk,void* context)
 	for (unsigned e=first;e<last;++e) {
 		const TempIndexStruct& entry=job->entries[e];
 		const VertexFormatXYZNDUV2* src_verts=overlapping_node_vertices[entry.idx];
-		const float* corners[4];
+		const float* corners[2*SortingRendererClass::MAX_STREAK_STEPS+2];
 		unsigned corner_count=3;
-		if (Entry_Is_Quad(entry)) {
-			for (unsigned c=0;c<4;++c) {
+		if (entry.tri.k==CONTIGUOUS_ENTRY) {
+			corner_count=Entry_Vertex_Count(entry);
+			for (unsigned c=0;c<corner_count;++c) {
 				corners[c]=&src_verts[entry.tri.i+c].x;
 			}
-			corner_count=4;
 		}
 		else {
 			corners[0]=&src_verts[entry.tri.i].x;
@@ -1085,9 +1104,8 @@ static void Draw_Run(SortingNodeStruct* state,unsigned first_index,unsigned tria
 
 // Draw one batch of the entries, in the order _Group_Runs gave them.
 //
-// Each entry's vertices are copied out of its node on their own - three for a triangle, four for a
-// quad - so a run of entries covers one contiguous stretch of the batch's vertices and indices.  A
-// quad's indices are the pattern PointGroupClass's own quad index buffers use.
+// Each run covers one contiguous stretch of the batch's vertices and indices.
+// Billboards and smooth streak segments retain their shared vertices and original triangle order.
 //
 // A run carries on across nodes of one class and ends where the class changes.  Thirty inferno
 // cannons each with its own fire system on the same texture, interleaved in depth, used to be a
@@ -1141,24 +1159,25 @@ static void Flush_Sorting_Batch(const TempIndexStruct* entries,unsigned entry_co
 
 	unsigned run_first_index=0;
 	unsigned run_first_vertex=0;
-	unsigned run_triangles=0;
 	unsigned index_cursor=0;
 	unsigned vertex_cursor=0;
 	unsigned run_class=overlapping_node_class[entries[0].idx];
+	const auto draw_run=[&]() {
+		SortingNodeStruct* node=overlapping_nodes[run_class];
+		Draw_Run(node,run_first_index,(index_cursor-run_first_index)/3,run_first_vertex,vertex_cursor-run_first_vertex);
+	};
 	for (unsigned e=0;e<entry_count;++e) {
 		const unsigned entry_class=overlapping_node_class[entries[e].idx];
 		if (entry_class!=run_class) {
-			Draw_Run(overlapping_nodes[run_class],run_first_index,run_triangles,run_first_vertex,vertex_cursor-run_first_vertex);
+			draw_run();
 			run_first_index=index_cursor;
 			run_first_vertex=vertex_cursor;
-			run_triangles=0;
 			run_class=entry_class;
 		}
-		run_triangles+=Entry_Is_Quad(entries[e]) ? 2 : 1;
 		index_cursor+=Entry_Index_Count(entries[e]);
 		vertex_cursor+=Entry_Vertex_Count(entries[e]);
 	}
-	Draw_Run(overlapping_nodes[run_class],run_first_index,run_triangles,run_first_vertex,vertex_cursor-run_first_vertex);
+	draw_run();
 	SunShadow::SetSmokeGlow(DX8Wrapper::_Get_D3D_Device(),false);
 	RenderParticles::SetFireLook(false);
 	RenderLighting::SetEmissive(false);
@@ -1235,7 +1254,7 @@ void SortingRendererClass::Flush_Sorting_Pool()
 				TempIndexStruct *tis_ptr = tis + polygon_array_offset + q;
 				tis_ptr->tri.i = q*4;
 				tis_ptr->tri.j = 0;
-				tis_ptr->tri.k = QUAD_ENTRY;
+				tis_ptr->tri.k = CONTIGUOUS_ENTRY;
 				tis_ptr->idx = node_id;
 				if (camera_space) {
 					tis_ptr->z = (v[0].z + v[1].z + v[2].z + v[3].z)*0.25f;
@@ -1249,6 +1268,26 @@ void SortingRendererClass::Flush_Sorting_Pool()
 			return;
 		}
 
+		const auto depth=[&](unsigned i,unsigned j,unsigned k) {
+			const auto& v1=src_verts[i];
+			const auto& v2=src_verts[j];
+			const auto& v3=src_verts[k];
+			if (camera_space) return (v1.z+v2.z+v3.z)/3.0f;
+			return (mtx[0][2]*(v1.x+v2.x+v3.x) +
+				mtx[1][2]*(v1.y+v2.y+v3.y) +
+				mtx[2][2]*(v1.z+v2.z+v3.z))/3.0f + mtx[3][2];
+		};
+		if (const unsigned steps=state->streak_steps) {
+			// These triangles already share one sort depth. Bound every curved sample
+			// for overlap testing and reconstruct the same indices in the final batch.
+			auto* entry=tis+polygon_array_offset;
+			for (unsigned first=0;first<state->polygon_count;first+=2*steps,++entry) {
+				entry->idx=node_id;
+				entry->tri={first,steps,CONTIGUOUS_ENTRY};
+				entry->z=_Streak_Depth(first,steps,depth);
+			}
+			return;
+		}
 		const auto* buffer=static_cast<const SortingIndexBufferClass*>(state->sorting_state.index_buffer);
 		// Choose the source width once per node. Most draws still use narrow indices.
 		const auto fill = [&](const auto* indices) {
@@ -1264,16 +1303,7 @@ void SortingRendererClass::Flush_Sorting_Pool()
 					WWASSERT(false);
 					entry.tri={0,0,0};
 				}
-				const auto& v1=src_verts[entry.tri.i];
-				const auto& v2=src_verts[entry.tri.j];
-				const auto& v3=src_verts[entry.tri.k];
-				if (camera_space) {
-					entry.z=(v1.z+v2.z+v3.z)/3.0f;
-				} else {
-					entry.z=(mtx[0][2]*(v1.x+v2.x+v3.x) +
-						mtx[1][2]*(v1.y+v2.y+v3.y) +
-						mtx[2][2]*(v1.z+v2.z+v3.z))/3.0f + mtx[3][2];
-				}
+				entry.z=depth(entry.tri.i,entry.tri.j,entry.tri.k);
 				DEBUG_ASSERTCRASH((! _isnan(entry.z) && _finite(entry.z)), ("Triangle has invalid center"));
 			}
 		};
@@ -1294,7 +1324,7 @@ void SortingRendererClass::Flush_Sorting_Pool()
 		src_verts+=state->min_vertex_index;
 		overlapping_node_vertices[node_id]=src_verts;
 		overlapping_node_entry_offsets[node_id]=entry_offset;
-		entry_offset+=state->quads ? state->polygon_count/2 : state->polygon_count;
+		entry_offset+=state->Entry_Count();
 	}
 	Run_Parallel((int)overlapping_node_count,NODES_PER_CLAIM,NodeDepthJob::Run,tis);
 
@@ -1511,6 +1541,7 @@ void SortingRendererClass::Insert_VolumeParticle(
 	state->min_vertex_index=min_vertex_index;
 	state->polygon_count=unsigned(polygon_count) * layerCount;//THIS IS VOLUME_PARTICLE SPECIFIC
 	state->vertex_count=unsigned(vertex_count) * layerCount;//THIS IS VOLUME_PARTICLE SPECIFIC
+	state->streak_steps=0;
 	state->quads=false;
 	state->glow=false;
 	state->fire=false;

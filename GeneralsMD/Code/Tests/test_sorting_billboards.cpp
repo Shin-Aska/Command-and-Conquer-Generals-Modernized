@@ -29,6 +29,38 @@ static void set_sort_tiles(SortingRendererClass::SortTiles &tiles,
     tiles.y1 = static_cast<unsigned char>(y1);
 }
 
+TEST(smooth_streak_sorts_each_particle_segment_at_its_own_depth)
+{
+    using Sort = SortingRendererClass;
+    CHECK_EQ(Sort::_Streak_Steps(8,10,0),0u);
+    CHECK_EQ(Sort::_Streak_Steps(8,10,3),0u);
+    CHECK_EQ(Sort::_Streak_Steps(8,9,4),0u);
+    CHECK_EQ(Sort::_Streak_Steps(10,12,5),0u);
+    for (unsigned steps = 1; steps <= Sort::MAX_STREAK_STEPS; ++steps) {
+        const unsigned count = 4 * steps;
+        CHECK_EQ(Sort::_Streak_Steps(count,count+2,steps),steps);
+        unsigned short indices[12*Sort::MAX_STREAK_STEPS];
+        Sort::_Write_Streak_Indices(indices,0,steps*2);
+        for (unsigned i=0;i<count;++i) {
+            CHECK_EQ(indices[i*3],i);
+            CHECK_EQ(indices[i*3+1],i+1+(i&1));
+            CHECK_EQ(indices[i*3+2],i+2-(i&1));
+        }
+        for (unsigned first : {0u, 2*steps}) {
+            const auto depth=[&](unsigned i,unsigned j,unsigned k) {
+                CHECK_EQ(indices[i*3+1],j);
+                CHECK_EQ(indices[i*3+2],k);
+                return float(i);
+            };
+            CHECK_EQ(Sort::_Streak_Depth(first,steps,depth),first+steps-.5f);
+            unsigned short copy[6*Sort::MAX_STREAK_STEPS];
+            const unsigned base=65535-(2*steps+2);
+            Sort::_Write_Streak_Indices(copy,base,steps);
+            for (unsigned i=0;i<6*steps;++i) CHECK_EQ(copy[i],base+indices[first*3+i]-first);
+        }
+    }
+}
+
 TEST(sorting_wide_runs_preserve_narrow_order_and_fixed_barriers)
 {
     unsigned seed = 20261130u;

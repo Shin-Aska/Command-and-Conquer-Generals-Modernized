@@ -44,7 +44,8 @@ public:
 		unsigned start_index,
 		unsigned polygon_count,
 		unsigned min_vertex_index,
-		unsigned vertex_count);
+		unsigned vertex_count,
+		unsigned streak_steps = 0);
 
 	static void Insert_Triangles(
 		unsigned start_index,
@@ -109,6 +110,35 @@ public:
 		memcpy(&bits,&depth,sizeof(bits));
 		const unsigned magnitude=bits&0x7FFFFFFFu;
 		return (bits&0x80000000u) ? 0x7FFFFFFFu-magnitude : 0x80000000u+magnitude;
+	}
+
+	/// Each smooth streak segment joins two particles. It has two vertices per sample
+	/// and exactly two triangles per step. Keep the generator and sorted copy in sync.
+	enum { MAX_STREAK_STEPS = 4 };
+	static unsigned _Streak_Steps(unsigned triangles,unsigned vertices,unsigned steps)
+	{
+		return steps && steps<=MAX_STREAK_STEPS && triangles && triangles%(2*steps)==0
+			&& vertices>=2 && vertices-2==triangles ? steps : 0;
+	}
+	static void _Write_Streak_Indices(unsigned short* indices,unsigned first,unsigned steps)
+	{
+		for (unsigned i=0;i<steps;++i,first+=2,indices+=6) {
+			indices[0]=first;
+			indices[1]=first+1;
+			indices[2]=first+2;
+			indices[3]=first+1;
+			indices[4]=first+3;
+			indices[5]=first+2;
+		}
+	}
+	/// Preserve the old middle pair's exact vertex order, including for an odd step count.
+	template<class Depth>
+	static float _Streak_Depth(unsigned first,unsigned steps,const Depth& depth)
+	{
+		const auto triangle=[&](unsigned t) {
+			return (t&1) ? depth(t,t+2,t+1) : depth(t,t+1,t+2);
+		};
+		return (triangle(first+steps-1)+triangle(first+steps))*0.5f;
 	}
 
 	/// The pixels a sorted entry can touch, as an inclusive range of the SORT_TILE_GRID by
