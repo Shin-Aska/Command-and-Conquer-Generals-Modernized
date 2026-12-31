@@ -940,7 +940,7 @@ static void check_vegetation_effects()
     CHECK(parse("Field CustomFire\nEffect = BlueFlame\nEnd",rules,error));
     auto bluePatch=resolve(shell,"custom",rules.lookup("custom","CustomFire"));
     CHECK(bluePatch.effect==Effect::BlueFlame && bluePatch.kind==WeaponMark::Heat &&
-          bluePatch.wave==0 && bluePatch.scar==0 && !bluePatch.project(25));
+          bluePatch.wave==0 && bluePatch.scar==24 && !bluePatch.project(25));
     CHECK(parse("; no overrides\n",rules,error) && rules.weapons.empty() && rules.fields.empty());
     CHECK(resolve({Effect::Blast,0,300},"helper").radius==0);
     CHECK(resolve({Effect::Blast,100,0,40,26},"secondary").radius==26);
@@ -962,11 +962,52 @@ static void check_vegetation_effects()
     CHECK(!air.project(150) && air.project(60) && std::fabs(air.radius-80)<.001f);
     CHECK(air.scar<80 && air.scar>60 && air.wave>air.radius);
     auto flame=resolve({Effect::Flame,10,15},"flame");
-    CHECK(!flame.project(30) && flame.project(4) && flame.wave==0);
+    CHECK(!flame.project(30) && flame.project(4) && flame.wave==0 && flame.scar==15);
+    CHECK(resolve({Effect::Flame,10,3},"spark").scar==0);
+    CHECK(resolve({Effect::Flame,10,200},"large").scar==96);
+    CHECK(resolve({Effect::Flame,10,20},"custom",{Effect::Auto,0,8}).scar==8);
 
     using namespace veg;
     Battlefield field(160,160,0,{},0);
     const Vec center{320,320,0};
+    // Both the damaging pulse and its live field reach the renderer. Only
+    // the cold footprint survives long after the fire or a save and reload.
+    for (auto fire : {flame,bluePatch}) {
+        Battlefield live(160,160,0,{},0), loaded(160,160,0,{},0);
+        std::vector<WeaponMark> burns;
+        live.advance(25,0);
+        CHECK(live.strike(center,fire,burns));
+        for(int tick=26;tick<90;++tick) {
+            live.advance(tick,0);
+            CHECK(!live.strike(center,fire,burns));
+            live.finish();
+            CHECK(live.flameAt(center)==fire.effect);
+        }
+        CHECK(burns.size()==1 && burns[0].kind==WeaponMark::Heat && burns[0].radius==fire.radius);
+        CHECK(live.shocks.empty() && live.blasts==0 && live.scorches==1);
+        if (burns.empty()) continue;
+        loaded.restore(burns.front(),0,89);
+        CHECK(loaded.flameAt(center)==Effect::Off && loaded.contacts.empty());
+        for (auto* scene : {&live,&loaded}) {
+            scene->advance(2000,0);
+            scene->finish();
+            CHECK(scene->flameAt(center)==Effect::Off);
+            CHECK(scene->surface.consumesTree(center));
+            CHECK(!scene->surface.consumesTree({360,320,0}));
+        }
+    }
+    // Heat must not swallow a later blast at the same point. Its smaller
+    // core still has a distinct crater and pressure wave.
+    {
+        Battlefield mixed(160,160,0,{},0);
+        std::vector<WeaponMark> marks;
+        mixed.advance(30,0);
+        CHECK(mixed.strike(center,bluePatch,marks));
+        CHECK(mixed.strike(center,{Effect::Heavy,20,12,30},marks));
+        mixed.finish();
+        CHECK(marks.size()==2 && marks.back().kind==WeaponMark::Heavy);
+        CHECK(mixed.flameAt(center)==Effect::BlueFlame && mixed.shocks.size()==1);
+    }
     std::vector<WeaponMark> saved;
     field.advance(8,0);
     // One impact can present FX both before and after the weapon, then
@@ -1014,7 +1055,8 @@ static void check_vegetation_effects()
     field.fallbackBlast({740,300,0},30);
     field.finish();
     CHECK(field.blasts==3);
-    field.strike({822,330,0},flame,saved);
+    const auto temporary=resolve({Effect::Flame,10,15},"recovering",{Effect::Auto,0,0});
+    field.strike({822,330,0},temporary,saved);
     CHECK(field.scorches==1 && saved.size()==2);
     field.radiationContact(55,{500,520,0},15,267,saved);
     CHECK(field.scorches==2 && saved.size()==2 && field.radiationZones.empty());

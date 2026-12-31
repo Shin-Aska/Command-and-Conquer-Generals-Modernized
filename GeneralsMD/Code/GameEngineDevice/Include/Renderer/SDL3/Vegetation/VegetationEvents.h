@@ -86,6 +86,7 @@ public:
     bool advance(int frame,int viewer,float ticksPerGameSecond=30.f);
     bool hasWaves() const { return !shocks.empty() || !crossed.empty(); }
     bool treeHit(Vec root,int previous,int& arrival,Vec& direction) const;
+    VegetationEffects::Effect flameAt(Vec root) const;
     int treeConsumptionTick(Vec root,uint64_t previousAsh) const;
     void vehicle(uint32_t id,Vec at,float halfWidth,bool snow);
     void scorch(Vec at,float radius);
@@ -105,6 +106,7 @@ public:
     };
     std::vector<Pulse> beamPulses;
     std::vector<FireSite> fieldFires;
+    std::vector<FireSite> treeFires;
     void beginRadiation();
     void radiationContact(unsigned owner,Vec at,float radius,int expires,std::vector<WeaponMark>& history);
     RadiationZone* radiation(uint32_t owner,Vec center,float radius,int born,int expires);
@@ -127,8 +129,8 @@ private:
     struct Detonation {
         Vec at;
         int start;
-        float fallback=0,radius=0,wave=0,scar=0;
-        bool resolved=false,painted=false;
+        float fallback=0,radius=0,wave=0,scar=0,heat=0;
+        bool resolved=false,painted=false,blue=false;
         size_t mark=WeaponMark::MaxMarks;
     };
     Detonation* findStrike(Vec at);

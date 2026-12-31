@@ -2323,7 +2323,7 @@ void W3DGrassBuffer::buildChunk(Slot &slot, Int key)
 		const Real wy = (cp.y - m_border + t.fy) * MAP_XY_FACTOR;
 		// Keep the classified ground intact. Colour and sun casters share this slot.
 		auto skipProp = [&](Real ground, Real top) {
-			const bool canBurn = piece == PIECE_WINTERGREEN || piece == PIECE_SNOW_SHRUB;
+			const bool canBurn = piece == PIECE_WINTERGREEN || piece == PIECE_DRY_GRASS || piece == PIECE_SNOW_SHRUB;
 			bool burned = false;
 #if defined(ZH_RENDERER_SDL_GPU)
 			burned = m_instanced && canBurn && m_field->surface.consumesTree({wx,wy,0});

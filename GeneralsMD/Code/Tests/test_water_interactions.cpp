@@ -1039,6 +1039,7 @@ TEST(visible_weapon_scars_replay_cold_on_the_seabed) {
         CHECK(!live.surface.ash.empty() && live.surface.burnAt(offshore)==0);
         CHECK(live.surface.sample(offshore)==Surface::Neutral && live.surface.occupied==0);
         CHECK(live.contacts.empty() && live.shocks.empty() && live.scorches==0 && live.blasts==0);
+        CHECK(live.flameAt(offshore)==Effect::Off);
         if(marks.empty()) continue;
         loaded.restore(marks[0],0,101,30);
         CHECK(loaded.surface.directory==live.surface.directory);

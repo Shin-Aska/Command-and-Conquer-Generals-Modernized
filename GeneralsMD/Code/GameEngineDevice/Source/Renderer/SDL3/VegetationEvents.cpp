@@ -221,7 +221,7 @@ void Battlefield::impact(WeaponMark mark,unsigned source,bool visible,std::vecto
     }
     if(tick<0 || !visible || !surface.contains(mark.x,mark.y) || !(mark.radius>0)) return;
     mark.tick=std::max(tick,hitFrame);
-    mark.radius=std::clamp(mark.radius,6.f,96.f);
+    mark.radius=std::clamp(mark.radius,mark.kind==WeaponMark::Heat ? 4.f : 6.f,96.f);
     auto stamp=[&](const WeaponMark& contact) {
         if(history.size()>=WeaponMark::MaxMarks ||
            !surface.canImprint({contact.x,contact.y,0},contact.radius)) return;
@@ -373,6 +373,7 @@ bool Battlefield::advance(int now,int viewer,float ticksPerGameSecond) {
         contacts.clear();
         fires.clear();
         fieldFires.clear();
+        treeFires.clear();
         wallPlumes.clear();
         radiationZones.clear();
         waitingRadiation.clear();
@@ -521,6 +522,18 @@ void Battlefield::fallbackBlast(Vec at,float radius) {
     if(auto* d=findStrike(at)) d->fallback=std::max(d->fallback,radius);
 }
 
+VegetationEffects::Effect Battlefield::flameAt(Vec root) const {
+    using VegetationEffects::Effect;
+    // Submerged marks can stain the bed, but only a dry root can catch fire.
+    if(!surface.contains(root.x,root.y)) return Effect::Off;
+    const int cell=surface.cell(root.y)*surface.cellsX+surface.cell(root.x);
+    if(surface.wet(cell) || !surface.observable(cell)) return Effect::Off;
+    for(const auto& d:recent)
+        if(d.heat>0 && distance2(root,d.at)<=d.heat*d.heat)
+            return d.blue ? Effect::BlueFlame : Effect::Flame;
+    return Effect::Off;
+}
+
 bool Battlefield::strike(Vec at,VegetationEffects::Hit hit,std::vector<WeaponMark>& history,int hitFrame) {
     using VegetationEffects::Effect;
     // A charge can land entirely in the shallows. Test the pigment's own
@@ -538,8 +551,10 @@ bool Battlefield::strike(Vec at,VegetationEffects::Hit hit,std::vector<WeaponMar
     }
     d->resolved=true;
     if(hit.effect==Effect::Off) return false;
-    if(VegetationEffects::flame(hit.effect)) {
+    const bool fire=VegetationEffects::flame(hit.effect);
+    if(fire) {
         if(land) scorch(at,hit.radius);
+        d->blue|=hit.effect==Effect::BlueFlame;
     } else if(land || temporaryBlast) {
         d->radius=std::max(d->radius,hit.radius);
         if(hit.wave>d->wave && d->painted) {
@@ -548,10 +563,11 @@ bool Battlefield::strike(Vec at,VegetationEffects::Hit hit,std::vector<WeaponMar
         }
         d->wave=std::max(d->wave,hit.wave);
     }
-    // Commit the cold footprint immediately so even a save made on the
-    // impact tick includes it. A later, weaker stage has nothing to add.
-    if(hit.scar<=d->scar) return false;
-    d->scar=hit.scar;
+    // Commit immediately for a save on the impact tick. Merge repeated
+    // heat separately from the explosion that may have started the fire.
+    float& scar=fire ? d->heat : d->scar;
+    if(hit.scar<=scar) return false;
+    scar=hit.scar;
     // An expanding warhead may deliver its strongest band last. Enlarge
     // that one saved mark in place, keeping a stable centre and index.
     if(d->mark<history.size() && hit.kind==WeaponMark::Heavy && history[d->mark].kind==hit.kind) {

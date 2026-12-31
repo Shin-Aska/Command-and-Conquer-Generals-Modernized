@@ -2729,6 +2729,7 @@ void W3DTreeBuffer::reactToVegetation(veg::Battlefield *field,const veg::Motion 
 	const int now = field->tick;
 	const auto clock = field->clock;
 	if (now == m_reactionFrame) return;
+	field->treeFires.clear();
 	const int previous = resume ? resume->tick : m_reactionFrame;
 	m_reactionFrame = now;
 	const auto previousAsh = m_ashVersion;
@@ -2797,6 +2798,16 @@ void W3DTreeBuffer::reactToVegetation(veg::Battlefield *field,const veg::Motion 
 		auto &pose = state->second;
 		const bool settled = pose.down;
 		const bool changed = pose.step(now,clock);
+		// Lift the live flame into the shrinking crown. Old ash, radiation
+		// and incidental particle flashes cannot light a tree on their own.
+		if (pose.consumed>now && !pose.down && field->treeFires.size()<32) {
+			const auto fire = field->flameAt(root);
+			if (VegetationEffects::flame(fire) && visible()) {
+				const auto crown = root+pose.rotate({0,0,height*.45f});
+				const float radius = (std::min)(10.f,height*.24f)*pose.growth;
+				field->treeFires.push_back({crown,radius,false,fire==VegetationEffects::Effect::BlueFlame,false,0.f,id});
+			}
+		}
 		if (!settled && pose.down && !pose.gone(now)) {
 			const float length = height*.45f;
 			field->surface.add({veg::Surface::Trunk,root+pose.direction*length,pose.direction,3,length,

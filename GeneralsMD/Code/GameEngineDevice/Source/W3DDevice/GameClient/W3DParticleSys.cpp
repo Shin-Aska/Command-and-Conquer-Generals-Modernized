@@ -2470,7 +2470,8 @@ static void collectWeaponFields(W3DGrassBuffer *buffer,veg::Battlefield *land,in
 				const unsigned strength=unsigned(255.f*fade+.5f);
 				if (strength && exposure.size()<256) exposure.push_back({p.x,p.y,hit.radius,kind,strength});
 			} else if (flame(hit.effect)) {
-				field.scorch(at,hit.radius);
+				// A loaded patch may already be burning before its next damage pulse.
+				field.strike(at,hit,TheTerrainVisual->areaScars.marks,now);
 				const float radius=(std::min)(12.f,.34f*hit.radius);
 				if (!grass.fireGround(p.x,p.y,radius*.6f)) continue;
 				// An owner can pulse several weapons. Share one plume at its root.
@@ -3781,7 +3782,7 @@ void W3DParticleSystemManager::drawVegetationFire(RenderInfoClass &rinfo, const 
     const auto *field = grass.interactions();
     const auto &water=WaterInteractions::published();
     if (field->fires.empty() && field->radiationZones.empty() && field->beamPulses.empty() &&
-        field->fieldFires.empty() && !water.steamCount) return;
+        field->fieldFires.empty() && field->treeFires.empty() && !water.steamCount) return;
 
     const float seconds = float(field->tick) / LOGICFRAMES_PER_GAME_SECOND_REAL;
     std::unordered_map<unsigned, float> visibleWalls;
@@ -3850,6 +3851,11 @@ void W3DParticleSystemManager::drawVegetationFire(RenderInfoClass &rinfo, const 
             std::fabs(bbox.Center.Y-site.center.y)>bbox.Extent.Y+36.f) continue;
         site.append(sources,int(site.source),seconds,.82f,wind);
         winter |= site.snow;
+    }
+    for (const auto &site : field->treeFires) {
+        if (std::fabs(bbox.Center.X-site.center.x)>bbox.Extent.X+36.f ||
+            std::fabs(bbox.Center.Y-site.center.y)>bbox.Extent.Y+36.f) continue;
+        site.append(sources,int(site.source),seconds,1.f,wind);
     }
     for (const auto &pulse : field->beamPulses) {
         if (!pulse.visible || field->tick>=pulse.expires ||

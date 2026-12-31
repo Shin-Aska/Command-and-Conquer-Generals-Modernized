@@ -81,7 +81,9 @@ inline Hit resolve(const Area& a,std::string_view name,const Rule& rule={}) {
     Hit hit{e,r};
     if (flame(e)) {
         hit.kind=WeaponMark::Heat;
-        hit.scar=(std::max)(0.f,rule.scar);
+        // Use the damaging footprint, independent of the size of the flame art.
+        // An explicit zero still leaves a temporary scorch that can recover.
+        hit.scar=rule.scar>=0 ? rule.scar : (r>=4 ? (std::min)(r,96.f) : 0.f);
         return hit;
     }
     if (e!=Effect::Blast && e!=Effect::Heavy) return hit;
