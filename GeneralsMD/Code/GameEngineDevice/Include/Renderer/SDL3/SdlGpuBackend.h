@@ -27,6 +27,7 @@ bool HardwareSunRequested();
 bool HardwareWaterRequested();
 bool HardwareWaterPathRequested();
 bool RayQueriesSupported(SDL_GPUDevice *device, char *diagnostic = nullptr, std::size_t capacity = 0);
+bool ParticleBindingsSupported(SDL_GPUDevice *device);
 bool UseOceanCompute(SDL_GPUDevice *device);
 bool UseSceneColourTail();
 void TraceTargetAlias(unsigned event);

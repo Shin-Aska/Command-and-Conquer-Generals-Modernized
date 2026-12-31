@@ -1633,3 +1633,4 @@ void ZHR_SDLGpuTimerDestroy(ZHR_SDLGpuTimer *timer)
 #undef ZHR_VK
 
 #include "SDL_gpu_vulkan_water_ray_filter.inc"
+#include "SDL_gpu_vulkan_particles.inc"

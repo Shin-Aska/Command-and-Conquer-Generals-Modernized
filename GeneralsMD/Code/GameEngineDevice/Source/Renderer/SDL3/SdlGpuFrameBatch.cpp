@@ -23,6 +23,7 @@
 
 #include "SdlGpuFrame.h"
 #include "sdl3shadercompile.h"
+#include "Backend/SdlParticleBindings.h"
 
 #include <algorithm>
 #include <limits>
@@ -227,6 +228,27 @@ void SdlGpuFrame::Record_Draw(const SdlRecordedDraw & draw)
 	Commands.push_back(command);
 }
 
+uint32_t SdlGpuFrame::Record_Particle_Template(const SdlRecordedDraw &draw)
+{
+	Record_Draw(draw);
+	Command &command = Commands.back();
+	command.ParticleFirst = draw.First;
+	command.ParticleCount = draw.Count;
+	return command.Draw;
+}
+
+void SdlGpuFrame::Record_Particle_Range(uint32_t source, uint32_t first, uint32_t count)
+{
+	Command command = {};
+	command.IsDraw = true;
+	command.Draw = source;
+	command.ParticleFirst = first;
+	command.ParticleCount = count;
+	command.Target = Target_Index();
+	Commands.push_back(command);
+	++ParticleRepeats;
+}
+
 static bool valid_native_draw(const SdlTarget &target, const SdlRecordedDraw &source,
 	const SdlNativeUniformBlock *blocks, unsigned count)
 {
@@ -334,7 +356,7 @@ bool SdlGpuFrame::Batch_Is_Full()
 	if (StreamBytes.size() + UploadBytes.size() + ConstantBytes.size() > BATCH_LIMIT) {
 		return true;
 	}
-	if (BatchDrawLimit > 0 && Draws.size() >= BatchDrawLimit) {
+	if (BatchDrawLimit > 0 && Draws.size() + ParticleRepeats >= BatchDrawLimit) {
 		++DrawLimitFlushes;
 		return true;
 	}
@@ -346,6 +368,7 @@ void SdlGpuFrame::End_Batch()
 	Commands.clear();
 	Targets.clear();
 	Draws.clear();
+	ParticleRepeats = 0;
 	if (auto *indirect = ordered_indirect_state(this)) {
 		indirect->Records.clear();
 		indirect->Bytes.clear();
@@ -629,8 +652,12 @@ bool SdlGpuFrame::Record_Passes(SDL_GPUCommandBuffer * commands, SDL_GPUBuffer *
 	size_t nextIndirect = 0;
 	SDL_GPUGraphicsPipeline *lastPipeline = nullptr;
 	const SdlTarget world = Scene_Target();
-	auto recordDraw = [&](uint32_t drawIndex, SDL_GPUGraphicsPipeline *pipeline, const SdlTarget *water = nullptr) {
+	SdlGpuBackend::ParticleBindings particleBindings(GpuDevice, commands);
+	auto recordDraw = [&](const Command &command, SDL_GPUGraphicsPipeline *pipeline, const SdlTarget *water = nullptr) {
+		const uint32_t drawIndex = command.Draw;
 		const SdlRecordedDraw & draw = Draws[drawIndex];
+		const uint32_t firstIndex = command.ParticleCount ? command.ParticleFirst : draw.First;
+		const uint32_t indexCount = command.ParticleCount ? command.ParticleCount : draw.Count;
 		const bool composite = water && pipeline == draw.WaterCompositePipeline;
 		const bool shade = water && !composite;
 		const OrderedIndirectRecord *indirect = nullptr;
@@ -721,6 +748,14 @@ bool SdlGpuFrame::Record_Passes(SDL_GPUCommandBuffer * commands, SDL_GPUBuffer *
 			|| memcmp(last->VertexStorageBuffers,draw.VertexStorageBuffers,sizeof(draw.VertexStorageBuffers[0])*draw.VertexStorageCount))) {
 			SDL_BindGPUVertexStorageBuffers(pass,0,draw.VertexStorageBuffers,draw.VertexStorageCount);
 		}
+		if (!last) particleBindings.BeginPass();
+		const bool particle = command.ParticleCount && !water && !indirect && draw.IndexSize == 2 &&
+			!draw.BaseVertex && !draw.InstanceCount && !draw.InstanceStride && !draw.ModernWaterMaterial;
+		if (particle && particleBindings.Draw(drawIndex, firstIndex, indexCount)) {
+			++ParticleBindingsReused;
+			last = &draw;
+			return;
+		}
 		if (draw.VertexConstantsSize != 0 && draw.VertexConstants != pushed_vertex) {
 			SDL_PushGPUVertexUniformData(commands, 0, &ConstantBytes[draw.VertexConstants], draw.VertexConstantsSize);
 			pushed_vertex = draw.VertexConstants;
@@ -757,8 +792,9 @@ bool SdlGpuFrame::Record_Passes(SDL_GPUCommandBuffer * commands, SDL_GPUBuffer *
 			}
 		}
 		else if (draw.IndexSize != 0) {
-			SDL_DrawGPUIndexedPrimitives(pass, draw.Count, draw.InstanceCount ? draw.InstanceCount : 1,
-				draw.First, draw.BaseVertex, 0);
+			SDL_DrawGPUIndexedPrimitives(pass, indexCount, draw.InstanceCount ? draw.InstanceCount : 1,
+				firstIndex, draw.BaseVertex, 0);
+			if (particle) particleBindings.Capture(drawIndex);
 		}
 		else {
 			SDL_DrawGPUPrimitives(pass, draw.Count, draw.InstanceCount ? draw.InstanceCount : 1, draw.First, 0);
@@ -876,7 +912,7 @@ bool SdlGpuFrame::Record_Passes(SDL_GPUCommandBuffer * commands, SDL_GPUBuffer *
 			last = nullptr;
 			for (size_t j = i; j < next; ++j) {
 				const auto index = Commands[j].Draw;
-				recordDraw(index, Draws[index].Pipeline, &surface);
+				recordDraw(Commands[j], Draws[index].Pipeline, &surface);
 			}
 			endPass();
 
@@ -892,7 +928,7 @@ bool SdlGpuFrame::Record_Passes(SDL_GPUCommandBuffer * commands, SDL_GPUBuffer *
 			pushed_pixel = 0xFFFFFFFFu;
 			last = nullptr;
 			for (size_t j = i; j < next; ++j)
-				recordDraw(Commands[j].Draw, first.WaterCompositePipeline, &surface);
+				recordDraw(Commands[j], first.WaterCompositePipeline, &surface);
 			last = nullptr;
 			End_Water_Timestamps(commands, timestamp);
 			SDL_PopGPUDebugGroup(commands);
@@ -914,7 +950,7 @@ bool SdlGpuFrame::Record_Passes(SDL_GPUCommandBuffer * commands, SDL_GPUBuffer *
 				if (!item.IsDraw || item.Target != command->Target) break;
 				const SdlRecordedDraw &draw = Draws[item.Draw];
 				if (!draw.MultisamplePipeline) break;
-				recordDraw(item.Draw, draw.MultisamplePipeline);
+				recordDraw(item, draw.MultisamplePipeline);
 				writesDepth |= draw.DepthReplayPipeline != nullptr;
 			}
 			endPass();
@@ -924,7 +960,7 @@ bool SdlGpuFrame::Record_Passes(SDL_GPUCommandBuffer * commands, SDL_GPUBuffer *
 				nextIndirect = firstIndirect;
 				for (size_t j = i; j < next; ++j) {
 					const auto index = Commands[j].Draw;
-					recordDraw(index, Draws[index].DepthReplayPipeline);
+					recordDraw(Commands[j], Draws[index].DepthReplayPipeline);
 				}
 				endPass();
 			}
@@ -968,7 +1004,7 @@ bool SdlGpuFrame::Record_Passes(SDL_GPUCommandBuffer * commands, SDL_GPUBuffer *
 			memset(pushed_water_pixel,0xFF,sizeof(pushed_water_pixel));
 			continue;
 		}
-		recordDraw(command->Draw, Draws[command->Draw].Pipeline);
+		recordDraw(*command, Draws[command->Draw].Pipeline);
 	}
 	return true;
 }

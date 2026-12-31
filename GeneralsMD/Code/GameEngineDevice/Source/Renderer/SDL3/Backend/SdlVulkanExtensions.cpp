@@ -70,6 +70,12 @@ bool RayQueriesSupported(SDL_GPUDevice *device, char *diagnostic, std::size_t ca
 {
 	return ZHR_SDLRayQuerySupported(device, diagnostic, capacity);
 }
+bool ParticleBindingsSupported(SDL_GPUDevice *device)
+{
+	const char *driver = device ? SDL_GetGPUDeviceDriver(device) : nullptr;
+	return driver && strcmp(driver, "vulkan") == 0;
+}
+
 bool UseOceanCompute(SDL_GPUDevice *device)
 {
 	static const bool enabled = [] {

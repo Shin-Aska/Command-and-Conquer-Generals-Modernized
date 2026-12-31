@@ -18,6 +18,7 @@ SDL_GPUDevice *CreateWithProperties(SDL_PropertiesID props, GraphicsAdapters *)
 bool IsDiscrete(SDL_GPUDevice *) { return false; }
 int DeviceLocalMemoryMiB(SDL_GPUDevice *) { return 0; }
 bool SavePipelineCache(SDL_GPUDevice *) { return false; }
+bool ParticleBindingsSupported(SDL_GPUDevice *) { return false; }
 bool UseOceanCompute(SDL_GPUDevice *) { return false; }
 void TraceTargetAlias(unsigned) {}
 bool RayQueriesSupported(SDL_GPUDevice *, char *diagnostic, std::size_t capacity)

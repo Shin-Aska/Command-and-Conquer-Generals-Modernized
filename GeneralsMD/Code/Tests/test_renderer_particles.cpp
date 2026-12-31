@@ -1,6 +1,7 @@
 // Shared Windows arithmetic plus actual native policy, payload and refusal checks.
 #include "PosixDevice9.h"
 #include "SdlGpuFrame.h"
+#include "SdlGpuBackend.h"
 #include "Platform/RenderParticles.h"
 #include "Platform/FireWaterEffects.h"
 #include "ffshader.h"
@@ -133,7 +134,8 @@ static int gpu()
         const auto view=device->Begin_Post_View(true,1,100,false);
         frame->Set_Target(frame->Back_Buffer_Target());frame->Clear_Back_Buffer(true,true,false,0,1,0);
         RenderParticles::TakeSceneDepth(device);
-        constexpr unsigned runs=7, count=runs*3;
+        const auto bindingsBefore=frame->Particle_Bindings_Reused();
+        constexpr unsigned runs=9, count=runs*3;
         Vertex vertices[count+2]={};
         uint16_t indices[count+2]={};
         for(unsigned i=0;i<runs;++i) {
@@ -163,25 +165,35 @@ static int gpu()
                 if(i==5) {
                     for(unsigned j=2+3*i;j<count+2;++j)vertices[j].colour=0x80305010u;
                     write(vb,vertices);
+                    CHECK(device->SetTextureStageState(0,D3DTSS_COLORARG1,D3DTA_TFACTOR)==D3D_OK);
                 }
+                if(i>=5)state(D3DRS_TEXTUREFACTOR,i%2?0xff20f040u:0xffe040c0u);
                 const bool fire=i==1 || i==4;
                 RenderParticles::SetSoftParticles(device,!fire);RenderParticles::SetFireLook(device,fire);
                 state(D3DRS_SRCBLEND,fire?D3DBLEND_ONE:D3DBLEND_SRCALPHA);
                 state(D3DRS_DESTBLEND,fire?D3DBLEND_ONE:D3DBLEND_INVSRCALPHA);
                 batch.first=3*i;
-                batch.state=fire?(i==1?2:65):1;
+                // After rewriting the buffer, alternate two tints on the same pipeline.
+                // The last ordinary draw must restore the tint displaced by the replay.
+                batch.state=i==8?RenderParticles::SortedBatch::Uncached:(i==6?3:fire?(i==1?2:65):1);
                 const auto before=frame->Stage_Offset_Next();
                 CHECK(device->DrawIndexedPrimitive(D3DPT_TRIANGLELIST,1,batch.first,3,2+batch.first,1)==D3D_OK);
-                if(reuse && (i==2 || i==6) && (!frame->Batch_Draw_Limit() || frame->Batch_Draw_Limit()>=512))
+                if(reuse && (i==2 || i==7) && (!frame->Batch_Draw_Limit() || frame->Batch_Draw_Limit()>=512))
                     CHECK(frame->Stage_Offset_Next()==before);
             }
         }
         CHECK(!RenderParticles::SortedBatch::Current);
+        CHECK(device->SetTextureStageState(0,D3DTSS_COLORARG1,D3DTA_TEXTURE)==D3D_OK);
+        state(D3DRS_TEXTUREFACTOR,0xffffffffu);
         CHECK(device->Draws_Recorded()==recorded+runs);
         device->SetStreamSource(0,nullptr,0,0);device->SetIndices(nullptr);
         vb->Release();ib->Release();
         RenderParticles::SetSoftParticles(device,false);RenderParticles::SetFireLook(device,false);
         std::vector<uint8_t> pixels;CHECK(frame->Read_Back(frame->Back_Buffer(),16,16,pixels));
+        const auto reused=frame->Particle_Bindings_Reused()-bindingsBefore;
+        const bool canReuse=reuse && SdlGpuBackend::ParticleBindingsSupported(frame->Device())
+            && (!frame->Batch_Draw_Limit() || frame->Batch_Draw_Limit()>=512);
+        CHECK(canReuse ? reused>=2 : reused==0);
         device->End_Post_View(view);return pixels;
     };
     const auto reference=sortedParticles(false,false);

@@ -1125,7 +1125,7 @@ struct SortedParticleDraws {
 	};
 	struct Slot {
 		unsigned state;
-		SdlRecordedDraw draw;
+		uint32_t source;
 		bool receivesSun;
 	};
 	static constexpr unsigned Capacity = 64;
@@ -1301,10 +1301,8 @@ RenderResult PosixDevice9::Gpu_Draw(const DrawCall &call, bool allowTerrainRelie
 			particle = &particles.slot(sorted->state);
 			if (!sorted->fresh && particles.matches(Gpu, target, SunReady, particleSource)
 				&& particle->state == sorted->state) {
-				particle->draw.First = sorted->first;
-				particle->draw.Count = reads;
 				Gpu->Set_Target(target);
-				Gpu->Record_Draw(particle->draw);
+				Gpu->Record_Particle_Range(particle->source, sorted->first, reads);
 				++DrawsRecorded;
 				if (particle->receivesSun) {
 					++SunSolidReceivers;
@@ -2764,8 +2762,10 @@ RenderResult PosixDevice9::Gpu_Draw(const DrawCall &call, bool allowTerrainRelie
             blocks[count++] = {1, 0, &pixel_constants, sizeof(pixel_constants)};
         if (!Gpu->Record_Native_Draw(target, draw, blocks, count)) return D3D_OK;
     } else if (!splitAircraft) {
-		Gpu->Record_Draw(draw);
-		if (particle) *particle = {sorted->state, draw, combiner.ShadowReceiving};
+		if (particle)
+			*particle = {sorted->state, Gpu->Record_Particle_Template(draw), combiner.ShadowReceiving};
+		else
+			Gpu->Record_Draw(draw);
 	}
 	if (water_draw) Post_Water_Surface(target, draw, key);
 	if (water_draw && Water_Bank_Is_Asked())

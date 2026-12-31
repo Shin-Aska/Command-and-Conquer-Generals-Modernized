@@ -289,6 +289,10 @@ public:
 	/// before at the same slot share its offset, so the flush pushes only a change.
 	uint32_t Constants(unsigned int stage, const void * bytes, uint32_t size, unsigned int slot=0);
 	void Record_Draw(const SdlRecordedDraw & draw);
+	/// Successive ranges share one immutable draw. Its index is valid only in this batch.
+	uint32_t Record_Particle_Template(const SdlRecordedDraw &draw);
+	void Record_Particle_Range(uint32_t source, uint32_t first, uint32_t count);
+	uint64_t Particle_Bindings_Reused() const { return ParticleBindingsReused; }
 	/// Native modules record complete, immutable draw packets, without changing engine render state.
 	/// Copies bindings/flags by value and uniform bytes into this batch. On invalid input records nothing.
 	/// Referenced texture/buffer contents must not be overwritten before submission; uploads must cycle
@@ -707,6 +711,7 @@ private:
 	{
 		bool IsDraw;
 		uint32_t Draw;					///< into Draws
+		uint32_t ParticleFirst, ParticleCount; ///< Zero count uses the draw's ordinary range.
 		bool IsRect;					///< a clear draw over Rect, not a load operation
 		int32_t Rect[4];				///< x, y, width, height
 		uint32_t Target;				///< into Targets: where a clear or draw goes
@@ -738,6 +743,8 @@ private:
 	std::vector<ScratchDepth> ScratchDepths;
 	uint32_t Target_Index();
 	std::vector<SdlRecordedDraw> Draws;
+	size_t ParticleRepeats = 0;
+	uint64_t ParticleBindingsReused = 0;
 	std::vector<ArenaByte> StreamBytes;
 	std::vector<ArenaByte> UploadBytes;
 	std::vector<ArenaByte> ConstantBytes;

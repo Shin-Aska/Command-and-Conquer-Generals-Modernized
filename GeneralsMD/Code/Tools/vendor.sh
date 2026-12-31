@@ -570,6 +570,8 @@ install_sdl3_rayquery_patch() {
   cp -f "$libraries/Source/SDL_gpu_vulkan_pipeline_cache.inc" "$destination/src/gpu/vulkan/"
   cp -f "$libraries/Source/SDL_gpu_vulkan_rayquery.h" "$destination/src/gpu/vulkan/"
   cp -f "$libraries/Source/SDL_gpu_vulkan_rayquery.inc" "$destination/src/gpu/vulkan/"
+  cp -f "$libraries/Source/SDL_gpu_vulkan_particles.h" "$destination/src/gpu/vulkan/"
+  cp -f "$libraries/Source/SDL_gpu_vulkan_particles.inc" "$destination/src/gpu/vulkan/"
   cp -f "$libraries/Source/SDL_gpu_vulkan_water_ray_filter.h" "$destination/src/gpu/vulkan/"
   cp -f "$libraries/Source/SDL_gpu_vulkan_water_ray_filter.inc" "$destination/src/gpu/vulkan/"
 }
