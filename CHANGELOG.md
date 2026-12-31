@@ -10,6 +10,12 @@
 
 ### Shared
 
+- Changes to infantry turning and braking target a bug that could make
+  soldiers appear to walk backward or sidestep in wide arcs when changing
+  direction. As a side effect, some Zero Hour campaign missions can be
+  tougher on **Hard**. In USA Mission 5, for example, the GLA can destroy
+  your Command Center sooner. The difficulty modifiers are unchanged.
+
 - The Toxin Tractor's **Contaminate** spray covers the same ground at every
   game speed and simulation rate. All four toxin clouds stay visible
   between sweeps in Modern graphics.
