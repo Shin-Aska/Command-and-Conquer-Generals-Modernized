@@ -1,7 +1,6 @@
 #include "SdlWaterRayFilter.h"
 #include "SdlHardwareRayTracing.h"
 
-#if defined(ZH_SDL_GPU_VULKAN_SIDECAR)
 #include "SdlGpuFrame.h"
 #include "SdlConstants.h"
 #include "SdlWaterRayTileShader.h"
@@ -19,19 +18,12 @@
 #include <new>
 #include <string>
 #include <vector>
-#endif
 
 bool SdlWaterRayFilterSupported(SDL_GPUDevice *device)
 {
-#if defined(ZH_SDL_GPU_VULKAN_SIDECAR)
     return HardwareRayTracing::Requested() && ZHR_SDLRayQuerySupported(device, nullptr, 0);
-#else
-    (void)device;
-    return false;
-#endif
 }
 
-#if defined(ZH_SDL_GPU_VULKAN_SIDECAR)
 namespace {
 
 constexpr unsigned BuildSlots = 3;
@@ -373,20 +365,3 @@ void SdlValidateWaterRayFilter(SdlGpuFrame &owner, const SdlTarget &target, SDL_
         || !std::equal(found->second.Addresses.begin(), found->second.Addresses.end(), addresses))
         std::fill_n(addresses, 4, 0u);
 }
-
-#else
-
-bool SdlPrewarmWaterRayFilter(SDL_GPUDevice *) { return true; }
-
-bool SdlPrepareWaterRayFilter(SdlGpuFrame &, const SdlTarget &,
-    SDL_GPUTexture *, uint64_t, const SdlWaterPixelConstants &, uint32_t[4])
-{
-    return false;
-}
-
-void SdlValidateWaterRayFilter(SdlGpuFrame &, const SdlTarget &, SDL_GPUTexture *, uint64_t,
-    const SdlWaterPixelConstants &, uint32_t[4])
-{
-}
-
-#endif

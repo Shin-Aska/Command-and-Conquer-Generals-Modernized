@@ -230,9 +230,7 @@ PosixDevice9::~PosixDevice9()
 	delete Samplers;
 	delete Programs;
 	delete Mirrors;
-#if defined(ZH_SDL_GPU_VULKAN_SIDECAR)
 	WaterBank.reset();
-#endif
 	delete Gpu;
 	Adapter->Release();
 }
@@ -251,11 +249,8 @@ RenderResult PosixDevice9::Create_Gpu_Frame(bool offscreen)
 		return D3D_OK;		// -headless: no GPU device at all
 	}
 	Clear_Staged_Vertex();
-#if defined(ZH_SDL_GPU_VULKAN_SIDECAR)
-    const bool optionalRayQuery = true; // make live UI capability available without changing adapter choice
-#else
-    const bool optionalRayQuery = false;
-#endif
+	// Let the backend expose ray support to the UI without changing the adapter choice.
+	constexpr bool optionalRayQuery = true;
 #if defined(_WIN32)
 	SDL_Window *presentationWindow = nullptr;
 	if (Window) {
@@ -734,9 +729,7 @@ RenderResult PosixDevice9::Present(const RenderRect *, const RenderRect *, Rende
 	const Uint64 present_start = timing ? SDL_GetTicksNS() : 0;
 	const bool presented = Gpu->Present(reinterpret_cast<const uint16_t (*)[256]>(&GammaRamp));
 	if (presented && Skins && !Gpu->Has_Pending_Work()) Skinning::Presented(Skins.get());
-#if defined(ZH_SDL_GPU_VULKAN_SIDECAR)
 	if (Water_Bank_Is_Asked()) Water_Bank_Present(presented);
-#endif
 	if (timing) {
 		Timing_Present((double)(SDL_GetTicksNS() - present_start) / 1.0e6, DrawsRecorded - TimingDrawsAtPresent);
 		TimingDrawsAtPresent = DrawsRecorded;

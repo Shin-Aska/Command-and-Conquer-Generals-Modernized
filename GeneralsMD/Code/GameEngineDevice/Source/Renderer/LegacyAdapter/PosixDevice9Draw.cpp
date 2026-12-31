@@ -40,6 +40,7 @@
 #include "SdlRenderMatrix.h"
 #include "SdlCreationLog.h"
 #include "SdlGpuFrame.h"
+#include "SdlGpuBackend.h"
 #include "SdlLegacyPipeline.h"
 #include "SdlProgramCache.h"
 #include "Platform/RigidOrderedRanges.h"
@@ -66,9 +67,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#if defined(ZH_SDL_GPU_VULKAN_SIDECAR) && !defined(_WIN32)
-#include <execinfo.h> // bounded opt-in CPU attribution; no GPU queries/readbacks
-#endif
 
 #include "SdlGpuDirectTerrain.inc"
 
@@ -1989,12 +1987,7 @@ RenderResult PosixDevice9::Gpu_Draw(const DrawCall &call, bool allowTerrainRelie
 						(unsigned)states[D3DRS_ZENABLE],(unsigned)states[D3DRS_ZWRITEENABLE],(unsigned)states[D3DRS_ALPHABLENDENABLE],
 						(unsigned)states[D3DRS_SRCBLEND],(unsigned)states[D3DRS_DESTBLEND],(unsigned)states[D3DRS_COLORWRITEENABLE],
 						(int)combiner.ShadowReceiving,(int)combiner.SoftParticle,(int)combiner.DrawEffect,(int)combiner.SmokeGlow);
-#if defined(ZH_SDL_GPU_VULKAN_SIDECAR) && !defined(_WIN32)
-					void *stack[16];const int count=backtrace(stack,16);
-					fprintf(stderr,"target-alias-stack: begin event=%u frames=%d\n",aliasTraceCount,count);fflush(stderr);
-					backtrace_symbols_fd(stack,count,2);
-					fprintf(stderr,"target-alias-stack: end event=%u\n",aliasTraceCount);
-#endif
+					SdlGpuBackend::TraceTargetAlias(aliasTraceCount);
 				}
 				// Undefined in D3D9, and an error on SDL3 GPU: the pass would read what it writes.
 				Refuse_Draw("sampling the render target it draws into");
@@ -2775,10 +2768,8 @@ RenderResult PosixDevice9::Gpu_Draw(const DrawCall &call, bool allowTerrainRelie
 		if (particle) *particle = {sorted->state, draw, combiner.ShadowReceiving};
 	}
 	if (water_draw) Post_Water_Surface(target, draw, key);
-#if defined(ZH_SDL_GPU_VULKAN_SIDECAR)
 	if (water_draw && Water_Bank_Is_Asked())
 		Water_Bank_Draw(call, pixel_engine, stride, reads, target, water_background, water_depth);
-#endif
 	if (combiner.ShadowReceiving) {
 		if (pixel_engine == ENGINE_SHADER_NONE) ++SunSolidReceivers; else ++SunGroundReceivers;
 		if (Sun_Camera_Space()) ++SunCameraReceivers;

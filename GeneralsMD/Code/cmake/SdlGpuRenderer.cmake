@@ -17,6 +17,8 @@
 # No engine, input, audio, video-decoder or native Direct3D target belongs here.
 include_guard(GLOBAL)
 
+option(ZH_SDL_GPU_USE_VULKAN_EXTENSIONS "Use the project's SDL Vulkan extensions when available" ON)
+
 function(zh_add_shader_generators)
   # Header-only users need native layouts/policies without building a GPU backend.
   add_library(sdlgpu_headers INTERFACE)
@@ -75,6 +77,7 @@ function(zh_add_sdl_gpu_renderer)
     DEPENDS "${shrub_atlas}" "${shrub_script}" VERBATIM)
   # This is the single native implementation source list, shared with target-only builds.
   add_library(sdlgpu STATIC
+    ${_sdl_native}/Backend/SdlGpuDevice.cpp
     ${_sdl_native}/VegetationCover.cpp "${shrub_tiles}"
     ${_sdl_native}/VegetationPlants.cpp
     ${_sdl_native}/VegetationPlanting.cpp
@@ -91,7 +94,6 @@ function(zh_add_sdl_gpu_renderer)
     ${_sdl_native}/SdlGpuFrameSunShadow.cpp
     ${_sdl_native}/SdlGpuStorage.cpp
     ${_sdl_native}/SdlHardwareRayTracing.cpp
-    ${_sdl_native}/SdlHardwareSunShadow.cpp
     ${_sdl_native}/SdlPipelineCache.cpp
     ${_sdl_native}/SdlPostAtmosphere.cpp
     ${_sdl_native}/SdlPostDistortion.cpp
@@ -101,7 +103,6 @@ function(zh_add_sdl_gpu_renderer)
     ${_sdl_native}/SdlPostShader.cpp
     ${_sdl_native}/SdlProgramCache.cpp
     ${_sdl_native}/SdlSceneCapture.cpp
-    ${_sdl_native}/SdlWaterRayFilter.cpp
     ${_sdl_native}/SdlWaterRayShader.cpp)
   add_library(ZH::SdlGpu ALIAS sdlgpu)
   set_target_properties(sdlgpu PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED YES)
@@ -111,17 +112,29 @@ function(zh_add_sdl_gpu_renderer)
     PRIVATE engineshader ffshader ${CMAKE_DL_LIBS})
   if(ZH_SDL_GPU_DRIVER STREQUAL "vulkan")
     target_compile_definitions(sdlgpu PRIVATE ZH_SDL_GPU_VULKAN=1)
-    if(_zh_vulkan_sidecar)
-      target_compile_definitions(sdlgpu PRIVATE ZH_SDL_GPU_VULKAN_SIDECAR=1)
-      set_property(TARGET sdlgpu PROPERTY ZH_SDL_GPU_HAS_VULKAN_SIDECAR TRUE)
-    endif()
   else()
     target_compile_definitions(sdlgpu PRIVATE ZH_SDL_GPU_METAL=1)
+  endif()
+  # The frame and adapter use the same interface for patched Vulkan, stock SDL and Metal.
+  if(_zh_vulkan_sidecar AND ZH_SDL_GPU_USE_VULKAN_EXTENSIONS)
+    set_property(TARGET sdlgpu PROPERTY ZH_SDL_GPU_HAS_VULKAN_SIDECAR TRUE)
+    target_compile_definitions(sdlgpu PRIVATE ZH_SDL_GPU_VULKAN_SIDECAR=1)
+    target_sources(sdlgpu PRIVATE
+      ${_sdl_native}/Backend/SdlVulkanExtensions.cpp
+      ${_sdl_native}/Backend/SdlVulkanWaterRays.cpp
+      ${_sdl_native}/Backend/SdlHardwareSunShadow.cpp
+      ${_sdl_native}/Backend/SdlWaterRayFilter.cpp)
+  else()
+    target_sources(sdlgpu PRIVATE ${_sdl_native}/Backend/SdlGpuFallback.cpp)
   endif()
   add_executable(sdlgpu_standalone_smoke ${CMAKE_CURRENT_SOURCE_DIR}/Tests/SdlGpuStandaloneSmoke.cpp)
   target_link_libraries(sdlgpu_standalone_smoke PRIVATE sdlgpu)
   set_target_properties(sdlgpu_standalone_smoke PROPERTIES CXX_STANDARD 17)
   add_test(NAME sdlgpu_standalone_smoke COMMAND sdlgpu_standalone_smoke)
+  add_test(NAME sdlgpu_backend_selection COMMAND sdlgpu_standalone_smoke
+    --check-extensions $<BOOL:$<TARGET_PROPERTY:sdlgpu,ZH_SDL_GPU_HAS_VULKAN_SIDECAR>>)
+  set_tests_properties(sdlgpu_backend_selection PROPERTIES ENVIRONMENT
+    "ZH_HARDWARE_SUN_SHADOW=1;ZH_HARDWARE_WATER_REFLECTIONS=0;ZH_HARDWARE_WATER_PATH_TRACING=1")
   if(ZH_PLATFORM_WINDOWS AND NOT ZH_TARGET_WINDOWS_ARM64)
     add_test(NAME sdlgpu_vulkan_device_smoke COMMAND sdlgpu_standalone_smoke --gpu)
   endif()

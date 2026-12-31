@@ -1,6 +1,7 @@
 // Exact shared model arithmetic, native scene-copy admission and immutable draw policy.
 #include "PosixDevice9.h"
 #include "SdlGpuFrame.h"
+#include "SdlGpuBackend.h"
 #include "Platform/RenderEffects.h"
 #include "Platform/SunShadow.h"
 #include "ffshader.h"
@@ -148,7 +149,12 @@ static int gpu()
             const auto mirror=f.Device->Begin_Post_View(true,1,100,true);
             CHECK(!f.Device->Takes_Model_Effect(DRAW_EFFECT_CLOAK));f.Device->End_Post_View(mirror);
             CHECK(f.Device->Takes_Model_Effect(DRAW_EFFECT_CLOAK));
-            CHECK(SunShadow::Begin(f.Device,16));CHECK(!f.Device->Takes_Model_Effect(DRAW_EFFECT_CLOAK));CHECK(SunShadow::End(f.Device));
+            const bool shadow = SunShadow::Begin(f.Device,16);
+            CHECK(shadow == SdlGpuBackend::Features.MappedSunShadows);
+            if(shadow) {
+                CHECK(!f.Device->Takes_Model_Effect(DRAW_EFFECT_CLOAK));
+                CHECK(SunShadow::End(f.Device));
+            }
             CHECK(f.Device->Takes_Model_Effect(DRAW_EFFECT_CLOAK));
             f.Device->Post_Stand_In(nullptr,nullptr);CHECK(!f.Device->Takes_Model_Effect(DRAW_EFFECT_CLOAK)); // arbitrary/special RTT
             f.Device->Post_Stand_In(standIn,surface);f.Device->End_Post_View(f.Scope);

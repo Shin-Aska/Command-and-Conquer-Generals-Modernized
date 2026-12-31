@@ -41,10 +41,7 @@
 #include <exception>
 #include <SDL3/SDL.h>
 #include "SdlSunShadowDebug.h"
-#if defined(ZH_SDL_GPU_VULKAN_SIDECAR)
-#include "SDL_gpu_vulkan_rayquery.h"
-#include "sdl3shadercache.h"
-#endif
+#include "SdlGpuBackend.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -255,102 +252,17 @@ SdlGpuFrame * SdlGpuFrame::Create(SDL_Window *window, unsigned int width, unsign
 	return Create_With_Diagnostics(window, width, height, error, optionalRayQuery, driverFailed);
 }
 
-#if defined(ZH_SDL_GPU_VULKAN_SIDECAR)
-static void SDLCALL CollectAdapter(void *context, SDL_PropertiesID list, const char *id)
-{
-	auto &devices = static_cast<GraphicsAdapters *>(context)->devices;
-	devices.push_back({id, SDL_GetStringProperty(list, id, "")});
-}
-#endif
-
 SdlGpuFrame * SdlGpuFrame::Create_With_Diagnostics(SDL_Window *window, unsigned int width, unsigned int height,
 	std::string &error, bool optionalRayQuery, bool &driverFailed, GraphicsAdapters *adapters)
 {
 	driverFailed = true;
 	SdlGpuFrame * frame = new SdlGpuFrame();
-	// Debug validation only when asked: it is slow, and the game runs without it.
-	const bool debug = getenv("ZH_GPU_DEBUG") != NULL;
-#if defined(ZH_SDL_GPU_VULKAN)
-	const char *configuredDriver = "vulkan";
-	const char *ray = getenv("ZH_GPU_RAY_QUERY");
-	const char *hardwareSun = getenv("ZH_HARDWARE_SUN_SHADOW");
-	const char *hardwareWater = getenv("ZH_HARDWARE_WATER_REFLECTIONS");
-	const char *hardwareWaterPath = getenv("ZH_HARDWARE_WATER_PATH_TRACING");
-	const bool requiredRayQuery = (ray && strcmp(ray, "1") == 0)
-		|| (hardwareSun && strcmp(hardwareSun, "1") == 0)
-		|| (hardwareWater && strcmp(hardwareWater, "1") == 0)
-		|| (hardwareWaterPath && strcmp(hardwareWaterPath, "1") == 0);
-#elif defined(ZH_SDL_GPU_METAL)
-	const char *configuredDriver = "metal";
-	const bool requiredRayQuery = false;
-	optionalRayQuery = false;
-#else
-#error Configure exactly one SDL GPU driver capability
-#endif
-	// SDL checks this hint before the device creation property.
-	SDL_SetHintWithPriority(SDL_HINT_GPU_DRIVER, configuredDriver, SDL_HINT_OVERRIDE);
-	auto createDevice = [debug, configuredDriver, adapters](bool requireRayQuery, bool allowRayQuery) {
-		SDL_PropertiesID props = SDL_CreateProperties();
-#if defined(ZH_SDL_GPU_VULKAN_SIDECAR)
-		const char *cacheDir = ShaderCache::Directory();
-		if (*cacheDir) SDL_SetStringProperty(props, "gm.vulkan.pipeline_cache_dir", cacheDir);
-		// The Vulkan backend reports eligible UUID/name pairs from the very
-		// same instance that ranks devices. A retry gets a fresh list.
-		const SDL_PropertiesID list = adapters ? SDL_CreateProperties() : 0;
-		if (list) {
-			SDL_SetNumberProperty(props, "gm.vulkan.adapters", list);
-			SDL_SetStringProperty(props, "gm.vulkan.preferred", adapters->preferred.c_str());
-		}
-#endif
-		SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_DEBUGMODE_BOOLEAN, debug);
-		SDL_SetStringProperty(props, SDL_PROP_GPU_DEVICE_CREATE_NAME_STRING, configuredDriver);
-#if defined(ZH_SDL_GPU_VULKAN)
-		SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_SHADERS_SPIRV_BOOLEAN, true);
-#else
-		SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_SHADERS_MSL_BOOLEAN, true);
-#endif
-		if (requireRayQuery) {
-			SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_VULKAN_REQUIRE_HARDWARE_ACCELERATION_BOOLEAN, true);
-			SDL_SetBooleanProperty(props, "zhr.vulkan.ray_query", true);
-		} else if (allowRayQuery) {
-			SDL_SetBooleanProperty(props, "zhr.vulkan.ray_query_optional", true);
-		}
-		SDL_GPUDevice *device = SDL_CreateGPUDeviceWithProperties(props);
-#if defined(ZH_SDL_GPU_VULKAN_SIDECAR)
-		if (list) {
-			if (device) {
-				adapters->activeId = SDL_GetStringProperty(props, "gm.vulkan.active", "");
-				adapters->devices.clear();
-				SDL_EnumerateProperties(list, CollectAdapter, adapters);
-				std::sort(adapters->devices.begin(), adapters->devices.end(),
-					[](const GraphicsAdapters::Device &a, const GraphicsAdapters::Device &b) {
-						return a.name == b.name ? a.id < b.id : a.name < b.name;
-					});
-			}
-			SDL_DestroyProperties(list);
-		}
-#endif
-		SDL_DestroyProperties(props);
-		return device;
-	};
-	frame->GpuDevice = createDevice(requiredRayQuery, optionalRayQuery);
-	if (!frame->GpuDevice && (requiredRayQuery || optionalRayQuery)) {
-		SDL_LogWarn(SDL_LOG_CATEGORY_GPU, "Ray-query opt-in unavailable: %s; retrying ordinary Vulkan rendering", SDL_GetError());
-		// Retry with the same driver and shader format.
-		frame->GpuDevice = createDevice(false, false);
-	}
-	if (frame->GpuDevice == NULL) {
-		error = std::string("SDL GPU ") + configuredDriver + " device creation failed: " + SDL_GetError();
+	frame->GpuDevice = SdlGpuBackend::CreateDevice(optionalRayQuery, adapters, error);
+	if (!frame->GpuDevice) {
 		delete frame;
 		return NULL;
 	}
 	const char *actualDriver = SDL_GetGPUDeviceDriver(frame->GpuDevice);
-	if (actualDriver == NULL || strcmp(actualDriver, configuredDriver) != 0) {
-		error = std::string("SDL GPU requires configured driver ") + configuredDriver + "; SDL returned "
-			+ (actualDriver ? actualDriver : "an unnamed GPU driver");
-		delete frame;
-		return NULL;
-	}
 	driverFailed = false;
 	const SDL_PropertiesID deviceProperties = SDL_GetGPUDeviceProperties(frame->GpuDevice);
 	if (adapters)
@@ -436,15 +348,7 @@ SdlGpuFrame::~SdlGpuFrame()
 		SDL_ReleaseGPUFence(GpuDevice, FlushFences[i]);
 	}
 	FlushFences.clear();
-#if defined(ZH_SDL_GPU_VULKAN_SIDECAR)
-	if (WaterGpuTimer) {
-		// Successful timestamp reads already waited on the covering SDL fence.
-		if (WaterGpuTimingFailed && ZHR_SDLRayWaitForRetirement(GpuDevice) == ZHR_SDLRAY_RETIRE_REFUSED)
-			std::terminate();
-		ZHR_SDLGpuTimerDestroy(WaterGpuTimer);
-		WaterGpuTimer = nullptr;
-	}
-#endif
+	Release_Water_Timestamps();
 	Discard_Pending_Work_For_Teardown();
 	Clear_Clean_Water();
 	for(auto *sampler:CleanWaterSamplers) if(sampler) SDL_ReleaseGPUSampler(GpuDevice,sampler);
@@ -892,20 +796,6 @@ SDL_GPURenderPass *SdlGpuFrame::Begin_Multisample_Pass(SDL_GPUCommandBuffer *com
 	return SDL_BeginGPURenderPass(commands, &colour, 1, &depth);
 }
 
-static bool Ocean_Compute_Requested(SDL_GPUDevice *device)
-{
-#if defined(ZH_SDL_GPU_VULKAN_SIDECAR)
-	static const bool enabled = [] {
-		const char *option = std::getenv("ZH_WATER_COMPUTE_FFT");
-		return !option || strcmp(option, "0") != 0;
-	}();
-	return enabled && strcmp(SDL_GetGPUDeviceDriver(device), "vulkan") == 0;
-#else
-	(void)device;
-	return false;
-#endif
-}
-
 static constexpr unsigned OceanComputeThreads = 128;
 
 static std::string Ocean_Compute_Hlsl(WaterFftSpectrum::Configuration configuration, bool vertical)
@@ -1188,7 +1078,7 @@ bool SdlGpuFrame::Create_Ocean(WaterFftSpectrum::Configuration configuration)
 	SDL_GPUTextureCreateInfo texture={};texture.type=SDL_GPU_TEXTURETYPE_2D;
 	texture.format=SDL_GPU_TEXTUREFORMAT_R32G32B32A32_FLOAT;texture.usage=usage;
 	texture.width=texture.height=Resolution;texture.layer_count_or_depth=texture.num_levels=1;
-	const bool computeRequested = Ocean_Compute_Requested(GpuDevice);
+	const bool computeRequested = SdlGpuBackend::UseOceanCompute(GpuDevice);
 	const auto storageUsage = usage | SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_WRITE;
 	bool compute = computeRequested;
 	auto createComputeTarget = [&] {
@@ -2298,13 +2188,7 @@ bool SdlGpuFrame::Capture_Scene_Colour(const SdlTarget &source, SDL_GPUTexture *
 {
     if (!source.Colour || !source.Width || !source.Height || !destination ||
         destination == source.Colour || destination == source.Depth) return false;
-    const char *tailOption = getenv("ZH_SCENE_COLOUR_TAIL");
-#if defined(ZH_SDL_GPU_VULKAN_SIDECAR)
-    const bool tailEnabled = !tailOption || strcmp(tailOption, "0") != 0;
-#else
-    const bool tailEnabled = tailOption && strcmp(tailOption, "1") == 0;
-#endif
-    if (!SerializeSubmits && tailEnabled && Has_Pending_Work()) {
+    if (!SerializeSubmits && SdlGpuBackend::UseSceneColourTail() && Has_Pending_Work()) {
         // The copy is a tail of the pending scene, not a CPU readback. Record all
         // existing passes, then the exact copy, and submit once at the same bound.
         bool copied = false;
@@ -2533,79 +2417,6 @@ bool SdlGpuFrame::Submit(SDL_GPUCommandBuffer * commands)
 	Collect_Water_Timestamps(commands, waited);
 	SDL_ReleaseGPUFence(GpuDevice, fence);
 	return waited;
-}
-
-void SdlGpuFrame::Enable_Water_Gpu_Timing()
-{
-	if (TriedWaterGpuTiming) return;
-	TriedWaterGpuTiming = true;
-#if defined(ZH_SDL_GPU_VULKAN_SIDECAR)
-	WaterGpuTimer = ZHR_SDLGpuTimerCreate(GpuDevice, SDL_arraysize(WaterTimerPasses));
-#endif
-	fprintf(stderr, "Modern water GPU timestamps: %s\n", WaterGpuTimer ? "enabled" : "unavailable on this device");
-}
-
-void SdlGpuFrame::Reset_Water_Timestamps(SDL_GPUCommandBuffer *commands)
-{
-#if defined(ZH_SDL_GPU_VULKAN_SIDECAR)
-	if (!Water_Gpu_Timing_Enabled() || !SerializeSubmits) return;
-	WaterTimerBatch = commands;
-	WaterTimerCount = 0;
-	ZHR_SDLGpuTimerReset(WaterGpuTimer, commands);
-#else
-	(void)commands;
-#endif
-}
-
-unsigned SdlGpuFrame::Begin_Water_Timestamps(SDL_GPUCommandBuffer *commands, SdlWaterGpuTiming::Pass pass)
-{
-#if defined(ZH_SDL_GPU_VULKAN_SIDECAR)
-	if (WaterTimerBatch == commands) {
-		if (WaterTimerCount == SDL_arraysize(WaterTimerPasses)) {
-			++WaterGpuTiming.Missing;
-			return NoWaterTimestamp;
-		}
-		const unsigned scope = WaterTimerCount++;
-		WaterTimerPasses[scope] = pass;
-		ZHR_SDLGpuTimerStamp(WaterGpuTimer, commands, 2 * scope);
-		return scope;
-	}
-#else
-	(void)commands; (void)pass;
-#endif
-	return NoWaterTimestamp;
-}
-
-void SdlGpuFrame::End_Water_Timestamps(SDL_GPUCommandBuffer *commands, unsigned scope)
-{
-#if defined(ZH_SDL_GPU_VULKAN_SIDECAR)
-	if (scope != NoWaterTimestamp)
-		ZHR_SDLGpuTimerStamp(WaterGpuTimer, commands, 2 * scope + 1);
-#else
-	(void)commands; (void)scope;
-#endif
-}
-
-void SdlGpuFrame::Collect_Water_Timestamps(SDL_GPUCommandBuffer *commands, bool completed)
-{
-#if defined(ZH_SDL_GPU_VULKAN_SIDECAR)
-	if (WaterTimerBatch != commands) return;
-	WaterTimerBatch = nullptr;
-	double milliseconds[SDL_arraysize(WaterTimerPasses)];
-	if (WaterTimerCount && completed && ZHR_SDLGpuTimerRead(WaterGpuTimer, WaterTimerCount, milliseconds)) {
-		for (unsigned i = 0; i < WaterTimerCount; ++i) {
-			const auto pass = WaterTimerPasses[i];
-			WaterGpuTiming.Milliseconds[pass] += milliseconds[i];
-			++WaterGpuTiming.Scopes[pass];
-		}
-	} else {
-		WaterGpuTiming.Missing += WaterTimerCount;
-	}
-	// A refused fence leaves the pool potentially in flight. Teardown retires it.
-	if (!completed) WaterGpuTimingFailed = true;
-#else
-	(void)commands; (void)completed;
-#endif
 }
 
 SdlWaterGpuTiming SdlGpuFrame::Take_Water_Gpu_Timing()

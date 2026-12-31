@@ -20,6 +20,7 @@
 // The generated programs on SDL3 GPU (decision 7, phase A3c).  See SdlProgramCache.h.
 
 #include "SdlProgramCache.h"
+#include "SdlGpuBackend.h"
 #include "SdlPostAtmosphere.h"
 #include "SdlWaterRayFilter.h"
 #include "SdlCreationLog.h"
@@ -336,10 +337,10 @@ const SdlProgram &SdlProgramCache::Engine_Pixel_Program(int program,
 		lookup.Refraction = unsigned(settings.refraction);
 		lookup.Reflections = settings.sceneReflections ? 1 : 0;
         lookup.WaterRayFilter = settings.sceneReflections && waterRayFilter && SdlWaterRayFilterSupported(Device);
-#if defined(ZH_SDL_GPU_VULKAN_SIDECAR)
-		lookup.MaterialProfile = unsigned(WaterMaterialProfile::Applied());
-		lookup.CleanProfile = WaterCleanSpectrum::Enabled()?WaterCleanProfile::Key(WaterCleanProfile::Get()):0;
-#endif
+		if (SdlGpuBackend::Features.WaterMaterialProfiles) {
+			lookup.MaterialProfile = unsigned(WaterMaterialProfile::Applied());
+			lookup.CleanProfile = WaterCleanSpectrum::Enabled() ? WaterCleanProfile::Key(WaterCleanProfile::Get()) : 0;
+		}
 	}
 	memcpy(&lookup.Pipeline, &pipeline, sizeof(pipeline));	// padding and all, as the caller built it
 	if (SdlProgram *found = EnginePixelByBytes.Find(&lookup, sizeof(lookup))) {

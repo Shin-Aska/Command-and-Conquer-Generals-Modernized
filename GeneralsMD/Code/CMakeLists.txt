@@ -967,6 +967,7 @@ endif()
 # The reusable renderer is independent of the platform audio/input/game setup below.
 if(ZH_BUILD_SDL_GPU)
   zh_add_sdl_gpu_renderer()
+  get_target_property(_zh_sidecar sdlgpu ZH_SDL_GPU_HAS_VULKAN_SIDECAR)
 endif()
 
 # Platform audio and fonts remain independent of the renderer backend.
@@ -1548,15 +1549,10 @@ if(ZH_GAME_RENDERER STREQUAL "SDL_GPU")
     ${CMAKE_CURRENT_SOURCE_DIR}/GameEngineDevice/Source/W3DDevice/GameClient/ParticleGpuShader.cpp)
   set_target_properties(posixd3d9 PROPERTIES CXX_STANDARD 17)
   target_link_libraries(posixd3d9 PUBLIC game_renderer_config)
-  get_target_property(_zh_sidecar sdlgpu ZH_SDL_GPU_HAS_VULKAN_SIDECAR)
-  if(_zh_sidecar)
-    # PosixDevice9 has capability-specific members, so every adapter caller needs this definition.
-    target_compile_definitions(posixd3d9 PUBLIC ZH_SDL_GPU_VULKAN_SIDECAR=1)
-  endif()
   target_include_directories(posixd3d9 PUBLIC ${ZH_POSIX_D3D9_INCLUDE}
     PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/GameEngineDevice/Include
             ${CMAKE_CURRENT_SOURCE_DIR}/GameEngine/Include
-            ${CMAKE_CURRENT_SOURCE_DIR}/GameEngineDevice/Source/Renderer/SDL3 ${CMAKE_CURRENT_BINARY_DIR}/sdlgpu-sidecar)
+            ${CMAKE_CURRENT_SOURCE_DIR}/GameEngineDevice/Source/Renderer/SDL3)
   target_link_libraries(posixd3d9 PUBLIC ZH::SdlGpu
     PRIVATE sdl3shadercompile engineshader ffshader ffvertex postprocess)
 
@@ -1623,12 +1619,15 @@ if(ZH_GAME_RENDERER STREQUAL "SDL_GPU")
   endif()
 
   if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-    add_test(NAME sdl_water_compute_fft COMMAND ${CMAKE_COMMAND} -E env --unset=ZH_WATER_COMPUTE_FFT
-      $<TARGET_FILE:sdl_gpu_frame_selfcheck> --water-compute-fft)
-    set_tests_properties(sdl_water_compute_fft PROPERTIES SKIP_RETURN_CODE 77 ENVIRONMENT "SDL_VIDEO_DRIVER=offscreen")
     add_test(NAME sdl_water_raster_fft COMMAND sdl_gpu_frame_selfcheck --water-raster-fft)
     set_tests_properties(sdl_water_raster_fft PROPERTIES SKIP_RETURN_CODE 77
       ENVIRONMENT "SDL_VIDEO_DRIVER=offscreen;ZH_WATER_COMPUTE_FFT=0")
+  endif()
+
+  if(_zh_sidecar AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_test(NAME sdl_water_compute_fft COMMAND ${CMAKE_COMMAND} -E env --unset=ZH_WATER_COMPUTE_FFT
+      $<TARGET_FILE:sdl_gpu_frame_selfcheck> --water-compute-fft)
+    set_tests_properties(sdl_water_compute_fft PROPERTIES SKIP_RETURN_CODE 77 ENVIRONMENT "SDL_VIDEO_DRIVER=offscreen")
 
     # Explicit opt-in hardware proof: no window/assets; manual --require-rtx4060 asserts the proof GPU.
     add_executable(test_hardware_sun_shadow ${CMAKE_CURRENT_SOURCE_DIR}/Tests/test_hardware_sun_shadow.cpp)
@@ -1647,7 +1646,8 @@ if(ZH_GAME_RENDERER STREQUAL "SDL_GPU")
   target_link_libraries(test_water_path_gpu PRIVATE posixd3d9 SDL3::SDL3-static wwmath wwsaveload wwlib wwdebug)
   add_test(NAME test_water_path_gpu COMMAND test_water_path_gpu)
   set_tests_properties(test_water_path_gpu PROPERTIES SKIP_RETURN_CODE 77)
-  if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  if(_zh_sidecar AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    target_compile_definitions(test_water_path_gpu PRIVATE ZH_TEST_VULKAN_RAY_QUERIES=1)
     add_test(NAME test_hardware_water_reflection COMMAND test_water_path_gpu --hardware)
     set_tests_properties(test_hardware_water_reflection PROPERTIES SKIP_RETURN_CODE 77)
     add_test(NAME test_hardware_water_path COMMAND test_water_path_gpu --hardware-path)

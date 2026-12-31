@@ -24,6 +24,15 @@
 #include "PosixDevice9.h"
 #include "PosixResources9.h"
 #include "DrawCapture.h"
+#include "Platform/WaterSceneBank.h"
+#include "PosixImageOps.h"
+#include "SdlGpuFrame.h"
+#include "SdlGpuBackend.h"
+#include "SdlConstants.h"
+#include <SDL3/SDL.h>
+#include <fstream>
+#include <limits>
+#include <algorithm>
 
 #include <map>
 #include <set>
@@ -412,16 +421,6 @@ void PosixDevice9::Capture_Report()
 	}
 }
 
-#if defined(ZH_SDL_GPU_VULKAN_SIDECAR)
-#include "Platform/WaterSceneBank.h"
-#include "PosixImageOps.h"
-#include "SdlGpuFrame.h"
-#include "SdlConstants.h"
-#include <SDL3/SDL.h>
-#include <fstream>
-#include <limits>
-#include <algorithm>
-
 namespace {
 struct WaterBankOptions
 {
@@ -488,14 +487,15 @@ struct PosixDevice9::WaterBankCapture
 
 bool PosixDevice9::Water_Bank_Is_Asked()
 {
-	return !water_bank_options().Path.empty();
+	return SdlGpuBackend::Features.WaterCapture && !water_bank_options().Path.empty();
 }
 
 bool PosixDevice9::Inject_Water_Snapshot(const std::vector<uint8_t> &bgra, const std::vector<float> &depth)
 {
 	SdlTarget target;
 	std::string refusal;
-	return Gpu && Resolve_Target(target, refusal) && Gpu->Inject_Water_Snapshot(target, bgra, depth);
+	return SdlGpuBackend::Features.WaterCapture && Gpu && Resolve_Target(target, refusal)
+		&& Gpu->Inject_Water_Snapshot(target, bgra, depth);
 }
 
 void PosixDevice9::Water_Bank_Draw(const DrawCall &call, int program, unsigned stride, unsigned reads,
@@ -638,4 +638,3 @@ void PosixDevice9::Water_Bank_Present(bool presented)
 	}
 	bank.Release(); bank.Frame = {};
 }
-#endif

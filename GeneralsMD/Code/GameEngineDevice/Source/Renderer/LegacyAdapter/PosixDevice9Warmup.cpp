@@ -33,9 +33,7 @@
 #include "Platform/WaterCleanSpectrum.h"
 #include "Platform/WaterPerformanceSettings.h"
 #include "SdlWaterRayFilter.h"
-#if defined(ZH_SDL_GPU_VULKAN_SIDECAR)
-#include "SDL_gpu_vulkan_rayquery.h"
-#endif
+#include "SdlGpuBackend.h"
 
 #include <SDL3/SDL.h>
 #include <algorithm>
@@ -1019,11 +1017,7 @@ RenderWarmupStats PosixDevice9::Warm_Up_Render_Pipelines(bool modernWater, unsig
         RenderWarmupStats result;
         result.Pending = Pipelines->Poll_Maps(options.Phase == RenderWarmupPhase::CancelMaps, result.Failed);
         if (!result.Pending && options.Phase == RenderWarmupPhase::PollMaps) {
-#if defined(ZH_SDL_GPU_VULKAN_SIDECAR)
-            if (!GM_SDLSavePipelineCache(Gpu->Device())) ++result.Failed;
-#else
-            ++result.Failed;
-#endif
+            if (!SdlGpuBackend::SavePipelineCache(Gpu->Device())) ++result.Failed;
         }
         return result;
     }

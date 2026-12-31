@@ -1,7 +1,6 @@
 #include "SdlHardwareSunShadow.h"
 #include "SdlGpuFrame.h"
 #include "sdl3shadercompile.h"
-#if defined(ZH_SDL_GPU_VULKAN_SIDECAR)
 #include "SDL_gpu_vulkan_rayquery.h"
 #include "Platform/HardwareRaySun.h"
 #include <SDL3/SDL.h>
@@ -844,27 +843,3 @@ bool SdlHardwareSunShadow::MergeSunDepth(const SdlTarget &target, std::string &e
     SunMergeTexels+=sun_texels(SunMergeRectangles); ReportSunCache();
     error.clear(); return true;
 }
-
-#else
-SdlHardwareSunShadow *SdlHardwareSunShadow::Create(SdlGpuFrame &, const float *, uint32_t,
-    const uint32_t *, uint32_t, std::string &error, const std::vector<uint32_t> &,
-    const std::vector<uint32_t> &)
-{
-    error="hardware Vulkan ray queries are available only on Linux"; return nullptr;
-}
-SdlHardwareSunShadow::~SdlHardwareSunShadow() = default;
-bool SdlHardwareSunShadow::UpdateGeometry(const float *, uint32_t, const uint32_t *, uint32_t,
-    std::string &, const std::vector<uint32_t> &, const std::vector<uint32_t> &) { return false; }
-bool SdlHardwareSunShadow::Render(const SdlTarget &, const float *, const float *, float, float, std::string &error)
-{
-    error="hardware Vulkan ray queries are available only on Linux"; return false;
-}
-bool SdlHardwareSunShadow::ReadyFor(const SdlTarget &) const { return false; }
-bool SdlHardwareSunShadow::RenderSunDepth(const SdlTarget &, const float *, std::string &) { return false; }
-bool SdlHardwareSunShadow::MergeSunDepth(const SdlTarget &, std::string &, bool) { return false; }
-bool SdlHardwareSunShadow::PrepareComposite(const SdlTarget &, std::string &) { return false; }
-bool SdlHardwareSunShadow::RenderResolved(const SdlTarget &, SDL_GPUTexture *, const float *, const float *,
-    float, float, std::string &) { return false; }
-bool SdlHardwareSunShadow::Composite(const SdlTarget &, float, std::string &, const int32_t *) { return false; }
-
-#endif

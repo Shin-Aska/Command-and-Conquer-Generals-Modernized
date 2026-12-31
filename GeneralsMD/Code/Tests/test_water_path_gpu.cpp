@@ -12,7 +12,7 @@
 #include "frustum.h"
 #include "aabox.h"
 #include "colmath.h"
-#if defined(__linux__)
+#if defined(ZH_TEST_VULKAN_RAY_QUERIES)
 #include "../Libraries/Source/SDL_gpu_vulkan_rayquery.h"
 #endif
 #include "Platform/WaterOpticalModel.h"
@@ -596,7 +596,7 @@ void CheckHardwareSplitPath(SdlGpuFrame *frame)
     frame->Clear_Water_Path();
 }
 
-#if defined(__linux__)
+#if defined(ZH_TEST_VULKAN_RAY_QUERIES)
 void CheckHardwareDynamicStorage(SdlGpuFrame *frame)
 {
     std::vector<unsigned char> spirv; std::string error;
@@ -1861,7 +1861,7 @@ int main(int argc,char **argv)
         std::printf("water_path_gpu: SKIP - no GPU: %s\n",error.c_str());SDL_Quit();return 77;
     }
     if(hardware) {
-#if defined(__linux__)
+#if defined(ZH_TEST_VULKAN_RAY_QUERIES)
         char diagnostic[1024] = {};
         if(!ZHR_SDLRayQuerySupported(frame->Device(),diagnostic,sizeof(diagnostic))) {
             std::printf("hardware_water: SKIP - %s\n",diagnostic);

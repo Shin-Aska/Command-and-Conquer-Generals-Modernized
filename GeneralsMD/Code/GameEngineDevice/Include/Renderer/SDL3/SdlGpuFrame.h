@@ -530,6 +530,7 @@ private:
 	/// Submits, and with SerializeSubmits waits for the fence, adding the wait to FenceMs.
 	bool Submit(struct SDL_GPUCommandBuffer * commands);
 	static constexpr unsigned NoWaterTimestamp = UINT32_MAX;
+	void Release_Water_Timestamps();
 	void Reset_Water_Timestamps(SDL_GPUCommandBuffer *);
 	unsigned Begin_Water_Timestamps(SDL_GPUCommandBuffer *, SdlWaterGpuTiming::Pass);
 	void End_Water_Timestamps(SDL_GPUCommandBuffer *, unsigned);

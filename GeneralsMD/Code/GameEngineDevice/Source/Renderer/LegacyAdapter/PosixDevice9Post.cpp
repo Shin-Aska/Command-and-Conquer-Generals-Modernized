@@ -10,9 +10,7 @@
 #include "SdlGpuFrame.h"
 #include "SdlHardwareSunShadow.h"
 #include "Platform/HardwareRaySun.h"
-#if defined(ZH_SDL_GPU_VULKAN_SIDECAR)
-#include "SDL_gpu_vulkan_rayquery.h"
-#endif
+#include "SdlGpuBackend.h"
 #include "SdlPostProcess.h"
 #include "SdlPostAtmosphere.h"
 #include "SdlPostDistortion.h"
@@ -83,11 +81,7 @@ bool supports_shroud(IDirect3DDevice9 *device) {
         SDL_GPU_TEXTURETYPE_2D,SDL_GPU_TEXTUREUSAGE_COLOR_TARGET|SDL_GPU_TEXTUREUSAGE_SAMPLER);
 }
 bool supports_shafts(IDirect3DDevice9 *device) {
-#if defined(ZH_SDL_GPU_VULKAN_SIDECAR)
-    return supports_environment(device) && supports_ao(device);
-#else
-    return false;
-#endif
+    return SdlGpuBackend::Features.LightShafts && supports_environment(device) && supports_ao(device);
 }
 const bool ShaftsRegistered = PosixRenderer_Register_Feature_Provider(RendererFeature::SunShafts, supports_shafts);
 const bool ShroudRegistered = PosixRenderer_Register_Feature_Provider(RendererFeature::SoftShroud, supports_shroud);
@@ -250,14 +244,12 @@ void PosixDevice9::Prewarm_Post(const RenderWarmupOptions &options)
     PostSession &s = *Post;
     if (s.Routed || s.Scaled || s.InView) return;
     if (options.SmokeShadows) Gpu->Prewarm_Sun_Smoke();
-#if defined(ZH_SDL_GPU_VULKAN_SIDECAR)
     if (options.ShadowMap && (HardwareRaySun::Requested() || HardwareRayTracing::Requested()) &&
-        ZHR_SDLRayQuerySupported(Gpu->Device(), nullptr, 0)) {
+        SdlGpuBackend::RayQueriesSupported(Gpu->Device())) {
         SdlRecordedDraw merge = {};
         std::string error;
         Gpu->Prepare_Sun_Merge(SDL_GPU_TEXTUREFORMAT_D32_FLOAT, merge, error);
     }
-#endif
     SdlTarget scene = Gpu->Scene_Target();
     if (options.HdrScene) scene.ColourFormat = SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT;
     if (options.Phase == RenderWarmupPhase::PrepareMaps && supports_environment(this))
@@ -654,11 +646,11 @@ void PosixDevice9::Invalidate_Post_Route()
 
 bool PosixDevice9::Hardware_Sun_Available() const
 {
-#if defined(ZH_SDL_GPU_VULKAN_SIDECAR)
+    if (!SdlGpuBackend::Features.RayQueries) return false;
     const bool available = (HardwareRaySun::Requested() || (HardwareRayTracing::Requested()
         && HardwareRayTracing::Available(const_cast<PosixDevice9 *>(this)))) && Gpu && Post && !Post->Classic && Post->InView &&
         Post->CurrentView.Pass == SdlSceneView::Main && SunSceneDepth == 1 && !SunSceneExclusions &&
-        ZHR_SDLRayQuerySupported(Gpu->Device(), nullptr, 0);
+        SdlGpuBackend::RayQueriesSupported(Gpu->Device());
     if (!SunActive && Post) {
         // A failed late preparation must not expose the previous frame's scene.
         Post->SunPreflightValid=false;
@@ -675,9 +667,6 @@ bool PosixDevice9::Hardware_Sun_Available() const
     Post->SunPreflightScene=SunSceneGeneration;
     Post->SunPreflightValid=true;
     return true;
-#else
-    return false;
-#endif
 }
 
 bool PosixDevice9::Prepare_Hardware_Sun(const float *positions, uint32_t vertexCount, uint64_t revision,
@@ -804,15 +793,7 @@ bool PosixDevice9::Merge_Hardware_Sun_Depth(const SdlTarget &target,const float 
 }
 
 namespace HardwareRaySun {
-bool Requested()
-{
-#if defined(ZH_SDL_GPU_VULKAN_SIDECAR)
-    const char *value = std::getenv("ZH_HARDWARE_SUN_SHADOW");
-    return value && std::strcmp(value, "1") == 0;
-#else
-    return false;
-#endif
-}
+bool Requested() { return SdlGpuBackend::HardwareSunRequested(); }
 bool Available(IDirect3DDevice9 *device) { return device && static_cast<PosixDevice9 *>(device)->Hardware_Sun_Available(); }
 bool PrepareScene(IDirect3DDevice9 *device, const float *positions, uint32_t vertexCount,
     uint64_t revision, const float towardsSun[3], float strength,
