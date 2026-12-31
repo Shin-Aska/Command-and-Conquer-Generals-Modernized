@@ -1457,6 +1457,7 @@ static const Real	FIELD_GAIN_TOXIN			= 0.35f;	///< the same for a field that is 
 static const Int	FIELD_FADE_IN					= LOGICFRAMES_PER_SECOND / 2;			///< logic frames
 static const Int	FIELD_FADE_OUT				= 3 * LOGICFRAMES_PER_SECOND;			///< logic frames before the field object dies
 static const Int	FIELD_FADE_GONE				= FIELD_FADE_OUT;	///< logic frames, a field fogged over or whose object went early
+static constexpr Real SPRAY_FADE_SECONDS = .2f;
 // Whether the fields are tracked the way the volumetric clouds need them: a
 // backend that draws them, and the Volumetric style chosen.  Classic keeps the
 // retail keys, owner choice, grace and initial delay on every platform.  Changed
@@ -1536,6 +1537,12 @@ struct FieldState
 	Real hazardRadius;			///< damage at impact, independent of the emitter
 	Real cloudFringe;			///< decorative leaks only
 	bool sprayPulse;			///< short Contaminate impact, separate from the lingering field
+	Int cloudReportInterval() const
+	{
+		// A gap between successive nozzle sweeps can last just one tick.
+		if (sprayPulse) return 1;
+		return particleSource ? 6 : LOGICFRAMES_PER_SECOND;
+	}
 	Real cloudRadius() const { return HazardCloudPolicy::cloudRadius(hazardRadius, radius); }
 	Real size;					///< a puddle's half width
 	RGBColor color;			///< the template's brightest keyframe
@@ -2105,7 +2112,7 @@ bool prepareModernCloud(const FieldKey &key, FieldState &state, int now,
 		field.release = mist.release;
 	}
 	state.cloudHeight = field.height;
-	const float fadeTime = state.sprayPulse ? .2f : std::clamp(lifetime * .25f, .1f, 3.f);
+	const float fadeTime = state.sprayPulse ? SPRAY_FADE_SECONDS : std::clamp(lifetime * .25f, .1f, 3.f);
 	const float endFade = std::clamp(left / fadeTime, 0.f, 1.f);
 	field.density = density * endFade * state.stealth;
 	if (state.radiationFire) field.density *= .64f;
@@ -2269,7 +2276,7 @@ void drawSharedClouds(const AABoxClass &view, const HazardCloud::Camera &camera,
 		for (const auto &entry : s_sharedCloudFields) {
 			auto &state = s_fieldStates.find(entry.first)->second;
 			if (state.cloudReportFrame >= 0 && now >= state.cloudReportFrame
-				&& now - state.cloudReportFrame < (state.particleSource ? 6 : LOGICFRAMES_PER_SECOND) && state.cloudReportStyle == 1) continue;
+				&& now - state.cloudReportFrame < state.cloudReportInterval() && state.cloudReportStyle == 1) continue;
 			state.cloudReportFrame = now; state.cloudReportStyle = 1;
 			const auto &source = entry.second;
 			const auto &field = source.field;
@@ -2376,10 +2383,10 @@ bool drawModernCloud(const FieldKey &key, FieldState &state, float fade, float s
 	if (!slot->renderer->render(camera)) return false;
 	++s_cloudDraws;
 	if (std::getenv("ZH_CLOUD_REPORT") && (state.cloudReportFrame < 0 || now < state.cloudReportFrame
-		|| now - state.cloudReportFrame >= (state.particleSource ? 6 : LOGICFRAMES_PER_SECOND) || state.cloudReportStyle != 1)) {
+		|| now - state.cloudReportFrame >= state.cloudReportInterval() || state.cloudReportStyle != 1)) {
 		state.cloudReportFrame = now; state.cloudReportStyle = 1;
 		static unsigned lines = 0;
-		if (lines++ < 256 || state.particleSource) std::fprintf(stderr, "hazard-cloud: frame=%d owner=%u palette=%d radius=%.2f fringe=%.2f age=%.2f left=%.2f density=%.3f formation=%.3f bodies=%u cache=%llu template=%s source=%s system=%u parent=%u drawable=%u x=%.2f y=%.2f z=%.2f members=%u particles=%u height=%.2f waterDepth=%.2f floorZ=%.2f\n",
+		if (state.sprayPulse || lines++ < 256 || state.particleSource) std::fprintf(stderr, "hazard-cloud: frame=%d owner=%u palette=%d radius=%.2f fringe=%.2f age=%.2f left=%.2f density=%.3f formation=%.3f bodies=%u cache=%llu template=%s source=%s system=%u parent=%u drawable=%u x=%.2f y=%.2f z=%.2f members=%u particles=%u height=%.2f waterDepth=%.2f floorZ=%.2f\n",
 			now, unsigned(state.object), key.palette, field.radius, field.fringe, age, left, field.density, field.formation, count,
 			static_cast<unsigned long long>(slot->renderer->estimatedCacheBytes()), key.tmpl->getName().str(),
 			state.attachedSource ? "attached" : "ground", unsigned(state.sourceSystem), unsigned(state.sourceParent),
@@ -2647,14 +2654,16 @@ static void updateGroundFields( const std::vector<ParticleSystem *> &systems )
 		life += REAL_TO_INT_CEIL( sys->m_lifetime.getMaximumValue() );
 		for (Particle *p = sys->getFirstParticle(); p; p = p->m_systemNext)
 			life = WWMath::Max( life, (Int)p->getLifetimeLeft() );
-		// The four nozzles revisit each spot every 0.8 game seconds. Allow
-		// one sweep plus a short fade, so old offset splashes don't enlarge
-		// the centred field once spraying stops. Leave particle life alone.
+		// Each of the four nozzles fires in turn. The 200 ms delay (six
+		// retail frames) rounds to the aim/fire cycle before each shot.
+		// Keep a spot through the full sweep, then fade it on stop.
 		const bool sprayPulse = palette >= 0 && owner == INVALID_ID
 			&& HazardCloudPolicy::paletteForContaminatePulse(sys->getTemplate()->getName().str()) >= 0;
 		if (sprayPulse) {
 			const Int elapsed = (std::max)(0, Int(TheGameClient->getFrame()) - Int(sys->getStartFrame()));
-			life = WWMath::Min(life, (std::max)(0, Int(LOGICFRAMES_PER_GAME_SECOND) - elapsed));
+			const Int sweep = 4 * Weapon::aimFireCycleDelay(ConvertRetailFrames(6));
+			const Int fade = REAL_TO_INT_CEIL(SPRAY_FADE_SECONDS * LOGICFRAMES_PER_GAME_SECOND);
+			life = WWMath::Min(life, (std::max)(0, sweep + fade - elapsed));
 		}
 
 		std::map<FieldKey, FieldState>::iterator st = s_fieldStates.find( key );

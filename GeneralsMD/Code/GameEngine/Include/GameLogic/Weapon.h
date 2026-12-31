@@ -698,6 +698,13 @@ public:
 	UnsignedInt getLastReloadStartedFrame() const { return m_whenLastReloadStarted; }
 	Real getPercentReadyToFire() const;
 
+	// The aim and fire states take one tick each, independent of game speed.
+	static UnsignedInt aimFireCycleDelay(UnsignedInt wait)
+	{
+		const UnsignedInt cycle = 2 * LOGICFRAMES_PER_RETAIL_FRAME;
+		return wait == 0 ? cycle : (wait + cycle - 1) / cycle * cycle;
+	}
+
 	// do not ever use this unless you are weaponset.cpp
 	void setPossibleNextShotFrame( UnsignedInt frameNum ) { m_whenWeCanFireAgain = frameNum; }
 	void setPreAttackFinishedFrame( UnsignedInt frameNum ) { m_whenPreAttackFinished = frameNum; }

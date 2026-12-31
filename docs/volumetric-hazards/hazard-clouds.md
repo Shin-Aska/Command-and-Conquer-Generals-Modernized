@@ -69,7 +69,10 @@ second cloud drawn until 4436).
 Approved green toxin, blue beta, purple gamma and amber nuclear palettes use transparency defaults
 of 86%, 86%, 86% and 0%. Clouds fade inside the outermost damaging weapon radius,
 including secondary damage. The stock Toxin Tractor uses 10 units for a direct hit,
-75 around each Contaminate impact and 80 for the lingering field. Toxin billows form
+75 around each Contaminate impact and 80 for the lingering field. The spray follows
+the original 30 Hz, 100% speed trajectory at every match rate. Each cloud lasts
+through a four-nozzle sweep, including the firing delay rounded to whole aim and
+fire cycles, then fades over 0.2 game seconds if the nozzle stops. Toxin billows form
 outward and nuclear haze fades into its full footprint. Formation is capped to one
 quarter of short hazard lifetimes.
 Normal toxin impacts also use their green, beta or gamma volume, including the brief gamma splash.
@@ -149,10 +152,12 @@ it.
 fields must stay volumetric. It also covers 128 mixed, nuclear and gamma owners, with distinct
 and densely overlapping centres, plus late source/domain growth, terrain, water, formation/fade,
 live Classic switching, save/load and identical gameplay CRC between styles.
-The `tractor-green`, `tractor-beta` and `tractor-gamma` cases issue the actual Contaminate command
-and check for volumetric clouds both during casting and after stopping; `tractor-green-move`
-cancels casting by moving away. Gamma is researched through the Palace; `--crc-pair` also checks
-the selected tractor cases against Classic.
+The `tractor-green`, `tractor-beta` and `tractor-gamma` cases issue Contaminate, check all
+four impact positions and look for gaps between sweeps. `tractor-green-move` cancels by
+moving away. `tractor-green-retail` runs at 30 Hz and 100% speed. At 200% speed,
+`tractor-green-fractional` runs at 17 Hz and `tractor-gamma-fast` runs at 30 Hz.
+Both Gamma cases research the upgrade at the Palace. `--crc-pair` compares the selected
+cases against Classic.
 The `tractor-attack-green` and `rebel-attack-beta/gamma` cases exercise real primary attack impacts;
 `gamma-splash-expiry` isolates the retail ten-frame gamma pulse. `toxin-tank-attached` damages and
 then destroys a real `GLAToxinTank` away from the map origin. Attached-source checks distinguish

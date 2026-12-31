@@ -6374,7 +6374,6 @@ static void holdToRetailFireCycle( Object *obj, const Weapon *fired )
 	// Ticks at every GAME_SPEED_PERCENT, not game time: the grid is the aim-fire loop's two state hops,
 	// which take two ticks whatever a tick is worth.  Retail's grid at 150 would be 1.33 ticks, which no
 	// frame count holds, and a one-tick grid would lift every weapon this state fires off its rate.
-	const UnsignedInt CYCLE = 2 * LOGICFRAMES_PER_RETAIL_FRAME;
 	const Bool shared = obj->isReloadTimeShared();
 	for( Int slot = PRIMARY_WEAPON; slot < WEAPONSLOT_COUNT; ++slot )
 	{
@@ -6386,7 +6385,7 @@ static void holdToRetailFireCycle( Object *obj, const Weapon *fired )
 		if( next >= 0x7fffffff )
 			continue;
 		const UnsignedInt wait = next > now ? next - now : 0;
-		each->setPossibleNextShotFrame( now + max( CYCLE, ( wait + CYCLE - 1 ) / CYCLE * CYCLE ) );
+		each->setPossibleNextShotFrame( now + Weapon::aimFireCycleDelay(wait) );
 	}
 }
 

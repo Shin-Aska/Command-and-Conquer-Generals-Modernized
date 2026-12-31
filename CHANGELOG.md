@@ -10,6 +10,10 @@
 
 ### Shared
 
+- The Toxin Tractor's **Contaminate** spray covers the same ground at every
+  game speed and simulation rate. All four toxin clouds stay visible
+  between sweeps in Modern graphics.
+
 - Switching windows no longer skips campaign movies. Briefings and
   mission loading continue in the background. Hold Escape for one second
   to skip a movie. A bar below the prompt shows how long to hold.

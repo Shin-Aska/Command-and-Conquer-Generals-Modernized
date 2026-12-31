@@ -457,6 +457,39 @@ void PhysicsBehavior::applyMotiveForce( const Coord3D *force )
 	m_motiveForceExpires = TheGameLogic->getFrame() + MOTIVE_FRAMES;
 }
 
+// The launch velocity is already in units per tick. Add one retail frame's
+// worth of acceleration along the nozzle, keeping the velocity in those units.
+void PhysicsBehavior::startRetailBallisticFlight(Real acceleration)
+{
+	const Vector3 forward = getObject()->getTransformMatrix()->Get_X_Vector();
+	const Real impulse = getMass() * acceleration * GAME_SPEED_READ.retailFrameRatio;
+	Coord3D force;
+	force.set(forward.X * impulse, forward.Y * impulse, forward.Z * impulse);
+	applyMotiveForce(&force);
+	setFlag(RETAIL_BALLISTIC_FLIGHT, true);
+}
+
+// Sample the original arc at whole retail frames. A long tick can contain
+// several samples. Stop at the first landing so the normal collision handler
+// detonates there, without advancing across the ground to the end of the tick.
+static void advanceRetailBallisticFlight(Matrix3D &mtx, Coord3D &velocity, const Object &obj)
+{
+	const GameSpeedState &speed = GAME_SPEED_READ;
+	const UnsignedInt64 start = UnsignedInt64(TheGameLogic->getFrame()) * speed.retailStep;
+	const Int steps = Int((start + speed.retailStep) / speed.retailPeriod - start / speed.retailPeriod);
+	const Real dt = speed.retailFrameRatio;
+	for (Int i = 0; i < steps; ++i)
+	{
+		velocity.z += TheGlobalData->m_gravity * dt;
+		mtx.Adjust_X_Translation(velocity.x * dt);
+		mtx.Adjust_Y_Translation(velocity.y * dt);
+		mtx.Adjust_Z_Translation(velocity.z * dt);
+		if (i + 1 < steps && mtx.Get_Z_Translation() <= TheTerrainLogic->getLayerHeight(
+			mtx.Get_X_Translation(), mtx.Get_Y_Translation(), obj.getLayer()))
+			break;
+	}
+}
+
 //-------------------------------------------------------------------------------------------------
 void PhysicsBehavior::resetDynamicPhysics()
 {
@@ -704,7 +737,8 @@ UpdateSleepTime PhysicsBehavior::update()
 	{
 		Matrix3D mtx = *obj->getTransformMatrix();
 
-		applyGravitationalForces();
+		if (!getFlag(RETAIL_BALLISTIC_FLIGHT))
+			applyGravitationalForces();
 		applyFrictionalForces();
 
 		// integrate acceleration into velocity
@@ -732,7 +766,11 @@ UpdateSleepTime PhysicsBehavior::update()
 				mtx.Adjust_Z_Translation(m_vel.z);
 			}
 		}	
-		else 
+		else if (getFlag(RETAIL_BALLISTIC_FLIGHT))
+		{
+			advanceRetailBallisticFlight(mtx, m_vel, *obj);
+		}
+		else
 		{
 			mtx.Adjust_X_Translation(m_vel.x);
 			mtx.Adjust_Y_Translation(m_vel.y);

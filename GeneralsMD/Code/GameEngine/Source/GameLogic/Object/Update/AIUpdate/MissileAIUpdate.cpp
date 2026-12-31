@@ -581,6 +581,16 @@ void MissileAIUpdate::doIgnitionState()
 	{
 		curLoco->setMaxAcceleration(m_maxAccel);
 		curLoco->setMaxTurnRate(0);
+
+		// Contaminate's 1 ms of fuel buys one thrust tick at every rate.
+		// Keep that impulse and the subsequent fall on the original 30 Hz arc.
+		Object *obj = getObject();
+		if (GAME_SPEED_READ.retailStep != GAME_SPEED_READ.retailPeriod && d->m_fuelLifetime.raw() == 1
+			&& obj->getPhysics() && obj->getTemplate()->getName().compareNoCase("ToxinTruckSprayProjectile") == 0)
+		{
+			obj->getPhysics()->startRetailBallisticFlight(curLoco->getMaxAcceleration(obj->getBodyModule()->getDamageState()));
+			curLoco->setMaxAcceleration(0);
+		}
 	}
 
 	FXList::doFXObj(d->m_ignitionFX, getObject());
