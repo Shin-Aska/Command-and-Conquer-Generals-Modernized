@@ -205,7 +205,14 @@ namespace FoliagePlacement
 
 	// Classify the whole painting once. Individual quarter tiles vary in colour, but a repeating
 	// grass texture should have the same blade shape across the seams, even on a residential tile.
-	enum BladeStyle { NO_BLADES, WOODLAND, TURF, FLOWERS, TALL_FIELD, DRY_GRASS };
+	enum BladeStyle { NO_BLADES, WOODLAND, TURF, FLOWERS, TALL_FIELD, DRY_GRASS, ROW_CROP };
+
+	// This painting is dirt in Generals and residential in Zero Hour. It needs its own
+	// planting pattern, independent of the terrain class and ordinary ground foliage.
+	inline bool cropRowPaint(const char *name)
+	{
+		return name && strlen(name) == sizeof("CropsType1") - 1 && nameHas(name, "cropstype1");
+	}
 
 	inline BladeStyle bladeStyle(const char *name, float r, float g, float b)
 	{

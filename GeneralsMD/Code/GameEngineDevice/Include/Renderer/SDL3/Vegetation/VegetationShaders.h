@@ -256,6 +256,40 @@ UVOut main(uint vertex:SV_VertexID,uint instance:SV_InstanceID) {
     float3 p=anchor.xyz, col;
     float facing=0,tip=0,shade=1;
     float ao=((flags>>17)&255u)/255.;
+#ifdef CROP_LEAVES
+    {
+        // Match GrassArt::Crop::grow. Attach the veins to each leaf before
+        // applying the vehicle, wind and damage transforms.
+        uint k=vertex/8,part=vertex%8;
+        float2 dir=direction(tau*(rnd(seed,36)+k*.382+.04*rnd(seed,41+k)));
+        float lift=(k<4?.05:.70)+.25*rnd(seed,51+k);
+        float h=anchor.w*(.86+.26*rnd(seed,61+k));
+        float reach=h*(1.12-.72*lift);
+        float w=h*(.31+.10*rnd(seed,71+k));
+        float light=.82+.27*rnd(seed,91+k);
+        float3 low=rgb(material.x),high=rgb(material.y);
+        if(part==0) {
+            leaf=0;
+            col=low;
+            shade=ao;
+        } else if(part==7) {
+            leaf=float2(0,1.16);
+            p+=float3(dir*reach,h*(.42+.65*lift));
+            col=high;
+        } else {
+            bool outer=part>3;
+            float side=float((part-1)%3)-1.;
+            leaf=float2(side,outer?.79:.35);
+            p.xy+=dir*(reach*(outer?.78:.39))+perpendicular(dir)*(side*w*(outer?.83:1.));
+            p.z+=h*((outer?.59+.29*lift:.41+.12*lift)+(side==0?.08:0.));
+            col=lerp(low,high,outer?.91:.56)*(side==0?1.04:side<0?.91:1.);
+        }
+        uint tile=1+(seed+k)%3;
+        leaf=.5*(float2(tile&1,tile>>1)+float2(.5,.08)+leaf*float2(.4,.72));
+        col*=light*grassLight(material.x,flags);
+        facing=(LightDir[0].z-dot(dir,LightDir[0].xy)*lift)*.52-.24;
+    }
+#else
     if (vertex<35) {
         uint k=vertex/5,part=vertex%5;
         float2 dir=direction(tau*(rnd(seed,36)+k*.382+.1*rnd(seed,41+k)));
@@ -324,6 +358,7 @@ UVOut main(uint vertex:SV_VertexID,uint instance:SV_InstanceID) {
             leaf=(float2(96,16)+float2(24,96)*grain)/256.;
         }
     }
+#endif
     float stiff=kind==1||kind==2?.36:kind==5?.20:0;
 #ifdef GAME_VEGETATION
     if((material.x>>31)==0) {

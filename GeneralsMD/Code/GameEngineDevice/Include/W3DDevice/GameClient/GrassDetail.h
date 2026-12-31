@@ -79,6 +79,23 @@ struct Site
 		u = (k%side + unit(hash(x,y,31))) / side;
 		v = (k/side + unit(hash(x,y,32))) / side;
 	}
+
+	// CropsType1 paints ten ridges across eight cells. Terrain repeats from the
+	// heightmap origin (including the border), with a ridge every .8 cells.
+	// Give the mesh and distant tuft the same roots, in a stable thinning order.
+	static constexpr int CropRounds = 6;
+	bool crop(int cx, int cy, int pass)
+	{
+		const int first = (2 - cy) & 3; // fifths of a cell to the first ridge
+		const int plants = first == 0 ? CropRounds : 3;
+		if (pass >= plants) return false;
+		const int k = (hash(cx,cy,SALT_RANK) % plants + pass*5) % plants;
+		x = 3*cx + k%3;
+		y = (5*cy + first)/4 + k/3;
+		u = (k%3 + .5f + .34f*(unit(hash(x,y,31))-.5f)) / 3.f;
+		v = first*.2f + (k/3)*.8f + .005f + .04f*unit(hash(x,y,32));
+		return true;
+	}
 };
 
 // The dense pass visits the same jittered ten-by-ten plots as the reference.

@@ -462,7 +462,7 @@ int Grass::tuftRow(const detail::Site& seed,int& variant) const {
             variant+=half;
         return art::Tufts::Meadow;
     default:
-        return int(style);
+        return art::Tufts::rowFor(style);
     }
 }
 } // namespace veg::planting

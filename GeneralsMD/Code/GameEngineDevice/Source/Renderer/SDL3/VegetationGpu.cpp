@@ -206,8 +206,8 @@ void PlantBuffer::initTemplates() {
         // Only tall fields bend each blade independently. Other styles have
         // a fixed mask and only flowers, grain and dry stalks can have heads.
         unsigned style=k&7,shapeMask=(k>>3)&31;
-        if(!style || style>fp::DRY_GRASS || (style<fp::FLOWERS && k>=256) ||
-            (style!=fp::TALL_FIELD && shapeMask!=(style==fp::WOODLAND?3u:0u))) continue;
+        if(k!=fp::ROW_CROP && (!style || style>fp::DRY_GRASS || (style<fp::FLOWERS && k>=256) ||
+            (style!=fp::TALL_FIELD && shapeMask!=(style==fp::WOODLAND?3u:0u)))) continue;
         auto pattern=templateIndices(k);
         groups[k].first=unsigned(indices.size());
         groups[k].count=unsigned(pattern.size());

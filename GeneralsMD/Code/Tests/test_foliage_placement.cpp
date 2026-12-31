@@ -46,6 +46,32 @@ TEST(terrain_grass_shape_tracks_the_painting_not_the_map_or_tile_number)
 	CHECK_EQ(bladeStyle("Concrete", .494f, .522f, .31f), NO_BLADES);
 }
 
+TEST(planted_fields_keep_ten_separate_rows_per_texture_at_both_detail_levels)
+{
+	using GrassDetail::Site;
+	CHECK(cropRowPaint("CropsType1") && cropRowPaint("CROPSTYPE1"));
+	CHECK(!nameHasGrass("CropsType1"));
+	CHECK(!cropRowPaint("CropsType10") && !cropRowPaint("OldCropsType1") && !cropRowPaint(nullptr));
+	for (int x=0; x<8; ++x) {
+		bool planted[10][3]={};
+		for (int y=0; y<8; ++y) for (int pass=0; pass<Site::CropRounds; ++pass) {
+			Site nearSite(x,y,pass,true), farSite(x,y,pass,false);
+			const bool plantedHere=nearSite.crop(x,y,pass);
+			CHECK_EQ(plantedHere,farSite.crop(x,y,pass));
+			if (!plantedHere) continue;
+			CHECK_EQ(nearSite.u,farSite.u);
+			CHECK_EQ(nearSite.v,farSite.v);
+			CHECK(nearSite.u>0 && nearSite.u<1 && nearSite.v>0 && nearSite.v<1);
+			const int row=nearSite.y, column=int(3*nearSite.u);
+			CHECK(row>=0 && row<10 && column>=0 && column<3);
+			CHECK_NEAR(y+nearSite.v,.4f+.8f*row,.05f);
+			CHECK(!planted[row][column]);
+			planted[row][column]=true;
+		}
+		for (const auto &row: planted) for (bool present: row) CHECK(present);
+	}
+}
+
 TEST(grass_uses_one_zoom_level_for_the_whole_view_and_retains_paired_blades)
 {
 	using namespace GrassDetail;
@@ -268,10 +294,34 @@ TEST(grass_seeds_and_flowers_keep_cutouts_around_a_solid_centre)
 	}
 }
 
+TEST(crop_leaves_keep_a_clear_outline_and_a_light_midrib)
+{
+	using namespace GrassArt;
+	for (unsigned tile=1; tile<=3; ++tile) {
+		auto sample=[&](float side,float t) {
+			const UV uv=Crop::leafUV(tile,side,t);
+			CHECK(!uv.blade());
+			return atlasPixel(int(uv.u*atlasSide),int(uv.v*atlasSide));
+		};
+		CHECK_EQ(sample(0,1.16f)>>24,0u);
+		CHECK_EQ(sample(1,.35f)>>24,0u);
+		int midrib=0, blade=0;
+		for (int i=0; i<32; ++i) {
+			const float t=.32f+.012f*i;
+			const unsigned centre=sample(0,t),side=sample(.36f,t);
+			CHECK_EQ(centre>>24,255u);
+			CHECK_EQ(side>>24,255u);
+			midrib+=(centre>>8)&255;
+			blade+=(side>>8)&255;
+		}
+		CHECK(midrib>blade+32*12);
+	}
+}
+
 TEST(distant_grass_has_blade_gaps_and_premultiplied_colours_for_mips)
 {
 	using namespace GrassArt::Tufts;
-	for (int layer=WOODLAND*variants; layer<layers; ++layer) {
+	for (int layer=0; layer<layers; ++layer) {
 		const auto pixels=bake(layer);
 		int covered=0, bad=0;
 		for (int i=0; i<size*size; ++i) {

@@ -14,7 +14,7 @@
 namespace veg {
 using namespace gpu;
 namespace {
-enum Layer { MarksLayer, Blades, Tufts, GroundTint, DistantTufts, FadingTufts, Cover, Layers };
+enum Layer { MarksLayer, Blades, Crops, Tufts, GroundTint, DistantTufts, FadingTufts, Cover, Layers };
 struct Material {
     Resource<SDL_GPUShader> vertex,pixel;
 };
@@ -110,6 +110,7 @@ class SceneRenderer : public PlantBuffer {
         field(DistantTufts,"#define FIELD_DISTANT\n");
         field(FadingTufts,"#define FIELD_FADING\n");
         build(Cover,marked+shader::coverVertex,shader::coverFragment);
+        build(Crops,marked+"#define CROP_LEAVES\n"+shader::instanced,shader::bladeFragment);
         build(Blades,marked+shader::instanced,shader::bladeFragment);
         initScatter();
         // One shared input for every topology. A real vertex layout lets the
@@ -175,7 +176,7 @@ public:
         initGrass();
         // Build the same colour, MSAA and depth keys without submitting a
         // draw or creating any marks on the battlefield.
-        for(auto layer:{MarksLayer,Blades,Tufts,GroundTint,DistantTufts,FadingTufts,Cover})
+        for(auto layer:{MarksLayer,Blades,Crops,Tufts,GroundTint,DistantTufts,FadingTufts,Cover})
             command(layer,target,device.Raster_Viewport());
     }
     bool grass(PosixDevice9& device,const SceneGrass& data) {
@@ -246,7 +247,7 @@ public:
         if(stream.size()) {
             auto *shroud=sample(device,data.fog);
             auto *stamp=mask.active?mask.texture.get():device.Get_Mirrors()->White();
-            SdlRecordedDraw blades{},understory{};
+            SdlRecordedDraw blades{},crops{},understory{};
             auto submit=[&](unsigned shape,SdlRecordedDraw draw) {
                 draw.IndexSize=2;
                 draw.InstanceCount=stream.count(shape);
@@ -299,13 +300,14 @@ public:
                     bushes+=stream.count(shape);
                     submit(shape,draw);
                 } else {
-                    if(!blades.Pipeline) {
-                        blades=command(Blades,target,viewport);
-                        blades.SamplerCount=1;
-                        blades.Textures[0]=sample(device,data.bladeAtlas);
-                        blades.Samplers[0]=sampler.get();
+                    auto& draw=shape==fp::ROW_CROP ? crops : blades;
+                    if(!draw.Pipeline) {
+                        draw=command(shape==fp::ROW_CROP ? Crops : Blades,target,viewport);
+                        draw.SamplerCount=1;
+                        draw.Textures[0]=sample(device,data.bladeAtlas);
+                        draw.Samplers[0]=sampler.get();
                     }
-                    grassMesh(shape,blades);
+                    grassMesh(shape,draw);
                 }
             }
         }

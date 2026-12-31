@@ -627,6 +627,7 @@ void W3DGrassBuffer::classify(WorldHeightMap *map, const W3DTreeBuffer *trees)
 		TerrainType *terrain = TheTerrainTypes ? TheTerrainTypes->findTerrain(classes[i].name) : NULL;	// a map may name one its data lacks
 		const char *name = classes[i].name.str();
 		const Bool named = nameHasGrass(name);
+		const bool cropRows = cropRowPaint(name);
 		const TerrainClass terrainClass = terrain != NULL ? terrain->getClass() : TERRAIN_NONE;
 		TileInfo info = {};
 		info.grass = terrain != NULL ? kindDensity(kindOf(terrainClass), named) : (named ? 255 : 0);
@@ -640,6 +641,7 @@ void W3DGrassBuffer::classify(WorldHeightMap *map, const W3DTreeBuffer *trees)
 		Int samples = 0, red = 0, green = 0, blue = 0;
 		for (Int t = classes[i].firstTile; t < end; t++) {
 			tileInfo[t] = info;
+			if (cropRows) m_bladeStyles[t] = ROW_CROP;
 			// the tile's painting mipped to one texel, as getTerrainColorAt reads it: its brightness
 			TileData *tile = map->getSourceTile(t);
 			const UnsignedByte *texel = tile ? tile->getRGBDataForWidth(1) : NULL;
@@ -1534,7 +1536,7 @@ static TextureClass *makeTuftAtlas()
 	constexpr Int side = variants * size;
 	static_assert(layers <= variants*variants);
 	std::vector<unsigned> pixels(side * side);
-	for (int layer=WOODLAND*variants; layer<layers; ++layer) {
+	for (int layer=0; layer<layers; ++layer) {
 		const auto tile = bake(layer);
 		const int start = (layer/variants*side + layer%variants)*size;
 		for (int y=0; y<size; ++y)
@@ -1887,6 +1889,7 @@ namespace
 	struct GrassCell
 	{
 		GrassPaint paint[3];
+		bool crops = false, grasses = false;
 		Int x, y;
 		Bool planted;
 #if defined(ZH_RENDERER_SDL_GPU)
@@ -1913,7 +1916,7 @@ void W3DGrassBuffer::buildBlades(Slot &slot, Int key, Bool field)
 	const Int span = field ? GrassDetail::PATCH_CELLS : BLADE_CELLS;
 	// One quad per persistent tuft. The denser mesh checks the space
 	// available to each complete round including the contact overlay.
-	static_assert(GrassDetail::PATCH_CELLS * GrassDetail::PATCH_CELLS * GrassDetail::ROUNDS * 6 <= 65535 - BUFFER_STEP,
+	static_assert(GrassDetail::PATCH_CELLS * GrassDetail::PATCH_CELLS * (GrassDetail::ROUNDS + GrassDetail::Site::CropRounds) * 6 <= 65535 - BUFFER_STEP,
 		"field buffer overflow");
 	slot.contactCells = 0;
 	slot.key = key;
@@ -1958,6 +1961,7 @@ void W3DGrassBuffer::buildBlades(Slot &slot, Int key, Bool field)
 			c.x = x;
 			c.y = y;
 			c.planted = FALSE;
+			c.grasses = dormant;
 			const Vector3 normal = cellNormal(map, x, y, NORMAL_TO_UP);
 #if defined(ZH_RENDERER_SDL_GPU)
 			if (m_instanced) {
@@ -1994,6 +1998,8 @@ void W3DGrassBuffer::buildBlades(Slot &slot, Int key, Bool field)
 				TileData *source = map->getSourceTile(tile / 4);
 				if (!source) continue;
 				paint.style = m_bladeStyles[tile / 4];
+				if (paint.style == ROW_CROP) c.crops = true;
+				else if (paint.style != NO_BLADES) c.grasses = true;
 				paint.rgb = source->getRGBDataForWidth(16) + 4 * (8 * (tile & 1) + 16 * 8 * ((tile & 2) >> 1));
 			}
 		}
@@ -2008,11 +2014,12 @@ void W3DGrassBuffer::buildBlades(Slot &slot, Int key, Bool field)
 	const Int maxIndices = 65535 - BUFFER_STEP - reserved;
 	GrassArt::Mesh clump;
 	for (Int round = 0; round < rounds; ++round) {
-		// A flower is the most expensive clump (five blades, two stem
-		// triangles and fifteen petal triangles). Stop at a complete round
-		// so a 16-bit buffer boundary never cuts a row through the patch.
-		if (!field && (Int)m_indices.size() + count*66 > maxIndices) break;
-		auto emit = [&](GrassCell &c, const GrassDetail::Site &site, [[maybe_unused]] bool extra) {
+		// A blend can contribute both a flower (66 indices) and a planted
+		// crop. Never split a complete round across a 16-bit buffer boundary.
+		const bool cropRound = round < GrassDetail::Site::CropRounds;
+		const Int perCell = 66 + (cropRound ? GrassArt::Crop::indexCount : 0);
+		if (!field && (Int)m_indices.size() + count*perCell > maxIndices) break;
+		auto emit = [&](GrassCell &c, const GrassDetail::Site &site, [[maybe_unused]] bool extra, bool crop) {
 			const int sx=site.x, sy=site.y;
 			auto random = [&](Int salt) { return unit(hash(sx, sy, salt)); };
 			const Real u = site.u, v = site.v;
@@ -2023,8 +2030,14 @@ void W3DGrassBuffer::buildBlades(Slot &slot, Int key, Bool field)
 #else
 			constexpr bool dormant=false;
 #endif
-			BladeStyle kind = dormant ? DRY_GRASS : p[blend.pick(random(115))].style;
-			if (!kind) return;
+			const GrassPaint &layer = p[blend.pick(random(115))];
+			BladeStyle kind = dormant ? DRY_GRASS : layer.style;
+			if (!kind || (kind == ROW_CROP) != crop) return;
+			if (crop) {
+				// A bare patch in the selected layer should break the row.
+				const Vector3 leaf = layer.colour(u,v);
+				if (leaf.Y <= leaf.X) return;
+			}
 			const Real x = (c.x - m_border + u) * MAP_XY_FACTOR, y = (c.y - m_border + v) * MAP_XY_FACTOR;
 			const Real coverage=dormant ? 1.f : blend.cover(p[0].style,p[1].style,p[2].style);
 			const auto &shape = GrassArt::styles[kind];
@@ -2037,28 +2050,32 @@ void W3DGrassBuffer::buildBlades(Slot &slot, Int key, Bool field)
 			if (kind == DRY_GRASS || kind == WOODLAND) density *= .50f + .80f * GrassArt::smooth((patch-.2f)*1.8f);
 			if (random(33) >= density) return;
 
-			Real edge = GrassArt::smooth(coverage * 1.65f);
+			Real edge = GrassArt::smooth(crop ? (coverage-.38f)*2.4f : coverage*1.65f);
 			if (c.bushRadius > 0) {
 				const Real du = u - c.bushU, dv = v - c.bushV;
 				edge *= GrassArt::smooth((sqrtf(du*du + dv*dv)/c.bushRadius - .55f) * 1.6f);
 			}
 			if (edge < .08f) return;
-			Real height = (kind == TURF ? 2.3f + 1.4f*patch : 1.1f + 1.8f*patch)
-				* shape.height * (.76f + .48f*random(34)) * edge;
+			Real height = crop ? shape.height * (.79f + .28f*random(34) + .14f*patch) * edge
+				: (kind == TURF ? 2.3f + 1.4f*patch : 1.1f + 1.8f*patch)
+					* shape.height * (.76f + .48f*random(34)) * edge;
 			// The shader uses the fractional part to damp the sway of shorter, stiffer blades.
 			Real sway = (Real)swayType(x, y, m_swayDirX, m_swayDirY, GUST_WAVE)
 				+ (kind == TURF || kind == WOODLAND ? .09f : kind == DRY_GRASS ? .05f : 0.0f);
 			const Vector3 local = p[0].colour(u,v)*blend.base + p[1].colour(u,v)*blend.overlay + p[2].colour(u,v)*blend.extra;
+			const GrassArt::Vec paint{local.X,local.Y,local.Z};
 			const Real dry = GrassArt::smooth((GrassArt::patch(x/32, y/32, 43)-.37f)*2.7f);
-			GrassArt::Vec root = shape.root*.35f + GrassArt::Vec{local.X,local.Y,local.Z}*.34f;
-			GrassArt::Vec tip = (shape.tip*.48f + GrassArt::Vec{local.X,local.Y,local.Z}*.75f)*(.96f+.08f*dry);
+			GrassArt::Vec root = crop ? shape.root*.77f + paint*.12f : shape.root*.35f + paint*.34f;
+			GrassArt::Vec tip = (crop ? shape.tip*.79f + paint*.26f : shape.tip*.48f + paint*.75f)*(.96f+.08f*dry);
 			Real flowers = kind == FLOWERS ? GrassArt::smooth((GrassArt::patch(x/8,y/8,105)-.42f)*3.8f) : 0.f;
 #if defined(ZH_RENDERER_SDL_GPU)
 			veg::planting::Grass grass{kind,height,root,tip,flowers,sway};
-			if (m_instanced) {
+			if (crop) {
+				grass.form = veg::planting::GrassForm::Crop;
+			} else if (m_instanced) {
 				const veg::planting::GrassSite location{x,y,m_swayDirX,m_swayDirY,patch,c.canopy,
 					edge,c.dormant.scale,bool(field),extra};
-				grass.vary(m_biome,site,location,{local.X,local.Y,local.Z});
+				grass.vary(m_biome,site,location,paint);
 				kind=grass.style;
 				height=grass.height;
 				root=grass.root;
@@ -2066,7 +2083,8 @@ void W3DGrassBuffer::buildBlades(Slot &slot, Int key, Bool field)
 				flowers=grass.flowers;
 				sway=grass.sway;
 			}
-			const bool snow=m_instanced && (dormant ? m_biome!=veg::planting::Biome::Desert : snowy(x,y));
+			// When the crop layer wins a blend, snow in the underlying cell is covered.
+			const bool snow=m_instanced && !crop && (dormant ? m_biome!=veg::planting::Biome::Desert : snowy(x,y));
 			if (m_instanced && !field) {
 				auto tint = [&](const GrassArt::Vec &v) {
 					return plantColour(tinted(c.light,Vector3(v.x,v.y,v.z)),snow);
@@ -2087,7 +2105,7 @@ void W3DGrassBuffer::buildBlades(Slot &slot, Int key, Bool field)
 				using namespace GrassArt::Tufts;
 				Int variant = hash(sx,sy,162)%variants;
 				if (kind == FLOWERS) variant = variant%(variants/2) + (random(163)<flowers ? variants/2 : 0);
-				Int row=int(kind);
+				Int row=rowFor(kind);
 				Real spanScale=kind==TURF ? .8f : 1.f;
 #if defined(ZH_RENDERER_SDL_GPU)
 				if (m_instanced) {
@@ -2095,7 +2113,7 @@ void W3DGrassBuffer::buildBlades(Slot &slot, Int key, Bool field)
 					spanScale=dormant ? .72f : kind==TURF ? .81f : 1.f;
 				}
 #endif
-				const Real half = width*(.36f+.26f*random(164))*sqrtf(edge)*spanScale;
+				const Real half = crop ? height*1.15f : width*(.36f+.26f*random(164))*sqrtf(edge)*spanScale;
 				const Real angle = 2*PI*random(165);
 				const Real dx = half*WWMath::Cos(angle), dy = half*WWMath::Sin(angle);
 				const Real top = row>=Meadow ? height*1.80f : height*scale(kind)*(kind==TURF ? 1.14f : 1.04f);
@@ -2128,10 +2146,10 @@ void W3DGrassBuffer::buildBlades(Slot &slot, Int key, Bool field)
 					// offsets in its spare colour factor for the vertex shader.
 					const Real offset = GrassArt::Tufts::packOffset(end ? dx : -dx, end ? dy : -dy);
 					m_vertices.emplace_back();
-					putVertex(m_vertices.back(),bx,by,foot,sway,foot,colour,tu,(kind+.06f)/variants);
+					putVertex(m_vertices.back(),bx,by,foot,sway,foot,colour,tu,(row+.06f)/variants);
 					m_vertices.back().ny = offset;
 					m_vertices.emplace_back();
-					putVertex(m_vertices.back(),bx,by,foot+top,sway,foot,colour,tu,(kind+.94f)/variants);
+					putVertex(m_vertices.back(),bx,by,foot+top,sway,foot,colour,tu,(row+.94f)/variants);
 					m_vertices.back().ny = offset;
 				}
 				for (Int k : {0,1,3,0,3,2}) m_indices.push_back(UnsignedShort(first+k));
@@ -2156,13 +2174,17 @@ void W3DGrassBuffer::buildBlades(Slot &slot, Int key, Bool field)
 		};
 		for (Int i = 0; i < count; ++i) {
 			GrassCell &c = cells[i];
-			const GrassDetail::Site site(c.x,c.y,round,!field);
-			emit(c,site,false);
+			if (!c.grasses && !cropRound) continue;
+			GrassDetail::Site site(c.x,c.y,round,!field);
+			if (c.grasses) {
+				emit(c,site,false,false);
 #if defined(ZH_RENDERER_SDL_GPU)
-			// Keep both roots in the same round through distance thinning.
-			if (m_instanced && veg::planting::fineCompanion(m_biome,site))
-				emit(c,veg::planting::companion(site),true);
+				// Keep both roots in the same round through distance thinning.
+				if (m_instanced && veg::planting::fineCompanion(m_biome,site))
+					emit(c,veg::planting::companion(site),true,false);
 #endif
+			}
+			if (c.crops && cropRound && site.crop(c.x,c.y,round)) emit(c,site,false,true);
 		}
 	}
 #if defined(ZH_RENDERER_SDL_GPU)

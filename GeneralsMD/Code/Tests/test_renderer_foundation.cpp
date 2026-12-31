@@ -697,6 +697,21 @@ static void check_grass_mix()
     CHECK(stands>10 && stands<48*48/2);
 
     // The same root keeps its form, wind band and seeds across both LODs.
+    {
+        const Site site(9,4,0);
+        Grass crop{fp::ROW_CROP,2,{.1f,.2f,.1f},{.5f,.6f,.3f},0,1,GrassForm::Crop};
+        const unsigned shape=crop.bladeFlags(site,true)&511u;
+        CHECK(shape==fp::ROW_CROP && !artwork::isCover(shape));
+        int variant=3;
+        CHECK(crop.tuftRow(site,variant)==0 && variant==3);
+        art::Mesh mesh;
+        art::growClump(mesh,crop.style,site.x,site.y,{},crop.height,crop.root,crop.tip,true,0);
+        const auto indices=templateIndices(shape);
+        CHECK(mesh.vertices.size()<=55 && indices.size()==art::Crop::indexCount);
+        CHECK(std::equal(indices.begin(),indices.end(),mesh.indices.begin(),mesh.indices.end()));
+        for(auto n:indices) CHECK(n<mesh.vertices.size());
+    }
+
     unsigned seen=0;
     for(int i=0;i<4096;++i) {
         const Site s(i%64,i/64,i%16);
@@ -1442,6 +1457,9 @@ static void check_vegetation_gpu(PosixDevice9 *device, SdlGpuFrame &frame)
         grass.span=265;
     }
     Plant fern{{20,20,0},5,0xffffffffu,0,13,artwork::coverShape(artwork::Fern)};
+    Plant crop=blades;
+    crop.flags=fp::ROW_CROP | (unsigned(planting::GrassForm::Crop)<<9);
+    slope.pack(crop);
     Plant large=cover;
     large.height=8;
     IDirect3DTexture9 *bladeAtlas=nullptr;
@@ -1459,17 +1477,17 @@ static void check_vegetation_gpu(PosixDevice9 *device, SdlGpuFrame &frame)
         }
     }
     grass.bladeAtlas=bladeAtlas;
-    for(auto *plant:{&blades,&tuft,&fern,&cover,&large}) {
+    for(auto *plant:{&blades,&crop,&tuft,&fern,&cover,&large}) {
         Battlefield meadow(12,12,0,{},0);
         grass.surface=&meadow.surface;
         plant->root={20,20,0};
         grass.batches={{plant,0,1,1}};
         for(auto& w:grass.wind) {w[0]=-.6f;w[1]=w[3]=0;}
         const auto west=capture();
-        // Changing only the atlas must affect grass blades, while
+        // Changing only the atlas must affect both blade topologies, while
         // distant tufts and Ground Foliage keep their own materials.
         grass.bladeAtlas=nullptr;
-        CHECK((capture()!=west)==(plant==&blades));
+        CHECK((capture()!=west)==(plant==&blades || plant==&crop));
         grass.bladeAtlas=bladeAtlas;
         if(plant==&tuft) {
             // No slot revision or upload on zoom. Both directions must agree,
@@ -1484,7 +1502,7 @@ static void check_vegetation_gpu(PosixDevice9 *device, SdlGpuFrame &frame)
             grass.span=270;
             CHECK(capture()==west);
         }
-        if(plant==&blades || plant==&tuft) {
+        if(plant==&blades || plant==&crop || plant==&tuft) {
             // A resident slot keeps the same revision through sunset. Both
             // ambient and directional changes must show on the very next draw.
             grass.ambient={.1f,.1f,.2f};

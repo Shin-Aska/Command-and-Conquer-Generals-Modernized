@@ -60,7 +60,7 @@ Mesh shrub(Model type,unsigned& body,bool alternate=false,CoverDetail* detail=nu
 Mesh fern();
 unsigned shrubIndices(unsigned body,unsigned count,float span);
 
-// Shape zero is the field tuft. Blade styles occupy 1..5 in the low three bits.
+// Shape zero is the field tuft. Blade styles occupy 1..6 in the low three bits.
 // Use the two reserved styles 0 and 7 for distinct, map-independent mesh keys.
 // Both forms fit in the existing nine bits of a Plant, including the wind flags.
 constexpr unsigned coverShape(Model m,bool alternate=false) {
@@ -69,6 +69,6 @@ constexpr unsigned coverShape(Model m,bool alternate=false) {
 constexpr bool alternateForm(unsigned shape) { return (shape&7)==7; }
 constexpr bool isCover(unsigned shape) { return shape>=8 && (!(shape&7) || alternateForm(shape)); }
 constexpr Model coverModel(unsigned shape) { return Model(Bush+(shape>>3)-1); }
-static_assert(fp::DRY_GRASS<7 && coverShape(Fern,true)<Shapes);
+static_assert(fp::ROW_CROP<7 && coverShape(Fern,true)<Shapes);
 } // namespace artwork
 } // namespace veg

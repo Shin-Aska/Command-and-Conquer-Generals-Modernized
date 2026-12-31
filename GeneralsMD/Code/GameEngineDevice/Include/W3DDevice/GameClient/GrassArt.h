@@ -41,8 +41,9 @@ constexpr Shape styles[]={
     {1.12f,.90f,1.1f,.95f,{.16f,.26f,.055f},{.59f,.71f,.25f}}, // flowers
     {2.04f,.83f,.64f,.92f,{.20f,.24f,.065f},{.78f,.78f,.34f}}, // tall field
     {1.23f,.86f,1.33f,.63f,{.40f,.26f,.09f},{.99f,.83f,.46f}}, // dry grass
+    {2.2f,1.f,1.f,.98f,{.095f,.16f,.04f},{.49f,.68f,.24f}}, // planted rows
 };
-static_assert(sizeof(styles)/sizeof(Shape)==DRY_GRASS+1);
+static_assert(sizeof(styles)/sizeof(Shape)==ROW_CROP+1);
 
 // In the top left 128x128 tile the right half holds a seed head. On the
 // left the flower sits above two strips of grass. Leave the origin neutral
@@ -180,8 +181,80 @@ inline void stalk(Mesh& grass,Vec base,Vec side,Vec head,bool flower,unsigned se
     }
 }
 
+// Six leaves share one root. Two cross sections give each leaf a folded
+// midrib and rounded shoulders. The outer leaves spread, the heart stands up.
+// The instanced vertex shader uses the same layout and site seeds.
+namespace Crop {
+constexpr int leaves=6, vertices=8;
+constexpr unsigned indices[]={0,1,2, 0,2,3, 1,4,5, 1,5,2, 2,5,6, 2,6,3, 4,7,5, 5,7,6};
+constexpr int indexCount=leaves*sizeof(indices)/sizeof(indices[0]);
+
+// Three leaf variations. Keep the pigment past the cutout so mips have no dark halo.
+inline Pixel leafPixel(int x,int y) {
+    const int tile=x/tileSide+2*(y/tileSide);
+    const float u=((x%tileSide+.5f)/tileSide-.5f)/.4f;
+    const float t=((y%tileSide+.5f)/tileSide-.08f)/.72f;
+    const float side=fabsf(u);
+    const float broad=patch(3*u,8*t,500+tile)-.5f;
+    const float fleck=patch(10*u,24*t,510+tile)-.5f;
+    const float grain=randomAt(x,y,521)-.5f;
+    // Veins leave the midrib at alternating heights and curl toward the tip.
+    const float phase=(4.9f+.43f*tile)*t-side*(.73f+.53f*side)
+        +(u>0?.38f:0.f)+.15f*broad+.045f*fleck;
+    const float branch=1-smooth(fabsf(phase-roundf(phase))/.125f);
+    const float rib=1-smooth(side/(.071f-.044f*t));
+    const float edge=.04f+(.60f+.53f*t)*powf((std::max)(0.f,sinf(.5f*Tau*t)),.63f)
+        *smooth(t/.29f)+.028f*sinf(Tau*phase)+.055f*fleck;
+    const float margin=smooth((side-edge+.13f)*8.f);
+    const float vein=.39f*rib+.29f*branch*(1-.67f*side);
+    const float tone=.66f+.24f*broad+.15f*fleck+.11f*grain
+        -.044f*sinf(Tau*phase)+.07f*margin;
+    return pigment(tone+vein+.10f*broad-.024f,tone+.74f*vein+.025f,
+                   tone+.90f*vein-.13f*broad+.05f,t>=0 && t<=1 && side<edge);
+}
+
+// Match the leaf coordinates in the instanced shader. The mesh extends a
+// little beyond the cutout so the tip can round off between vertices.
+inline UV leafUV(unsigned tile,float across,float along) {
+    return {((tile&1)+.5f+.4f*across)*.5f, ((tile>>1)+.08f+.72f*along)*.5f};
+}
+
+inline void grow(Mesh& mesh,int i,int j,Vec anchor,float height,Vec root,Vec tip,Vec sun) {
+    const float spin=randomAt(i,j,36);
+    const unsigned seed=unsigned(i)*0x8da6b343u ^ unsigned(j)*0xd8163841u;
+    for(int k=0;k<leaves;++k) {
+        const float angle=Tau*(spin+k*.382f+.04f*randomAt(i,j,41+k));
+        const Vec dir{cosf(angle),sinf(angle),0},side{-dir.y,dir.x,0};
+        const float lift=(k<4?.05f:.70f)+.25f*randomAt(i,j,51+k);
+        const float h=height*(.86f+.26f*randomAt(i,j,61+k));
+        const float reach=h*(1.12f-.72f*lift);
+        const float width=h*(.31f+.10f*randomAt(i,j,71+k));
+        const float light=.82f+.27f*randomAt(i,j,91+k);
+        const float facing=(sun.z-(dir.x*sun.x+dir.y*sun.y)*lift)*.52f-.24f;
+        const unsigned first=unsigned(mesh.vertices.size());
+        const unsigned tile=1+(seed+k)%3;
+        auto point=[&](Vec p,float across,float along,Vec colour) {
+            const UV uv=leafUV(tile,across,along);
+            mesh.vertices.push_back({p,0,0,colour*(light*(1+.38f*facing)),uv});
+        };
+        point(anchor,0,0,root);
+        for(int band=0;band<2;++band) {
+            const Vec mid=anchor+dir*(reach*(band?.78f:.39f))+Vec{0,0,h*(band?.59f+.29f*lift:.41f+.12f*lift)};
+            const Vec colour=band ? root*.09f+tip*.91f : root*.44f+tip*.56f;
+            const Vec span=side*(width*(band?.83f:1.f));
+            const float t=band?.79f:.35f;
+            point(mid-span,-1,t,colour*.91f);
+            point(mid+Vec{0,0,h*.08f},0,t,colour*1.04f);
+            point(mid+span,1,t,colour);
+        }
+        point(anchor+dir*reach+Vec{0,0,h*(.42f+.65f*lift)},0,1.16f,tip);
+        for(unsigned n:indices) mesh.indices.push_back(first+n);
+    }
+}
+}
+
 inline Pixel atlasPixel(int x,int y) {
-    if(x>=tileSide || y>=tileSide) return 0;
+    if(x>=tileSide || y>=tileSide) return Crop::leafPixel(x,y);
     if(x>=64) return Blade::seedPixel(x,y);
     return y<48 ? Blade::flowerPixel(x,y) : Blade::bladePixel(x,y);
 }
@@ -195,6 +268,7 @@ inline std::vector<Pixel> bladeAtlas() {
 // Reuse the real blade geometry for both the close mesh and the distant tuft textures.
 inline void growClump(Mesh& grass,int kind,int i,int j,Vec anchor,float height,
                Vec rootColor,Vec tipColor,bool heads,float flowers,Vec sun={-.55f,-.31f,.78f}) {
+    if(kind==ROW_CROP) return Crop::grow(grass,i,j,anchor,height,rootColor,tipColor,sun);
     const auto& style=styles[kind];
     const auto [x,y,rootZ]=anchor;
     const int count=5+(kind==DRY_GRASS ? 2 : 0);
@@ -243,11 +317,13 @@ inline void growClump(Mesh& grass,int kind,int i,int j,Vec anchor,float height,
 // so ordinary mip generation averages premultiplied colour and coverage.
 namespace Tufts {
 constexpr int size=64,variants=8;
-// The last two rows of the existing 8 by 8 atlas have their own silhouettes.
+// Row zero holds one crop plant per card. The last two rows of the
+// existing 8 by 8 atlas have their own silhouettes.
 // The right half of Meadow has seed heads, the left half has bare tips.
 constexpr int Meadow=DRY_GRASS+1, Fine=Meadow+1, layers=(Fine+1)*variants;
 constexpr Vec meadowTip{.535f,.738f,.302f};
 constexpr float width=3.75f;
+inline int rowFor(int kind) { return kind==ROW_CROP ? 0 : kind; }
 
 // One unused float per corner. The integer part holds X in 1/64 units,
 // the fraction holds Y in [-4,4). Decoded by the grass vertex shader.
@@ -259,6 +335,11 @@ inline float scale(int kind) { return kind==TALL_FIELD ? 1.87f : kind==FLOWERS |
 
 inline float growTuft(Mesh& mesh,int layer) {
     const int kind=layer/variants;
+    if(kind==0) {
+        const auto& crop=styles[ROW_CROP];
+        Crop::grow(mesh,layer,0,{0,0,0},1.62f,crop.root,crop.tip,{-.55f,-.31f,.78f});
+        return 1.62f*scale(ROW_CROP);
+    }
     const auto& style=styles[kind];
     const float h=(kind==TURF ? 2.5f : 2.f)*style.height;
     for (int n=0;n<8;++n) {
@@ -331,13 +412,14 @@ inline float growMeadow(Mesh& mesh,int layer) {
 
 inline std::vector<Pixel> bake(int layer) {
     Mesh mesh;
+    const bool crop=layer/variants==0;
     const float extent=layer/variants>=Meadow ? growMeadow(mesh,layer) : growTuft(mesh,layer);
     // A small orthographic projection keeps the wind-blown tips and open
     // gaps between stems. It runs once when creating the atlas.
     for (auto& v:mesh.vertices) {
         v.p.x=(.5f+v.p.x/width)*size;
         v.p.y=(v.p.z+.26f*v.p.y)*size/extent;
-        v.light=v.light*(1+.39f*v.facing+.13f*v.tip);
+        if(!crop) v.light=v.light*(1+.39f*v.facing+.13f*v.tip);
     }
     std::vector<Pixel> pixels(size*size);
     auto edge=[](Vec a,Vec b,float x,float y){return (x-a.x)*(b.y-a.y)-(y-a.y)*(b.x-a.x);};
@@ -356,7 +438,7 @@ inline std::vector<Pixel> bake(int layer) {
             if (u<0 || v<0 || u+v>1) continue;
             Vec color=a.light*u+b.light*v+c.light*(1-u-v);
             // Blades are only a pixel or two across in a tuft. Keep their
-            // mean tint, but retain seed and flower outlines.
+            // mean tint, but retain seed, flower and crop outlines.
             if(a.uv.u>0 && !a.uv.blade()) {
                 const int tx=int(atlasSide*(a.uv.u*u+b.uv.u*v+c.uv.u*(1-u-v)));
                 const int ty=int(atlasSide*(a.uv.v*u+b.uv.v*v+c.uv.v*(1-u-v)));

@@ -17,6 +17,11 @@ unsigned topology(int kind,int x,int y,bool heads,float flowers) {
 std::vector<uint16_t> templateIndices(unsigned shape) {
     const unsigned kind=shape&7;
     std::vector<uint16_t> result;
+    if(kind==fp::ROW_CROP) {
+        for(int k=0;k<art::Crop::leaves;++k)
+            for(unsigned n:art::Crop::indices) result.push_back(uint16_t(k*art::Crop::vertices+n));
+        return result;
+    }
     auto add=[&](int base,std::initializer_list<int> tri){
         for (int v:tri) result.push_back(uint16_t(base+v));
     };
