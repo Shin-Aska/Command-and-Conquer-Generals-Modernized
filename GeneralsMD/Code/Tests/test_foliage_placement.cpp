@@ -5,6 +5,7 @@
 
 #include "test_harness.h"
 
+#include "W3DDevice/GameClient/CinematicCloud.h"
 #include "W3DDevice/GameClient/FoliagePlacement.h"
 #include "W3DDevice/GameClient/GrassDetail.h"
 #include "W3DDevice/GameClient/GrassArt.h"
@@ -447,6 +448,63 @@ bool insideTurnedBox(float px, float py, float cx, float cy, float hx, float hy,
 	return true;
 }
 
+}
+
+TEST(foliage_recognises_only_the_six_cinematic_cloud_mesh_and_texture_pairs)
+{
+	using CinematicCloud::matches;
+	CHECK(matches("CINE_BIAK01.PLANE01", "CINE_BiakClouds.tga"));
+	CHECK(matches("CINE_BIAK02.PLANE01", "Art\\Textures\\CINE_BiakClouds.DDS"));
+	CHECK(matches("cine_b301.plane01", "CINE_B3CloudsBottom.tga"));
+	CHECK(matches("CINE_B301.PLANE02", "CINE_B3CloudsTop.tga"));
+	CHECK(matches("CINE_B301.PLANE03", "CINE_B3CloudsMid.tga"));
+	CHECK(matches("CINE_B302.PLANE02", "textures/cine_b3cloudstop.tga"));
+
+	CHECK(!matches("CINE_BIAK01.PLANE02", "CINE_BiakTrail.tga"));
+	CHECK(!matches("CINE_BIAK03.PLANE01", "CINE_BiakClouds.tga"));
+	CHECK(!matches("CINE_B301.PLANE04", "CINE_B3Terrain.tga"));
+	CHECK(!matches("CINE_B301.PLANE01", "CINE_B3CloudsTop.tga"));
+	CHECK(!matches("CINE_B302.PLANE03", ""));
+	CHECK(!matches(nullptr, "CINE_BiakClouds.tga"));
+	CHECK(!matches("CINE_BIAK01.PLANE01", nullptr));
+	CHECK(!matches("CINE_BIAK02.PLANE01", "TSCloudMed.dds"));
+	CHECK(!matches("CINE_BIAK02.PLANE01", "CINE_BiakClouds.tga.bak"));
+	CHECK(!matches("House.PLANE01", "CINE_BiakClouds.tga"));
+	CHECK(!matches("PLANE01", "CINE_BiakClouds.tga"));
+}
+
+TEST(foliage_only_hides_trees_reaching_the_posed_cloud_panel)
+{
+	// USA01's second rocket shot. Snow is below the panel, the adjacent hill above it.
+	const CinematicCloud::Panel panel = {{5100,1130,25.86f}, {-624,-5,0}, {9,-1106,0}};
+	CHECK(panel.intersects(4717.2f, 1418.55f, 15.625f, 65.37f));
+	CHECK(!panel.intersects(4717.2f, 1418.55f, 15.625f, 21));
+	CHECK(!panel.intersects(5000, 1210, 27, 76));
+	CHECK(!panel.intersects(4400, 1210, 15.625f, 64));
+
+	// A turned, sloping panel. Its bounding rectangle would hide the last tree too.
+	const CinematicCloud::Panel turned = {{0,0,30}, {10,10,5}, {-2,2,0}};
+	CHECK(turned.intersects(-8, -8, 24, 27));
+	CHECK(!turned.intersects(8, 8, 24, 27));
+	CHECK(!turned.intersects(8, -8, 0, 60));
+}
+
+TEST(foliage_returns_as_the_last_overlapping_cloud_moves_or_disappears)
+{
+	const CinematicCloud::Panel panel = {{0,0,20}, {20,0,0}, {0,10,0}};
+	std::vector<CinematicCloud::Panel> panels;
+	auto hidden = [&] { return CinematicCloud::intersects(panels, 3, 2, 10, 47); };
+	CHECK(!hidden());
+	panels.push_back(panel);
+	panels.push_back(panel);
+	panels[0].centre[0] += 100;
+	CHECK(hidden());
+	panels[1].centre[2] += 100;
+	CHECK(!hidden());
+	panels.push_back(panel);
+	CHECK(hidden());
+	panels.pop_back();
+	CHECK(!hidden());
 }
 
 TEST(foliage_turned_footprint_clears_the_cells_whose_centres_it_covers)

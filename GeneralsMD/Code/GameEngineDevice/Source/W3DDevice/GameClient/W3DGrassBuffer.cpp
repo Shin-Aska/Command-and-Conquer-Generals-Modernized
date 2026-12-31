@@ -69,6 +69,9 @@
 #include <surfaceclass.h>
 #include "WW3D2/camera.h"
 #include "WW3D2/dx8wrapper.h"
+#include "WW3D2/hlod.h"
+#include "WW3D2/mesh.h"
+#include "WW3D2/meshmdl.h"
 #include "Platform/EngineShaderName.h"
 #include "WW3D2/dx11runtime.h"
 #include "WW3D2/shader.h"
@@ -484,6 +487,7 @@ void W3DGrassBuffer::takeGrid(const W3DGrassBuffer &from)
 	m_cells = from.m_cells;
 	m_openGround = from.m_openGround;
 	m_footprints = from.m_footprints;
+	m_cloudPanels = from.m_cloudPanels;
 	m_propChunks = from.m_propChunks;
 	m_bladeStyles = from.m_bladeStyles;
 	m_grassChunks = from.m_grassChunks;
@@ -505,6 +509,8 @@ void W3DGrassBuffer::clear(void)
 	m_openGround.clear();
 	m_footprints.clear();
 	m_nextFootprints.clear();
+	m_cloudPanels.clear();
+	m_nextCloudPanels.clear();
 	m_propChunks.clear();
 	m_bladeStyles.clear();
 	m_grassChunks = {};
@@ -520,8 +526,8 @@ void W3DGrassBuffer::releaseSlot(Slot &slot)
 {
 #if defined(ZH_RENDERER_SDL_GPU)
 	std::vector<veg::Plant>().swap(slot.plants);
-	std::vector<Slot::TreeSite>().swap(slot.treeSites);
 #endif
+	std::vector<Slot::TreeSite>().swap(slot.treeSites);
 	REF_PTR_RELEASE(slot.contact);
 	slot.contactCells = 0;
 	REF_PTR_RELEASE(slot.vb);
@@ -962,8 +968,54 @@ void W3DGrassBuffer::addStructureFootprint(const Coord3D &pos, Real major, Real 
 		angle, box != FALSE});
 }
 
+void W3DGrassBuffer::addCloudPanels(RenderObjClass *model)
+{
+	if (!model || !model->Is_Not_Hidden_At_All() || model->Class_ID() != RenderObjClass::CLASSID_HLOD) return;
+	auto *hlod = static_cast<HLodClass *>(model);
+	const Int lod = hlod->Get_LOD_Level();
+	if (lod < 0 || lod >= hlod->Get_Lod_Count()) return;
+	const Int count = hlod->Get_Lod_Model_Count(lod);
+	for (Int i = 0; i < count; ++i) {
+		auto *part = hlod->Peek_Lod_Model(lod, i);
+		if (!part || part->Class_ID() != RenderObjClass::CLASSID_MESH) continue;
+		const auto *mesh = static_cast<MeshClass *>(part)->Peek_Model();
+		if (!mesh || mesh->Get_Vertex_Count() != 4 || mesh->Get_Polygon_Count() != 2) continue;
+		const auto *texture = mesh->Peek_Single_Texture();
+		if (!texture || !CinematicCloud::matches(part->Get_Name(), texture->Get_Texture_Name().Peek_Buffer())) continue;
+
+		// BIAK01 animates this bone and its local centre is offset from the pivot.
+		const Matrix3D &tm = part->Get_Transform();
+		if (!part->Is_Not_Hidden_At_All()) continue;
+		AABoxClass box;
+		part->Get_Obj_Space_Bounding_Box(box);
+		if (box.Extent.Z > 0.001f) continue;
+		Vector3 c;
+		Matrix3D::Transform_Vector(tm, box.Center, &c);
+		const Vector3 u = tm.Get_X_Vector() * box.Extent.X;
+		const Vector3 v = tm.Get_Y_Vector() * box.Extent.Y;
+		m_nextCloudPanels.push_back({{c.X,c.Y,c.Z}, {u.X,u.Y,u.Z}, {v.X,v.Y,v.Z}});
+	}
+}
+
 void W3DGrassBuffer::applyStructureFootprints(void)
 {
+	// A moving cloud only invalidates a resident chunk when a tree actually
+	// enters or leaves the union. Colour and sun casters share the same slot.
+	if (m_nextCloudPanels != m_cloudPanels) {
+		for (Slot &slot : m_slots) {
+			if (slot.key < 0 || slot.footprintChanged) continue;
+			for (const auto &p : slot.treeSites) {
+				if (CinematicCloud::intersects(m_cloudPanels, p.x, p.y, p.ground, p.top) !=
+					CinematicCloud::intersects(m_nextCloudPanels, p.x, p.y, p.ground, p.top)) {
+					slot.footprintChanged = TRUE;
+					break;
+				}
+			}
+		}
+		m_cloudPanels.swap(m_nextCloudPanels);
+	}
+	m_nextCloudPanels.clear();
+
 	if (m_nextFootprints == m_footprints) {
 		m_nextFootprints.clear();
 		return;
@@ -1577,7 +1629,7 @@ void W3DGrassBuffer::appendShrubLeaves(Slot &slot)
 /** One of our own trees (a dead one, a snowy fir), turned, scaled to height and stood on the drawn
 	ground TREE_SINK into it, lit from its own normals. */
 //-------------------------------------------------------------------------------------------------
-Bool W3DGrassBuffer::addTreeMesh(const TreeMesh &mesh, Real x, Real y, Real yaw, Real height, const Vector3 &tint,
+Bool W3DGrassBuffer::addTreeMesh(const TreeMesh &mesh, Real x, Real y, Real ground, Real yaw, Real height, const Vector3 &tint,
 	const Vector3 &woodTint, Real dark, Real branchWidth)
 {
 	if (m_vertices.size() + mesh.vertices.size() > MAX_CHUNK_VERTICES
@@ -1585,7 +1637,7 @@ Bool W3DGrassBuffer::addTreeMesh(const TreeMesh &mesh, Real x, Real y, Real yaw,
 		return FALSE;
 	}
 	const Real c = WWMath::Cos(yaw), s = WWMath::Sin(yaw);
-	const Real rootZ = m_terrain->getDrawnHeight(x, y) - TREE_SINK;
+	const Real rootZ = ground - TREE_SINK;
 	const TreeShade canopy(x, y, false, m_treeLighting);
 	const UnsignedShort first = (UnsignedShort)m_vertices.size();
 	for (size_t i = 0; i < mesh.vertices.size(); i++) {
@@ -2129,9 +2181,7 @@ Bool W3DGrassBuffer::uploadContacts(Slot &slot, const BladeShade &shade)
 //-------------------------------------------------------------------------------------------------
 void W3DGrassBuffer::buildChunk(Slot &slot, Int key)
 {
-#if defined(ZH_RENDERER_SDL_GPU)
 	slot.treeSites.clear();
-#endif
 	slot.key = key;
 	slot.dirty = FALSE;
 	memset(slot.groups, 0, sizeof(slot.groups));
@@ -2201,15 +2251,17 @@ void W3DGrassBuffer::buildChunk(Slot &slot, Int key)
 		const Tuft t = placeTuft(cp.x, cp.y, piece == PIECE_TUFT ? cp.k : pieceSlot(piece));
 		const Real wx = (cp.x - m_border + t.fx) * MAP_XY_FACTOR;
 		const Real wy = (cp.y - m_border + t.fy) * MAP_XY_FACTOR;
+		// Only generated trees that reach through the painted sky are hidden.
+		// Preserve the classified ground, including other pieces in this cell.
+		auto skipTree = [&](Real ground, Real top) {
+			const bool canBurn = piece == PIECE_SAPLING || piece == PIECE_FIR;
+			bool burned = false;
 #if defined(ZH_RENDERER_SDL_GPU)
-		// These props are generated from the canopy at map load. They have
-		// no drawable ID and never pass through the real tree buffer.
-		if (m_instanced && (piece == PIECE_SAPLING || piece == PIECE_FIR)) {
-			const bool burned = m_field->surface.consumesTree({wx,wy,0});
-			slot.treeSites.push_back({wx,wy,burned});
-			if (burned) continue;
-		}
+			burned = m_instanced && canBurn && m_field->surface.consumesTree({wx,wy,0});
 #endif
+			slot.treeSites.push_back({wx, wy, ground, top, canBurn, burned});
+			return burned || CinematicCloud::intersects(m_cloudPanels, wx, wy, ground, top);
+		};
 		const Int rockAtlas = rockCell((Rock)(cell[BYTE_FLAGS] & CF_ROCK_MASK));
 		const Int variant = (Int)(t.rank >> 24);
 		Bool added = FALSE;
@@ -2235,6 +2287,10 @@ void W3DGrassBuffer::buildChunk(Slot &slot, Int key)
 				root = tinted(root, tint);
 				const Bool fern = piece == PIECE_FERN;
 				const Real h = (fern ? FERN_HEIGHT : SAPLING_HEIGHT) * t.scale;
+				if (!fern) {
+					const Real ground = m_terrain->getDrawnHeight(wx, wy);
+					if (skipTree(ground, ground - TUFT_SINK + h)) continue;
+				}
 				added = addCards(wx, wy, t.yaw, 2, h, h * (fern ? 0.6f : 0.4f), TUFT_SINK, fern ? ATLAS_FERN : ATLAS_SAPLING,
 					t.mirror, sway, top, root);
 			}
@@ -2254,10 +2310,14 @@ void W3DGrassBuffer::buildChunk(Slot &slot, Int key)
 				(cell[BYTE_FLAGS] & CF_CONIFER) ? ATLAS_NEEDLE_LITTER : ATLAS_LEAF_LITTER,
 				tinted(lightOn(cellNormal(map, cp.x, cp.y, 0.0f), 1.0f), litterTint(map, wx, wy)));
 			break;
-		case PIECE_DEAD_TREE:
-			added = addTreeMesh(m_deadTrees[variant % DEAD_TREE_VARIANTS], wx, wy, t.yaw * 4.0f, DEAD_TREE_HEIGHT * t.scale,
+		case PIECE_DEAD_TREE: {
+			const Real ground = m_terrain->getDrawnHeight(wx, wy);
+			const Real height = DEAD_TREE_HEIGHT * t.scale;
+			if (skipTree(ground, ground - TREE_SINK + height)) continue;
+			added = addTreeMesh(m_deadTrees[variant % DEAD_TREE_VARIANTS], wx, wy, ground, t.yaw * 4.0f, height,
 				Vector3(DEAD_BLEACH, DEAD_BLEACH, DEAD_BLEACH), Vector3(DEAD_BLEACH, DEAD_BLEACH, DEAD_BLEACH), ROCK_DARK);
 			break;
+		}
 		case PIECE_FIR: {
 			const Int form=variant%FIR_VARIANTS;
 			Real height=1.f+FIR_HEIGHT_SPREAD*(t.scale-1.f), width=1.f;
@@ -2269,7 +2329,9 @@ void W3DGrassBuffer::buildChunk(Slot &slot, Int key)
 				frost.Set(.94f,1.18f,2.4f);
 			}
 #endif
-			added = addTreeMesh(m_firs[form], wx, wy, t.yaw * 4.0f, FIR_HEIGHT*height,
+			const Real ground = m_terrain->getDrawnHeight(wx, wy);
+			if (skipTree(ground, ground - TREE_SINK + FIR_HEIGHT*height)) continue;
+			added = addTreeMesh(m_firs[form], wx, wy, ground, t.yaw * 4.0f, FIR_HEIGHT*height,
 				whiteGround(cell) ? frost : Vector3(1.f,1.f,1.f), FIR_WOOD, FIR_DARK, width);
 			break;
 		}
@@ -2372,7 +2434,7 @@ void W3DGrassBuffer::drawGrass(CameraClass *camera, Int contentVersion, const Ma
 		for (Slot &slot : m_slots) {
 			if (slot.key < 0) continue;
 			for (const auto &root : slot.treeSites) {
-				if (root.burned != m_field->surface.consumesTree({root.x,root.y,0})) {
+				if (root.canBurn && root.burned != m_field->surface.consumesTree({root.x,root.y,0})) {
 					slot.footprintChanged = TRUE;
 					break;
 				}

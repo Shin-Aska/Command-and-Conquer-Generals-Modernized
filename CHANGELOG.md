@@ -14,6 +14,9 @@
   game speed and simulation rate. All four toxin clouds stay visible
   between sweeps in Modern graphics.
 
+- Decorative trees no longer poke through clouds in campaign cinematics.
+  They reappear when the clouds move away.
+
 - Switching windows no longer skips campaign movies. Briefings and
   mission loading continue in the background. Hold Escape for one second
   to skip a movie. A bar below the prompt shows how long to hold.

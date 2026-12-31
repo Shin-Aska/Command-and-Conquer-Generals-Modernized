@@ -36,6 +36,7 @@
 #include "Lib/BaseType.h"
 #include "Common/GameType.h"
 #include "GameLogic/ScriptEngine.h"
+#include "W3DDevice/GameClient/CinematicCloud.h"
 #include "W3DDevice/GameClient/FoliagePlacement.h"
 #include "W3DDevice/GameClient/GrassDetail.h"
 #if defined(ZH_RENDERER_SDL_GPU)
@@ -55,6 +56,7 @@ class Matrix3D;
 class Vector3;
 class AABoxClass;
 class Drawable;
+class RenderObjClass;
 class W3DTreeBuffer;
 
 class W3DGrassBuffer
@@ -82,6 +84,7 @@ public:
 	void clear(void);
 	/// At render sync, after the viewer's shroud and stealth looks are current.
 	void addStructureFootprint(const Coord3D &pos, Real major, Real minor, Real angle, Bool box);
+	void addCloudPanels(RenderObjClass *model);
 	void applyStructureFootprints(void);
 	/// The breeze and the pause, at the render's sync point (W3DTreeBuffer::stepTrees does the same).
 #if defined(ZH_RENDERER_SDL_GPU)
@@ -143,9 +146,9 @@ private:
 #if defined(ZH_RENDERER_SDL_GPU)
 		std::vector<veg::Plant> plants;
 		uint64_t revision = 0;
-		struct TreeSite { Real x,y; bool burned; };
-		std::vector<TreeSite> treeSites; ///< decorative saplings and firs baked into this slot
 #endif
+		struct TreeSite { Real x, y, ground, top; bool canBurn, burned; };
+		std::vector<TreeSite> treeSites; ///< include suppressed trees so moving panels can uncover them
 		std::vector<UnsignedInt> ends;
 		UnsignedInt lastUsed = 0;	///< m_drawFrame it was last drawn on
 		Bool dirty = FALSE;
@@ -182,6 +185,7 @@ private:
 	std::vector<UnsignedByte> m_cells;			///< FoliagePlacement::CELL_BYTES a cell, whole map, border included
 	std::vector<UnsignedByte> m_openGround; ///< one byte per cell, zero under a building the viewer sees
 	std::vector<FoliagePlacement::Footprint> m_footprints, m_nextFootprints;
+	std::vector<CinematicCloud::Panel> m_cloudPanels, m_nextCloudPanels;
 	std::vector<FoliagePlacement::BladeStyle> m_bladeStyles;	///< one per source tile
 	// Local bounds keep grass on a plateau from making the whole height
 	// of the map count against the visible blade budget.
@@ -291,7 +295,7 @@ private:
 	Bool addFlat(Real x, Real y, Real yaw, Real half, Int atlasCell, UnsignedInt colour);
 	Bool addBush(const FoliagePlacement::ShrubSite &site, Bool arid, UnsignedInt light);
 	void appendShrubLeaves(Slot &slot);
-	Bool addTreeMesh(const FoliagePlacement::TreeMesh &mesh, Real x, Real y, Real yaw, Real height,
+	Bool addTreeMesh(const FoliagePlacement::TreeMesh &mesh, Real x, Real y, Real ground, Real yaw, Real height,
 		const Vector3 &tint, const Vector3 &woodTint, Real dark, Real branchWidth = 1.f);
 	void releaseSlot(Slot &slot);	///< its buffers gone, the slot free
 	Bool addRock(Real x, Real y, Real yaw, Real radius, Real stretch, Int variant, Int atlasCell,

@@ -2723,9 +2723,17 @@ void BaseHeightMapRenderObjClass::updateStructureFootprints()
 			if (m_propBuffer) m_propBuffer->removePropsForConstruction(pos, geom, obj->getOrientation());
 			m_unseenConstruction.erase(site);
 		}
-		if (grass)
+		if (grass) {
 			m_grassBuffer->addStructureFootprint(*pos, geom.getMajorRadius(), geom.getMinorRadius(),
 				obj->getOrientation(), geom.getGeomType() == GEOMETRY_BOX);
+			// Cinematic sets can extend far beyond their small gameplay boxes.
+			if (draw->getTemplate()->getName().startsWithNoCase("CINE_")) {
+				for (DrawModule **dm = draw->getDrawModulesNonDirty(); *dm; ++dm) {
+					if (auto *di = (*dm)->getObjectDrawInterface())
+						m_grassBuffer->addCloudPanels(static_cast<W3DModelDraw *>(di)->getRenderObject());
+				}
+			}
+		}
 	}
 
 	// A failed placement or a building lost before it was seen never clears scenery.
