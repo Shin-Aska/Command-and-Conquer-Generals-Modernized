@@ -43,13 +43,13 @@
 
 namespace {
 enum MaterialBlend {
-    Opaque, Alpha, Additive, Projected, Glow, AlphaDepthWrite, OpaqueReadOnly, OnePlusOne,
-    DestinationAlpha, Multiply, GrassContact, ScreenShadow, ScreenAlpha, TerrainShadow
+    Opaque, Alpha, Additive, Projected, Glow, AlphaDepthWrite, OpaqueReadOnly, OnePlusOne, OnePlusOneEqual,
+    DestinationAlpha, Multiply, GrassContact, ScreenShadow, ScreenAlpha, TerrainShadow, ShadowVolume
 };
 struct PipelineTarget {
     unsigned colour, depth, writeMask;
     bool multisample = false;
-    unsigned stencilWrite = 0;
+    unsigned stencilWrite = 0, stencilRead = 0xff;
     D3DPRIMITIVETYPE primitive = D3DPT_TRIANGLELIST;
     unsigned casterStride = 0;
     bool scaledWater = false;
@@ -145,6 +145,10 @@ struct PipelineWarmup
     static constexpr unsigned rgb = D3DCOLORWRITEENABLE_RED | D3DCOLORWRITEENABLE_GREEN | D3DCOLORWRITEENABLE_BLUE;
     const PipelineTarget sceneTarget{sceneFormat, gpu.Depth_Format(), rgb, mapLoad && gpu.Scene_Samples() != 0};
     const PipelineTarget singleSampleTarget{sceneFormat, gpu.Depth_Format(), rgb};
+    // W3DScene writes the player's colour index, then marks occluding
+    // buildings in the high bit. These passes bypass MSAA and depth replay.
+    const PipelineTarget occludee{sceneFormat, gpu.Depth_Format(), rgb, false, 0xff};
+    const PipelineTarget occluder{sceneFormat, gpu.Depth_Format(), rgb, false, 0x80};
     const PipelineTarget reflectionTarget{backFormat, gpu.Depth_Format(), rgb};
     const PipelineTarget defaultTarget{backFormat, gpu.Depth_Format(), rgb | D3DCOLORWRITEENABLE_ALPHA};
     const PipelineTarget shadowTarget{0, unsigned(SDL_GPU_TEXTUREFORMAT_D32_FLOAT), 0};
@@ -187,17 +191,22 @@ struct PipelineWarmup
         const bool screen = blend == ScreenShadow || blend == ScreenAlpha;
         rs[D3DRS_ZENABLE] = !screen && (v.FVF & D3DFVF_POSITION_MASK) == D3DFVF_XYZRHW ? D3DZB_FALSE : D3DZB_TRUE;
         rs[D3DRS_ZWRITEENABLE] = blend == Opaque || blend == AlphaDepthWrite || !target.colour;
-        rs[D3DRS_ZFUNC] = screen ? D3DCMP_ALWAYS : blend == Projected ? D3DCMP_EQUAL : D3DCMP_LESSEQUAL;
+        const bool equalDepth = blend == Projected || blend == OnePlusOneEqual;
+        rs[D3DRS_ZFUNC] = screen ? D3DCMP_ALWAYS : equalDepth ? D3DCMP_EQUAL : D3DCMP_LESSEQUAL;
         if (target.stencilWrite) {
             rs[D3DRS_STENCILENABLE] = 1;
-            rs[D3DRS_STENCILMASK] = 0xff;
+            rs[D3DRS_STENCILMASK] = target.stencilRead;
             rs[D3DRS_STENCILWRITEMASK] = target.stencilWrite;
             rs[D3DRS_STENCILFUNC] = D3DCMP_ALWAYS;
             rs[D3DRS_STENCILZFAIL] = rs[D3DRS_STENCILFAIL] = D3DSTENCILOP_KEEP;
             rs[D3DRS_STENCILPASS] = D3DSTENCILOP_REPLACE;
+            if (blend == ShadowVolume) {
+                rs[D3DRS_STENCILFUNC] = target.stencilRead == 0x80 ? D3DCMP_NOTEQUAL : D3DCMP_GREATEREQUAL;
+                rs[D3DRS_STENCILPASS] = cull == D3DCULL_CW ? D3DSTENCILOP_INCR : D3DSTENCILOP_DECRSAT;
+            }
         }
         rs[D3DRS_COLORWRITEENABLE] = target.writeMask;
-        rs[D3DRS_ALPHABLENDENABLE] = blend != Opaque && blend != OpaqueReadOnly;
+        rs[D3DRS_ALPHABLENDENABLE] = blend != Opaque && blend != OpaqueReadOnly && blend != ShadowVolume;
         rs[D3DRS_SRCBLEND] = D3DBLEND_SRCALPHA;
         rs[D3DRS_DESTBLEND] = D3DBLEND_INVSRCALPHA;
         if (blend == DestinationAlpha) {
@@ -209,9 +218,9 @@ struct PipelineWarmup
         } else if (blend == Projected || blend == TerrainShadow || blend == ScreenShadow || blend == Multiply) {
             rs[D3DRS_SRCBLEND] = blend == Multiply ? D3DBLEND_DESTCOLOR : D3DBLEND_ZERO;
             rs[D3DRS_DESTBLEND] = D3DBLEND_SRCCOLOR;
-        } else if (blend == Glow || blend == Additive || blend == OnePlusOne) {
+        } else if (blend == Glow || blend == Additive || blend == OnePlusOne || blend == OnePlusOneEqual) {
             if (blend == Glow) rs[D3DRS_SRCBLEND] = D3DBLEND_BLENDFACTOR;
-            if (blend == OnePlusOne) rs[D3DRS_SRCBLEND] = D3DBLEND_ONE;
+            if (blend == OnePlusOne || blend == OnePlusOneEqual) rs[D3DRS_SRCBLEND] = D3DBLEND_ONE;
             rs[D3DRS_DESTBLEND] = D3DBLEND_ONE;
         }
         rs[D3DRS_BLENDOP] = D3DBLENDOP_ADD;
@@ -512,7 +521,7 @@ struct PipelineWarmup
         impactDecal();
     }
 
-    void buildingEffects(const PipelineTarget &occluder)
+    void buildingEffects()
     {
         if (!options.ModernEffects) return;
         // Losing power can introduce the outage shader on both cutouts
@@ -580,13 +589,7 @@ struct PipelineWarmup
 
     void models()
     {
-        // W3DScene writes the player's colour index, then marks occluding
-        // buildings in the high bit. These passes bypass MSAA and depth replay.
-        auto occludee = singleSampleTarget;
-        occludee.stencilWrite = 0xff;
-        auto occluder = singleSampleTarget;
-        occluder.stencilWrite = 0x80;
-        buildingEffects(occluder);
+        buildingEffects();
         auto texture = pixelDescription(0, false, false);
         auto &stage = texture.Stages[0];
         stage.ColourOperation = stage.AlphaOperation = D3DTOP_SELECTARG1;
@@ -717,6 +720,90 @@ struct PipelineWarmup
         }
     }
 
+    // The manual catalog covers combat materials without adding them to every map load.
+    void catalogUnit(const VertexPipelineDescription &lit, bool flash)
+    {
+        auto detail = lit;
+        detail.FVF = dual;
+        const auto paint = pixelDescription(0, false, false);
+        const auto glow = hdrScene ? Glow : OnePlusOne;
+        // Additive effects retain vertex lighting even when the model
+        // receives explosion lights per pixel through the sun shader.
+        for (unsigned cull : {D3DCULL_CW, D3DCULL_NONE})
+            draw(detail, programs.Vertex_Program(detail), programs.Pixel_Program(paint), glow, cull, sceneTarget);
+        auto strip = detail;
+        strip.Stages[0].TextureTransformFlags = D3DTTFF_COUNT2;
+        draw(strip, programs.Vertex_Program(strip), programs.Pixel_Program(paint), glow, D3DCULL_CW, sceneTarget);
+        if (flash && options.ShadowMap) return;
+
+        auto environment = lit;
+        environment.Stages[0].TextureCoordinateIndex = D3DTSS_TCI_CAMERASPACEREFLECTIONVECTOR;
+        environment.Stages[0].TextureTransformFlags = D3DTTFF_COUNT2;
+        auto scrolling = lit;
+        scrolling.Stages[0].TextureTransformFlags = D3DTTFF_COUNT2;
+        auto solid = lit;
+        solid.FVF = D3DFVF_XYZ | D3DFVF_NORMAL;
+        auto unit = [&](const VertexPipelineDescription &v, const CombinerDescription &p,
+                        MaterialBlend blend, bool ordered = false) {
+            const auto &vs = programs.Vertex_Program(v);
+            const auto &ps = programs.Pixel_Program(p);
+            draw(v, vs, ps, blend, D3DCULL_CW, sceneTarget, ordered);
+            draw(v, vs, ps, blend, D3DCULL_CW, occludee, ordered);
+        };
+        // EMP affects both textured parts and diffuse-only meshes. It
+        // disables ordered rigid batching even for otherwise opaque parts.
+        auto surfaces = [&](const CombinerDescription &faces, const CombinerDescription &diffuse) {
+            const bool ordered = faces.DrawEffect == DRAW_EFFECT_NONE;
+            unit(lit, faces, Opaque, ordered);
+            unit(lit, faces, Alpha, ordered && !flash);
+            unit(environment, faces, Opaque, ordered && !flash);
+            unit(scrolling, faces, Opaque);
+            unit(detail, faces, Opaque);
+            unit(solid, diffuse, Opaque, ordered && !flash);
+        };
+        auto faces = pixelDescription(0, false, options.ShadowMap);
+        auto diffuse = pixelDescription(3, false, options.ShadowMap);
+        surfaces(faces, diffuse);
+        if (flash) return;
+
+        // Some translucent parts sample colour and opacity with the same UVs.
+        auto layered = detail;
+        layered.StageCount = 2;
+        layered.Stages[1].TextureCoordinateIndex = 0;
+        auto mask = pixelDescription(2, false, options.ShadowMap);
+        mask.Stages[1].ColourOperation = D3DTOP_SELECTARG2;
+        mask.Stages[1].AlphaOperation = D3DTOP_SELECTARG1;
+        world(layered, mask, Alpha);
+        world(lit, diffuse, Opaque);
+        if (options.ModernEffects) {
+            auto cloak = faces;
+            cloak.DrawEffect = DRAW_EFFECT_CLOAK;
+            world(lit, cloak, AlphaDepthWrite);
+            world(detail, cloak, AlphaDepthWrite);
+            faces.DrawEffect = diffuse.DrawEffect = DRAW_EFFECT_EMP;
+            surfaces(faces, diffuse);
+        } else {
+            unit(detail, diffuse, OnePlusOneEqual);
+        }
+    }
+
+    void catalogCombat()
+    {
+        // LightEnvironmentClass sorts by contribution. A flash can displace
+        // a map light or precede it, and the vertex program keys on that order.
+        // Each set bit selects a point light. The all-directional case is
+        // already covered by the map lights, leaving 26 orders in four slots.
+        for (unsigned count = 1; count <= MAXIMUM_VERTEX_LIGHTS; ++count) {
+            for (unsigned points = 1; points < (1u << count); ++points) {
+                auto lit = vertexDescription(mesh, 1, true, count);
+                lit.HemiAmbient = options.HemiAmbient;
+                for (unsigned i = 0; i < count; ++i)
+                    lit.Lights[i].Type = (points & (1u << i)) ? D3DLIGHT_POINT : D3DLIGHT_DIRECTIONAL;
+                catalogUnit(lit, true);
+            }
+        }
+    }
+
     // Additional material families for the manual catalog. A map may
     // use a single terrain noise texture and projected road UVs, and a
     // different combination of lighting and culling in the reflection.
@@ -752,14 +839,39 @@ struct PipelineWarmup
             }
         }
         world(vertexDescription(coloured, 1, false), pixelDescription(0, true, options.ShadowMap), AlphaDepthWrite, D3DCULL_NONE);
-        if (!mapReflections) return;
-        world(vertexDescription(mesh, 1, true, 1), pixelDescription(3, false, false), Opaque, D3DCULL_CW, true);
-        auto projected = vertexDescription(dual, 1, false);
-        project(projected, 0);
+        auto sprite = pixelDescription(0, false, false);
+        sprite.Stages[0].AlphaOperation = D3DTOP_SELECTARG1;
+        world(decalVertex, sprite, Alpha);
+        if (!options.ShadowMap) {
+            // W3DVolumetricShadow counts front and back faces. W3DScene
+            // reserves high stencil bits for the visible players' colours.
+            const auto volume = vertexDescription(D3DFVF_XYZ, 1, false);
+            const auto &vs = programs.Vertex_Program(volume);
+            const auto &ps = programs.Pixel_Program(pixelDescription(3, false, false));
+            auto target = occludee;
+            target.writeMask = 0;
+            for (unsigned mask : {0u, 0x80u, 0xc0u, 0xe0u, 0xf0u}) {
+                target.stencilRead = mask;
+                for (unsigned cull : {D3DCULL_CW, D3DCULL_CCW})
+                    draw(volume, vs, ps, ShadowVolume, cull, target);
+            }
+        }
         auto shadow = pixelDescription(0, false, false);
         shadow.Stages[0].ColourOperation = shadow.Stages[0].AlphaOperation = D3DTOP_SELECTARG1;
         shadow.Stages[0].ColourArgument2 = shadow.Stages[0].AlphaArgument2 = D3DTA_CURRENT;
-        world(projected, shadow, Projected);
+        for (unsigned fvf : {mesh, dual, unsigned(D3DFVF_XYZ | D3DFVF_NORMAL)}) {
+            auto projected = vertexDescription(fvf, 1, false);
+            project(projected, 0);
+            draw(projected, programs.Vertex_Program(projected), programs.Pixel_Program(shadow),
+                 Projected, D3DCULL_CW, occludee);
+            if (fvf == dual) {
+                world(projected, shadow, Projected);
+                draw(projected, programs.Vertex_Program(projected), programs.Pixel_Program(shadow),
+                     Projected, D3DCULL_CW, occluder);
+            }
+        }
+        if (!mapReflections) return;
+        world(vertexDescription(mesh, 1, true, 1), pixelDescription(3, false, false), Opaque, D3DCULL_CW, true);
         // Two scrolling textures share the mesh's first UV channel.
         auto scroll = pixelDescription(1, false, false);
         scroll.Stages[1].TextureCoordinateIndex = 0;
@@ -939,7 +1051,9 @@ RenderWarmupStats PosixDevice9::Warm_Up_Render_Pipelines(bool modernWater, unsig
             all.DirectionalLights = lights;
             warmup.models();
             warmup.shellModels();
+            warmup.catalogUnit(warmup.mapLighting(PipelineWarmup::mesh), false);
         }
+        warmup.catalogCombat();
         warmup.catalogMaterials();
         warmup.terrainAndFoliage();
         warmup.particles();

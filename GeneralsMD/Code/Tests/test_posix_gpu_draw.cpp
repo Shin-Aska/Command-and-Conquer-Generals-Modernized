@@ -38,6 +38,7 @@
 
 #include "PosixDevice9.h"
 #include "SdlGpuFrame.h"
+#include "SdlProgramCache.h"
 #include "SdlSceneContext.h"
 #include "SdlResourceMirror.h"
 #include "../GameEngineDevice/Include/W3DDevice/GameClient/ProjectedShadowGpu.h"
@@ -46,6 +47,7 @@
 #include "Platform/RenderLighting.h"
 #include "Platform/RendererCapabilities.h"
 #include "Platform/RenderEffects.h"
+#include "Platform/ShaderCache.h"
 #include "../Libraries/Source/WWVegas/WW3D2/ffshader.h"
 #include "../Libraries/Source/WWVegas/WW3D2/ffvertex.h"
 #include "Platform/EngineShaderName.h"
@@ -59,6 +61,7 @@
 #include <stdio.h>
 #include <cmath>
 #include <cstring>
+#include <filesystem>
 #include <string.h>
 #include <vector>
 
@@ -2382,6 +2385,67 @@ static void check_quad_derivatives(PosixDevice9 *device)
 	texture->Release();
 }
 
+#if ZH_VULKAN_WATER
+static void check_combat_catalog(PosixDevice9 *device, bool modern)
+{
+	// Start with an empty cache for each preset. A separate program cache
+	// must find the actual combat shaders on disk before the first draw.
+	namespace fs = std::filesystem;
+	const auto root = fs::temp_directory_path() / ("gm-combat-" + std::to_string(SDL_GetPerformanceCounter()));
+	const bool owned = fs::create_directory(root);
+	CHECK(owned);
+	if (!owned) return;
+	CHECK(ShaderCache::Open(root.u8string().c_str()));
+	RenderWarmupOptions options;
+	options.Phase = RenderWarmupPhase::CollectShaders;
+	options.ModernEffects = options.ShadowMap = options.HemiAmbient = modern;
+	const auto catalog = device->Warm_Up_Render_Pipelines(modern, 0, 0, options);
+	CHECK(catalog.Programs && !catalog.Attempts && !catalog.Pending && !catalog.Failed);
+	CHECK(ShaderCache::Start(false));
+	ShaderCache::Progress progress;
+	do {
+		SDL_Delay(1);
+		progress = ShaderCache::Poll();
+	} while (progress.Running);
+	CHECK(progress.Total && progress.Done == progress.Total && !progress.Failed);
+
+	SdlProgramCache probe(device->Get_Gpu()->Device());
+	VertexPipelineDescription v{};
+	v.FVF = modern ? D3DFVF_XYZ | D3DFVF_NORMAL | D3DFVF_DIFFUSE | D3DFVF_TEX2
+	               : D3DFVF_XYZ | D3DFVF_NORMAL | D3DFVF_TEX1;
+	v.LightingEnabled = v.ColourVertexEnabled = v.LocalViewer = true;
+	v.HemiAmbient = modern;
+	v.StageCount = 1;
+	// Point lights can precede, separate or displace the directional lights.
+	for (const char *order : {"PD", "DPD", "DPDD", "DPPD", "PPPP"}) {
+		v.LightCount = unsigned(std::strlen(order));
+		for (unsigned i = 0; i < v.LightCount; ++i)
+			v.Lights[i].Type = order[i] == 'P' ? D3DLIGHT_POINT : D3DLIGHT_DIRECTIONAL;
+		CHECK(probe.Vertex_Program(v).Shader);
+	}
+	if (modern) {
+		CombinerDescription emp{};
+		emp.StageCount = 1;
+		emp.ShadowReceiving = true;
+		emp.DrawEffect = DRAW_EFFECT_EMP;
+		auto &s = emp.Stages[0];
+		s.ColourArgument0 = s.AlphaArgument0 = D3DTA_CURRENT;
+		s.ColourArgument2 = s.AlphaArgument2 = D3DTA_CURRENT;
+		s.ColourOperation = s.AlphaOperation = D3DTOP_SELECTARG1;
+		s.ColourArgument1 = s.AlphaArgument1 = D3DTA_DIFFUSE;
+		CHECK(probe.Pixel_Program(emp).Shader);
+		s.TextureBound = true;
+		s.ColourOperation = s.AlphaOperation = D3DTOP_MODULATE;
+		s.ColourArgument1 = s.AlphaArgument1 = D3DTA_TEXTURE;
+		s.ColourArgument2 = s.AlphaArgument2 = D3DTA_DIFFUSE;
+		CHECK(probe.Pixel_Program(emp).Shader);
+	}
+	CHECK(ShaderCache::Stats().Compiled == 0 && ShaderCache::Stats().Hits == probe.Programs_Built());
+	ShaderCache::Close();
+	fs::remove_all(root);
+}
+#endif
+
 static void check_render_warmup(PosixDevice9 *device)
 {
 	RenderUInt32 before[256], after[256];
@@ -2400,6 +2464,8 @@ static void check_render_warmup(PosixDevice9 *device)
 	const auto disabled = device->Warm_Up_Render_Pipelines(true, 0);
 	CHECK(disabled.Programs == 0 && disabled.Pipelines == 0 && disabled.Attempts == 0);
 #if ZH_VULKAN_WATER
+	check_combat_catalog(device, false);
+	check_combat_catalog(device, true);
 	// The menu starts with calm water. The first shell impact needs both
 	// ripple programs even when aircraft effects are disabled.
 	RenderWarmupOptions menu;
