@@ -58,6 +58,8 @@
 #include "Common/PlayerList.h"
 #include "GameClient/ObserverCamera.h"
 #include "WW3D2/camera.h"
+#include "WW3D2/mesh.h"
+#include "WW3D2/treecanopy.h"
 #include "WW3D2/rinfo.h"
 #include "WW3D2/light.h"
 #include "WW3D2/dx8wrapper.h"
@@ -179,6 +181,9 @@ Int W3DPropBuffer::addPropType(const AsciiString &modelName)
 		DEBUG_CRASH(("Unable to find model for prop %s\n", modelName.str()));
 		return -1;
 	}
+	// Props bypass W3DModelDraw. Clones inherit the prepared mesh flags.
+	if (TreeCanopy::hasEmbeddedTrees(modelName.str()))
+		MeshClass::Prepare_Scenery_Tree(m_propTypes[m_numPropTypes].m_robj,modelName.str());
 	m_propTypes[m_numPropTypes].m_robjName = modelName;
 	
 	SphereClass bounds = m_propTypes[m_numPropTypes].m_robj->Get_Bounding_Sphere();

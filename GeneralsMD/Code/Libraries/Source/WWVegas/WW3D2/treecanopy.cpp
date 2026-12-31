@@ -10,6 +10,18 @@
 
 namespace TreeCanopy {
 namespace {
+bool sameName(std::string_view a,std::string_view b)
+{
+	auto lower=[](char c){ return c>='A' && c<='Z' ? c+'a'-'A' : c; };
+	return a.size()==b.size() && std::equal(a.begin(),a.end(),b.begin(),
+		[&](char x,char y){return lower(x)==lower(y);});
+}
+
+bool avalanche(std::string_view model)
+{
+	return sameName(model,"AvMnt_A") || sameName(model,"AvMnt_B") || sameName(model,"AvMnt_C");
+}
+
 constexpr float tau=6.28318531f, spiral=2.39996f;
 constexpr int side[]={-1,1,1,-1}, end[]={-1,-1,1,1};
 Point operator+(Point a,Point b) { return {a.x+b.x,a.y+b.y,a.z+b.z}; }
@@ -117,6 +129,28 @@ std::vector<Part> split(const Mesh &m)
 	return parts;
 }
 
+// PMJoshua has a separate trunk. Each tuft's cards share a branch tip,
+// so rotating around the model origin would move leaves off their branches.
+bool joshua(const Mesh &src,Mesh &out)
+{
+	if (src.vertices.size()!=108 || src.faces.size()!=54) return false;
+	const auto parts=split(src);
+	if (parts.size()!=27) return false;
+	Mesh result=src;
+	const Point turn=dir(.39f);
+	for (const auto &g : parts) {
+		if (g.ids.size()!=4 || g.faces.size()!=2 || g.uv.u<0 || g.uv.right>.5f ||
+			g.uv.right-g.uv.u<.4f || g.uv.top-g.uv.v<.3f) return false;
+		g.append(result,src,[&](Vertex v) {
+			v.p=g.center+rotated(v.p-g.center,turn)*.88f;
+			v.normal=rotated(v.normal,turn);
+			return v;
+		});
+	}
+	out=std::move(result);
+	return true;
+}
+
 enum class Shape { Broadleaf, Pine, Fir, Spruce, Willow, Bamboo, Bonsai, Cypress, Bare, Generic, Palm };
 
 Shape identify(const std::string &key)
@@ -185,6 +219,7 @@ struct Crown {
 	void pine();
 	void evergreen();
 	void broadleaf();
+	void birdTree();
 	void willow();
 	void bamboo();
 	void cypress();
@@ -555,6 +590,27 @@ void Crown::broadleaf()
 	}
 }
 
+void Crown::birdTree()
+{
+	// Keep the authored branches under the five birds. Their perches and
+	// takeoff paths occupy the +Y side below the top of this dogwood.
+	for (auto *g : leaves) {
+		const Point branch=g->center-axis(g->center.z);
+		Point tip=g->center+branch*.34f;
+		float width=.73f*radius;
+		if (branch.y>0 && tip.z<base+.84f*height) {
+			if (branch.x>0) continue;
+			tip.y+=.64f*branch.y;
+			width=.52f*radius;
+		}
+		const float angle=std::atan2(branch.y,branch.x);
+		for (int i=0; i<4; ++i) {
+			const float tilt=rand(.35f,1.5f);
+			spray(tip,angle+i*spiral,width,rand(.56f,.85f)*width,tilt,.96f,.85f);
+		}
+	}
+}
+
 void Crown::willow()
 {
 	// Keep the original drape and fill between its strands. String and
@@ -733,12 +789,37 @@ bool palmFronds(const Mesh &src,const Mesh &coarse,Mesh &out)
 }
 } // namespace
 
+bool hasEmbeddedTrees(std::string_view model)
+{
+	return avalanche(model) || sameName(model,"CINE_TreeBirds") || sameName(model,"PMJoshua");
+}
+
+const char *embeddedProfile(std::string_view model,std::string_view mesh,std::string_view texture)
+{
+	const auto dot=mesh.find('.');
+	if (dot==mesh.npos || !sameName(mesh.substr(0,dot),model)) return nullptr;
+	const auto part=mesh.substr(dot+1);
+	texture=texture.substr(0,texture.rfind('.'));
+	if (sameName(model,"CINE_TreeBirds") && sameName(part,"OBJECT17") && sameName(texture,"PTDogwod03"))
+		return "CINE_TreeBirds";
+	if (sameName(model,"PMJoshua") && sameName(part,"JOSHUA TREE") && sameName(texture,"PMJosh"))
+		return "PMJoshua";
+	// Use the same seed on both sides of the scripted mountain swap.
+	if (avalanche(model) && sameName(texture,"PTSpruce01_s") && sameName(part.substr(0,5),"TREE_") &&
+		(part.size()==7 || part.size()==8) && part.find_first_not_of("0123456789",5)==part.npos)
+		return "PTSpruce01_s";
+	return nullptr;
+}
+
 bool build(std::string_view name,const Mesh &src,Mesh &out,bool hasCutoutMask)
 {
 	if (!valid(src) || name.empty()) return false;
 	// INI ModelName may explicitly select a submesh, e.g. PTXBirch04.PTXbir04.
 	std::string key(name.substr(0,name.find('.')));
 	for (char &c : key) if (c>='A' && c<='Z') c+=('a'-'A');
+	if (key=="pmjoshua") return joshua(src,out);
+	const bool birdTree=key=="cine_treebirds";
+	if (birdTree) key="ptdogwod03";
 	for (auto s : {"bush","stump","shrub","grass","plant","debris","fallen","rock","burn","vine","hedge","cactus","_b1","_b2","_b3"})
 		if (key.find(s)!=std::string::npos) return false;
 	// Damaged and toppled states can share the standing tree's prefix.
@@ -750,12 +831,15 @@ bool build(std::string_view name,const Mesh &src,Mesh &out,bool hasCutoutMask)
 	if (!c.classify(hasCutoutMask)) return false;
 	result.vertices.reserve(400);
 	result.faces.reserve(MaxTriangles);
-	const bool keep=c.shape==Shape::Generic || c.shape==Shape::Bare || c.shape==Shape::Cypress ||
+	const bool keep=birdTree || c.shape==Shape::Generic || c.shape==Shape::Bare || c.shape==Shape::Cypress ||
 		c.shape==Shape::Bamboo || c.shape==Shape::Willow;
 	if (keep) result=src;
 	else for (auto &g : c.parts) if (!g.leaf) g.append(result,src);
 	switch (c.shape) {
-		case Shape::Broadleaf: c.broadleaf(); break;
+		case Shape::Broadleaf:
+			if (birdTree) c.birdTree();
+			else c.broadleaf();
+			break;
 		case Shape::Pine: c.pine(); break;
 		case Shape::Fir: case Shape::Spruce: c.evergreen(); break;
 		case Shape::Willow: c.willow(); break;

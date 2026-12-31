@@ -74,6 +74,87 @@ TEST(tree_submesh_names_preserve_winter_branch_profiles)
 	CHECK(b.faces.size()>a.faces.size());
 }
 
+TEST(tree_dogwood_keeps_perches_and_only_adds_foliage_away_from_takeoff)
+{
+	CHECK(hasEmbeddedTrees("cine_treebirds"));
+	const auto *bird=embeddedProfile("cine_treebirds","CINE_TREEBIRDS.OBJECT17","PTDogwod03.dds");
+	CHECK(bird);
+	if (!bird) return;
+	CHECK(!embeddedProfile("CINE_TreeBirds","CINE_TREEBIRDS.RBODY","PTDogwod03.dds"));
+	CHECK(!embeddedProfile("CINE_TreeBirds","CINE_TREEBIRDS.OBJECT17","Other.dds"));
+	Mesh src,result;
+	card(src,.1f,0,9,.85f,.99f,false);
+	for (int side : {-1,1}) {
+		card(src,2,4,4,.01f,.78f,true);
+		for (auto it=src.vertices.end()-4; it!=src.vertices.end(); ++it) {
+			it->p.x+=1;
+			it->p.y+=side*3;
+		}
+	}
+	CHECK(build(bird,src,result,false));
+	CHECK_EQ(result.faces.size(),src.faces.size()+8);
+	for (size_t i=src.vertices.size(); i<result.vertices.size(); ++i)
+		CHECK(result.vertices[i].p.y<0);
+	result.vertices.resize(src.vertices.size());
+	result.faces.resize(src.faces.size());
+	CHECK(same(result,src));
+}
+
+TEST(tree_avalanche_uses_matching_spruces_across_model_changes)
+{
+	CHECK(hasEmbeddedTrees("AvMnt_A") && hasEmbeddedTrees("AVMNT_C"));
+	CHECK(!hasEmbeddedTrees("AvMnt_C_D"));
+	CHECK(!embeddedProfile("AvMnt_C","AvMnt_C.ROCK_01","PTSpruce01_s.tga"));
+	CHECK(!embeddedProfile("AvMnt_C","AvMnt_C.TREE_01A","PTSpruce01_s.tga"));
+	CHECK(!embeddedProfile("AvMnt_C","Other.TREE_01","PTSpruce01_s.tga"));
+	CHECK(!embeddedProfile("Other","Other.TREE_01","PTSpruce01_s.tga"));
+	const auto *a=embeddedProfile("AvMnt_A","AVMNT_A.TREE_000","PTSpruce01_s.tga");
+	const auto *b=embeddedProfile("AvMnt_B","AVMNT_B.TREE_04","PTSpruce01_s.tga");
+	const auto *c=embeddedProfile("AvMnt_C","AVMNT_C.TREE_29","ptSPRUCE01_S.dds");
+	CHECK(a && b && c);
+	if (!a || !b || !c) return;
+	Mesh standing,falling;
+	CHECK(build(a,tree(),standing,false));
+	CHECK(build(c,tree(),falling,false));
+	CHECK(same(standing,falling));
+	CHECK(std::string_view(a)=="PTSpruce01_s" && std::string_view(a)==b);
+}
+
+TEST(tree_joshua_fills_each_tuft_around_its_own_branch)
+{
+	const auto *name=embeddedProfile("PMJoshua","PMJOSHUA.JOSHUA TREE","PMJosh.tga");
+	CHECK(name && hasEmbeddedTrees("pmjoshua"));
+	if (!name) return;
+	CHECK(!embeddedProfile("PMJoshua","PMJOSHUA.TRUNK","PMJosh.tga"));
+	Mesh src,result;
+	for (int i=0; i<27; ++i) {
+		card(src,2,10+i/9,4,.04f,.47f,true,i*.4f);
+		for (auto it=src.vertices.end()-4; it!=src.vertices.end(); ++it)
+			it->p.x+=float(i/9)*8;
+	}
+	CHECK(build(name,src,result,false));
+	CHECK_EQ(result.faces.size(),108u);
+	CHECK_EQ(result.vertices.size(),216u);
+	if (result.vertices.size()!=216) return;
+	for (unsigned i=0; i<108; i+=4) {
+		float x=0,z=0;
+		for (unsigned j=i; j<i+4; ++j) {
+			const auto &v=result.vertices[108+j];
+			x+=v.p.x;
+			z+=v.p.z;
+			CHECK(v.u==src.vertices[j].u && v.v==src.vertices[j].v);
+			CHECK(v.color==src.vertices[j].color);
+		}
+		CHECK(std::abs(x*.25f-(i/36)*8)<.001f);
+		CHECK(std::abs(z*.25f-(12+i/36))<.001f);
+	}
+	Mesh saved=result;
+	src.vertices.back().u=.9f;
+	CHECK(!build(name,src,result,false));
+	CHECK(!build(name,tree(),result,false));
+	CHECK(same(result,saved));
+}
+
 TEST(tree_pines_retain_tiers_and_taper_to_a_leader)
 {
 	Mesh pine, fir;

@@ -206,6 +206,7 @@ MeshClass::MeshClass(const MeshClass & that) :
 {
 	m_drawEffectParameters[0] = m_drawEffectParameters[1] = m_drawEffectParameters[2] = m_drawEffectParameters[3] = 0.0f;
 	REF_PTR_SET(Model,that.Model);					// mesh instances share models by default
+	CanopyPart=that.CanopyPart;
 }
 
 

@@ -7,6 +7,7 @@
 #include "mesh.h"
 #include "meshmdl.h"
 #include "hlod.h"
+#include "texture.h"
 
 namespace {
 bool readTree(MeshModelClass *model, TreeCanopy::Mesh &mesh, const unsigned char *cutout)
@@ -54,9 +55,9 @@ MeshModelClass *MeshClass::Build_Tree_Canopy(const char *name, const unsigned ch
 	if (!built) return nullptr;
 
 	auto *copy=Model->New_Draw_Copy(int(out.faces.size()),int(out.vertices.size()));
-	// A mod may have authored one-sided triangles. Each new leaf is a
-	// single sheet which must also be visible from the opposite direction.
-	if (name && !cutout) {
+	// New leaf sheets must be visible from both sides. Joshua tufts already
+	// include separate front and back faces, so keep their authored culling.
+	if (name && !cutout && ::strcasecmp(name,"PMJoshua")) {
 		copy->Set_Flag(MeshGeometryClass::TWO_SIDED,true);
 		auto shader=copy->Get_Single_Shader();
 		shader.Set_Cull_Mode(ShaderClass::CULL_MODE_DISABLE);
@@ -86,23 +87,42 @@ void MeshClass::Enable_Tree_Canopies(bool enabled) { CanopiesEnabled=enabled; }
 
 void MeshClass::Prepare_Scenery_Tree(RenderObjClass *object, const char *name)
 {
-	if (!object) return;
-	auto *hlod=object->Class_ID()==CLASSID_HLOD?static_cast<HLodClass *>(object):nullptr;
-	if (hlod && hlod->Get_LOD_Count()==1 && hlod->Get_Lod_Model_Count(0)==1)
-		object=hlod->Peek_Lod_Model(0,0);
-	if (object && object->Class_ID()==CLASSID_MESH) {
-		auto *mesh=static_cast<MeshClass *>(object);
+	if (!object || !name) return;
+	auto prepare=[](MeshClass *mesh,const char *profile) {
 		auto *model=mesh->Model;
 		// A rigid, alpha-tested scenery mesh can use the known tree layouts.
 		// Only the batched path can sample per-face cutouts from its CPU atlas.
-		if (!model || !name || model->Get_Polygon_Count()>90 || model->Get_Pass_Count()!=1 ||
+		if (!model || model->Get_Polygon_Count()>90 || model->Get_Pass_Count()!=1 ||
 			model->Has_Shader_Array(0) || model->Get_Single_Shader().Get_Alpha_Test()==ShaderClass::ALPHATEST_DISABLE)
 			return;
 		if (!model->CanopyChecked) {
 			model->CanopyChecked=true;
-			model->CanopyModel=mesh->Build_Tree_Canopy(name,nullptr);
+			model->CanopyModel=mesh->Build_Tree_Canopy(profile,nullptr);
 		}
 		mesh->CanopyPart=model->CanopyModel!=nullptr;
+	};
+	auto *hlod=object->Class_ID()==CLASSID_HLOD?static_cast<HLodClass *>(object):nullptr;
+	if (TreeCanopy::hasEmbeddedTrees(name)) {
+		// Only change the draw copy on the original bone. Birds, rocks,
+		// particle attachments and the prop's trunk keep their own meshes.
+		if (!hlod || hlod->Get_LOD_Count()!=1) return;
+		for (int i=0; i<hlod->Get_Lod_Model_Count(0); ++i) {
+			auto *part=hlod->Peek_Lod_Model(0,i);
+			if (!part || part->Class_ID()!=CLASSID_MESH) continue;
+			auto *mesh=static_cast<MeshClass *>(part);
+			auto *model=mesh->Model;
+			if (!model || !model->Get_Name() || model->Get_Pass_Count()!=1 || model->Has_Texture_Array(0,0)) continue;
+			auto *texture=model->Peek_Single_Texture();
+			if (!texture) continue;
+			if (auto *profile=TreeCanopy::embeddedProfile(name,model->Get_Name(),texture->Get_Texture_Name().Peek_Buffer()))
+				prepare(mesh,profile);
+		}
+		return;
+	}
+	if (hlod && hlod->Get_LOD_Count()==1 && hlod->Get_Lod_Model_Count(0)==1)
+		object=hlod->Peek_Lod_Model(0,0);
+	if (object && object->Class_ID()==CLASSID_MESH) {
+		prepare(static_cast<MeshClass *>(object),name);
 		return;
 	}
 	// Palms have separate fruit and frond parts. Only the two finest
