@@ -2581,6 +2581,133 @@ static void check_projected_shadow_revisions(PosixDevice9 *device)
     InvalidateTerrain(device);
 }
 
+// Exercise the actual compute program and storage layout. A later submission
+// must not overwrite an earlier pose still referenced by a queued draw.
+static void check_gpu_skinning(PosixDevice9 *device)
+{
+	using namespace Skinning;
+	const auto mirror = CurrentFrame(device,7);
+	constexpr unsigned count = 131; // partial second workgroup
+	float xyz[count][3] = {}, normals[count][3] = {}, uv[count][2] = {};
+	unsigned colors[count] = {};
+	uint16_t links[count] = {};
+	for (unsigned i=0; i<count; ++i) {
+		xyz[i][0] = float(i); xyz[i][1] = -2; xyz[i][2] = 3;
+		normals[i][0] = 1;
+		uv[i][0] = float(i)/128; uv[i][1] = -1;
+		links[i] = i%2; colors[i] = 0xff001100u+i;
+	}
+	const Bone first[] = {{{1,0,0,0,0,1,0,0,0,0,1,0}},{{0,-1,0,5,1,0,0,6,0,0,1,7}}};
+	const Bone second[] = {first[1],first[0]};
+	Source source{1,count,xyz,normals,links,colors,uv,nullptr};
+	Stream a,b,c,invalid;
+	Job jobs[] = {{source,first,2,&a},{source,second,2,&b},{source,first,1,&invalid}};
+	Compute(device,jobs,3);
+	CHECK(a.buffer && b.buffer == a.buffer && b.offset == count*Stride);
+	CHECK(!invalid.buffer);
+	Job later{source,second,2,&c};
+	Compute(device,&later,1);
+	CHECK(c.buffer && c.buffer != a.buffer);
+	if (!a.buffer || !b.buffer || !c.buffer) return;
+
+	// CPU-deformed slices can be disjoint in a mixed dynamic VB.
+	unsigned char packed[count*Stride];
+	for (unsigned i=0; i<sizeof(packed); ++i) packed[i] = i%251;
+	Stream left,right;
+	const CpuUpload uploads[] = {{packed,1,&left},{packed+Stride,count-1,&right}};
+	Upload(device,uploads,2);
+	CHECK(left.buffer && left.buffer == right.buffer && left.offset == 0 && right.offset == Stride);
+	if (!left.buffer || !right.buffer) return;
+
+	auto *gpu = device->Get_Gpu()->Device();
+	SDL_GPUTransferBufferCreateInfo info{};
+	info.usage = SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD;
+	info.size = 4*count*Stride;
+	auto *transfer = SDL_CreateGPUTransferBuffer(gpu,&info);
+	CHECK(transfer);
+	if (!transfer) return;
+	auto *cmd = SDL_AcquireGPUCommandBuffer(gpu);
+	auto *pass = cmd ? SDL_BeginGPUCopyPass(cmd) : nullptr;
+	CHECK(pass);
+	if (!pass) {
+		if (cmd) SDL_CancelGPUCommandBuffer(cmd);
+		SDL_ReleaseGPUTransferBuffer(gpu,transfer);
+		return;
+	}
+	SDL_GPUTransferBufferLocation dst{transfer,0};
+	for (auto stream : {a,b,c,left}) {
+		SDL_GPUBufferRegion region{static_cast<SDL_GPUBuffer *>(stream.buffer),stream.offset,count*Stride};
+		SDL_DownloadFromGPUBuffer(pass,&region,&dst);
+		dst.offset += count*Stride;
+	}
+	SDL_EndGPUCopyPass(pass);
+	auto *fence = SDL_SubmitGPUCommandBufferAndAcquireFence(cmd);
+	const bool finished = fence && SDL_WaitForGPUFences(gpu,true,&fence,1);
+	if (fence) SDL_ReleaseGPUFence(gpu,fence);
+	auto *bytes = finished ? static_cast<const unsigned char *>(SDL_MapGPUTransferBuffer(gpu,transfer,false)) : nullptr;
+	CHECK(bytes);
+	if (bytes) {
+		CHECK(std::memcmp(bytes+3*count*Stride,packed,sizeof(packed)) == 0);
+		for (unsigned n=0; n<3; ++n) for (unsigned i=0; i<count; ++i) {
+			const bool rotated = (i%2 != 0) != (n != 0);
+			float expected[] = {rotated ? 7.f : float(i), rotated ? float(i)+6 : -2.f, rotated ? 10.f : 3.f,
+				rotated ? 0.f : 1.f, rotated ? 1.f : 0.f, 0, 0, uv[i][0], uv[i][1], 0, 0};
+			std::memcpy(&expected[6],&colors[i],4);
+			CHECK(std::memcmp(bytes+(n*count+i)*Stride,expected,Stride)==0);
+		}
+		SDL_UnmapGPUTransferBuffer(gpu,transfer);
+	}
+	SDL_ReleaseGPUTransferBuffer(gpu,transfer);
+
+	// Only the second pose places this quad inside the viewport. Bind it
+	// over an empty CPU stream with a nonzero base and a nonzero minimum.
+	const float corners[5][3] = {{}, {-.5f,.5f,.5f}, {.5f,.5f,.5f}, {-.5f,-.5f,.5f}, {.5f,-.5f,.5f}};
+	const uint16_t pivots[5] = {};
+	const unsigned green[5] = {0,GREEN,GREEN,GREEN,GREEN};
+	const Source quadSource{2,5,corners,normals,pivots,green,nullptr,nullptr};
+	Stream hidden, visible;
+	const Job quads[] = {{quadSource,second,2,&hidden},{quadSource,first,2,&visible}};
+	Compute(device,quads,2);
+	CHECK(visible.buffer && visible.offset == 5*Stride);
+	if (!visible.buffer) return;
+	constexpr unsigned base = 7, fvf = D3DFVF_XYZ | D3DFVF_NORMAL | D3DFVF_DIFFUSE | D3DFVF_TEX2;
+	const uint16_t indices[] = {1,2,3,2,4,3};
+	IDirect3DVertexBuffer9 *vb = nullptr;
+	IDirect3DIndexBuffer9 *ib = nullptr;
+	CHECK(device->CreateVertexBuffer((base+5)*Stride,D3DUSAGE_WRITEONLY | D3DUSAGE_DYNAMIC,
+		fvf,D3DPOOL_DEFAULT,&vb,nullptr) == D3D_OK);
+	CHECK(device->CreateIndexBuffer(sizeof(indices),0,D3DFMT_INDEX16,D3DPOOL_MANAGED,&ib,nullptr) == D3D_OK);
+	if (vb && ib) {
+		void *data = nullptr;
+		CHECK(ib->Lock(0,0,&data,0) == D3D_OK);
+		if (data) {
+			std::memcpy(data,indices,sizeof(indices));
+			ib->Unlock();
+			begin(device,BLUE);
+			device->SetFVF(fvf);
+			device->SetStreamSource(0,vb,0,Stride);
+			device->SetIndices(ib);
+			const Range range{base,5,visible};
+			Bind(device,{vb,&range,1});
+			CHECK(device->DrawIndexedPrimitive(D3DPT_TRIANGLELIST,base,1,4,0,2) == D3D_OK);
+			Bind(device,{});
+			read_back(device);
+			CHECK_PIXEL(16,16,GREEN);
+			CHECK_PIXEL(2,2,BLUE);
+			device->SetStreamSource(0,nullptr,0,0);
+			device->SetIndices(nullptr);
+		}
+	}
+	if (ib) ib->Release();
+	if (vb) vb->Release();
+
+	// A mirror render can advance WW3D's counter. Only Present starts a new picture.
+	const auto mainView = CurrentFrame(device,8);
+	CHECK(mainView.picture == mirror.picture && mainView.device == mirror.device && mainView.scene == mirror.scene);
+	CHECK(device->Present(nullptr,nullptr,nullptr,nullptr) == D3D_OK);
+	CHECK(CurrentFrame(device,8).picture != mainView.picture);
+}
+
 int main()
 {
 	// The ocean checks here count the previous Modern water's headed cascade updates. Clean FFT water is now
@@ -2619,6 +2746,7 @@ int main()
 		d3d->Release();
 		return failures != 0 ? 1 : 77;
 	}
+	check_gpu_skinning(device);
 	check_render_warmup(device);
 	check_projected_shadow_revisions(device);
 	CHECK(RenderEffects::WorldEffectsAvailable(device));

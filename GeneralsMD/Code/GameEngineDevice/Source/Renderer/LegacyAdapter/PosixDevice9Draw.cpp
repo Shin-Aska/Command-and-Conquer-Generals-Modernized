@@ -2025,7 +2025,20 @@ RenderResult PosixDevice9::Gpu_Draw(const DrawCall &call, bool allowTerrainRelie
 	// on every draw: in a particle-heavy frame nine bytes in ten were never read, and a Steam Deck's frames went from
 	// 15 to 60 ms and more.  The binding cannot start before the stream does, so a draw whose vertices would land
 	// too near its start still stages from its base, as before.
-	if (stage_vertices) {
+	// Native skin outputs are already world-space XYZNDUV2 vertices. Keep
+	// the same indices and pipeline, skipping the dynamic stream copy.
+	Skinning::Stream skin;
+	if (SkinBinding.count && stage_vertices && !user && call.Indexed &&
+		call.BaseVertex >= 0 && StreamOffsets[0] == 0 && stride == Skinning::Stride) {
+		skin = SkinBinding.find(vertex_buffer, unsigned(call.BaseVertex), call.MinVertex, call.VertexCount);
+	}
+	if (skin.buffer) {
+		draw.VertexBuffer = static_cast<SDL_GPUBuffer *>(skin.buffer);
+		draw.VertexOffset = skin.offset;
+		draw.First = 0;
+		draw.BaseVertex = 0;
+	}
+	else if (stage_vertices) {
 		unsigned int first = 0;
 		unsigned int count = reads;
 		unsigned int skipped = 0;		// vertices before MinVertex, not staged

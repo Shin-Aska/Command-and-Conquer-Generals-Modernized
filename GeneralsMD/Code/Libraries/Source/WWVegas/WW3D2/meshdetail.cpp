@@ -33,10 +33,20 @@ struct MeshModelClass::DetailData {
 	}
 };
 
+// The same mesh address can be recycled after a model unload. A new key
+// also invalidates both CPU and GPU results after a geometry/material edit.
+unsigned long long MeshModelClass::Skin_Source_Id()
+{
+	static unsigned long long next = 0;
+	if (!SkinSourceId) SkinSourceId = ++next;
+	return SkinSourceId;
+}
+
 void MeshModelClass::Discard_Detail()
 {
 	REF_PTR_RELEASE(CanopyModel);
 	CanopyChecked=false;
+	SkinSourceId = 0;
 	delete Detail;
 	Detail=nullptr;
 }

@@ -45,6 +45,7 @@ namespace RigidOrderedRanges {struct Shared;struct Range;}
 
 #ifndef POSIXDEVICE9_H
 #define POSIXDEVICE9_H
+#include "Platform/Skinning.h"
 
 #include "Platform/RendererCapabilities.h"
 #include "Platform/RenderLighting.h"
@@ -337,6 +338,8 @@ public:
 	SdlResourceMirrors * Get_Mirrors() const { return Mirrors; }
 	const D3DVIEWPORT9 &Raster_Viewport() const { return Viewport; }
 	std::shared_ptr<veg::SceneRenderer> Vegetation;
+	std::shared_ptr<Skinning::GpuCache> Skins;
+	Skinning::Binding SkinBinding;
 	/// Draws recorded on the GPU, and the draws refused, by reason.
 	unsigned int Draws_Recorded() const { return DrawsRecorded; }
 	unsigned int Main_Water_Draws_Recorded() const { return MainWaterDrawsRecorded; }

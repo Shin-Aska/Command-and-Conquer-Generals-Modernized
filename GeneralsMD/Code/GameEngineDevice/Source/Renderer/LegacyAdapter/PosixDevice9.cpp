@@ -182,6 +182,7 @@ PosixDevice9::~PosixDevice9()
 	if (Gpu && Gpu->Has_Pending_Work() && !Gpu->Flush() && Gpu->Has_Pending_Work())
 		Gpu->Discard_Pending_Work_For_Teardown();
 	Vegetation.reset();
+	Skins.reset();
 	if (Gpu) Gpu->Release_Owner_Hooks_For_Teardown();
 	Release_Post();
 	// The retained source must die while its resource mirror/lifetime callback is alive.
@@ -678,6 +679,8 @@ RenderResult PosixDevice9::Reset(D3DPRESENT_PARAMETERS *parameters)
 	Clear_Sun_Shadow();
 	Sun.reset();
 	Vegetation.reset();
+	// The storage belongs to the device, independent of render target size.
+	SkinBinding = {};
 	// A failed flush must never drop these bindings: a standalone target can have no other owner,
 	// while the retained batch still references its mirror. Resize has now submitted that batch.
 	Release_Surfaces();
@@ -730,6 +733,7 @@ RenderResult PosixDevice9::Present(const RenderRect *, const RenderRect *, Rende
 	const bool timing = Timing_Is_Asked();
 	const Uint64 present_start = timing ? SDL_GetTicksNS() : 0;
 	const bool presented = Gpu->Present(reinterpret_cast<const uint16_t (*)[256]>(&GammaRamp));
+	if (presented && Skins && !Gpu->Has_Pending_Work()) Skinning::Presented(Skins.get());
 #if defined(ZH_SDL_GPU_VULKAN_SIDECAR)
 	if (Water_Bank_Is_Asked()) Water_Bank_Present(presented);
 #endif

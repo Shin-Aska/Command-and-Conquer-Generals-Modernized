@@ -42,6 +42,7 @@
 //#define ENABLE_CATEGORY_LOG
 //#define ENABLE_STRIPING
 
+#include "Platform/SkinPoseCache.h"
 #include "Platform/RenderLighting.h"
 #if defined(__linux__) || defined(ZH_RENDERER_SDL_VULKAN)
 #include "../../../../GameEngine/Include/Common/Errors.h"
@@ -1373,11 +1374,99 @@ void DX8SkinFVFCategoryContainer::Log(bool only_visible)
 
 // ----------------------------------------------------------------------------
 
+// A single animated mesh can contribute to the sun, the water mirror, the
+// world and material overlays. Only share world-space vertices. Lighting,
+// effects, culling and material draws remain separate in every pass.
+namespace {
+using SkinEntry = Skinning::PoseCache::Entry;
+struct SkinWork {
+	Skinning::PoseCache cache;
+	std::vector<SkinEntry *> entries;
+	std::vector<Skinning::Job> requests;
+	std::vector<Skinning::Range> ranges;
+	std::vector<Skinning::CpuUpload> uploads;
+	std::vector<Skinning::Bone> bones;
+	bool profile = std::getenv("ZH_SKIN_PROFILE") != nullptr;
+	unsigned reported = 0;
+	unsigned long long requested = 0, gpu = 0, cpu = 0, gpuHits = 0, cpuHits = 0;
+
+	void prepare(MeshClass *head, bool sorting)
+	{
+		static_assert(sizeof(Skinning::Bone) == sizeof(Matrix3D) && sizeof(Vector3) == 12 &&
+			sizeof(Vector2) == 8 && sizeof(VertexFormatXYZNDUV2) == Skinning::Stride, "W3D skin layout");
+		entries.clear();
+#if defined(ZH_RENDERER_SDL_GPU)
+		static const char *mode = std::getenv("ZH_SKINNING");
+		static const bool disabled = (mode && std::strcmp(mode,"off") == 0) ||
+			std::getenv("ZH_GPU_TRACE") || std::getenv("ZH_GPU_CAPTURE");
+		static const bool compute = !(mode && std::strcmp(mode,"cpu") == 0);
+		auto *device = DX8Wrapper::_Get_D3D_Device();
+		requests.clear();
+		if (disabled || sorting || !device) return;
+		cache.begin(Skinning::CurrentFrame(device,WW3D::Get_Frame_Count()));
+		for (auto *mesh = head; mesh; mesh = mesh->Peek_Next_Visible_Skin()) {
+			entries.push_back(nullptr);
+			auto *model = mesh->Peek_Draw_Model();
+			const auto n = unsigned(model->Get_Vertex_Count());
+			// Rigid LOD morphs also use the dynamic buffer. Their interpolation
+			// depends on per-instance state not contained in the bone matrices.
+			if (n < 512 || mesh->Is_Morphing() || !model->Get_Flag(MeshGeometryClass::SKIN) ||
+				!mesh->Get_Container()) continue;
+			const auto *tree = mesh->Get_Container()->Get_HTree();
+			if (!tree || tree->Num_Pivots() <= 0 || tree->Num_Pivots() > 512) continue;
+			bones.resize(tree->Num_Pivots());
+			for (unsigned i = 0; i < bones.size(); ++i)
+				std::memcpy(&bones[i], &tree->Get_Transform(i), sizeof(Skinning::Bone));
+			bool hit;
+			const auto id = model->Skin_Source_Id();
+			auto *slot = cache.get(mesh->Get_Debug_Id(), id, bones.data(), unsigned(bones.size()), hit);
+			if (!slot) continue;
+			entries.back() = slot;
+			if (profile) requested += n;
+			if (hit) {
+				if (profile && slot->gpu.buffer) {
+					if (slot->fromCpu) cpuHits += n;
+					else gpuHits += n;
+				}
+				continue;
+			}
+			if (compute) {
+				Skinning::Source source{id, n, model->Get_Vertex_Array(), model->Get_Vertex_Normal_Array(),
+					model->Get_Vertex_Bone_Links(), model->Get_Color_Array(0,false),
+					model->Get_UV_Array_By_Index(0), model->Get_UV_Array_By_Index(1)};
+				requests.push_back({source,slot->pose.data(),unsigned(slot->pose.size()),&slot->gpu});
+			}
+		}
+		if (!requests.empty()) Skinning::Compute(device,requests.data(),unsigned(requests.size()));
+		if (profile) {
+			for (const auto &job : requests) {
+				if (job.output->buffer) gpu += job.source.vertices;
+				else if (job.source.vertices > 5000 && reported++ < 8)
+					std::fprintf(stderr,"[skinning] CPU fallback for %u vertices, %u bones at frame %u\n",
+						job.source.vertices,job.bones,WW3D::Get_Frame_Count());
+			}
+			cpu = requested - gpu - gpuHits - cpuHits;
+		}
+#endif
+	}
+
+	void clear()
+	{
+		if (profile && requested)
+			std::fprintf(stderr,"[skinning] vertices=%llu gpu=%llu gpu_reused=%llu cpu=%llu cpu_reused=%llu\n",
+				requested,gpu,gpuHits,cpu,cpuHits);
+		*this = SkinWork{};
+	}
+};
+SkinWork skinWork;
+}
+
 // Skins a thread claims at once; a skinned mesh is a few hundred vertices.
 static const int SKINS_PER_CLAIM=2;
 
 struct SkinFillJob
 {
+	SkinEntry **entries;
 	MeshClass **meshes;
 	VertexFormatXYZNDUV2 *dest_verts;
 	Vector3 *loc;
@@ -1394,6 +1483,8 @@ static void Fill_Skin(int index,void *context)
 	MeshModelClass *mmc=mesh->Peek_Draw_Model();
 	const int mesh_vertex_count=mmc->Get_Vertex_Count();
 	const int vertex_offset=mesh->Get_Base_Vertex_Offset();
+	auto *entry = job->entries ? job->entries[index] : nullptr;
+	if (entry && entry->gpu.buffer) return;
 
 	Vector3* loc=job->loc+vertex_offset;
 	Vector3* norm=job->norm+vertex_offset;
@@ -1467,11 +1558,15 @@ void DX8SkinFVFCategoryContainer::Render(void)
 
 	MeshClass * mesh = VisibleSkinHead;
 	MeshClass * remainingMesh = VisibleSkinHead;
+	skinWork.prepare(VisibleSkinHead,sorting);
+	size_t firstSkin = 0;
 	while (renderedVertexCount < VisibleVertexCount)
 	{	mesh = remainingMesh;
 		// A deferred sorting pass may still own the previous batch.
 		DynamicVBAccessClass vb(sorting ? BUFFER_TYPE_DYNAMIC_SORTING : BUFFER_TYPE_DYNAMIC_DX8,
 			dynamic_fvf_type,maxVertexCount);
+		auto &ranges = skinWork.ranges;
+		ranges.clear();
 		{	DynamicVBAccessClass::WriteLockClass l(&vb);
 			VertexFormatXYZNDUV2 * dest_verts = l.Get_Formatted_Vertex_Array();
 			unsigned vertex_offset=0;
@@ -1507,11 +1602,44 @@ void DX8SkinFVFCategoryContainer::Render(void)
 			}	//while
 
 			SkinFillJob job;
+			job.entries = skinWork.entries.empty() ? nullptr : skinWork.entries.data() + firstSkin;
 			job.meshes=&_SkinFillMeshes[0];
 			job.dest_verts=dest_verts;
 			job.loc=&_TempVertexBuffer[0];
 			job.norm=&_TempNormalBuffer[0];
-			SortingRendererClass::Parallel_For(_SkinFillMeshes.Count(),SKINS_PER_CLAIM,Fill_Skin,&job);
+			const unsigned count = _SkinFillMeshes.Count();
+			firstSkin += count;
+			bool needsFill = !job.entries;
+			for (unsigned k = 0; !needsFill && k < count; ++k)
+				needsFill = !job.entries[k] || !job.entries[k]->gpu.buffer;
+			if (needsFill)
+				SortingRendererClass::Parallel_For(count,SKINS_PER_CLAIM,Fill_Skin,&job);
+#if defined(ZH_RENDERER_SDL_GPU)
+			// If compute is unavailable, the CPU has already populated the
+			// dynamic stream. Upload just these slices once and share them with
+			// later passes. On failure the original stream remains drawable.
+			if (needsFill && job.entries) {
+				auto &uploads = skinWork.uploads;
+				uploads.clear();
+				for (unsigned k = 0; k < count; ++k) {
+					auto *entry = job.entries[k];
+					if (!entry || entry->gpu.buffer) continue;
+					auto *item = job.meshes[k];
+					entry->fromCpu = true;
+					uploads.push_back({dest_verts + item->Get_Base_Vertex_Offset(),
+						unsigned(item->Peek_Draw_Model()->Get_Vertex_Count()), &entry->gpu});
+				}
+				if (!uploads.empty())
+					Skinning::Upload(DX8Wrapper::_Get_D3D_Device(),uploads.data(),unsigned(uploads.size()));
+			}
+			for (unsigned k = 0; job.entries && k < count; ++k) {
+				auto *entry = job.entries[k];
+				if (!entry || !entry->gpu.buffer) continue;
+				auto *item = job.meshes[k];
+				ranges.push_back({unsigned(item->Get_Base_Vertex_Offset()) + vb.Get_Vertex_Buffer_Offset(),
+					unsigned(item->Peek_Draw_Model()->Get_Vertex_Count()), entry->gpu});
+			}
+#endif
 		}//lock
 
 		SNAPSHOT_SAY(("Set vb: %x ib: %x\n",vb,index_buffer));
@@ -1519,6 +1647,12 @@ void DX8SkinFVFCategoryContainer::Render(void)
 		DX8Wrapper::Set_Vertex_Buffer(vb);
 		DX8Wrapper::Set_Index_Buffer(index_buffer,0);
 
+#if defined(ZH_RENDERER_SDL_GPU)
+		if (!ranges.empty()) {
+			auto *buffer = static_cast<DX8VertexBufferClass *>(vb.Peek_Vertex_Buffer())->Get_DX8_Vertex_Buffer();
+			Skinning::Bind(DX8Wrapper::_Get_D3D_Device(),{buffer, ranges.data(), unsigned(ranges.size())});
+		}
+#endif
 		//Flush the meshes which fit in the vertex buffer, applying all texture variations
 		for (unsigned pass=0;pass<passes;++pass) {
 			SNAPSHOT_SAY(("Pass: %d\n",pass));
@@ -1531,6 +1665,9 @@ void DX8SkinFVFCategoryContainer::Render(void)
 		}
 
 		Render_Procedural_Material_Passes();
+#if defined(ZH_RENDERER_SDL_GPU)
+		if (!ranges.empty()) Skinning::Bind(DX8Wrapper::_Get_D3D_Device(),{});
+#endif
 	}//while
 
 	//remove all the rendered data from queues
@@ -2278,6 +2415,7 @@ void DX8MeshRendererClass::Shutdown(void)
 	_TempVertexBuffer.Clear();	//free memory
 	_TempNormalBuffer.Clear();
 	_SkinFillMeshes.Clear();
+	skinWork.clear();
 }
 
 // ----------------------------------------------------------------------------

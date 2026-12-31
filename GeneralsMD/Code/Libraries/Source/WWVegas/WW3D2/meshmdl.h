@@ -225,6 +225,7 @@ public:
 	// that the specified array is unique to this instance.  (I.e. if the specified
 	// data is being shared, break the link!)
 	/////////////////////////////////////////////////////////////////////////////////////
+	unsigned long long Skin_Source_Id();
 	void							Make_Geometry_Unique();
 	// MeshGeometryClass::Scale moves the vertices, so a skin's bind pose in the shadow skin source is
 	// the old size: upload it again on the next depth pass
@@ -357,6 +358,7 @@ protected:
 	bool CanopyChecked = false;
 	struct DetailData;
 	DetailData *Detail = nullptr;
+	unsigned long long SkinSourceId = 0;
 	void Discard_Detail();
 	MeshModelClass *New_Draw_Copy(int triangles, int vertices);
 	MeshModelClass *Build_Detail(unsigned level, bool dynamic);

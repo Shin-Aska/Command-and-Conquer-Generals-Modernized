@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // These scene effects are owned by w3ddevice, above the material and pipeline adapter.
 #include "Platform/RenderWarmup.h"
+#include "Platform/Skinning.h"
 #include "Platform/HazardCloudCore.h"
 #include "SdlHazardCloudSharedShader.h"
 #include "sdl3shadercache.h"
@@ -15,6 +16,7 @@ void Collect_Render_Effect_Shaders()
     using ShaderCache::Register;
     using ShaderCache::Target;
     using ParticleGpuShader::Program;
+    Register(Target::Compute, Skinning::Shader());
     Register(Target::Compute, ParticleGpuShader::Sdl(Program::Evaluate));
     Register(Target::Vertex, ParticleGpuShader::Sdl(Program::DrawVertex));
     Register(Target::Fragment, ParticleGpuShader::Sdl(Program::DrawPixel));
