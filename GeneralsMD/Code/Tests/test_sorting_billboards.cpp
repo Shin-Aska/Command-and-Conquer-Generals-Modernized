@@ -76,13 +76,45 @@ TEST(sorting_wide_runs_preserve_narrow_order_and_fixed_barriers)
             narrow[e] = static_cast<unsigned short>(state | (fixed ? SortingRendererClass::SORT_STATE_FIXED : 0));
             // Distinct large identities exercise the same equivalence relations without narrowing.
             wide[e] = state * 65537u | (fixed ? SortingRendererClass::SORT_WIDE_STATE_FIXED : 0u);
-            const unsigned x = (seed >> 14) % 64, y = (seed >> 20) % 64;
-            set_sort_tiles(tiles[e], x, (std::min)(63u, x + 3), y, (std::min)(63u, y + 3));
+            const unsigned edge = SortingRendererClass::SORT_TILE_GRID - 1;
+            const unsigned x = (seed >> 12) & edge, y = (seed >> 20) & edge;
+            set_sort_tiles(tiles[e], x, (std::min)(edge, x + 3), y, (std::min)(edge, y + 3));
         }
         CHECK_EQ(SortingRendererClass::_Group_Runs(narrow.data(), tiles.data(), count, narrow_order.data()),
             SortingRendererClass::_Group_Runs(wide.data(), tiles.data(), count, wide_order.data()));
         CHECK(narrow_order == wide_order);
+        // The order at every shared tile must match the input, including when a
+        // state has several open runs. Fixed entries cannot move at all.
+        std::vector<unsigned> position(count);
+        for (unsigned i = 0; i < count; ++i) position[wide_order[i]] = i;
+        for (unsigned i = 0; i < count; ++i) {
+            if (wide[i] & SortingRendererClass::SORT_WIDE_STATE_FIXED) CHECK_EQ(position[i], i);
+            for (unsigned j = i + 1; j < count; ++j) {
+                const auto &a = tiles[i], &b = tiles[j];
+                if (a.x0 <= b.x1 && b.x0 <= a.x1 && a.y0 <= b.y1 && b.y0 <= a.y1)
+                    CHECK(position[i] < position[j]);
+            }
+        }
     }
+}
+
+TEST(sorting_groups_overlapping_smoke_without_crossing_a_trail)
+{
+    using Sort = SortingRendererClass;
+    // A trail through the first smoke plume splits it. A second plume a few
+    // pixels away can still join the first draw, including its overlapping quads.
+    const unsigned states[] = {1, 2, 1, 1, 1, 2};
+    Sort::SortTiles tiles[] = {
+        {128,128,128,129}, {128,128,128,129}, {128,128,128,129},
+        {130,131,128,129}, {130,131,128,129}, {130,131,128,129}
+    };
+    unsigned order[6];
+    CHECK_EQ(Sort::_Group_Runs(states, tiles, 6, order), 3u);
+    const unsigned expected[] = {0, 3, 4, 1, 5, 2};
+    for (unsigned i = 0; i < 6; ++i) CHECK_EQ(order[i], expected[i]);
+    set_sort_tiles(tiles[1], 0, 255, 0, 255);
+    CHECK_EQ(Sort::_Group_Runs(states, tiles, 6, order), 4u);
+    for (unsigned i = 0; i < 6; ++i) CHECK_EQ(order[i], i);
 }
 
 TEST(sorting_wide_runs_cross_the_old_capacity_and_identity_boundaries)

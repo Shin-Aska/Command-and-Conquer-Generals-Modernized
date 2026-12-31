@@ -562,12 +562,23 @@ void SortingRendererClass::Insert_To_Sorting_Pool(SortingNodeStruct* state)
 }
 
 // ----------------------------------------------------------------------------
-//static unsigned prevLight = 0xffffffff;
+#if defined(ZH_RENDERER_SDL_GPU)
+static bool Same_Lighting(const RenderStateStruct& a,const RenderStateStruct& b)
+{
+	return a.HasLightingEnvironment==b.HasLightingEnvironment && a.HasStaticLighting==b.HasStaticLighting
+		&& a.HasNativeAmbient==b.HasNativeAmbient && (!a.HasNativeAmbient || a.NativeAmbient==b.NativeAmbient)
+		&& (!a.HasLightingEnvironment || !memcmp(&a.FullLighting,&b.FullLighting,sizeof(a.FullLighting)))
+		&& (!a.HasStaticLighting || !memcmp(&a.StaticLighting,&b.StaticLighting,sizeof(a.StaticLighting)));
+}
+#endif
 
-static void Apply_Render_State(RenderStateStruct& render_state)
+static void Apply_Render_State(RenderStateStruct& render_state,const RenderStateStruct* previous)
 {
 #if defined(ZH_RENDERER_SDL_GPU)
-	DX8Wrapper::Apply_Queued_Light_Environment(render_state);
+	// Alternating particle textures often share the same lighting. Only reuse
+	// a complete environment from the immediately preceding particle draw.
+	if (!previous || !render_state.HasLightingEnvironment || !Same_Lighting(render_state,*previous))
+		DX8Wrapper::Apply_Queued_Light_Environment(render_state);
 #endif
 
 
@@ -625,11 +636,7 @@ static void Apply_Render_State(RenderStateStruct& render_state)
 static bool Same_Draw_State(const RenderStateStruct& a, const RenderStateStruct& b)
 {
 #if defined(ZH_RENDERER_SDL_GPU)
-	if (a.HasLightingEnvironment!=b.HasLightingEnvironment || a.HasStaticLighting!=b.HasStaticLighting
-		|| a.HasNativeAmbient!=b.HasNativeAmbient) return false;
-	if (a.HasNativeAmbient && a.NativeAmbient!=b.NativeAmbient) return false;
-	if (a.HasLightingEnvironment && memcmp(&a.FullLighting,&b.FullLighting,sizeof(a.FullLighting))) return false;
-	if (a.HasStaticLighting && memcmp(&a.StaticLighting,&b.StaticLighting,sizeof(a.StaticLighting))) return false;
+	if (!Same_Lighting(a,b)) return false;
 #endif
 	if (a.shader.Get_Bits()!=b.shader.Get_Bits() || a.material!=b.material) return false;
 	for (int i=0;i<DX8Wrapper::Get_Current_Caps()->Get_Max_Textures_Per_Pass();++i) {
@@ -864,7 +871,7 @@ static void Write_Batch_Indices(int chunk,void* context)
 // Runs.  Nearly every sorted entry was a draw of its own in a big battle: two fires a screen apart
 // burn at the same depths, the sort interleaves their quads, and the state flipped at every one.
 // Blending orders only the draws that land on one pixel, so an entry may move back past entries
-// that share no pixel with it and join the last run of its own state; every pixel still blends the
+// that share no pixel with it and join a run of its own state; every pixel still blends the
 // same draws in the same order, so the picture is the same to the bit.  Where an entry can reach is
 // worked out on SORT_TILE_GRID by SORT_TILE_GRID tiles of the viewport: an entry's tiles hold every
 // pixel it can touch, found from its corners through the projection with a margin, and anything
@@ -873,6 +880,8 @@ static void Write_Batch_Indices(int chunk,void* context)
 static const unsigned TILE_GRID=SortingRendererClass::SORT_TILE_GRID;
 // How many runs back an entry looks for its own state.
 static const unsigned RUN_LOOK_BACK=64;
+// Bound the work even for full-screen geometry and corners behind the eye.
+static const unsigned MAX_ENTRY_TILES=1024;
 // Past the rasterizer's snapping (a 256th of a pixel) and the CPU's rounding of the corners against
 // the GPU's (a millionth of the width), in the viewport's own units, two across: 1.3 pixels at 1280.
 static const float TILE_MARGIN=0.002f;
@@ -1008,12 +1017,6 @@ static void Find_Entry_Tiles(int chunk,void* context)
 	}
 }
 
-struct OpenRun
-{
-	unsigned state;
-	unsigned long long rows[TILE_GRID];	// the tiles its entries cover, a bit a column
-};
-
 template<class State>
 static unsigned Group_Runs(const State* states,const SortingRendererClass::SortTiles* tiles,
 	unsigned count,unsigned* order,unsigned fixed_flag)
@@ -1027,36 +1030,38 @@ static unsigned Group_Runs(const State* states,const SortingRendererClass::SortT
 		group_run_start=run_start.release();
 		group_arrays_count=count;
 	}
-	static OpenRun open_runs[RUN_LOOK_BACK];
-	unsigned runs=0;
+	// Each tile remembers the last run touching it, plus one. Joining that run
+	// appends after all its entries. Joining any later run is also safe. Choose
+	// the earliest match to leave more room for other effects to group behind it.
+	static unsigned latest[TILE_GRID][TILE_GRID];
+	memset(latest,0,sizeof(latest));
+	unsigned open[RUN_LOOK_BACK];
+	unsigned runs=0,barrier=0;
 	for (unsigned e=0;e<count;++e) {
 		const unsigned state=states[e];
 		const SortingRendererClass::SortTiles& at=tiles[e];
-		const unsigned long long columns=(2ull<<at.x1)-(1ull<<at.x0);
-		unsigned run=runs;
-		const unsigned oldest=(runs>RUN_LOOK_BACK) ? runs-RUN_LOOK_BACK : 0;
-		for (unsigned r=runs;r-->oldest;) {
-			const OpenRun& open=open_runs[r%RUN_LOOK_BACK];
-			if (open.state==state) {
-				run=r;
-				break;
+		const unsigned area=(at.x1-at.x0+1)*(at.y1-at.y0+1);
+		const bool fixed=(state&fixed_flag) || area>MAX_ENTRY_TILES;
+		unsigned first=fixed ? runs : barrier;
+		if (!fixed) {
+			for (unsigned y=at.y0;y<=at.y1;++y) {
+				for (unsigned x=at.x0;x<=at.x1;++x)
+					first=std::max(first,latest[y][x]);
 			}
-			if ((state|open.state)&fixed_flag) break;
-			bool shared=false;
-			for (unsigned y=at.y0;y<=at.y1 && !shared;++y) {
-				shared=(open.rows[y]&columns)!=0;
-			}
-			if (shared) break;
 		}
-		OpenRun& target=open_runs[run%RUN_LOOK_BACK];
+		unsigned run=first ? first-1 : 0;
+		if (runs>RUN_LOOK_BACK) run=std::max(run,runs-RUN_LOOK_BACK);
+		while (run<runs && open[run%RUN_LOOK_BACK]!=state) ++run;
 		if (run==runs) {
-			target.state=state;
-			memset(target.rows,0,sizeof(target.rows));
+			open[run%RUN_LOOK_BACK]=state;
 			group_run_start[run]=0;
 			++runs;
 		}
-		for (unsigned y=at.y0;y<=at.y1;++y) {
-			target.rows[y]|=columns;
+		if (fixed) {
+			barrier=runs;
+		} else {
+			for (unsigned y=at.y0;y<=at.y1;++y)
+				std::fill(latest[y]+at.x0,latest[y]+at.x1+1,run+1);
 		}
 		group_entry_run[e]=run;
 		++group_run_start[run];
@@ -1088,10 +1093,10 @@ unsigned SortingRendererClass::_Group_Runs(const unsigned* states,const SortTile
 }
 
 // The run's state is any of its nodes': they are all one class.
-static void Draw_Run(SortingNodeStruct* state,unsigned first_index,unsigned triangles,
+static void Draw_Run(SortingNodeStruct* state,const RenderStateStruct* previous,unsigned first_index,unsigned triangles,
 	unsigned first_vertex,unsigned vertex_count)
 {
-	Apply_Render_State(state->sorting_state);
+	Apply_Render_State(state->sorting_state,previous);
 	SunShadow::SetSmokeGlow(DX8Wrapper::_Get_D3D_Device(),state->glow);
 	RenderParticles::SetFireLook(state->fire);
 	RenderLighting::SetEmissive(state->emissive);
@@ -1110,7 +1115,7 @@ static void Draw_Run(SortingNodeStruct* state,unsigned first_index,unsigned tria
 // A run carries on across nodes of one class and ends where the class changes.  Thirty inferno
 // cannons each with its own fire system on the same texture, interleaved in depth, used to be a
 // draw every few triangles; _Group_Runs has already moved each entry back past the entries in
-// other tiles to the last run of its class, so every pixel blends the same draws in the depth
+// other tiles to an open run of its class, so every pixel blends the same draws in the depth
 // sort's order and the picture does not change.
 static void Flush_Sorting_Batch(const TempIndexStruct* entries,unsigned entry_count,unsigned vertex_count,unsigned index_count)
 {
@@ -1162,6 +1167,7 @@ static void Flush_Sorting_Batch(const TempIndexStruct* entries,unsigned entry_co
 	unsigned index_cursor=0;
 	unsigned vertex_cursor=0;
 	unsigned run_class=overlapping_node_class[entries[0].idx];
+	const RenderStateStruct* previous=nullptr;
 #if defined(ZH_RENDERER_SDL_GPU)
 	RenderParticles::SortedBatch batch(vertex_count,index_count,entry_count>128);
 #endif
@@ -1175,8 +1181,12 @@ static void Flush_Sorting_Batch(const TempIndexStruct* entries,unsigned entry_co
 			&& !(node->sorting_state.material && node->sorting_state.material->Are_Mappers_Time_Variant());
 		batch.first=run_first_index;
 		batch.state=reusable ? run_class : RenderParticles::SortedBatch::Uncached;
+		if (!reusable) previous=nullptr;
 #endif
-		Draw_Run(node,run_first_index,(index_cursor-run_first_index)/3,run_first_vertex,vertex_cursor-run_first_vertex);
+		Draw_Run(node,previous,run_first_index,(index_cursor-run_first_index)/3,run_first_vertex,vertex_cursor-run_first_vertex);
+#if defined(ZH_RENDERER_SDL_GPU)
+		previous=reusable ? &node->sorting_state : nullptr;
+#endif
 	};
 	for (unsigned e=0;e<entry_count;++e) {
 		const unsigned entry_class=overlapping_node_class[entries[e].idx];

@@ -143,7 +143,7 @@ public:
 
 	/// The pixels a sorted entry can touch, as an inclusive range of the SORT_TILE_GRID by
 	/// SORT_TILE_GRID tiles the viewport is cut into.  Two entries in no common tile share no pixel.
-	enum { SORT_TILE_GRID = 64 };
+	enum { SORT_TILE_GRID = 256 };
 	struct SortTiles { unsigned char x0, x1, y0, y1; };
 	/// The tiles an entry's corners reach through clip, the world, view and projection its draw
 	/// multiplies them by as sixteen floats in D3DX order.  Each corner points at its x, y and z:
@@ -153,7 +153,7 @@ public:
 	/// An entry's draw state for _Group_Runs with this bit set is one nothing may pass and that
 	/// joins no earlier run: it stays exactly where the depth sort put it.
 	enum { SORT_STATE_FIXED = 0x8000 };
-	/// The order a flush draws its depth sorted entries in.  An entry joins the latest earlier run of
+	/// The order a flush draws its depth sorted entries in.  An entry joins the earliest open run of
 	/// its own draw state when every entry it would pass lies in other tiles, so each pixel still
 	/// blends the same draws in the same order; otherwise it stays where the sort put it.  Writes the
 	/// drawing order, entry indices, into order[] and returns how many runs that makes.
