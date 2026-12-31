@@ -170,17 +170,18 @@ static void traceNativeRippleDiagnostic(ParticleSystem *sys,UnsignedInt owner,Bo
 }
 
 // Modern water replaces only verified vessel-surface particles, after that hull's water draw.
-static Bool replaceLegacyVesselFoam(ParticleSystem *sys, ObjectID owner)
+static Bool replaceLegacyVesselFoam(ParticleSystem *sys, ObjectID owner, Bool diagnoseRipples)
 {
     if(!sys || !TheWaterRenderObj || !TheGameClient || !sys->getTemplate()) return FALSE;
     const Bool ordinaryGroundParticle=!sys->shouldBillboard() && !sys->isUsingDrawables() &&
         !sys->isUsingStreak() && !sys->isUsingSmudge() && sys->getVolumeParticleDepth()==0;
+    // Only the diagnostic also looks for detached ripples and billboards.
+    if(!diagnoseRipples && (!ordinaryGroundParticle || owner==INVALID_ID)) return FALSE;
     const AsciiString name=sys->getTemplate()->getName(),texture=sys->getParticleTypeName();
     const Bool known=WaterFoamParticlePolicy::KnownSurfaceFoam(name.str(),texture.str());
     const Bool ripple=WaterFoamParticlePolicy::ShipRipple(name.str(),texture.str());
     const Bool wake=WaterFoamParticlePolicy::CarrierSurfaceWake(name.str(),texture.str());
-    const Bool isolateRipple=ripple &&
-        WaterFoamParticlePolicy::RippleDiagnosticEnabled(std::getenv("ZH_WATER_NATIVE_WAKE_DIAGNOSTIC"));
+    const Bool isolateRipple=ripple && diagnoseRipples;
     if(!isolateRipple && (!ordinaryGroundParticle || (!known && !ripple && !wake))) return FALSE;
     if(!isolateRipple && owner==INVALID_ID) return FALSE;
     const Bool mirror=ShaderClass::Is_Backface_Culling_Inverted();
@@ -3983,6 +3984,10 @@ void W3DParticleSystemManager::doParticles(RenderInfoClass &rinfo)
         }
         void Disarm() { armed = false; }
     } reservations{m_billboardFills};
+#if ZH_MODERN_WATER
+    const Bool diagnoseRipples=WaterFoamParticlePolicy::RippleDiagnosticEnabled(
+        std::getenv("ZH_WATER_NATIVE_WAKE_DIAGNOSTIC"));
+#endif
     // Store each reservation in its owner before the next allocation/job can fail.
 	for (size_t v = 0; v < m_frameView.size(); ++v)
 	{
@@ -3990,7 +3995,7 @@ void W3DParticleSystemManager::doParticles(RenderInfoClass &rinfo)
 		if (fade <= 0.0f) continue;
 		ParticleSystem *sys = m_frameView[ v ].system;
 #if ZH_MODERN_WATER
-		if (replaceLegacyVesselFoam(sys, m_frameView[ v ].owner))
+		if (replaceLegacyVesselFoam(sys, m_frameView[ v ].owner, diagnoseRipples))
 			continue;
 #endif
 		if (sys->getParticleTypeName().startsWith("SMUD"))
@@ -4163,7 +4168,7 @@ void W3DParticleSystemManager::doParticles(RenderInfoClass &rinfo)
         // No pending node may cross an immediate/legacy draw or its state changes.
         billboardBatch.Flush();
 #if ZH_MODERN_WATER
-		if (replaceLegacyVesselFoam(sys, m_frameView[ v ].owner))
+		if (replaceLegacyVesselFoam(sys, m_frameView[ v ].owner, diagnoseRipples))
 			continue;
 #endif
 
