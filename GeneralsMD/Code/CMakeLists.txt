@@ -640,6 +640,7 @@ target_link_libraries(wwsaveload PRIVATE wwdebug wwlib wwmath)
 # (the native Direct3D 11 backend's switchboard). SDL callers dispatch through their adapter
 # directly, without linking placeholder Direct3D 11 implementations.
 set(ZH_WW3D2_SOURCES
+  ${WW}/WW3D2/automeshlod.cpp ${WW}/WW3D2/automeshlodcache.cpp ${WW}/WW3D2/meshdetail.cpp
   ${WW}/WW3D2/aabtree.cpp ${WW}/WW3D2/aabtreebuilder.cpp ${WW}/WW3D2/agg_def.cpp
   ${WW}/WW3D2/animatedsoundmgr.cpp ${WW}/WW3D2/animobj.cpp ${WW}/WW3D2/assetmgr.cpp
   ${WW}/WW3D2/assetstatus.cpp ${WW}/WW3D2/bitmaphandler.cpp ${WW}/WW3D2/bmp2d.cpp
@@ -2861,6 +2862,9 @@ foreach(name test_projected_shadow_gpu test_shadow_volume_proxy test_shadow_volu
   add_lib_test(${name})
   target_include_directories(${name} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/GameEngineDevice/Include)
 endforeach()
+target_sources(test_w3d_model_lod PRIVATE ${WW}/WW3D2/automeshlod.cpp ${WW}/WW3D2/automeshlodcache.cpp)
+target_include_directories(test_w3d_model_lod PRIVATE ${WW}/WW3D2)
+target_link_libraries(test_w3d_model_lod PRIVATE Threads::Threads)
 # W3DDevice/GameClient/TerrainRelief.h: the Ground Relief option's relief, made from the terrain atlas.
 add_lib_test(test_terrain_relief)
 target_include_directories(test_terrain_relief PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/GameEngineDevice/Include)

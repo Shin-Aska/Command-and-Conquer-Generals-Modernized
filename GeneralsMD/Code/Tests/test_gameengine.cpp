@@ -25052,7 +25052,7 @@ TEST(classic_graphics_disables_modern_effects_but_keeps_shared_controls)
         "UseShadowVolumesForSkins", "ShadowsForProjectiles", "ShadowsForProps", "ShadowsForParticles",
         "VolumetricSmokeShadows", "Smoke", "ParticleBounce", "SmokeFireLighting", "DebrisTrails",
         "MapLight", "TeamGlow", "Firelight", "GroundMarks", "Weather", "GroundFoliage", "TerrainRelief",
-        "EnhancedGrass", "InteractiveVegetation", "EnhancedTrees", "LeafLightingMotion", "FullDetailAtDistance", "WaterStyle",
+        "EnhancedGrass", "InteractiveVegetation", "EnhancedTrees", "LeafLightingMotion", "ModelDetail", "WaterStyle",
         "WaterFoam", "WaterSplashes", "FloodPhysics", "WaterShadingResolution", "WaterReflectionEnabled",
         "WaterReflection", "WaterReflectionDetail", "WaterRefractionQuality", "UnderwaterClarity",
         "WaterShoreWaveTurning", "WaterWaveFiltering", "WaterFftResolution", "StructureCollapse",
@@ -26200,6 +26200,35 @@ TEST(option_catalog_writes_bools_as_yes_and_no)
 	TheWritableGlobalData = saved;
 }
 
+TEST(model_detail_migrates_full_geometry_and_preserves_new_choices)
+{
+	GlobalData *saved = TheWritableGlobalData;
+	GlobalData *scratch = NEW GlobalData;
+	TheWritableGlobalData = scratch;
+	UserPreferences pref;
+	const auto *def = findOptionDef("ModelDetail");
+	CHECK(def && def->kind == OPTION_ENUM && def->lo == 0 && def->hi == 4);
+	pref["FullDetailAtDistance"] = "yes";
+	pref["StaticGameLOD"] = "Ultra";
+	loadOptionsFromPreferences(pref);
+	CHECK_EQ(scratch->m_modelDetail, 4);
+	pref["ModelDetail"] = "1";
+	loadOptionsFromPreferences(pref);
+	CHECK_EQ(scratch->m_modelDetail, 1);
+	pref.clear();
+	pref["FullDetailAtDistance"] = "no";
+	pref["StaticGameLOD"] = "Ultra";
+	loadOptionsFromPreferences(pref);
+	CHECK_EQ(scratch->m_modelDetail, 3);
+	pref.clear();
+	pref["GraphicsQuality"] = "4";
+	pref["ClassicGraphics"] = "no";
+	loadOptionsFromPreferences(pref);
+	CHECK_EQ(scratch->m_modelDetail, 1);
+	delete scratch;
+	TheWritableGlobalData = saved;
+}
+
 TEST(option_catalog_clamps_and_leaves_an_absent_key_alone)
 {
 	GlobalData *saved = TheWritableGlobalData;
@@ -27021,7 +27050,7 @@ TEST(graphics_quality_slider_only_ever_turns_settings_up)
 	}
 	const Int ultra = TheGraphicsQualityAnchors[STATIC_GAME_LOD_ULTRA];
 	for (const char *control : {"CheckRagdoll", "CheckBehindBuilding", "CheckUnderwaterClarity",
-			"ComboBoxWaterStyle", "CheckFullDetailAtDistance", "CheckHDPortraits",
+			"ComboBoxWaterStyle", "CheckHDPortraits",
 #if defined(__linux__) || defined(ZH_RENDERER_SDL_VULKAN)
 			"CheckUseHardwareRayTracing",
 #endif
@@ -27029,6 +27058,7 @@ TEST(graphics_quality_slider_only_ever_turns_settings_up)
 		const auto *quality = findGraphicsQualityRow(control);
 		CHECK(quality && quality->values[ultra] == 1);
 	}
+	CHECK_EQ(findGraphicsQualityRow("ComboBoxModelDetail")->values[ultra], 3);
 	CHECK_EQ(findGraphicsQualityRow("ComboBoxBloom")->values[ultra], BLOOM_LEVEL_COUNT-1);
 	CHECK_EQ(findGraphicsQualityRow("ComboBoxMSAA")->values[ultra], OPTION_MSAA_LEVEL_COUNT-1);
 	CHECK_EQ(findGraphicsQualityRow("ComboBoxSmoke")->values[ultra], SMOKE_LEVEL_COUNT-1);
@@ -27108,11 +27138,13 @@ TEST(no_options_file_uses_classic_graphics_and_maximum_start_zoom)
 		"ShadowsForProjectiles", "ShadowsForProps", "ShadowsForParticles", "VolumetricSmokeShadows", "SmokeFireLighting",
 		"DebrisTrails", "MapLight", "TeamGlow", "WaterFoam", "GroundMarks", "Firelight", "HemiAmbient", "AmbientOcclusion",
 		"Weather", "WaterSplashes", "Atmosphere", "StructureCollapse", "InternalHdr", "Smoke", "ParticleBounce",
-		"GroundFoliage", "EnhancedGrass", "EnhancedTrees", "LeafLightingMotion", "Ragdoll", "UnderwaterClarity", "FullDetailAtDistance",
+		"GroundFoliage", "EnhancedGrass", "EnhancedTrees", "LeafLightingMotion", "Ragdoll", "UnderwaterClarity",
 		"SunShafts", NULL
 	};
 	for( Int i = 0; off[ i ] != NULL; ++i )
 		CHECK_EQ( findOptionDef( off[ i ] )->get(), 0 );
+
+	CHECK_EQ(findOptionDef("ModelDetail")->get(), 2);
 
 	// on while the logic ticks slower than a 60 Hz screen refreshes, which retail never did
 	CHECK_EQ( findOptionDef( "SmoothMotion" )->get(), LOGICFRAMES_PER_SECOND < 60 ? 1 : 0 );

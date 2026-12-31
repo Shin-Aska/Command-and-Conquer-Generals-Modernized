@@ -285,7 +285,8 @@ NEW_CONTROLS = [
 
 NEW_CONTROLS += [
     (CHECK, "CheckHDPortraits", "GUI:HDPortraits"),
-    (CHECK, "CheckFullDetailAtDistance", "GUI:FullDetailAtDistance"),
+    (LABEL, "LabelModelDetail", "GUI:ModelDetail"),
+    (COMBO, "ComboBoxModelDetail", None),
     (CHECK, "CheckUseHardwareRayTracing", "GUI:UseHardwareRayTracing"),
     (LABEL, "LabelSunShafts", "GUI:SunShafts"),
     (COMBO, "ComboBoxSunShafts", None),
@@ -583,7 +584,7 @@ GROUP_LAYOUT = [
 dict(GROUP_LAYOUT)["PageAudio"][1][1].append(("check", "CheckIncomeSound"))
 MORE_GROUP_LAYOUT = [
     ("PageGraphicsMore", [
-        ("GUI:OptionsGroupDetail", [("check", "CheckFullDetailAtDistance"),
+        ("GUI:OptionsGroupDetail", [setting("LabelModelDetail", "ComboBoxModelDetail"),
                                    ("check", "CheckUseHardwareRayTracing")]),
         ("GUI:OptionsGroupLighting", [setting("LabelSunShafts", "ComboBoxSunShafts")]),
         ("GUI:OptionsGroupHDArtwork", [("check", "CheckHDPortraits")])]),

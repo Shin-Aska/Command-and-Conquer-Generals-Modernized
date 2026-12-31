@@ -152,6 +152,7 @@ static void resetSmoothMotionLiveRate(void);
 #include "WWLib/registry.h"
 #endif
 #include "WW3D2/ww3d.h"
+#include "WW3D2/automeshlod.h"
 #include "WW3D2/predlod.h"
 #include "WW3D2/part_emt.h"
 #include "WW3D2/part_ldr.h"
@@ -522,6 +523,7 @@ static unsigned long long s_pacingPictures = 0;
 
 W3DDisplay::~W3DDisplay()
 {
+	AutoMeshLOD::shutdown();
 	freeModelPreviews();
 	W3DParticleSystemManager::releaseCloudResources();
 	W3DParticleSystemManager::releaseGpuResources();
@@ -1123,6 +1125,8 @@ void W3DDisplay::init( void )
 	// with its own logic
 	//
 	Display::init();
+	if (TheGlobalData && !TheGlobalData->m_noRenderDevice)
+		AutoMeshLOD::configure(TheGlobalData->getPath_UserData().str(),TheGlobalData->m_modelDetail,false);
 
 	// handle re-entry for ourselves
 	if( m_initialized )
@@ -2862,6 +2866,9 @@ void W3DDisplay::drawLoadScreen()
 
 void W3DDisplay::draw( void )
 {
+	if (TheGlobalData && !TheGlobalData->m_noRenderDevice)
+		AutoMeshLOD::configure(TheGlobalData->getPath_UserData().str(), TheGlobalData->m_modelDetail,
+			TheGameLogic && TheGameLogic->isInGame() && !TheGameLogic->isInShellGame() && !TheGameLogic->isGamePaused());
 #if defined(__linux__) || defined(ZH_RENDERER_SDL_VULKAN)
     if (TheWindowManager && TheGameText && TheInGameUI && TheGlobalData &&
         !TheGlobalData->m_loadScreenRender && !std::getenv("ZH_UNATTENDED") &&

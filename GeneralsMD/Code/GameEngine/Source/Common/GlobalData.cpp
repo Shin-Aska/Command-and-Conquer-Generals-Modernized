@@ -874,7 +874,7 @@ GlobalData::GlobalData()
 	m_ragdoll = FALSE;
 	m_groundMarks = FALSE;
 	m_firelight = FALSE;
-	m_fullDetailAtDistance = FALSE;
+	m_modelDetail = 2;
 	m_hemiAmbient = FALSE;
 	m_ambientOcclusion = FALSE;
 	m_sunShafts = 0;

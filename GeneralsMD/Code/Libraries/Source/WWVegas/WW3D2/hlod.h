@@ -110,6 +110,11 @@ public:
 	virtual float					Get_Max_Screen_Size(int lod_index) const;
 	// A visible part can be absent from a coarse LOD. Bone zero restores the authored LOD choices.
 	void Set_Required_LOD_Bone(int bone);
+	void Prepare_Detail();
+	static void Begin_Detail_View();
+	void Transition_LOD(int lod);
+	void Select_Detail(float pixelsPerUnit, int quality);
+	bool Has_Dense_Geometry() const { return DenseGeometry; }
 	int Get_LOD_With_Required_Bone(int lod) const { WWASSERT(lod >= 0 && lod < LodCount); return lod + Lod[lod].RequiredBoneLodOffset; }
 	
 	virtual int						Get_Lod_Count(void) const;
@@ -291,6 +296,12 @@ protected:
 	// each model in an HLodModel will be a mesh or a "simple" HLod (one with a single LOD)
 	int								LodCount;
 	int								CurLod;
+	bool DenseGeometry = false;
+	int PreviousLOD = -1;
+	float LODFade = 1.f;
+	unsigned LODFrame = ~0u;
+	bool Full_Level_Only(int bone) const;
+	void Render_Levels(RenderInfoClass &rinfo);
 	ModelArrayClass *				Lod;
 
 	//

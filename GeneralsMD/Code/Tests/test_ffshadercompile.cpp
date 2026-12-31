@@ -417,6 +417,8 @@ TEST(ffshadercompile_each_draw_effect_compiles_on_d3d11_and_sdl)
 			CHECK(sdl.find("current = effect_") != std::string::npos);
 			CHECK((sdl.find("current = effect_cloak(") != std::string::npos) == (effect == DRAW_EFFECT_CLOAK));
 			CHECK(nine.find("effect_") == std::string::npos);
+			CHECK((sdl.find("current = effect_lod(") != std::string::npos) == (effect == DRAW_EFFECT_LOD));
+			CHECK((eleven.find("current = effect_lod(") != std::string::npos) == (effect == DRAW_EFFECT_LOD));
 
 			if (compile != NULL) {
 				CHECK(compiles(compile, eleven, D3D11_PROFILE));

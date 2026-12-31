@@ -231,7 +231,7 @@ OPTION_BOOL_ACCESSORS( m_structureCollapse )
 OPTION_BOOL_ACCESSORS( m_smoothMotion )
 OPTION_BOOL_ACCESSORS( m_internalHdr )
 OPTION_BOOL_ACCESSORS( m_useHeatEffects )
-OPTION_BOOL_ACCESSORS( m_fullDetailAtDistance )
+OPTION_INT_ACCESSORS( m_modelDetail )
 OPTION_INT_ACCESSORS( m_shadowQuality )
 OPTION_INT_ACCESSORS( m_graphicsQuality )
 
@@ -1062,14 +1062,9 @@ const OptionDef TheOptionCatalog[] =
 		OPTION_BOOL, APPLY_LIVE, 0, 1,
 		get_m_useHeatEffects, set_m_useHeatEffects },
 
-	// The rebuilt models switch to lighter levels of detail as they grow small on the screen
-	// (chooseLODByScreenSize in W3DScene.cpp, every frame); on, every model draws its full level at any
-	// distance.  Retail models have one level and Classic graphics mounts no other, so neither changes.
-	// No sim reads it.  On Options > Display, in the Models group beside Detailed Models: every column of
-	// Graphics and Effects is full.
-	{ "FullDetailAtDistance",			OPT_WND( "CheckFullDetailAtDistance" ), "GUI:FullDetailAtDistance",
-		OPTION_BOOL, APPLY_LIVE, 0, 1,
-		get_m_fullDetailAtDistance, set_m_fullDetailAtDistance },
+	{ "ModelDetail", OPT_WND( "ComboBoxModelDetail" ), "GUI:ModelDetail",
+		OPTION_ENUM, APPLY_LIVE, 0, 4,
+		get_m_modelDetail, set_m_modelDetail },
 
 	// The size of the sun's depth map.  The shadow pass asks for it every frame and the backend makes
 	// the map again when the size changes, so a new level shows on the next frame.  On Options >
@@ -1169,10 +1164,8 @@ const GraphicsQualityRow TheGraphicsQualityTable[] =
 	{ "ComboBoxBloom",					0.1f,  {    0,    1,    2,    2,    2,    2,    2,    2,    2,    2,    BLOOM_LEVEL_COUNT - 1 } },
 	{ "SliderAnisotropy",				0.1f,  {    2,    4,    4,    8,    8,    8,   16,   16,   16,   16,   16 } },
 	{ "CheckParticleShadows",		0.15f, {    0,    0,    0,    0,    0,    0,    0,    1,    1,    1,    1 } },
-	// 1.81 against 1.98 ms GPU in two pairs on the sweep's fight from a far camera (2026-11-21,
-	// experiments/proofs/2026-11-21/lod-bridges/cost.ps1); the lighter levels are what a slow card's far
-	// camera is saved by, so it waits for Ultra
-	{ "CheckFullDetailAtDistance", 0.15f, {   0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    1 } },
+	// Full Geometry (4) is an explicit override, even the highest preset uses adaptive detail.
+	{ "ComboBoxModelDetail", 0.15f, { 0, 0, 0, 1, 1, 1, 2, 2, 2, 2, 3 } },
 	{ "LowResSlider",						0.2f,  {    1,    2,    2,    2,    2,    2,    2,    2,    2,    2,    2 } },
 	{ "CheckPropShadows",				0.2f,  {    0,    0,    0,    0,    0,    0,    1,    1,    1,    1,    1 } },
 	{ "CheckWaterSplashes",			0.2f,  {    0,    0,    0,    0,    0,    0,    0,    0,    1,    1,    1 } },
@@ -1513,7 +1506,8 @@ Bool upgradeGraphicsPreset( UserPreferences &pref )
 		const Int index = graphicsQualityOptionIndex(row);
 		if( index < 0 ) continue; // GameLODManager applies the named level's own fields.
 		const OptionDef &def = TheOptionCatalog[index];
-		if( (strcmp(def.iniKey,"FloodPhysics") == 0 || strcmp(def.iniKey,"EnhancedGrass") == 0)
+		if( (strcmp(def.iniKey,"FloodPhysics") == 0 || strcmp(def.iniKey,"EnhancedGrass") == 0
+				|| strcmp(def.iniKey,"ModelDetail") == 0)
 			&& pref.find(def.iniKey) != pref.end() ) continue;
 		const Int value = def.kind == OPTION_ENUM ? optionValueForEntry(def, entry) : entry;
 		def.set(value);
@@ -1551,7 +1545,8 @@ static const GraphicsQualityRow *graphicsQualityRowForOption( const OptionDef &d
 
 const GraphicsQualityRow *inheritedQualityRow( const OptionDef &def )
 {
-	if( strcmp(def.iniKey, "InteractiveVegetation") && strcmp(def.iniKey, "EnhancedGrass") && strcmp(def.iniKey, "FloodPhysics") )
+	if( strcmp(def.iniKey, "InteractiveVegetation") && strcmp(def.iniKey, "EnhancedGrass") && strcmp(def.iniKey, "FloodPhysics")
+		&& strcmp(def.iniKey, "ModelDetail") )
 		return NULL;
 	return graphicsQualityRowForOption(def);
 }
@@ -1623,6 +1618,15 @@ void loadOptionsFromPreferences( UserPreferences& pref )
 		TheOptionDefaultsOwner = TheGlobalData;
 		for( Int i = 0; i < TheOptionCatalogCount; ++i )
 			TheOptionDefaults[ i ] = TheOptionCatalog[ i ].get();
+	}
+
+	// Keep a saved full-detail override. A new choice always wins over the retired checkbox.
+	if( pref.find("ModelDetail") == pref.end() && pref.find("FullDetailAtDistance") != pref.end() )
+	{
+		const Int step = savedGraphicsQualityStep(pref);
+		const auto *row = findGraphicsQualityRow("ComboBoxModelDetail");
+		pref.setInt("ModelDetail", pref.getBool("FullDetailAtDistance", FALSE) ? 4 :
+			(step < 0 ? 2 : row->values[step]));
 	}
 
 	// Migrate each missing control separately. Explicit new keys win regardless

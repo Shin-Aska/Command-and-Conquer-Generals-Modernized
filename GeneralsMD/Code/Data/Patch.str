@@ -715,12 +715,32 @@ TOOLTIP:ClassicGraphics
 "Use the original shadows and lighting. Modern effects are disabled until you switch back. Your Modern settings and HD artwork choices are kept. Some particle changes require a restart."
 END
 
-GUI:FullDetailAtDistance
-"Distant Detail"
+GUI:ModelDetail
+"Model Detail"
 END
 
-TOOLTIP:FullDetailAtDistance
-"The rebuilt units and buildings swap to lighter versions as they get small on the screen. Tick it to draw every one at full detail however far the camera is, at some cost to the frame rate in big battles. Applies when you press Accept."
+GUI:ModelDetail0
+"Performance"
+END
+
+GUI:ModelDetail1
+"Balanced"
+END
+
+GUI:ModelDetail2
+"High"
+END
+
+GUI:ModelDetail3
+"Ultra"
+END
+
+GUI:ModelDetail4
+"Full Geometry"
+END
+
+TOOLTIP:ModelDetail
+"Use simpler models as units and buildings get smaller on screen. Higher settings keep more detail. Full Geometry always draws the finest model and skips automatic generation."
 END
 
 GUI:OptionsGroupModels
@@ -10403,8 +10423,8 @@ OPTIONTIP:KeepDetail
 "When a big fight slows the game, effects are normally thinned to keep up. Tick it to keep every effect and let the frame rate drop instead."
 END
 
-OPTIONTIP:FullDetailAtDistance
-"Units and buildings far from the camera keep their full detail instead of a lighter model. Seen mostly when zoomed out."
+OPTIONTIP:ModelDetail
+"How much detail distant models keep. Full Geometry can slow large battles."
 END
 
 OPTIONTIP:LightingStyle

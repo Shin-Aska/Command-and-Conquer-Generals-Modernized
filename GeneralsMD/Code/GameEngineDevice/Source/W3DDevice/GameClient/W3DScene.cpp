@@ -83,6 +83,7 @@
 #include "WW3D2/dx8renderer.h"
 #include "WW3D2/hlod.h"
 #include "WW3D2/mesh.h"
+#include "WW3D2/automeshlod.h"
 #include "WW3D2/meshmdl.h"
 #include "WW3D2/sortingrenderer.h"
 #include "WW3D2/dx8wrapper.h"
@@ -575,8 +576,7 @@ static Bool posedPartsInView(RenderObjClass *robj, CameraClass *camera)
   * use their projected pixel area and each level's triangle count.
   *
   * No level is drawn coarser than the coarsest that keeps the model whole (lowestWhole): a level the
-  * art kit built without the model's body would show a roof floating over the ground.  The Full Detail
-  * at Distance option draws the full model at every distance. */
+  * art kit built without the model's body would show a roof floating over the ground.  The Full Geometry option draws the full model at every distance. */
 //=============================================================================
 /** Count all meshes. Only rigid meshes have comparable areas and bounds in their own bone's space. */
 static W3DModelLOD::Level measureLevel(HLodClass *hlod, Int lod)
@@ -668,7 +668,7 @@ int W3DModelLOD::lowestWhole(HLodClass *model)
 }
 
 /** Every pass, on every model in the scene, seen or not: no level under the floor, and the full level
-  * under Full Detail at Distance.  The sun's map and the water's mirror draw models the main camera
+  * under Full Geometry.  The sun's map and the water's mirror draw models the main camera
   * does not see, at the level they hold, and a new HLodClass holds its coarsest. */
 static void keepLODWhole(RenderObjClass *robj)
 {
@@ -678,7 +678,7 @@ static void keepLODWhole(RenderObjClass *robj)
 	const Int count = hlod->Get_LOD_Count();
 	if (count < 2)
 		return;
-	const Int lowest = TheGlobalData->m_fullDetailAtDistance ? count - 1 : W3DModelLOD::lowestWhole(hlod);
+	const Int lowest = TheGlobalData->m_modelDetail == AutoMeshLOD::FullGeometry ? count - 1 : W3DModelLOD::lowestWhole(hlod);
 	const Int drawn = hlod->Get_LOD_Level();
 	const Int lod = hlod->Get_LOD_With_Required_Bone(std::max(drawn, lowest));
 	if (lod != drawn)
@@ -691,10 +691,16 @@ static void chooseLODByScreenSize(RenderObjClass *robj, CameraClass &camera, Rea
 		return;
 	HLodClass *hlod = (HLodClass *)robj;
 	const Int count = hlod->Get_LOD_Count();
-	if (count < 2)
+	if (count < 2) {
+		if (hlod->Has_Dense_Geometry()) {
+			const float radius = hlod->Get_Bounding_Sphere().Radius;
+			const float pixelsPerUnit = radius > 0 ? std::sqrt(hlod->Get_Screen_Size(camera) * displayPixels / WWMATH_PI) / radius : 0;
+			hlod->Select_Detail(pixelsPerUnit, TheGlobalData->m_modelDetail);
+		}
 		return;
-	// Options > Graphics, Full Detail at Distance: the full model at every distance
-	if (TheGlobalData->m_fullDetailAtDistance) {
+	}
+	// Options > Graphics, Full Geometry: the full model at every distance
+	if (TheGlobalData->m_modelDetail == AutoMeshLOD::FullGeometry) {
 		hlod->Set_LOD_Level(count - 1);
 		return;
 	}
@@ -703,9 +709,7 @@ static void chooseLODByScreenSize(RenderObjClass *robj, CameraClass &camera, Rea
 	const Int drawn = hlod->Get_LOD_Level();
 	const Int preferred = profile.select(count, drawn, area, displayPixels,
 		[hlod](Int level) { return hlod->Get_Max_Screen_Size(level); });
-	const Int lod = hlod->Get_LOD_With_Required_Bone(preferred);
-	if (lod != drawn)
-		hlod->Set_LOD_Level(lod);
+	hlod->Transition_LOD(hlod->Get_LOD_With_Required_Bone(preferred));
 }
 
 /** Visibility_Check's walk is a linked list of objects scattered over the heap, most of them off the
@@ -852,6 +856,7 @@ void RTS3DScene::Visibility_Check(CameraClass * camera)
 	}
 	else
 	{
+		HLodClass::Begin_Detail_View();
 		const Real displayPixels = TheDisplay ? Real(TheDisplay->getWidth()) * TheDisplay->getHeight() : 0.0f;
 		// whether this frame can draw an own unit's glass, which an enemy fading into its cloak needs too
 		Drawable::noteStealthCloakDrawn( RenderEffects::DrawEffectsAvailable()

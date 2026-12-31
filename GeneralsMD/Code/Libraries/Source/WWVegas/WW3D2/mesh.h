@@ -143,6 +143,14 @@ public:
 	void								Get_Deformed_Vertices(Vector3 *dst_vert, Vector3 *dst_norm);
 	void								Get_Deformed_Vertices(Vector3 *dst_vert);
 
+	// Selection affects only queued draws. Picking, bones and decals retain Model.
+	void Prepare_Detail(bool visible=false);
+	void Select_Detail(float pixelsPerUnit, int quality);
+	MeshModelClass *Peek_Draw_Model() const;
+	void Fill_Draw_Vertices(Vector3 *positions, Vector3 *normals);
+	void Morph_Draw_Vertices(VertexFormatXYZNDUV2 *vertices) const;
+	bool Is_Morphing() const { return DetailPosition>int(DetailPosition); }
+
 	void								Set_Lighting_Environment(LightEnvironmentClass * light_env) { if (light_env) {m_localLightEnv=*light_env;LightEnvironment = &m_localLightEnv;} else {LightEnvironment = NULL;} }
 	LightEnvironmentClass *		Get_Lighting_Environment(void) { return LightEnvironment; }
 	inline float	Get_Alpha_Override(void) { return m_alphaOverride;}
@@ -208,6 +216,9 @@ protected:
 	unsigned							MeshDebugId;
 	bool								IsDisabledByDebugger;
 	unsigned char					HiddenMaterialPasses = 0;
+	float DetailPosition = 0;
+	int DetailTarget = 0;
+	unsigned DetailFrame = ~0u;
 
 	friend class MeshBuilderClass;
 };

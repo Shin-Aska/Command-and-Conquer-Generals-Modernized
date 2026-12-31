@@ -186,7 +186,8 @@ enum
 	DRAW_EFFECT_CLOAK_SHADOW = 5,	///< own stealthed unit in the sun's map: casts a share of its shadow
 	DRAW_EFFECT_DISSOLVE = 6,	///< a wreck or a corpse at the end of its death: chars and burns away instead of sinking
 	DRAW_EFFECT_DISSOLVE_CLIP = 7,	///< the same object's adding or multiplying draws: eaten by the same front, no ember
-	DRAW_EFFECT_COUNT = 8
+	DRAW_EFFECT_LOD = 8,	///< complementary pixel coverage during an authored LOD transition
+	DRAW_EFFECT_COUNT = 9
 };
 
 // Tree tags share the mesh queue with pixel effects but select a vertex

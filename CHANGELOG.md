@@ -17,6 +17,11 @@
 - Decorative trees no longer poke through clouds in campaign cinematics.
   They reappear when the clouds move away.
 
+- **Model Detail** replaces **Distant Detail**. Four settings control how
+  much detail distant units and buildings keep. Choose **Full Geometry**
+  to keep every model at full detail. Players who had Distant Detail on
+  keep that setting automatically.
+
 - Switching windows no longer skips campaign movies. Briefings and
   mission loading continue in the background. Hold Escape for one second
   to skip a movie. A bar below the prompt shows how long to hold.

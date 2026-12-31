@@ -935,7 +935,8 @@ bool PosixDevice9::Effect_Main_View(SdlMainViewSnapshot &view)
 bool PosixDevice9::Takes_Model_Effect(unsigned effect)
 {
     SdlMainViewSnapshot main;
-    if (!Model_Effects_Available() || effect == DRAW_EFFECT_NONE || effect >= DRAW_EFFECT_CLOAK_SHADOW ||
+    if (!Model_Effects_Available() || effect == DRAW_EFFECT_NONE ||
+        (effect >= DRAW_EFFECT_CLOAK_SHADOW && effect != DRAW_EFFECT_LOD) ||
         !Effect_Main_View(main)) return false;
     if (effect != DRAW_EFFECT_CLOAK) return true;
     if (Post->ModelColourRefusedKey == main.ViewKey) return false;
@@ -947,7 +948,7 @@ bool PosixDevice9::Takes_Model_Effect(unsigned effect)
 void PosixDevice9::Set_Model_Effect(unsigned effect, const float parameters[4])
 {
     if (SunActive) return; // caster coverage has its separate, already validated metadata
-    if ((effect >= DRAW_EFFECT_CLOAK_SHADOW && !Is_Tree_Draw(effect)) || (effect && !parameters))
+    if ((effect >= DRAW_EFFECT_CLOAK_SHADOW && effect != DRAW_EFFECT_LOD && !Is_Tree_Draw(effect)) || (effect && !parameters))
         effect = DRAW_EFFECT_NONE;
     for (unsigned i = 0; effect && i < 4; ++i) if (!std::isfinite(parameters[i])) effect = DRAW_EFFECT_NONE;
     ModelEffect = effect;

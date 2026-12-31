@@ -2843,6 +2843,23 @@ TEST(screen_reflection_modes_are_bounded_and_selected_per_draw)
 }
 #endif
 
+TEST(sdl_authored_lod_coverage_compiles_for_the_main_view)
+{
+	CombinerDescription description = {};
+	description.StageCount = 1;
+	description.Stages[0].ColourOperation = FF_TOP_SELECTARG1;
+	description.Stages[0].AlphaOperation = FF_TOP_SELECTARG1;
+	description.Stages[0].ColourArgument1 = FF_TA_TEXTURE;
+	description.Stages[0].AlphaArgument1 = FF_TA_TEXTURE;
+	description.Stages[0].TextureBound = true;
+	description.DrawEffect = DRAW_EFFECT_LOD;
+	std::string generated, log;
+	std::vector<unsigned char> spirv;
+	CHECK(CombinerShader_Generate(description, COMBINER_SHADER_TARGET_SDL3_GPU, generated));
+	CHECK(generated.find("current = effect_lod(") != std::string::npos);
+	CHECK(SDL3_Compile_HLSL_To_SPIRV(generated, false, spirv, log));
+}
+
 TEST(sdl_cloak_caster_fits_the_eight_slot_draw_contract)
 {
 	for (unsigned textured = 0; textured < 2; ++textured) {

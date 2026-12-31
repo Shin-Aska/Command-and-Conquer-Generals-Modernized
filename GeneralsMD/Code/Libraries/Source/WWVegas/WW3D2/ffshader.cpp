@@ -432,6 +432,16 @@ static bool generate_combiners(const CombinerDescription & description,
 			// Caster coverage has no scene resource; ordinary cosmetic looks share the
 			// Windows arithmetic and the native color-only copy at t8.
 			hlsl += sdl && effect == DRAW_EFFECT_CLOAK_SHADOW ? CLOAK_SHADOW_SAMPLING : DRAW_EFFECT_SAMPLING;
+			if (effect == DRAW_EFFECT_LOD) {
+				// Stable screen-space masks. Both levels use exactly the same
+				// comparison, including at equality and on a zoom reversal.
+				hlsl +=
+					"float4 effect_lod(float4 current, float4 position) {\n"
+					"    float noise = frac(52.9829189 * frac(dot(floor(position.xy), float2(0.06711056, 0.00583715))));\n"
+					"    if ((noise < DrawEffectParameters.x) != (DrawEffectParameters.y > 0.5)) discard;\n"
+					"    return current;\n"
+					"}\n";
+			}
 			if (effect == DRAW_EFFECT_DISSOLVE || effect == DRAW_EFFECT_DISSOLVE_CLIP) {
 				hlsl += DISSOLVE_SAMPLING;
 			}
@@ -570,7 +580,8 @@ static bool generate_combiners(const CombinerDescription & description,
 		"    current = effect_revealed(current, input.Position);\n",
 		"    current = effect_cloak_shadow(current, input.Position);\n",
 		"    current = effect_dissolve(current, input.Position, 1.0);\n",
-		"    current = effect_dissolve(current, input.Position, 0.0);\n"
+		"    current = effect_dissolve(current, input.Position, 0.0);\n",
+		"    current = effect_lod(current, input.Position);\n"
 	};
 	hlsl += effect_calls[effect];
 

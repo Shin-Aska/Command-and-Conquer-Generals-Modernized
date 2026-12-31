@@ -1391,7 +1391,7 @@ static void Fill_Skin(int index,void *context)
 {
 	SkinFillJob *job=(SkinFillJob *)context;
 	MeshClass *mesh=job->meshes[index];
-	MeshModelClass *mmc=mesh->Peek_Model();
+	MeshModelClass *mmc=mesh->Peek_Draw_Model();
 	const int mesh_vertex_count=mmc->Get_Vertex_Count();
 	const int vertex_offset=mesh->Get_Base_Vertex_Offset();
 
@@ -1403,7 +1403,7 @@ static void Fill_Skin(int index,void *context)
 
 	VertexFormatXYZNDUV2* verts=job->dest_verts+vertex_offset;
 
-	mesh->Get_Deformed_Vertices(loc,norm);
+	mesh->Fill_Draw_Vertices(loc,norm);
 
 	for (int v=0;v<mesh_vertex_count;++v) {
 		verts[v].x=(*loc)[0];
@@ -1440,6 +1440,7 @@ static void Fill_Skin(int index,void *context)
 		loc++;
 		norm++;
 	}
+	if (mesh->Is_Morphing()) mesh->Morph_Draw_Vertices(verts);
 }
 
 void DX8SkinFVFCategoryContainer::Render(void)
@@ -1479,7 +1480,7 @@ void DX8SkinFVFCategoryContainer::Render(void)
 
 			while (mesh != NULL) {
 
-				MeshModelClass * mmc = mesh->Peek_Model();
+				MeshModelClass * mmc = mesh->Peek_Draw_Model();
 				int mesh_vertex_count=mmc->Get_Vertex_Count();
 				//'Generals' mod to deal with cases where not all meshes fit in VB.
 				if (vertex_offset+mesh_vertex_count > maxVertexCount || remainingMesh)
@@ -1495,7 +1496,7 @@ void DX8SkinFVFCategoryContainer::Render(void)
 		// If this assert hits, a skinned mesh has probably been added to the scene more than once.
 		// Example: A skinned mesh was added to the scene then it was attached to a bone without being removed from the scene.
 		WWASSERT((vertex_offset+mesh_vertex_count)<=VisibleVertexCount);
-			DX8_RECORD_SKIN_RENDER(mesh->Get_Num_Polys(),mesh_vertex_count);
+			DX8_RECORD_SKIN_RENDER(mmc->Get_Polygon_Count()*mmc->Get_Pass_Count(),mesh_vertex_count);
 
 				mesh->Set_Base_Vertex_Offset(vertex_offset);
 				_SkinFillMeshes.Add(mesh);
@@ -1583,7 +1584,7 @@ void DX8SkinFVFCategoryContainer::Add_Visible_Skin(MeshClass * mesh)
 		VisibleSkinTail = mesh;
 	mesh->Set_Next_Visible_Skin(VisibleSkinHead);
 	VisibleSkinHead = mesh;
-	const unsigned count = mesh->Peek_Model()->Get_Vertex_Count();
+	const unsigned count = mesh->Peek_Draw_Model()->Get_Vertex_Count();
 	VisibleVertexCount += count;
 	LargestVisibleSkin = std::max(LargestVisibleSkin,count);
 }
@@ -1945,7 +1946,7 @@ void DX8TextureCategoryClass::Render(void)
 		#ifdef WWDEBUG	
 		// Debug rendering: if it exists, expose prelighting on this mesh by disabling all base textures.
 		if (WW3D::Expose_Prelit()) {
-			switch (mesh->Peek_Model()->Get_Flag (MeshGeometryClass::PRELIT_MASK)) {
+			switch (mesh->Peek_Draw_Model()->Get_Flag (MeshGeometryClass::PRELIT_MASK)) {
 
 				unsigned i;
 
@@ -1961,7 +1962,7 @@ void DX8TextureCategoryClass::Render(void)
 				case MeshGeometryClass::PRELIT_LIGHTMAP_MULTI_PASS:
 					
 					// Disable texturing on all but the last pass.
-					if (pass == mesh->Peek_Model()->Get_Pass_Count() - 1) {
+					if (pass == mesh->Peek_Draw_Model()->Get_Pass_Count() - 1) {
 						for (i = 0; i < MeshMatDescClass::MAX_TEX_STAGES; i++) 
 						{
 							DX8Wrapper::Set_Texture (i, Peek_Texture (i));
@@ -2013,7 +2014,7 @@ void DX8TextureCategoryClass::Render(void)
 		bool identity=mesh->Is_Transform_Identity();
 		Matrix3D tmp_world;
 
-		if (mesh->Peek_Model()->Get_Flag(MeshModelClass::ALIGNED)) {
+		if (mesh->Peek_Draw_Model()->Get_Flag(MeshModelClass::ALIGNED)) {
 			SNAPSHOT_SAY(("Camera mode ALIGNED\n"));
 
 			Vector3 mesh_position;
@@ -2025,7 +2026,7 @@ void DX8TextureCategoryClass::Render(void)
 			tmp_world.Obj_Look_At(mesh_position,mesh_position + camera_z_vector,0.0f);
 			world_transform = &tmp_world;
 
-		} else if (mesh->Peek_Model()->Get_Flag(MeshModelClass::ORIENTED)) {
+		} else if (mesh->Peek_Draw_Model()->Get_Flag(MeshModelClass::ORIENTED)) {
 			SNAPSHOT_SAY(("Camera mode ORIENTED\n"));
 		
 			Vector3 mesh_position;
@@ -2037,7 +2038,7 @@ void DX8TextureCategoryClass::Render(void)
 			tmp_world.Obj_Look_At(mesh_position,camera_position,0.0f);
 			world_transform = &tmp_world;
 		
-		} else if (mesh->Peek_Model()->Get_Flag(MeshModelClass::SKIN)) {
+		} else if (mesh->Peek_Draw_Model()->Get_Flag(MeshModelClass::SKIN)) {
 			SNAPSHOT_SAY(("Set world identity (for skin)\n"));
 			
 			tmp_world.Make_Identity();
@@ -2143,12 +2144,12 @@ void DX8TextureCategoryClass::Render(void)
 		}
 		// A house colour mesh under the Team Glow option.  Immediate draws only: a sorted one draws later,
 		// after this has been put back, and goes without.
-		const bool team_glow = mesh->Peek_Model()->Get_Flag(MeshGeometryClass::TEAM_GLOW) != 0;
+		const bool team_glow = mesh->Peek_Draw_Model()->Get_Flag(MeshGeometryClass::TEAM_GLOW) != 0;
 		if (team_glow) {
 			RenderLighting::SetTeamGlow(true);
 		}
 
-		if ((!!mesh->Peek_Model()->Get_Flag(MeshGeometryClass::SORT)) && WW3D::Is_Sorting_Enabled()) {
+		if ((!!mesh->Peek_Draw_Model()->Get_Flag(MeshGeometryClass::SORT)) && WW3D::Is_Sorting_Enabled()) {
 			renderer->Render_Sorted(mesh->Get_Base_Vertex_Offset(),mesh->Get_Bounding_Sphere());
 		} else {
 			//non-transparent mesh that will be rendered immediately.  Okay to adjust the shader/material
@@ -2744,7 +2745,7 @@ bool DX8MeshRendererClass::Add_Shadow_Caster(MeshClass * mesh, bool has_material
 		 materials, a rigid model still waiting for room in a streaming buffer (a skin's offset is the
 		 last fill's and means nothing here), and a skin whose material passes need its vertices
 		 deformed into the container anyway. */
-	MeshModelClass * model = mesh->Peek_Model();
+	MeshModelClass * model = mesh->Peek_Draw_Model();
 	const bool skin = model->Get_Flag(MeshGeometryClass::SKIN) != 0;
 	/* A material override (a tread's scrolling coordinates) only moves the coordinates of a stage 0
 		 linear offset mapper, and no piece taken reads those: an opaque piece writes depth alone and an
@@ -3152,7 +3153,7 @@ void DX8MeshRendererClass::Flush_Shadow_Casters()
 #if defined(__linux__) || defined(ZH_RENDERER_SDL_VULKAN)
 			if (_ShadowCasterGroups[_ShadowCasterInstances[index].Group].FallbackQueued) continue;
 #endif
-			MeshModelClass * model = mesh->Peek_Model();
+			MeshModelClass * model = mesh->Peek_Draw_Model();
 			DX8PolygonRendererListIterator it(&(model->PolygonRendererList));
 			for (; !it.Is_Done(); it.Next()) {
 				DX8TextureCategoryClass::Queue_Render_Task(it.Peek_Obj(), mesh);
