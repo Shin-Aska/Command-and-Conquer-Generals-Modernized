@@ -1,4 +1,5 @@
 #include "Platform/WaterLegacyHooks.h"
+#include "Platform/RenderParticles.h"
 #include "LegacyRenderDispatch.h"
 #include "Common/Errors.h"
 #include "Platform/OptionalAllocation.h"
@@ -803,12 +804,18 @@ void PosixDevice9::Refuse_Draw(const std::string &reason)
 	}
 }
 
+static const char *draw_trace()
+{
+	static const char *trace = std::getenv("ZH_GPU_TRACE");
+	return trace;
+}
+
 // A development aid until A3d's capture: ZH_GPU_TRACE="1024x1024" prints the state of each draw whose
 // stage-0 texture is that size, once per distinct program pair and texture, with its first vertices.
 void PosixDevice9::Trace_Draw_If_Asked(const DrawCall &call, const std::string &programs,
 	PosixVertexBuffer9 *vertex_buffer, unsigned int stride)
 {
-	static const char *trace = getenv("ZH_GPU_TRACE");
+	const char *trace = draw_trace();
 	if (trace == NULL || Textures[0] == NULL || Textures[0]->GetType() != D3DRTYPE_TEXTURE) {
 		return;
 	}
@@ -1108,6 +1115,61 @@ bool PosixDevice9::Draw_Ordered_Rigid(const RigidOrderedRanges::Range *ranges,
     return accepted;
 }
 
+namespace {
+// A depth-sorted volley can switch between the same few particle states thousands
+// of times. Keep the order, but resolve each state and stage the two streams once.
+// No resource is owned here. Both the sorter's scope and the GPU batch must match.
+struct SortedParticleDraws {
+	struct Source {
+		PosixVertexBuffer9 *vb;
+		PosixIndexBuffer9 *ib;
+		unsigned vertexStart, indexStart, stride, fvf;
+	};
+	struct Slot {
+		unsigned state;
+		SdlRecordedDraw draw;
+		bool receivesSun;
+	};
+	static constexpr unsigned Capacity = 64;
+	Slot slots[Capacity];
+	SdlGpuFrame *frame;
+	uint64_t batch;
+	Source source;
+	unsigned vbVersion, ibVersion, vertexOffset, indexOffset;
+	SdlTarget target;
+	bool sunReady;
+
+	Slot &slot(unsigned state) { return slots[state % Capacity]; }
+
+	bool matches(SdlGpuFrame *gpu, const SdlTarget &to, bool sun, const Source &input) const
+	{
+		return frame == gpu && batch == gpu->Batch() && sunReady == sun
+			&& target.Colour == to.Colour && target.Depth == to.Depth
+			&& target.Width == to.Width && target.Height == to.Height
+			&& source.vb == input.vb && source.ib == input.ib
+			&& source.vertexStart == input.vertexStart && source.indexStart == input.indexStart
+			&& source.fvf == input.fvf && source.stride == input.stride
+			&& vbVersion == input.vb->storage().version() && ibVersion == input.ib->storage().version();
+	}
+
+	void stage(SdlGpuFrame *gpu, const SdlTarget &to, bool sun, const Source &input,
+		const RenderParticles::SortedBatch &sorted)
+	{
+		for (auto &entry : slots) entry.state = RenderParticles::SortedBatch::Uncached;
+		frame = gpu;
+		batch = gpu->Batch();
+		target = to;
+		sunReady = sun;
+		source = input;
+		vbVersion = input.vb->storage().version();
+		ibVersion = input.ib->storage().version();
+		const unsigned vBytes = sorted.vertices * input.stride, iBytes = sorted.indices * 2;
+		memcpy(gpu->Stage(vBytes, vertexOffset), input.vb->storage().bytes() + input.vertexStart, vBytes);
+		memcpy(gpu->Stage(iBytes, indexOffset), input.ib->storage().bytes() + input.indexStart, iBytes);
+	}
+};
+}
+
 RenderResult PosixDevice9::Gpu_Draw(const DrawCall &call, bool allowTerrainRelief)
 {
 	const bool directTerrain = SdlGpuDirectTerrain::ActiveOwner == this;
@@ -1210,6 +1272,50 @@ RenderResult PosixDevice9::Gpu_Draw(const DrawCall &call, bool allowTerrainRelie
 	if (!Resolve_Target(target, target_refusal)) {
 		Refuse_Draw("the render target: " + target_refusal);
 		return D3D_OK;
+	}
+
+	static thread_local SortedParticleDraws particles;
+	auto *sorted = RenderParticles::SortedBatch::Current;
+	SortedParticleDraws::Slot *particle = nullptr;
+	SortedParticleDraws::Source particleSource;
+	// Unlit particles use the vertex colours (including smoke glow). Lit meshes
+	// can depend on the lights left enabled by intervening draws.
+	if (sorted && sorted->state != RenderParticles::SortedBatch::Uncached && !directTerrain
+		&& !SunActive && !RenderStates[D3DRS_LIGHTING] && !VertexShader && !PixelShader
+		&& !SkinBinding.count && !call.OrderedCount
+		&& !draw_trace() && !Capture_Is_Asked() && !ProfileVertexStaging && !FailNextVertexStage
+		&& !SpriteRefusalForTest && !ModelRefusalForTest && !ModelEffect
+		// Very small diagnostic limits would cause many uploads of the same geometry.
+		&& (!Gpu->Batch_Draw_Limit() || Gpu->Batch_Draw_Limit() >= 512)
+		&& call.Indexed && !call.UserVertices && call.Type == D3DPT_TRIANGLELIST
+		&& call.BaseVertex >= 0 && call.StartIndex >= sorted->first && Streams[0] && Indices
+		&& uint64_t(call.MinVertex) + call.VertexCount <= sorted->vertices
+		&& uint64_t(sorted->first) + reads <= sorted->indices) {
+		auto *vb = static_cast<PosixVertexBuffer9 *>(Streams[0]);
+		auto *ib = static_cast<PosixIndexBuffer9 *>(Indices);
+		const uint64_t start = StreamOffsets[0] + uint64_t(call.BaseVertex) * StreamStrides[0];
+		const uint64_t first = uint64_t(call.StartIndex - sorted->first) * 2;
+		if (is_dynamic(vb) && is_dynamic(ib) && ib->format() == D3DFMT_INDEX16
+			&& !vb->storage().lockCount() && !ib->storage().lockCount()
+			&& start + uint64_t(sorted->vertices) * StreamStrides[0] <= vb->storage().length()
+			&& first + uint64_t(sorted->indices) * 2 <= ib->storage().length()) {
+			particleSource = {vb, ib, unsigned(start), unsigned(first), StreamStrides[0], FVF};
+			particle = &particles.slot(sorted->state);
+			if (!sorted->fresh && particles.matches(Gpu, target, SunReady, particleSource)
+				&& particle->state == sorted->state) {
+				particle->draw.First = sorted->first;
+				particle->draw.Count = reads;
+				Gpu->Set_Target(target);
+				Gpu->Record_Draw(particle->draw);
+				++DrawsRecorded;
+				if (particle->receivesSun) {
+					++SunSolidReceivers;
+					if (Sun_Camera_Space()) ++SunCameraReceivers;
+					if (RenderStates[D3DRS_ALPHABLENDENABLE]) ++SunAlphaReceivers;
+				}
+				return D3D_OK;
+			}
+		}
 	}
 
     const bool foam_requested = EngineShader_Reads_Scene_Depth(static_cast<EngineShaderProgram>(pixel_engine));
@@ -2014,7 +2120,19 @@ RenderResult PosixDevice9::Gpu_Draw(const DrawCall &call, bool allowTerrainRelie
         key = instanceKey;
         orderedInstanced = true;
     }
-    if (directTerrain) {
+	if (particle) {
+		// Resolving a texture can flush the batch. Validate the offsets again here.
+		if (sorted->fresh || !particles.matches(Gpu, target, SunReady, particleSource)) {
+			particles.stage(Gpu, target, SunReady, particleSource, *sorted);
+			sorted->fresh = false;
+		}
+		draw.VertexOffset = particles.vertexOffset;
+		draw.IndexOffset = particles.indexOffset;
+		draw.IndexSize = 2;
+		draw.BaseVertex = 0;
+		draw.First = sorted->first;
+		draw.Count = reads;
+	} else if (directTerrain) {
         if (!SdlGpuDirectTerrain::Stage(Gpu, draw)) return D3D_OK;
     } else {
 	// The vertices: a static buffer's copy is bound where the stream points, and a dynamic buffer's or
@@ -2180,7 +2298,7 @@ RenderResult PosixDevice9::Gpu_Draw(const DrawCall &call, bool allowTerrainRelie
 	}
 
 	} // ordinary geometry staging
-	Trace_Draw_If_Asked(call, vertex_program->Key + " | " + pixel_program->Key,
+	if (draw_trace()) Trace_Draw_If_Asked(call, vertex_program->Key + " | " + pixel_program->Key,
 		vertex_buffer, stride);
 	if (Capture_Is_Asked()) {
 		// The signature: both programs' keys, and the pipeline key's bytes (the pipeline's states, formats
@@ -2652,7 +2770,10 @@ RenderResult PosixDevice9::Gpu_Draw(const DrawCall &call, bool allowTerrainRelie
         if (pixel_program->UniformBuffers)
             blocks[count++] = {1, 0, &pixel_constants, sizeof(pixel_constants)};
         if (!Gpu->Record_Native_Draw(target, draw, blocks, count)) return D3D_OK;
-    } else if (!splitAircraft) Gpu->Record_Draw(draw);
+    } else if (!splitAircraft) {
+		Gpu->Record_Draw(draw);
+		if (particle) *particle = {sorted->state, draw, combiner.ShadowReceiving};
+	}
 	if (water_draw) Post_Water_Surface(target, draw, key);
 #if defined(ZH_SDL_GPU_VULKAN_SIDECAR)
 	if (water_draw && Water_Bank_Is_Asked())

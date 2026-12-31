@@ -1162,8 +1162,20 @@ static void Flush_Sorting_Batch(const TempIndexStruct* entries,unsigned entry_co
 	unsigned index_cursor=0;
 	unsigned vertex_cursor=0;
 	unsigned run_class=overlapping_node_class[entries[0].idx];
+#if defined(ZH_RENDERER_SDL_GPU)
+	RenderParticles::SortedBatch batch(vertex_count,index_count,entry_count>128);
+#endif
 	const auto draw_run=[&]() {
 		SortingNodeStruct* node=overlapping_nodes[run_class];
+#if defined(ZH_RENDERER_SDL_GPU)
+		// Only repeatable particle states. Scene readers, render targets and animated
+		// material mappers must still be resolved at their original point in the stream.
+		const bool reusable=(node->quads || node->streak_steps)
+			&& !(overlapping_node_state[run_class]&SortingRendererClass::SORT_WIDE_STATE_FIXED)
+			&& !(node->sorting_state.material && node->sorting_state.material->Are_Mappers_Time_Variant());
+		batch.first=run_first_index;
+		batch.state=reusable ? run_class : RenderParticles::SortedBatch::Uncached;
+#endif
 		Draw_Run(node,run_first_index,(index_cursor-run_first_index)/3,run_first_vertex,vertex_cursor-run_first_vertex);
 	};
 	for (unsigned e=0;e<entry_count;++e) {

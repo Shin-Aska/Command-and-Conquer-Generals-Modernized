@@ -126,6 +126,69 @@ static int gpu()
     CHECK(draw(true,true,0.5f,0.8f)!=fire);
     for(unsigned fault:{1u,2u,4u,8u})CHECK(draw(false,true,0.5f,0.8f,false,false,fault)==hard);
 
+    // Interleave overlapping smoke and fire, with nonzero stream, base vertex and index offsets.
+    // An alias in the small state table, a buffer rewrite or a flush must not reuse stale data.
+    auto sortedParticles=[&](bool reuse,bool split) {
+        RenderPost::Settings settings;device->Begin_Post(settings);
+        const auto view=device->Begin_Post_View(true,1,100,false);
+        frame->Set_Target(frame->Back_Buffer_Target());frame->Clear_Back_Buffer(true,true,false,0,1,0);
+        RenderParticles::TakeSceneDepth(device);
+        constexpr unsigned runs=7, count=runs*3;
+        Vertex vertices[count+2]={};
+        uint16_t indices[count+2]={};
+        for(unsigned i=0;i<runs;++i) {
+            const unsigned colour=0x60402010u+i*0x0005070au;
+            Vertex *v=vertices+2+3*i;
+            v[0]={-2,-2,2,0,0,1,colour,0,1,.5f,17.7f};
+            v[1]={ 6,-2,2,0,0,1,colour,2,1,.5f,17.7f};
+            v[2]={-2, 6,2,0,0,1,colour,0,-1,.5f,17.7f};
+        }
+        for(unsigned i=0;i<count;++i)indices[2+i]=i;
+        IDirect3DVertexBuffer9 *vb=nullptr;IDirect3DIndexBuffer9 *ib=nullptr;
+        const auto usage=D3DUSAGE_DYNAMIC|D3DUSAGE_WRITEONLY;
+        CHECK(device->CreateVertexBuffer(sizeof(vertices),usage,0,D3DPOOL_DEFAULT,&vb,nullptr)==D3D_OK);
+        CHECK(device->CreateIndexBuffer(sizeof(indices),usage,D3DFMT_INDEX16,D3DPOOL_DEFAULT,&ib,nullptr)==D3D_OK);
+        const auto write=[](auto *buffer,const auto &data) {
+            void *dst=nullptr;CHECK(buffer->Lock(0,sizeof(data),&dst,D3DLOCK_DISCARD)==D3D_OK);
+            std::memcpy(dst,data,sizeof(data));CHECK(buffer->Unlock()==D3D_OK);
+        };
+        write(vb,vertices);write(ib,indices);
+        CHECK(device->SetStreamSource(0,vb,sizeof(Vertex),sizeof(Vertex))==D3D_OK);
+        CHECK(device->SetIndices(ib)==D3D_OK);
+        const unsigned recorded=device->Draws_Recorded();
+        {
+            RenderParticles::SortedBatch batch(count,count,reuse);
+            for(unsigned i=0;i<runs;++i) {
+                if(i==3 && split)CHECK(frame->Flush());
+                if(i==5) {
+                    for(unsigned j=2+3*i;j<count+2;++j)vertices[j].colour=0x80305010u;
+                    write(vb,vertices);
+                }
+                const bool fire=i==1 || i==4;
+                RenderParticles::SetSoftParticles(device,!fire);RenderParticles::SetFireLook(device,fire);
+                state(D3DRS_SRCBLEND,fire?D3DBLEND_ONE:D3DBLEND_SRCALPHA);
+                state(D3DRS_DESTBLEND,fire?D3DBLEND_ONE:D3DBLEND_INVSRCALPHA);
+                batch.first=3*i;
+                batch.state=fire?(i==1?2:65):1;
+                const auto before=frame->Stage_Offset_Next();
+                CHECK(device->DrawIndexedPrimitive(D3DPT_TRIANGLELIST,1,batch.first,3,2+batch.first,1)==D3D_OK);
+                if(reuse && (i==2 || i==6) && (!frame->Batch_Draw_Limit() || frame->Batch_Draw_Limit()>=512))
+                    CHECK(frame->Stage_Offset_Next()==before);
+            }
+        }
+        CHECK(!RenderParticles::SortedBatch::Current);
+        CHECK(device->Draws_Recorded()==recorded+runs);
+        device->SetStreamSource(0,nullptr,0,0);device->SetIndices(nullptr);
+        vb->Release();ib->Release();
+        RenderParticles::SetSoftParticles(device,false);RenderParticles::SetFireLook(device,false);
+        std::vector<uint8_t> pixels;CHECK(frame->Read_Back(frame->Back_Buffer(),16,16,pixels));
+        device->End_Post_View(view);return pixels;
+    };
+    const auto reference=sortedParticles(false,false);
+    CHECK(reference.size()==16*16*4 && reference[0]);
+    CHECK(sortedParticles(true,false)==reference);
+    CHECK(sortedParticles(true,true)==reference);
+
     // Exercise the geometry cut on the actual native device. A quad covering the
     // target must retain its dry half and write no fragments below the waterline.
     auto waterQuad=[&](bool clip) {
