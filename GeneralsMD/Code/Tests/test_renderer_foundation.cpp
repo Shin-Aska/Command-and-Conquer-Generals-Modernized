@@ -612,6 +612,15 @@ static void check_regional_planting()
     CHECK(!frost(Biome::Winter,Winterberry,true,255));
     CHECK(!frost(Biome::Alpine,Heather,true,100));
 
+    // Existing planting files address palette slots by number, including the alternate forms.
+    Plan seasonal;
+    CHECK(seasonal.read("[Ice.map]\nWinter 64 65 8\n4 17 S 1 9.8\n","Ice.map",64,65,8));
+    const auto heath=seasonal.choose(site,cell,fp::WOODLAND,false,site.tuft,101,false);
+    CHECK(heath.model==WinterHeath && heath.alternate && heath.size==9.8f);
+    CHECK(seasonal.read("[Fall.map]\nAutumn 64 65 8\n4 17 S 0 9.1\n","Fall.map",64,65,8));
+    const auto blueberry=seasonal.choose(site,cell,fp::WOODLAND,false,site.tuft,101,false);
+    CHECK(blueberry.model==LowbushBlueberry && !blueberry.alternate && blueberry.size==9.1f);
+
     // Every biome can select all three local species without an authored map.
     // Wetland and oasis plants stay on the bank, and grain companions in fields.
     bool seen[Models]={};
@@ -637,6 +646,7 @@ static void check_regional_planting()
         }
     }
     for(int m=SeaGrape;m<Fern;++m) CHECK(seen[m]);
+    CHECK(seen[GoldenBracken]);
 }
 
 static void check_grass_mix()
@@ -737,6 +747,25 @@ static void check_cover_and_radiation()
         const Mesh mesh=model==artwork::Fern ? artwork::fern() : artwork::shrub(model,body,alternate);
         CHECK(!mesh.vertices.empty() && !mesh.indices.empty());
         CHECK(mesh.vertices.size()<=65535 && mesh.indices.size()%3==0);
+        if(model==artwork::WinterHeath || model==artwork::LowbushBlueberry ||
+           model==artwork::GoldenBracken || model==artwork::ThornAcacia) {
+            // A low, spreading silhouette with leaves near the ground, even in the smaller form.
+            float top=0,left=0,right=0,front=0,back=0;
+            unsigned leaves=0,low=0;
+            for(const auto& v:mesh.vertices) {
+                top=(std::max)(top,v.position.z);
+                left=(std::min)(left,v.position.x);
+                right=(std::max)(right,v.position.x);
+                front=(std::min)(front,v.position.y);
+                back=(std::max)(back,v.position.y);
+                if(v.tint>>24) { // leaf cutout
+                    ++leaves;
+                    if(v.position.z<.3f) ++low;
+                }
+            }
+            CHECK(top<1.f && (std::min)(right-left,back-front)>1.5f*top);
+            CHECK(low*8>leaves);
+        }
         for(const auto& v:mesh.vertices) {
             CHECK(std::isfinite(v.position.x+v.position.y+v.position.z));
             CHECK(v.position.z<artwork::CrownHeight && v.position.z>-1.f);
@@ -1005,7 +1034,7 @@ static void check_vegetation_effects()
     for(size_t i=0;i<saved.size();++i) restored.restore(saved[i],i);
     CHECK(restored.shocks.empty() && restored.blasts==0 && restored.radiationZones.empty());
     CHECK(restored.surface.ash.size()==field.surface.ash.size());
-    // Both baked saplings and drawable trees use the permanent burn mask.
+    // Both baked ground cover and drawable trees use the permanent burn mask.
     // A shock alone or a temporary scorch must not remove a living root.
     for (const auto* scene:{&field,&restored}) {
         CHECK(scene->surface.consumesTree(center));

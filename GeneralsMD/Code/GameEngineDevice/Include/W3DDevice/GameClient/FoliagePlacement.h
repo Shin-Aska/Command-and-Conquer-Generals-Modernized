@@ -47,9 +47,11 @@ namespace FoliagePlacement
 	const int ATLAS_COLUMNS = 4;
 	const int ATLAS_ROWS = 8;		///< 1024 by 2048, cells of 256
 
-	/// Atlas cells past the grass's 0-7 (0-3 green, 4-5 dry, 6-7 flowering).
+	/// Atlas cells. The first eight are grass (0-3 green, 4-5 dry, 6-7 flowering).
 	enum AtlasCell
 	{
+		ATLAS_DRY_SHORT = 4,
+		ATLAS_DRY_TALL = 5,
 		ATLAS_SHRUB_LEAFY = 8,
 		ATLAS_SHRUB_SCRUB = 9,
 		ATLAS_SHRUB_BERRY = 10,
@@ -61,15 +63,14 @@ namespace FoliagePlacement
 		ATLAS_BUSH_GREEN = 16,	///< a bush's canopy from above, laid over the dome meshes
 		ATLAS_BUSH_DRY = 17,
 		ATLAS_FERN = 18,				///< rooted like a tuft
-		ATLAS_SAPLING = 19,			///< a young conifer, rooted
 		ATLAS_LEAF_LITTER = 20,	///< from above, under broadleaf trees
 		ATLAS_NEEDLE_LITTER = 21,	///< from above, under conifers
 		ATLAS_LOG = 22,					///< a mossy fallen log from above, lying corner to corner
 		ATLAS_STUMP = 23,				///< rooted
-		ATLAS_DEAD_BARK = 24,		///< bleached dead wood, tiling; the firs' trunks too
+		ATLAS_DEAD_BARK = 24,		///< bleached dead wood, tiling
 		// 25 to 29 unused
-		ATLAS_FIR_SPIRE = 30,		///< the crown tuft, bottom rooted
-		ATLAS_FIR_WHORL = 31		///< a tier from above: a starburst of needles over the whole cell, centred
+		ATLAS_NEEDLE_TIP = 30,		///< a needle shoot, bottom rooted
+		ATLAS_NEEDLE_SPRAY = 31		///< a spray of needles from above, centred
 	};
 
 	/// A cell's bytes.
@@ -522,7 +523,7 @@ namespace FoliagePlacement
 		if (pick < 0.70f)
 			t.atlasCell = (int)(kh & 3);
 		else if (pick < 0.88f)
-			t.atlasCell = 4 + (int)(kh & 1);
+			t.atlasCell = ATLAS_DRY_SHORT + (int)(kh & 1);
 		else
 			t.atlasCell = 6 + (int)(kh & 1);
 		t.mirror = (kh & 4) != 0;
@@ -541,15 +542,15 @@ namespace FoliagePlacement
 		PIECE_BOULDER,	///< a big rock mesh, resting at the foot of a cliff
 		PIECE_LITTER,		///< leaves or needles under trees, a flat card
 		PIECE_FERN,			///< rooted cards, under trees
-		PIECE_SAPLING,	///< a young conifer at a grove's edge, rooted cards
+		PIECE_WINTERGREEN,	///< low evergreen berries at the edge of a grove
 		PIECE_LOG,			///< a fallen log in a grove, a flat card
 		PIECE_STUMP,		///< rooted cards, in a grove
-		PIECE_DEAD_TREE,	///< a bleached leafless tree, where no unit goes, on dry ground
-		PIECE_FIR,				///< a snowy fir, where no unit goes, on snow
+		PIECE_DRY_GRASS,	///< bunchgrass on dry borders and impassable slopes
+		PIECE_SNOW_SHRUB,	///< low juniper on snowy borders and impassable slopes
 		PIECE_KINDS
 	};
 
-	/// Cards thin out with distance; solid things (bushes, rocks, logs, saplings) stand at any
+	/// Cards thin out with distance; solid things (bushes, rocks, logs) stand at any
 	/// distance, so nothing a unit could seem to drive through comes and goes.
 	inline bool pieceThins(Piece piece)
 	{
@@ -598,19 +599,16 @@ namespace FoliagePlacement
 		return (Bare)(cell[BYTE_KIND] & KIND_BARE_MASK);
 	}
 
-	/// Ground no unit reaches: an impassable cell or the border strip.  Big trees stand only here, so
-	/// nothing drives through a trunk or hides under a fir.  The lane beside a cliff (KIND_HUG) is open
-	/// ground and is left to the stones.
+	/// The border strip and impassable cells. The lane beside a cliff (KIND_HUG) stays open.
 	inline bool unreachable(const unsigned char *cell)
 	{
 		return (cell[BYTE_FLAGS] & CF_CLIFF) != 0 || (cell[BYTE_KIND] & KIND_BORDER) != 0;
 	}
 
-	/// The pieces drawn out to the far radius and never folded: big enough to be seen from as far as
-	/// the map's own trees.
+	/// Border plants drawn out to the far radius and never folded.
 	inline bool pieceFar(Piece piece)
 	{
-		return piece == PIECE_DEAD_TREE || piece == PIECE_FIR;
+		return piece == PIECE_DRY_GRASS || piece == PIECE_SNOW_SHRUB;
 	}
 
 	/// The cards lying flat on the ground.  Everything else stands up and casts into the sun's map;
@@ -620,7 +618,7 @@ namespace FoliagePlacement
 		return piece == PIECE_TWIGS || piece == PIECE_PEBBLES || piece == PIECE_LITTER || piece == PIECE_LOG;
 	}
 
-	/// Keep the trees together so a lighting change can invalidate just their
+	/// Keep the border meshes together so a lighting change can invalidate just their
 	/// chunks. Only light ground cover is thinned to meet the view's budget.
 	enum PieceGroup
 	{
@@ -686,7 +684,7 @@ namespace FoliagePlacement
 		mergeAdjacent(out);
 	}
 
-	/// Dry ground a dead tree belongs on: desert and sand, and rock or dirt the class calls sandstone.
+	/// Dry ground for bunchgrass: desert and sand, and rock or dirt the class calls sandstone.
 	inline bool dryGround(const unsigned char *cell)
 	{
 		const Bare bare = cellBare(cell);
@@ -749,8 +747,7 @@ namespace FoliagePlacement
 		const unsigned char flags = cell[BYTE_FLAGS];
 		const bool foot = (flags & CF_CLIFF_FOOT) != 0;
 		const int trees = cell[BYTE_CANOPY];
-		// open white snow keeps its floor bare: no bush, fern, sapling, litter, log or stump on it, only
-		// firs and stones, or they sit on it as black specks; patchy snow among grass keeps them
+		// Open snow keeps its floor bare. Patchy snow among grass keeps the understory.
 		const bool ground = hasGround(cell) && !whiteGround(cell);
 		switch (piece)
 		{
@@ -760,24 +757,23 @@ namespace FoliagePlacement
 				return 0.f;
 			// Keep the sparse dry scrub on desert maps, with gaps between thickets.
 			return ShrubSite(x,y,cell).chance() * (cell[BYTE_GRASS] ? 1.f : .35f);
-		// a grove's floor, a thicket under the trees: bushes and ferns, saplings where it thins out,
+		// a grove's floor, a thicket under the trees: bushes and ferns, wintergreen where it thins out,
 		// litter only under the canopy of three trees or more (round a lone trunk it read as a rust
 		// spot), the odd log and stump where it is thick
 		case PIECE_LITTER:
 			return (ground && trees >= 3) ? 0.45f : 0.0f;
 		case PIECE_FERN:
 			return (ground && trees > 0) ? (trees >= 3 ? 0.35f : 0.06f * trees) : 0.0f;
-		case PIECE_SAPLING:
+		case PIECE_WINTERGREEN:
 			return ground ? (trees == 2 ? 0.12f : (trees >= 3 ? 0.03f : 0.0f)) : 0.0f;
 		case PIECE_LOG:
 			return (ground && trees >= 3) ? 0.012f : 0.0f;
 		case PIECE_STUMP:
 			return (ground && trees >= 2) ? 0.012f : 0.0f;
-		// big trees where no unit goes: dead ones in loose groups of one to three on dry ground,
-		// snowy firs in clumps of a few on snow
-		case PIECE_DEAD_TREE:
+		// Loose groups of bunchgrass on dry ground and clumps of juniper on snow.
+		case PIECE_DRY_GRASS:
 			return (unreachable(cell) && dryGround(cell) && blockActive(x, y, 5, SALT_PIECE + 0x51, 0.3f)) ? 0.06f : 0.0f;
-		case PIECE_FIR:
+		case PIECE_SNOW_SHRUB:
 			return (unreachable(cell) && cellBare(cell) == BARE_SNOW && blockActive(x, y, 4, SALT_PIECE + 0x52, 0.35f))
 				? 0.25f : 0.0f;
 		case PIECE_TWIGS: return cell[BYTE_TWIGS] / 255.0f * ((flags & CF_EDGE) ? 0.05f : 0.02f);
@@ -897,7 +893,7 @@ namespace FoliagePlacement
 		out[BUSH_TOP][2] = 0.86f + 0.08f * unit(hash(variant, 82, SALT_ROCK + 2));
 	}
 
-	/// A tree of our own, about one unit tall, standing on its origin.  Each vertex carries the atlas
+	/// A generated clump of foliage, about one unit tall, standing on its origin.  Each vertex carries the atlas
 	/// cell its u, v (0..1 inside the cell) belong to and an outward normal.
 	struct TreeVertex
 	{
@@ -913,124 +909,12 @@ namespace FoliagePlacement
 		std::vector<unsigned short> indices;
 	};
 
-	const int DEAD_TREE_VARIANTS = 6;
-	const int FIR_VARIANTS = 4;
-
-	/// A tapered prism from a to b, radius ra to rb, sides round, the cell wrapped once round it and
-	/// once along it.
-	inline void addLimb(TreeMesh &m, const float a[3], const float b[3], float ra, float rb, int sides, int cell)
-	{
-		float d[3] = { b[0] - a[0], b[1] - a[1], b[2] - a[2] };
-		const float len = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
-		if (len <= 0.0f)
-			return;
-		d[0] /= len; d[1] /= len; d[2] /= len;
-		const float side[3] = { fabsf(d[2]) < 0.9f ? 0.0f : 1.0f, 0.0f, fabsf(d[2]) < 0.9f ? 1.0f : 0.0f };
-		float e1[3] = { d[1] * side[2] - d[2] * side[1], d[2] * side[0] - d[0] * side[2], d[0] * side[1] - d[1] * side[0] };
-		const float l1 = sqrtf(e1[0] * e1[0] + e1[1] * e1[1] + e1[2] * e1[2]);
-		e1[0] /= l1; e1[1] /= l1; e1[2] /= l1;
-		const float e2[3] = { d[1] * e1[2] - d[2] * e1[1], d[2] * e1[0] - d[0] * e1[2], d[0] * e1[1] - d[1] * e1[0] };
-		const unsigned short first = (unsigned short)m.vertices.size();
-		for (int end = 0; end < 2; ++end)
-			for (int i = 0; i <= sides; ++i)
-			{
-				const float t = 6.2831853f * i / sides, c = cosf(t), s = sinf(t);
-				const float n[3] = { e1[0] * c + e2[0] * s, e1[1] * c + e2[1] * s, e1[2] * c + e2[2] * s };
-				const float *at = end ? b : a;
-				const float r = end ? rb : ra;
-				TreeVertex v = { at[0] + n[0] * r, at[1] + n[1] * r, at[2] + n[2] * r, n[0], n[1], n[2],
-					(float)i / sides, end ? 0.0f : 1.0f, cell };
-				m.vertices.push_back(v);
-			}
-		for (int i = 0; i < sides; ++i)
-		{
-			const unsigned short a0 = (unsigned short)(first + i), a1 = (unsigned short)(a0 + 1);
-			const unsigned short b0 = (unsigned short)(a0 + sides + 1), b1 = (unsigned short)(b0 + 1);
-			const unsigned short tri[6] = { a0, a1, b1, a0, b1, b0 };
-			m.indices.insert(m.indices.end(), tri, tri + 6);
-		}
-	}
-
-	/// A dead tree: a trunk in three bends, three to five gnarled branches off its upper half, each
-	/// in two bends with one or two twigs off it.  Six sided trunk, five sided limbs, 130 to 240 faces.
-	inline void deadTreeMesh(int variant, TreeMesh &m)
-	{
-		m.vertices.clear();
-		m.indices.clear();
-		int salt = 0;
-		#define DT_U() unit(hash(variant, salt++, SALT_ROCK + 3))
-		float joints[4][3] = { { 0.0f, 0.0f, -0.05f } };
-		float dir[3] = { 0.0f, 0.0f, 1.0f };
-		float radius[4];
-		radius[0] = 0.055f + 0.015f * DT_U();
-		for (int s = 0; s < 3; ++s)
-		{
-			dir[0] += 0.5f * (DT_U() - 0.5f);
-			dir[1] += 0.5f * (DT_U() - 0.5f);
-			const float l = sqrtf(dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]);
-			dir[0] /= l; dir[1] /= l; dir[2] /= l;
-			const float len = 0.26f + 0.06f * DT_U();
-			for (int k = 0; k < 3; ++k)
-				joints[s + 1][k] = joints[s][k] + dir[k] * len;
-			radius[s + 1] = radius[0] * (0.8f - 0.17f * s);
-			addLimb(m, joints[s], joints[s + 1], radius[s], radius[s + 1], 6, ATLAS_DEAD_BARK);
-		}
-		const int branches = 3 + (int)(hash(variant, 99, SALT_ROCK + 3) % 3);
-		for (int k = 0; k < branches; ++k)
-		{
-			// off the upper two bends
-			const int seg = 1 + (int)(DT_U() * 2.0f) % 2;
-			const float f = 0.3f + 0.6f * DT_U();
-			float p[3];
-			for (int i = 0; i < 3; ++i)
-				p[i] = joints[seg][i] + (joints[seg + 1][i] - joints[seg][i]) * f;
-			const float r0 = (radius[seg] + (radius[seg + 1] - radius[seg]) * f) * 0.6f;
-			const float az = 6.2831853f * (k + 0.3f * (DT_U() - 0.5f)) / branches;
-			float tilt = 0.6f + 0.5f * DT_U();
-			float bend[3] = { cosf(az) * sinf(tilt), sinf(az) * sinf(tilt), cosf(tilt) };
-			const float length = 0.3f + 0.2f * DT_U();
-			float q[3];
-			for (int i = 0; i < 3; ++i)
-				q[i] = p[i] + bend[i] * length * 0.55f;
-			addLimb(m, p, q, r0, r0 * 0.6f, 5, ATLAS_DEAD_BARK);
-			// the gnarl: the second bend turns away and droops or climbs
-			tilt += 0.5f * (DT_U() - 0.3f);
-			const float az2 = az + 0.6f * (DT_U() - 0.5f);
-			const float bend2[3] = { cosf(az2) * sinf(tilt), sinf(az2) * sinf(tilt), cosf(tilt) };
-			float tip[3];
-			for (int i = 0; i < 3; ++i)
-				tip[i] = q[i] + bend2[i] * length * 0.45f;
-			addLimb(m, q, tip, r0 * 0.6f, r0 * 0.15f, 5, ATLAS_DEAD_BARK);
-			const int twigs = 1 + (int)(DT_U() * 2.0f) % 2;
-			for (int j = 0; j < twigs; ++j)
-			{
-				const float azt = az + (j == 0 ? 0.9f : -0.9f) + 0.3f * (DT_U() - 0.5f);
-				const float tt = tilt * 0.7f;
-				const float td[3] = { cosf(azt) * sinf(tt), sinf(azt) * sinf(tt), cosf(tt) };
-				float twig[3];
-				for (int i = 0; i < 3; ++i)
-					twig[i] = q[i] + td[i] * length * 0.4f;
-				addLimb(m, q, twig, r0 * 0.4f, r0 * 0.1f, 5, ATLAS_DEAD_BARK);
-			}
-		}
-		#undef DT_U
-	}
-
-	/// The fir in units of its height, which the buffer makes 46 to 52 like the retail pines.
-	const float FIR_TRUNK_RADIUS = 0.012f;	///< about 0.6 units at the foot, to a point at the top
-	const float FIR_LEAN = 0.02f;						///< the trunk's top off the axis at most
-	const float FIR_BARE_LOW = 0.25f;				///< bare trunk under the lowest tier's hanging corners, 25 to 40%
-	const float FIR_BARE_SPREAD = 0.15f;
-	const float FIR_TIER_STEP = 0.065f;			///< a tier every 3.2 units
-	const int FIR_TIERS_MIN = 10;
-	const int FIR_TIERS_MAX = 14;
-	const float FIR_TOP_TIER = 0.93f;
-	const float FIR_REACH_LOW = 0.21f;			///< a tier's corner from the trunk, lowest tier: about 1 wide to 3 high
-	const float FIR_REACH_TOP = 0.05f;			///< and top tier, linear between
-	const float FIR_DROOP_LOW = 0.349f;			///< the hanging corners, 20 degrees at the lowest tier
-	const float FIR_DROOP_TOP = 0.593f;			///< to 34 at the top
-	const float FIR_TIER_OFFSET = 0.03f;		///< a tier's centre off the trunk at most, 1.5 units
-	const float FIR_TUFT = 0.08f;						///< the crown tuft's height and width
+	const float PLANT_SINK = .5f;
+	const int CLUMP_VARIANTS = 6;
+	const float WINTERGREEN_HEIGHT = 7.5f;
+	const float DRY_GRASS_HEIGHT = 8.f;
+	const int SNOW_SHRUB_VARIANTS = 4;
+	const float SNOW_SHRUB_HEIGHT = 9.f;
 
 	/// One whole atlas cell as a quad: the cell's point (anchorU, anchorV) at anchor, across along
 	/// the cell's u, down along its v, every corner lit by normal (a unit vector).
@@ -1051,60 +935,65 @@ namespace FoliagePlacement
 		m.indices.insert(m.indices.end(), tri, tri + 6);
 	}
 
-	/// A snowy fir as the retail pines are made: a pale bark spike, a bare stretch of trunk, then
-	/// ten tiers a step or less apart, each one square whorl card centred on the trunk and folded along a diagonal
-	/// into a tent, the other two corners hanging 20 degrees at the bottom to 34 at the top, and a
-	/// tuft of two crossed cards on top.  32 to 36 faces.
-	inline void firMesh(int variant, TreeMesh &m)
+	/// Lean the outer sprays away from the root so the plant still has
+	/// volume when seen from above. The two centre shoots set its height.
+	inline void clumpMesh(Piece piece, int variant, TreeMesh &m)
 	{
 		m.vertices.clear();
 		m.indices.clear();
-		int salt = 0;
-		#define FIR_U() unit(hash(variant, salt++, SALT_ROCK + 4))
-		const float leanAngle = 6.2831853f * FIR_U(), lean = FIR_LEAN * FIR_U();
-		const float trunkBase[3] = { 0.0f, 0.0f, -0.05f };
-		const float trunkTop[3] = { cosf(leanAngle) * lean, sinf(leanAngle) * lean, FIR_TOP_TIER + FIR_TUFT * 0.5f };
-		addLimb(m, trunkBase, trunkTop, FIR_TRUNK_RADIUS, 0.0f, 4, ATLAS_DEAD_BARK);
-		// the lowest tier's hanging corners at the bare height, so the droop hides none of it
-		const float bare = FIR_BARE_LOW + FIR_BARE_SPREAD * FIR_U() + FIR_REACH_LOW * tanf(FIR_DROOP_LOW);
-		int tiers = (int)((FIR_TOP_TIER - bare) / FIR_TIER_STEP + 1.5f);
-		tiers = tiers < FIR_TIERS_MIN ? FIR_TIERS_MIN : (tiers > FIR_TIERS_MAX ? FIR_TIERS_MAX : tiers);
-		for (int k = 0; k < tiers; ++k)
+		auto sample = [variant](int i) { return unit(hash(variant, i, SALT_ROCK + 3)); };
+		const float root[3] = {0, 0, 0};
+		const bool berry = piece == PIECE_WINTERGREEN;
+		const int sprays = 7 + variant % 3;
+		for (int i = 0; i < sprays; ++i)
 		{
-			const float rise = (float)k / (tiers - 1);
-			const float z = bare + (FIR_TOP_TIER - bare) * rise;
-			const float reach = FIR_REACH_LOW + (FIR_REACH_TOP - FIR_REACH_LOW) * rise;
-			const float droop = FIR_DROOP_LOW + (FIR_DROOP_TOP - FIR_DROOP_LOW) * rise;
-			// the trunk leans, so each tier follows it, plus its own small offset
-			const float offAngle = 6.2831853f * FIR_U(), off = FIR_TIER_OFFSET * FIR_U();
-			const float cx = trunkTop[0] * z + cosf(offAngle) * off, cy = trunkTop[1] * z + sinf(offAngle) * off;
-			const float yaw = 6.2831853f * FIR_U();
-			const unsigned short first = (unsigned short)m.vertices.size();
-			for (int corner = 0; corner < 4; ++corner)
-			{
-				// corners 0 and 2 are the fold, 1 and 3 hang
-				const float a = yaw + 1.5707963f * corner, c = cosf(a), s = sinf(a);
-				const bool hangs = (corner & 1) != 0;
-				const float drop = hangs ? reach * tanf(droop) : 0.0f;
-				const float tilt = hangs ? droop : 0.0f;
-				TreeVertex t = { cx + c * reach, cy + s * reach, z - drop, c * sinf(tilt), s * sinf(tilt), cosf(tilt),
-					(corner == 1 || corner == 2) ? 1.0f : 0.0f, corner >= 2 ? 1.0f : 0.0f, ATLAS_FIR_WHORL };
-				m.vertices.push_back(t);
-			}
-			const unsigned short tri[6] = { first, (unsigned short)(first + 1), (unsigned short)(first + 2),
-				first, (unsigned short)(first + 2), (unsigned short)(first + 3) };
-			m.indices.insert(m.indices.end(), tri, tri + 6);
+			const bool inner = i < 2;
+			const float angle = inner ? i * 1.5707963f : (i + .35f * sample(3*i)) * 6.2831853f / (sprays - 2);
+			const float c = cosf(angle), s = sinf(angle);
+			const float reach = inner ? .12f : .68f + .39f * sample(3*i + 1);
+			const float rise = inner ? 1.f : .54f + .31f * sample(3*i + 2);
+			const float width = berry ? 1.32f : 1.f;
+			const float across[3] = {-s * width, c * width, 0};
+			const float down[3] = {-c * reach, -s * reach, -rise};
+			const float normal[3] = {.6f*c, .6f*s, .8f};
+			const int cell = berry ? ATLAS_SHRUB_BERRY : (inner ? ATLAS_DRY_TALL : ATLAS_DRY_SHORT);
+			addCellQuad(m, root, .5f, 1.f, across, down, normal, cell);
 		}
-		const float tuftYaw = 6.2831853f * FIR_U();
-		const float tuftRoot[3] = { trunkTop[0], trunkTop[1], FIR_TOP_TIER - FIR_TUFT * 0.25f };
-		for (int card = 0; card < 2; ++card)
+	}
+
+	/// Low alpine juniper. The shoots fan out from a common root. Overlapping
+	/// sprays give the clump a broad, irregular crown when viewed from above.
+	inline void snowShrubMesh(int variant, TreeMesh &m)
+	{
+		m.vertices.clear();
+		m.indices.clear();
+		auto sample = [variant](int i) { return unit(hash(variant, i, SALT_ROCK + 4)); };
+		const float root[3] = {0, 0, 0};
+		const int shoots = 7 + variant % 3;
+		for (int i = 0; i < shoots; ++i)
 		{
-			const float a = tuftYaw + 1.5707963f * card, c = cosf(a), s = sinf(a);
-			const float across[3] = { c * FIR_TUFT, s * FIR_TUFT, 0.0f }, down[3] = { 0.0f, 0.0f, -FIR_TUFT };
-			const float normal[3] = { -s * 0.6f, c * 0.6f, 0.8f };
-			addCellQuad(m, tuftRoot, 0.5f, 1.0f, across, down, normal, ATLAS_FIR_SPIRE);
+			const float angle = (i + .4f * sample(3*i)) * 6.2831853f / shoots;
+			const float c = cosf(angle), s = sinf(angle);
+			const float reach = .58f + .42f * sample(3*i + 1);
+			const float rise = .38f + .34f * sample(3*i + 2);
+			const float across[3] = {-s, c, 0};
+			const float down[3] = {-c * reach, -s * reach, -rise};
+			const float normal[3] = {.6f*c, .6f*s, .8f};
+			addCellQuad(m, root, .5f, 1.f, across, down, normal, ATLAS_NEEDLE_TIP);
 		}
-		#undef FIR_U
+		for (int i = 0; i < 4; ++i)
+		{
+			const float angle = i * 2.0943951f + sample(30 + i);
+			const float c = cosf(angle), s = sinf(angle);
+			const float offset = i == 3 ? .08f : .32f + .19f * sample(38 + i);
+			const float width = .92f + .29f * sample(42 + i);
+			const float height = i == 3 ? 1.f : .58f + .23f * sample(34 + i);
+			const float centre[3] = {c * offset, s * offset, height - .22f};
+			const float across[3] = {-s * width, c * width, 0};
+			const float down[3] = {c * width, s * width, -.44f};
+			const float normal[3] = {.28f*c, .28f*s, .96f};
+			addCellQuad(m, centre, .5f, .5f, across, down, normal, ATLAS_NEEDLE_SPRAY);
+		}
 	}
 
 	inline int rockCell(Rock rock)

@@ -81,6 +81,7 @@
 #include "Platform/RenderTypes.h"
 
 #include <algorithm>
+#include <string>
 #include <string.h>
 
 using namespace FoliagePlacement;
@@ -96,23 +97,15 @@ static_assert(ROCK_VARIANTS == 8 && ROCK_CORNERS == 12, "W3DGrassBuffer::m_rockC
 #define TUFT_HALF_WIDTH			0.52f		///< of the height: an atlas cell is 256 wide and 246 to the root
 #define TUFT_SINK						0.6f		///< a card's foot under the ground at each corner, so its cut edge never shows
 #define FERN_HEIGHT					8.0f		///< big enough to read as a thicket under the trees
-#define SAPLING_HEIGHT			13.0f
 #define STUMP_HEIGHT				3.5f
 #define LITTER_HALF					3.5f		///< at the largest; a patch is 0.6 to 1 of it
 #define LITTER_TINT					0.65f		///< how far litter goes toward the ground's own colour, darkened: shaded ground, not a spot
 #define LITTER_SHADE				0.7f		///< that colour's darkening
 #define LITTER_GREY					0.4f		///< and how much of its saturation it loses
 #define LOG_HALF						6.0f		///< the log lies corner to corner, so about seventeen long
-#define DEAD_TREE_HEIGHT		29.0f		///< at scale one: two to three tanks, so it reads from the default camera
-// The whorl painting is the retail pines' olive as it stands (opaque mean about 120/130/68).  On white
-// snow this frosts it toward their snowy firs' 150/158/135.
-#define FIR_FROSTED					Vector3(1.25f, 1.21f, 2.0f)
-#define FIR_WOOD						Vector3(1.1f, 1.06f, 1.08f)	///< the bleached bark to the retail pines' pale 167/156/147
-#define FIR_DARK						0.8f		///< the drooping corners turned away from the sun
-#define FIR_HEIGHT					49.0f		///< at scale one: the retail pines and firs stand 46 to 52
-#define FIR_HEIGHT_SPREAD		0.24f		///< of the piece's scale's spread: 46 to 52 over the scales
-#define DEAD_BLEACH					1.3f		///< sun-bleached wood, over the bark painting
-#define TREE_SINK						0.5f		///< a trunk's foot under the ground
+// Keep the lower shoots green and brighten the exposed sprays on snow.
+#define JUNIPER_GREEN				Vector3(.58f, .86f, 1.72f)
+#define JUNIPER_FROST				Vector3(.84f, .96f, 2.4f)
 #define BUSH_TINT						0.5f		///< how far a green bush takes the grass's hue under it
 #define BUSH_BRIGHT					1.12f		///< and how much brighter it is for it
 #define TWIG_HALF						3.5f		///< half the side of the flat card, at scale one
@@ -131,7 +124,8 @@ static_assert(ROCK_VARIANTS == 8 && ROCK_CORNERS == 12, "W3DGrassBuffer::m_rockC
 #define ROOT_SHADE					0.65f		///< the roots' share of the light
 #define NORMAL_TO_UP				0.5f		///< how far a card's normal goes from the ground's toward straight up
 #define EDGE_FADE_CELLS			12			///< the heightmap's last cells, over which the cover thins to nothing
-#define BIG_MESH_REACH			16.0f		///< how far a fir's tiers or a dead tree's branches lean past its chunk
+#define BIG_MESH_REACH			16.0f		///< how far branches reach past a chunk
+#define PROP_CHUNK_HEADROOM	73.5f		///< preserve the original view and shadow culling bounds as the plants change
 #define GUST_WAVE						220.0f	///< length of one gust across the field
 #define SWAY_GAIN						2.5f		///< of the breeze's intensity: grass gives more than a tree
 #define SWAY_MAX						0.7f		///< radians
@@ -423,11 +417,12 @@ W3DGrassBuffer::W3DGrassBuffer(BaseHeightMapRenderObjClass *terrain) :
 	for (Int v = 0; v < ROCK_VARIANTS; v++) {
 		rockCorners(v, m_rockCorners[v]);
 	}
-	for (Int v = 0; v < DEAD_TREE_VARIANTS; v++) {
-		deadTreeMesh(v, m_deadTrees[v]);
+	for (Int v = 0; v < CLUMP_VARIANTS; v++) {
+		clumpMesh(PIECE_DRY_GRASS, v, m_dryGrass[v]);
+		clumpMesh(PIECE_WINTERGREEN, v, m_wintergreen[v]);
 	}
-	for (Int v = 0; v < FIR_VARIANTS; v++) {
-		firMesh(v, m_firs[v]);
+	for (Int v = 0; v < SNOW_SHRUB_VARIANTS; v++) {
+		snowShrubMesh(v, m_snowShrubs[v]);
 	}
 }
 
@@ -487,7 +482,7 @@ void W3DGrassBuffer::takeGrid(const W3DGrassBuffer &from)
 	m_cells = from.m_cells;
 	m_openGround = from.m_openGround;
 	m_footprints = from.m_footprints;
-	m_cloudPanels = from.m_cloudPanels;
+	m_backdrops = from.m_backdrops;
 	m_propChunks = from.m_propChunks;
 	m_bladeStyles = from.m_bladeStyles;
 	m_grassChunks = from.m_grassChunks;
@@ -509,8 +504,8 @@ void W3DGrassBuffer::clear(void)
 	m_openGround.clear();
 	m_footprints.clear();
 	m_nextFootprints.clear();
-	m_cloudPanels.clear();
-	m_nextCloudPanels.clear();
+	m_backdrops.clear();
+	m_nextBackdrops.clear();
 	m_propChunks.clear();
 	m_bladeStyles.clear();
 	m_grassChunks = {};
@@ -527,7 +522,7 @@ void W3DGrassBuffer::releaseSlot(Slot &slot)
 #if defined(ZH_RENDERER_SDL_GPU)
 	std::vector<veg::Plant>().swap(slot.plants);
 #endif
-	std::vector<Slot::TreeSite>().swap(slot.treeSites);
+	std::vector<Slot::PropSite>().swap(slot.propSites);
 	REF_PTR_RELEASE(slot.contact);
 	slot.contactCells = 0;
 	REF_PTR_RELEASE(slot.vb);
@@ -670,7 +665,7 @@ void W3DGrassBuffer::classify(WorldHeightMap *map, const W3DTreeBuffer *trees)
 		for (Int x = 0; x < m_width - 1; x++) {
 			const Int ndx = y * m_width + x;
 			// the heightmap's last EDGE_FADE_CELLS lose more cells the nearer the edge, everything a cell
-			// grows with them (the border's dead trees and firs too), so the cover ends in a ragged fringe and
+			// grows with them (the border's bunchgrass and snow shrubs too), so the cover ends in a ragged fringe and
 			// not a straight line where the land past the edge carries on bare
 			const Int edgeCells = min(min(x, y), min(m_width - 2 - x, m_height - 2 - y));
 			if (edgeCells < EDGE_FADE_CELLS
@@ -823,7 +818,7 @@ void W3DGrassBuffer::flagNeighbours(WorldHeightMap *map)
 //-------------------------------------------------------------------------------------------------
 /** The trees over every cell: how many of the map's trees stand within GROVE_RADIUS of its middle,
 	and whether most of them are conifers.  That is what a grove's floor grows from (FoliagePlacement's
-	litter, ferns, saplings, logs and stumps, and the thinner grass under the canopy). */
+	litter, ferns, wintergreen, logs and stumps, and the thinner grass under the canopy). */
 //-------------------------------------------------------------------------------------------------
 void W3DGrassBuffer::addGroves(const W3DTreeBuffer *trees)
 {
@@ -925,11 +920,11 @@ void W3DGrassBuffer::logCounts(void)
 	}
 	m_anyFoliage = total > 0;
 	DEBUG_LOG(("GROUNDFOLIAGE %d of %d cells: %d tufts, %d shrubs, %d twigs, %d pebbles, %d stones, %d boulders, "
-		"%d litter, %d ferns, %d saplings, %d logs, %d stumps, %d dead trees, %d firs\n",
+		"%d litter, %d ferns, %d wintergreen, %d logs, %d stumps, %d dry tussocks, %d snow shrubs\n",
 		cells, m_width * m_height, counts[PIECE_TUFT], counts[PIECE_SHRUB], counts[PIECE_TWIGS],
 		counts[PIECE_PEBBLES], counts[PIECE_STONE], counts[PIECE_BOULDER], counts[PIECE_LITTER],
-		counts[PIECE_FERN], counts[PIECE_SAPLING], counts[PIECE_LOG], counts[PIECE_STUMP],
-		counts[PIECE_DEAD_TREE], counts[PIECE_FIR]));
+		counts[PIECE_FERN], counts[PIECE_WINTERGREEN], counts[PIECE_LOG], counts[PIECE_STUMP],
+		counts[PIECE_DRY_GRASS], counts[PIECE_SNOW_SHRUB]));
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -968,7 +963,57 @@ void W3DGrassBuffer::addStructureFootprint(const Coord3D &pos, Real major, Real 
 		angle, box != FALSE});
 }
 
-void W3DGrassBuffer::addCloudPanels(RenderObjClass *model)
+// Keep a posed copy of the slope, never a pointer into a drawable that the
+// cinematic can replace. Each root only tests faces in its own terrain chunk.
+struct W3DGrassBuffer::Mountain
+{
+	std::string name;
+	Matrix3D pose;
+	std::vector<std::vector<CinematicCloud::Triangle>> chunks;
+};
+
+void W3DGrassBuffer::addMountain(MeshClass *part)
+{
+	const Matrix3D &pose = part->Get_Transform();
+	if (!part->Is_Not_Hidden_At_All() || !m_chunksX || !m_chunksY) return;
+	for (const auto &cached : m_backdrops.mountains) {
+		if (cached->name == part->Get_Name() && cached->pose == pose) {
+			m_nextBackdrops.mountains.push_back(cached);
+			return;
+		}
+	}
+
+	auto *mesh = part->Peek_Model();
+	if (mesh->Get_Vertex_Count() <= 0 || mesh->Get_Polygon_Count() <= 0) return;
+	auto mountain = std::make_shared<Mountain>();
+	mountain->name = part->Get_Name();
+	mountain->pose = pose;
+	mountain->chunks.resize(m_chunksX * m_chunksY);
+	const auto *vertices = mesh->Get_Vertex_Array();
+	const auto *faces = mesh->Get_Polygon_Array();
+	std::vector<CinematicCloud::Triangle::Point> points(mesh->Get_Vertex_Count());
+	for (Int i = 0; i < mesh->Get_Vertex_Count(); ++i) {
+		Vector3 p;
+		Matrix3D::Transform_Vector(pose, vertices[i], &p);
+		points[i] = {p.X, p.Y, p.Z};
+	}
+	auto chunk = [&](Real value) { return Int(std::floor((value / MAP_XY_FACTOR + m_border) / CHUNK_CELLS)); };
+	for (Int i = 0; i < mesh->Get_Polygon_Count(); ++i) {
+		const auto &f = faces[i];
+		if (size_t(f[0]) >= points.size() || size_t(f[1]) >= points.size() || size_t(f[2]) >= points.size()) continue;
+		const auto &a = points[f[0]], &b = points[f[1]], &c = points[f[2]];
+		const Int x0 = max(0, chunk(min(a[0], min(b[0], c[0]))));
+		const Int y0 = max(0, chunk(min(a[1], min(b[1], c[1]))));
+		const Int x1 = min(m_chunksX - 1, chunk(max(a[0], max(b[0], c[0]))));
+		const Int y1 = min(m_chunksY - 1, chunk(max(a[1], max(b[1], c[1]))));
+		for (Int y = y0; y <= y1; ++y)
+			for (Int x = x0; x <= x1; ++x)
+				mountain->chunks[y * m_chunksX + x].push_back({a, b, c});
+	}
+	m_nextBackdrops.mountains.push_back(mountain);
+}
+
+void W3DGrassBuffer::addBackdropPanels(RenderObjClass *model)
 {
 	if (!model || !model->Is_Not_Hidden_At_All() || model->Class_ID() != RenderObjClass::CLASSID_HLOD) return;
 	auto *hlod = static_cast<HLodClass *>(model);
@@ -979,9 +1024,16 @@ void W3DGrassBuffer::addCloudPanels(RenderObjClass *model)
 		auto *part = hlod->Peek_Lod_Model(lod, i);
 		if (!part || part->Class_ID() != RenderObjClass::CLASSID_MESH) continue;
 		const auto *mesh = static_cast<MeshClass *>(part)->Peek_Model();
-		if (!mesh || mesh->Get_Vertex_Count() != 4 || mesh->Get_Polygon_Count() != 2) continue;
+		if (!mesh) continue;
+		if (CinematicCloud::mountainMesh(part->Get_Name())) {
+			addMountain(static_cast<MeshClass *>(part));
+			continue;
+		}
+		if (mesh->Get_Vertex_Count() != 4 || mesh->Get_Polygon_Count() != 2) continue;
+		if (mesh->Has_Texture_Array(0, 0)) continue;
 		const auto *texture = mesh->Peek_Single_Texture();
-		if (!texture || !CinematicCloud::matches(part->Get_Name(), texture->Get_Texture_Name().Peek_Buffer())) continue;
+		const char *path = texture ? texture->Get_Texture_Name().Peek_Buffer() : "";
+		if (!CinematicCloud::matches(part->Get_Name(), path)) continue;
 
 		// BIAK01 animates this bone and its local centre is offset from the pivot.
 		const Matrix3D &tm = part->Get_Transform();
@@ -993,28 +1045,51 @@ void W3DGrassBuffer::addCloudPanels(RenderObjClass *model)
 		Matrix3D::Transform_Vector(tm, box.Center, &c);
 		const Vector3 u = tm.Get_X_Vector() * box.Extent.X;
 		const Vector3 v = tm.Get_Y_Vector() * box.Extent.Y;
-		m_nextCloudPanels.push_back({{c.X,c.Y,c.Z}, {u.X,u.Y,u.Z}, {v.X,v.Y,v.Z}});
+		m_nextBackdrops.panels.push_back({{c.X,c.Y,c.Z}, {u.X,u.Y,u.Z}, {v.X,v.Y,v.Z}});
 	}
+}
+
+bool W3DGrassBuffer::Backdrops::intersects(Int key, Real x, Real y, Real ground, Real top) const
+{
+	if (CinematicCloud::intersects(panels, x, y, ground, top)) return true;
+	for (const auto &m : mountains)
+		if (CinematicCloud::crossesMountain(m->chunks[key], x, y, ground, top)) return true;
+	return false;
+}
+
+bool W3DGrassBuffer::nearBackdrop(Int key, const Backdrops &backdrops) const
+{
+	for (const auto &m : backdrops.mountains)
+		if (!m->chunks[key].empty()) return true;
+	if (backdrops.panels.empty()) return false;
+	const AABoxClass box = chunkBox(key);
+	for (const auto &panel : backdrops.panels)
+		if (panel.overlapsChunk(box.Center.X, box.Center.Y, CHUNK_CELLS * MAP_XY_FACTOR * 0.5f)) return true;
+	return false;
 }
 
 void W3DGrassBuffer::applyStructureFootprints(void)
 {
-	// A moving cloud only invalidates a resident chunk when a tree actually
-	// enters or leaves the union. Colour and sun casters share the same slot.
-	if (m_nextCloudPanels != m_cloudPanels) {
+	// A newly covered chunk needs its small props checked once. After that
+	// only rebuild when a prop starts or stops piercing a visible backdrop.
+	if (m_nextBackdrops.panels != m_backdrops.panels || m_nextBackdrops.mountains != m_backdrops.mountains) {
 		for (Slot &slot : m_slots) {
 			if (slot.key < 0 || slot.footprintChanged) continue;
-			for (const auto &p : slot.treeSites) {
-				if (CinematicCloud::intersects(m_cloudPanels, p.x, p.y, p.ground, p.top) !=
-					CinematicCloud::intersects(m_nextCloudPanels, p.x, p.y, p.ground, p.top)) {
+			if (!nearBackdrop(slot.key, m_backdrops)) {
+				slot.footprintChanged = nearBackdrop(slot.key, m_nextBackdrops);
+				continue;
+			}
+			for (const auto &p : slot.propSites) {
+				if (m_backdrops.intersects(slot.key, p.x, p.y, p.ground, p.top) !=
+					m_nextBackdrops.intersects(slot.key, p.x, p.y, p.ground, p.top)) {
 					slot.footprintChanged = TRUE;
 					break;
 				}
 			}
 		}
-		m_cloudPanels.swap(m_nextCloudPanels);
+		std::swap(m_backdrops, m_nextBackdrops);
 	}
-	m_nextCloudPanels.clear();
+	m_nextBackdrops.clear();
 
 	if (m_nextFootprints == m_footprints) {
 		m_nextFootprints.clear();
@@ -1155,11 +1230,11 @@ void W3DGrassBuffer::prepareCover(WorldHeightMap *map)
 			m_seasonalChunks.include(i,j,m_width,m_height,z-5.f,z+5.f);
 			m_coverCells[n]|=DORMANT_GRASS;
 		}
-		// Shrubs use world cells. The historical fern and sapling hashes
+		// Shrubs use world cells. The fern and wintergreen hashes
 		// include the border, just like the non-instanced prop pass.
 		const bool shrub=piecePresent(x,y,PIECE_SHRUB,cell);
 		const bool fern=piecePresent(i,j,PIECE_FERN,cell);
-		const bool palm=warm(m_biome) && piecePresent(i,j,PIECE_SAPLING,cell);
+		const bool palm=warm(m_biome) && piecePresent(i,j,PIECE_WINTERGREEN,cell);
 		if (!shrub && !fern && !palm) continue;
 
 		auto &chunk=m_coverChunks[(j/COVER_CELLS)*across+i/COVER_CELLS];
@@ -1201,7 +1276,7 @@ void W3DGrassBuffer::prepareCover(WorldHeightMap *map)
 			if (fern) place(placeTuft(i,j,pieceSlot(PIECE_FERN)),true);
 		}
 		if (palm) {
-			const auto t=placeTuft(i,j,pieceSlot(PIECE_SAPLING));
+			const auto t=placeTuft(i,j,pieceSlot(PIECE_WINTERGREEN));
 			if (m_biome==Biome::Desert) add(t,{Sagebrush,8.4f*t.scale});
 			else add(t,{m_biome==Biome::Oasis?DatePalm:FanPalm,9.1f*t.scale});
 		}
@@ -1626,39 +1701,33 @@ void W3DGrassBuffer::appendShrubLeaves(Slot &slot)
 }
 
 //-------------------------------------------------------------------------------------------------
-/** One of our own trees (a dead one, a snowy fir), turned, scaled to height and stood on the drawn
-	ground TREE_SINK into it, lit from its own normals. */
+/** Stand a clump of foliage on the drawn ground and light it from its own normals. */
 //-------------------------------------------------------------------------------------------------
-Bool W3DGrassBuffer::addTreeMesh(const TreeMesh &mesh, Real x, Real y, Real ground, Real yaw, Real height, const Vector3 &tint,
-	const Vector3 &woodTint, Real dark, Real branchWidth)
+Bool W3DGrassBuffer::addPlantMesh(const TreeMesh &mesh, Real x, Real y, Real ground, Real yaw, Real height, const Vector3 &tint,
+	Bool juniper)
 {
 	if (m_vertices.size() + mesh.vertices.size() > MAX_CHUNK_VERTICES
 		|| m_indices.size() + mesh.indices.size() > MAX_CHUNK_INDICES) {
 		return FALSE;
 	}
 	const Real c = WWMath::Cos(yaw), s = WWMath::Sin(yaw);
-	const Real rootZ = ground - TREE_SINK;
-	const TreeShade canopy(x, y, false, m_treeLighting);
+	const Real rootZ = ground - PLANT_SINK;
+	const TreeShade canopy(x, y, false, juniper && m_treeLighting);
+	const Real sway = juniper ? 0.f : (Real)swayType(x, y, m_swayDirX, m_swayDirY, GUST_WAVE);
 	const UnsignedShort first = (UnsignedShort)m_vertices.size();
-	for (size_t i = 0; i < mesh.vertices.size(); i++) {
-		TreeVertex t = mesh.vertices[i];
-		if (branchWidth!=1.f && t.cell==ATLAS_FIR_WHORL) {
-			t.x*=branchWidth;
-			t.y*=branchWidth;
-			t.z=1.f-1.09f*(1.f-t.z);
-		}
+	for (const TreeVertex &t : mesh.vertices) {
 		Real u0, v0, u1, v1;
 		atlasCorners(t.cell, u0, v0, u1, v1);
 		Vector3 normal(t.nx * c - t.ny * s, t.nx * s + t.ny * c, t.nz);
 		Real exposure;
-		UnsignedInt colour = lightRock(normal, t.cell == ATLAS_DEAD_BARK ? woodTint : tint, 1.0f, dark, &exposure);
-		if (m_treeLighting) colour = canopy.colour(colour, t.z, exposure);
-		if (m_leafLighting && (t.cell == ATLAS_FIR_WHORL || t.cell == ATLAS_FIR_SPIRE))
+		UnsignedInt colour = lightRock(normal, t.cell == ATLAS_NEEDLE_TIP ? JUNIPER_GREEN : tint, 1.f, .8f, &exposure);
+		if (juniper && m_treeLighting) colour = canopy.colour(colour, t.z, exposure);
+		if (juniper && m_leafLighting)
 			colour = Leaves::weights(colour,t.z,sqrtf(t.x*t.x+t.y*t.y)*height,exposure,true);
 		VertexFormatXYZNDUV1 v;
-		// Hold the heavy branches still. The outer needles have their own light motion.
+		// Juniper needles have their own motion. The lighter plants sway as a clump.
 		const Real pz = rootZ + t.z * height;
-		putVertex(v, x + (t.x * c - t.y * s) * height, y + (t.x * s + t.y * c) * height, pz, 0.0f, pz,
+		putVertex(v, x + (t.x * c - t.y * s) * height, y + (t.x * s + t.y * c) * height, pz, sway, juniper ? pz : rootZ,
 			colour, u0 + (u1 - u0) * t.u, v0 + (v1 - v0) * t.v);
 		m_vertices.push_back(v);
 	}
@@ -2181,7 +2250,7 @@ Bool W3DGrassBuffer::uploadContacts(Slot &slot, const BladeShade &shade)
 //-------------------------------------------------------------------------------------------------
 void W3DGrassBuffer::buildChunk(Slot &slot, Int key)
 {
-	slot.treeSites.clear();
+	slot.propSites.clear();
 	slot.key = key;
 	slot.dirty = FALSE;
 	memset(slot.groups, 0, sizeof(slot.groups));
@@ -2214,7 +2283,7 @@ void W3DGrassBuffer::buildChunk(Slot &slot, Int key)
 			for (Int p = PIECE_SHRUB; p < PIECE_KINDS; p++) {
 #if defined(ZH_RENDERER_SDL_GPU)
 				if (m_instanced && (p==PIECE_SHRUB || p==PIECE_FERN ||
-					(veg::planting::warm(m_biome) && (p==PIECE_FIR || p==PIECE_SAPLING)))) continue;
+					(veg::planting::warm(m_biome) && (p==PIECE_SNOW_SHRUB || p==PIECE_WINTERGREEN)))) continue;
 #endif
 				const Int offset = p == PIECE_SHRUB ? m_border : 0;
 				if (piecePresent(x - offset, y - offset, (Piece)p, cell)) {
@@ -2230,7 +2299,7 @@ void W3DGrassBuffer::buildChunk(Slot &slot, Int key)
 	if (m_scratch.empty()) {
 		return;
 	}
-	// Big trees first, the remaining fixed pieces, then the
+	// Border plants first, the remaining fixed pieces, then the
 	// upright and the flat cards, each by rank
 	std::sort(m_scratch.begin(), m_scratch.end(), [](const ChunkPiece &a, const ChunkPiece &b) {
 		if (a.group != b.group) return a.group < b.group;
@@ -2242,6 +2311,7 @@ void W3DGrassBuffer::buildChunk(Slot &slot, Int key)
 	});
 
 	WorldHeightMap *map = m_terrain->getMap();
+	const bool nearScenery = nearBackdrop(key, m_backdrops);
 	m_vertices.clear();
 	m_indices.clear();
 	for (size_t n = 0; n < m_scratch.size(); n++) {
@@ -2251,24 +2321,23 @@ void W3DGrassBuffer::buildChunk(Slot &slot, Int key)
 		const Tuft t = placeTuft(cp.x, cp.y, piece == PIECE_TUFT ? cp.k : pieceSlot(piece));
 		const Real wx = (cp.x - m_border + t.fx) * MAP_XY_FACTOR;
 		const Real wy = (cp.y - m_border + t.fy) * MAP_XY_FACTOR;
-		// Only generated trees that reach through the painted sky are hidden.
-		// Preserve the classified ground, including other pieces in this cell.
-		auto skipTree = [&](Real ground, Real top) {
-			const bool canBurn = piece == PIECE_SAPLING || piece == PIECE_FIR;
+		// Keep the classified ground intact. Colour and sun casters share this slot.
+		auto skipProp = [&](Real ground, Real top) {
+			const bool canBurn = piece == PIECE_WINTERGREEN || piece == PIECE_SNOW_SHRUB;
 			bool burned = false;
 #if defined(ZH_RENDERER_SDL_GPU)
 			burned = m_instanced && canBurn && m_field->surface.consumesTree({wx,wy,0});
 #endif
-			slot.treeSites.push_back({wx, wy, ground, top, canBurn, burned});
-			return burned || CinematicCloud::intersects(m_cloudPanels, wx, wy, ground, top);
+			if (canBurn || nearScenery) slot.propSites.push_back({wx, wy, ground, top, canBurn, burned});
+			return burned || (nearScenery && m_backdrops.intersects(key, wx, wy, ground, top));
 		};
 		const Int rockAtlas = rockCell((Rock)(cell[BYTE_FLAGS] & CF_ROCK_MASK));
 		const Int variant = (Int)(t.rank >> 24);
+		const size_t firstVertex = m_vertices.size(), firstIndex = m_indices.size();
 		Bool added = FALSE;
 		switch (piece) {
 		case PIECE_TUFT:
 		case PIECE_FERN:
-		case PIECE_SAPLING:
 		case PIECE_STUMP: {
 			const Vector3 normal = cellNormal(map, cp.x, cp.y, NORMAL_TO_UP);
 			UnsignedInt top = lightOn(normal, 1.0f);
@@ -2281,18 +2350,10 @@ void W3DGrassBuffer::buildChunk(Slot &slot, Int key)
 				const Real h = STUMP_HEIGHT * t.scale;
 				added = addCards(wx, wy, t.yaw, 2, h, h * 0.6f, TUFT_SINK, ATLAS_STUMP, t.mirror, 0.0f, top, root);
 			} else {
-				// green things under trees take the grass's hue under them, as the bushes do
 				const Vector3 tint = bushTint(map, wx, wy);
-				top = tinted(top, tint);
-				root = tinted(root, tint);
-				const Bool fern = piece == PIECE_FERN;
-				const Real h = (fern ? FERN_HEIGHT : SAPLING_HEIGHT) * t.scale;
-				if (!fern) {
-					const Real ground = m_terrain->getDrawnHeight(wx, wy);
-					if (skipTree(ground, ground - TUFT_SINK + h)) continue;
-				}
-				added = addCards(wx, wy, t.yaw, 2, h, h * (fern ? 0.6f : 0.4f), TUFT_SINK, fern ? ATLAS_FERN : ATLAS_SAPLING,
-					t.mirror, sway, top, root);
+				const Real h = FERN_HEIGHT * t.scale;
+				added = addCards(wx, wy, t.yaw, 2, h, h * .6f, TUFT_SINK, ATLAS_FERN, t.mirror, sway,
+					tinted(top, tint), tinted(root, tint));
 			}
 			break;
 		}
@@ -2310,29 +2371,23 @@ void W3DGrassBuffer::buildChunk(Slot &slot, Int key)
 				(cell[BYTE_FLAGS] & CF_CONIFER) ? ATLAS_NEEDLE_LITTER : ATLAS_LEAF_LITTER,
 				tinted(lightOn(cellNormal(map, cp.x, cp.y, 0.0f), 1.0f), litterTint(map, wx, wy)));
 			break;
-		case PIECE_DEAD_TREE: {
+		case PIECE_DRY_GRASS:
+		case PIECE_WINTERGREEN: {
+			const bool dry = piece == PIECE_DRY_GRASS;
 			const Real ground = m_terrain->getDrawnHeight(wx, wy);
-			const Real height = DEAD_TREE_HEIGHT * t.scale;
-			if (skipTree(ground, ground - TREE_SINK + height)) continue;
-			added = addTreeMesh(m_deadTrees[variant % DEAD_TREE_VARIANTS], wx, wy, ground, t.yaw * 4.0f, height,
-				Vector3(DEAD_BLEACH, DEAD_BLEACH, DEAD_BLEACH), Vector3(DEAD_BLEACH, DEAD_BLEACH, DEAD_BLEACH), ROCK_DARK);
+			const Real height = (dry ? DRY_GRASS_HEIGHT : WINTERGREEN_HEIGHT) * t.scale;
+			if (skipProp(ground, ground - PLANT_SINK + height)) continue;
+			const auto &mesh = (dry ? m_dryGrass : m_wintergreen)[variant % CLUMP_VARIANTS];
+			const Vector3 tint = dry ? Vector3(1.28f, 1.23f, 1.05f) : bushTint(map, wx, wy);
+			added = addPlantMesh(mesh, wx, wy, ground, t.yaw * 4.f, height, tint, FALSE);
 			break;
 		}
-		case PIECE_FIR: {
-			const Int form=variant%FIR_VARIANTS;
-			Real height=1.f+FIR_HEIGHT_SPREAD*(t.scale-1.f), width=1.f;
-			Vector3 frost=FIR_FROSTED;
-#if defined(ZH_RENDERER_SDL_GPU)
-			if (m_instanced && veg::planting::winter(m_biome)) {
-				height=(form==1?.55f:form==0?.79f:1.f)+.39f*(t.scale-1.f);
-				width=(m_biome==veg::planting::Biome::Snow?1.46f:1.33f)+.12f*(form%3);
-				frost.Set(.94f,1.18f,2.4f);
-			}
-#endif
+		case PIECE_SNOW_SHRUB: {
 			const Real ground = m_terrain->getDrawnHeight(wx, wy);
-			if (skipTree(ground, ground - TREE_SINK + FIR_HEIGHT*height)) continue;
-			added = addTreeMesh(m_firs[form], wx, wy, ground, t.yaw * 4.0f, FIR_HEIGHT*height,
-				whiteGround(cell) ? frost : Vector3(1.f,1.f,1.f), FIR_WOOD, FIR_DARK, width);
+			const Real height = SNOW_SHRUB_HEIGHT * t.scale;
+			if (skipProp(ground, ground - PLANT_SINK + height)) continue;
+			added = addPlantMesh(m_snowShrubs[variant % SNOW_SHRUB_VARIANTS], wx, wy, ground, t.yaw * 4.0f, height,
+				whiteGround(cell) ? JUNIPER_FROST : JUNIPER_GREEN, TRUE);
 			break;
 		}
 		case PIECE_LOG:
@@ -2361,6 +2416,18 @@ void W3DGrassBuffer::buildChunk(Slot &slot, Int key)
 		}
 		if (!added) {
 			break;	// the chunk is full: what is left is the last of the cards by rank
+		}
+		// USA03's painted terrain sits just 0.2 above the snow. Use the baked
+		// height of rocks and ground cards, including their slope and burial.
+		if (nearScenery && (pieceFlat(piece) || piece == PIECE_STONE || piece == PIECE_BOULDER)) {
+			const Real ground = m_terrain->getDrawnHeight(wx, wy);
+			Real top = ground;
+			for (size_t i = firstVertex; i < m_vertices.size(); ++i) top = max(top, m_vertices[i].z);
+			if (skipProp(ground, top)) {
+				m_vertices.resize(firstVertex);
+				m_indices.resize(firstIndex);
+				continue;
+			}
 		}
 		slot.ends.push_back((UnsignedInt)m_indices.size() | ((UnsignedInt)m_vertices.size() << 16));
 		slot.groups[cp.group]++;
@@ -2433,7 +2500,7 @@ void W3DGrassBuffer::drawGrass(CameraClass *camera, Int contentVersion, const Ma
 		m_propAshVersion = m_field->surface.ashVersion;
 		for (Slot &slot : m_slots) {
 			if (slot.key < 0) continue;
-			for (const auto &root : slot.treeSites) {
+			for (const auto &root : slot.propSites) {
 				if (root.canBurn && root.burned != m_field->surface.consumesTree({root.x,root.y,0})) {
 					slot.footprintChanged = TRUE;
 					break;
@@ -2797,7 +2864,7 @@ void W3DGrassBuffer::drawChunks(CameraClass *camera, const Matrix3D &world, cons
 	// a slot each, nearest first.  A dirty one rebakes BUILDS_PER_FRAME a frame and draws its old pieces
 	// meanwhile (a light or height change dirties every slot, and that stays two a frame).  A missing
 	// one, which draws nothing, bakes past that while BUILD_BUDGET_MS lasts: two a frame alone took a
-	// minimap jump's far firs 1 to 2 s to fill in.  The clock only paces the bake; nothing reaches logic.
+	// minimap jump's far props 1 to 2 s to fill in.  The clock only paces the bake; nothing reaches logic.
 	Int drawn = 0;
 	Int builds = 0;
 	Int wantedThin = 0;
@@ -2947,8 +3014,7 @@ Coord3D W3DGrassBuffer::drawFocus(CameraClass *camera) const
 }
 
 //-------------------------------------------------------------------------------------------------
-/** A chunk's box: its cells, the ground's whole height range and the tallest fir over it, and past
-	its edge by what a fir's tiers or a dead tree's branches lean over it. */
+/** Keep prop culling independent of which species were generated in the chunk. */
 //-------------------------------------------------------------------------------------------------
 AABoxClass W3DGrassBuffer::chunkBox(Int key) const
 {
@@ -2956,7 +3022,7 @@ AABoxClass W3DGrassBuffer::chunkBox(Int key) const
 	const Real origin = -m_border * MAP_XY_FACTOR;
 	const Real x0 = origin + (key % m_chunksX) * chunkWorld, y0 = origin + (key / m_chunksX) * chunkWorld;
 	const Real reach = BIG_MESH_REACH;
-	const Real minZ = m_terrain->getMinHeight(), maxZ = m_terrain->getMaxHeight() + FIR_HEIGHT * 1.5f;
+	const Real minZ = m_terrain->getMinHeight(), maxZ = m_terrain->getMaxHeight() + PROP_CHUNK_HEADROOM;
 	return AABoxClass(Vector3(x0 + chunkWorld * 0.5f, y0 + chunkWorld * 0.5f, (minZ + maxZ) * 0.5f),
 		Vector3(chunkWorld * 0.5f + reach, chunkWorld * 0.5f + reach, (maxZ - minZ) * 0.5f + 1.0f));
 }

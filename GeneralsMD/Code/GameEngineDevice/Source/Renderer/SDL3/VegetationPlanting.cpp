@@ -15,7 +15,7 @@ struct Palette {
 // The sizes are in world units. Each species has a sparse and a fuller form.
 constexpr Palette palettes[]={
     {"Coast",     {SeaGrape,ScrewPine,BeachMorningGlory}, {8.4f,8.8f,7.6f}},
-    {"Winter",    {SpruceSapling,TawnySedge,RedTwigDogwood}, {9.8f,7.5f,8.3f}},
+    {"Winter",    {WinterHeath,TawnySedge,RedTwigDogwood}, {9.8f,7.5f,8.3f}},
     {"Snow",      {WindBentPine,DwarfBirch,Cottongrass}, {8.2f,7.8f,7.1f}},
     {"Desert",    {Yucca,ThornAcacia,PricklyPear}, {7.8f,9.6f,8.5f}},
     {"Grassland", {Hazel,Clover,BlueLupine}, {8.6f,7.5f,6.7f}},
@@ -23,7 +23,7 @@ constexpr Palette palettes[]={
     {"Farmland",  {Blackberry,Thistle,FieldPoppy}, {7.8f,7.7f,7.8f}},
     {"Wetland",   {ElephantEars,RoyalFern,Pickerelweed}, {9.f,7.4f,7.9f}},
     {"Oasis",     {Tamarisk,Papyrus,Oleander}, {8.7f,8.6f,7.4f}},
-    {"Autumn",    {YoungBirch,VirginiaCreeper,Mushrooms}, {9.1f,7.2f,5.4f}}
+    {"Autumn",    {LowbushBlueberry,VirginiaCreeper,Mushrooms}, {9.1f,7.2f,5.4f}}
 };
 static_assert(std::size(palettes)==unsigned(Biome::Autumn)+1);
 
@@ -241,7 +241,7 @@ Planting Plan::choose(const ShrubSite& site,const unsigned char* cell,BladeStyle
             model=CopperFern;
             size*=1.11f;
         } else if(woody || (!fern && trees<=2 && pick<.068f)) {
-            model=AmberSapling;
+            model=GoldenBracken;
             size*=1.2f;
         } else if(!fern && pick>.79f && trees<2) model=CopperFern;
         break;

@@ -58,11 +58,11 @@ public:
     // Keep static undergrowth separate from the animated particles. A
     // moving vehicle or a puff of smoke must not upload every plant shadow.
     PackedQuad rootShadow(Model model,Vec root,float scale,Vec lay,float angle) const {
-        const bool tall=model==Fir || model==Snag;
+        const bool tall=model==Fir;
         const float radius=scale*(tall?.46f:model==Fern?.86f:1.27f);
         Vec pos=root+(lay*sinf(angle)-flat(scene.sun)*cosf(angle))*(scale*(tall?.42f:.25f));
         pos.z=scene.elevation(pos.x,pos.y)+(tall?1.1f:.48f);
-        const unsigned alpha=model==Snag?55:tall?109:model==Fern?75:158;
+        const unsigned alpha=tall?109:model==Fern?75:158;
         return pack(pos,colour({.031f,.045f,.026f},alpha),slope(pos,{radius,0,0}),
                     slope(pos,{0,radius*(tall?.75f:.86f),0}),-256,Shadow);
     }
@@ -460,7 +460,7 @@ void Frame::understory(const Interactions& world,const View& view,Foliage level)
     const bool lush=level==Foliage::Ultra;
     const auto& scene=world.scene;
     const Effects fx(*this,world,view,0,false);
-    constexpr Model models[]={Bush,Lilac,Brush,Fern,Fir,Snag};
+    constexpr Model models[]={Bush,Lilac,Brush,Fern,Fir,Bunchgrass};
     static_assert(std::size(models)==unsigned(Species::Count));
     for(unsigned i=0;i<scene.field.size();++i) {
         Patch block=scene.field[i];
@@ -472,7 +472,7 @@ void Frame::understory(const Interactions& world,const View& view,Foliage level)
             if(!lush && !plant.high) continue;
             Model model=models[int(plant.kind)];
             if(!lush && model==Lilac) model=Bush;
-            const bool tall=model==Fir || model==Snag;
+            const bool tall=model==Fir;
             const bool bush=isShrub(model);
             const float scale=plant.size*(lush && bush?1.14f:1.f);
             const auto root=plant.root;

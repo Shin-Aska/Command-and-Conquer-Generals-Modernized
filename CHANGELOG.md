@@ -14,8 +14,13 @@
   game speed and simulation rate. All four toxin clouds stay visible
   between sweeps in Modern graphics.
 
-- Decorative trees no longer poke through clouds in campaign cinematics.
-  They reappear when the clouds move away.
+- Ground cover no longer pokes through clouds, aerial backdrops, satellite
+  images or the avalanche slope in campaign cinematics. It reappears when
+  the scenery moves away.
+
+- **Ground Foliage** replaces decorative dead trees, firs and saplings
+  with low plants suited to each landscape. Thorn acacias grow bushier.
+  Trees placed by map designers keep their appearance and behavior.
 
 - **Model Detail** replaces **Distant Detail**. Four settings control how
   much detail distant units and buildings keep. Choose **Full Geometry**

@@ -2701,11 +2701,15 @@ void BaseHeightMapRenderObjClass::updateStructureFootprints()
 			m_grassBuffer->visibleUnit(*draw);
 		}
 #endif
-		if (!draw->isKindOf(KINDOF_STRUCTURE)) continue;
+		// The satellite photo panels are ordinary cinematic drawables, while
+		// the Earth, bomber and rocket sets are also structures.
+		const bool structure = draw->isKindOf(KINDOF_STRUCTURE);
+		const bool cinematic = grass && draw->getTemplate()->getName().startsWithNoCase("CINE_");
+		if (!structure && !cinematic) continue;
 		const Object *obj = draw->getObject();
 		if (!obj) continue;
 		const Coord3D *pos = obj->getPosition();
-		auto site = m_unseenConstruction.find({pos->x, pos->y});
+		auto site = structure ? m_unseenConstruction.find({pos->x, pos->y}) : m_unseenConstruction.end();
 		if (site != m_unseenConstruction.end())
 			site->second = obj->getID();
 
@@ -2716,6 +2720,13 @@ void BaseHeightMapRenderObjClass::updateStructureFootprints()
 			&& !(state.awaitingBuilder && obj->isLocallyControlled()))
 			continue;
 
+		if (cinematic) {
+			for (DrawModule **dm = draw->getDrawModulesNonDirty(); *dm; ++dm) {
+				if (auto *di = (*dm)->getObjectDrawInterface())
+					m_grassBuffer->addBackdropPanels(static_cast<W3DModelDraw *>(di)->getRenderObject());
+			}
+		}
+		if (!structure) continue;
 		const GeometryInfo &geom = obj->getGeometryInfo();
 		if (site != m_unseenConstruction.end()) {
 			// Map trees and props are felled once. Generated cover follows every cloak transition.
@@ -2723,17 +2734,9 @@ void BaseHeightMapRenderObjClass::updateStructureFootprints()
 			if (m_propBuffer) m_propBuffer->removePropsForConstruction(pos, geom, obj->getOrientation());
 			m_unseenConstruction.erase(site);
 		}
-		if (grass) {
+		if (grass)
 			m_grassBuffer->addStructureFootprint(*pos, geom.getMajorRadius(), geom.getMinorRadius(),
 				obj->getOrientation(), geom.getGeomType() == GEOMETRY_BOX);
-			// Cinematic sets can extend far beyond their small gameplay boxes.
-			if (draw->getTemplate()->getName().startsWithNoCase("CINE_")) {
-				for (DrawModule **dm = draw->getDrawModulesNonDirty(); *dm; ++dm) {
-					if (auto *di = (*dm)->getObjectDrawInterface())
-						m_grassBuffer->addCloudPanels(static_cast<W3DModelDraw *>(di)->getRenderObject());
-				}
-			}
-		}
 	}
 
 	// A failed placement or a building lost before it was seen never clears scenery.

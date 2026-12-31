@@ -129,33 +129,33 @@ struct PlantMesh {
         reduce(first, base,
                {0, 14, 16, 0, 16, 18, 0, 18, 19, 0, 19, 14, 28, 16, 14, 28, 18, 16, 28, 19, 18, 28, 14, 19});
     }
-    Mesh sapling() {
-        Vec bark = {.375f, .218f, .107f};
-        Vec center = {.035f, .05f, .08f};
-        Vec top = {.09f, .01f, 1.40f};
-        stem(center - z * .18f, top, .048f, .015f, bark * .66f, bark);
-        for (int i = 0; i < 9; i++) {
-            float r = i / 9.f;
-            Vec d = along(2.39f * i), s = axis(d);
-            Vec a = mix(center, top, .24f + r * .62f);
-            Vec b = a + d * ((.83f - r * .56f) * (.78f + .38f * noise(i, 2))) + z * (.25f + .27f * noise(i, 3));
-            Vec v = normalized(b - a);
-            stem(a, b, .024f, .009f, bark * .84f, bark);
-            for (int j = 0; j < 3; j++) {
-                float tilt = noise(i, j + 11) - .5f;
-                Vec at = mix(a, b, .35f + .3f * j),
-                    out = normalized(v * .46f + s * float(j - 1) + z * (.26f + .39f * tilt));
-                Vec end = at + out * (.36f + .13f * noise(i, j + 6));
-                stem(at, end, .011f, .003f, bark, bark);
-                for (int k = 0; k < 7; k++) {
-                    Vec root = mix(at, end, k / 7.f);
-                    float size = .22f + .1f * noise(j * 9 + i, k + 7);
-                    Vec dir = normalized(out * .76f + axis(out) * (k % 2 ? .92f : -.92f) +
-                                         z * (.44f * noise(i, j * 8 + k) - .28f));
-                    Vec gold = mix(Vec{.90f, .29f, .036f}, Vec{1.f, .905f, .18f}, .15f + .77f * noise(3 * i + j, k));
-                    leaf(root, root + dir * size, size * .40f, size * .18f, gold * .58f, gold * 1.14f);
+    // The outer fronds arch back down. The inner ones are still unfurling.
+    Mesh bracken() {
+        Vec stalk = {.54f, .32f, .105f};
+        for (int i = 0; i < 12; ++i) {
+            Vec d = along(i * 2.39996f + .38f * noise(i, 2)), side = axis(d);
+            float spread = (i + .5f) / 12.f;
+            float reach = (.33f + .78f * spread) * (.87f + .25f * noise(i, 3));
+            float rise = (.84f - .61f * spread) * (.83f + .24f * noise(i, 4));
+            auto arch = [&](float t) {
+                return d * (.07f + reach * t * (.48f + .52f * t)) +
+                       z * (rise * t + (.10f + .25f * spread) * sinf(3.14159f * t) - .045f);
+            };
+            Vec gold = mix({.77f, .325f, .057f}, {1.f, .78f, .22f}, noise(i, 5));
+            for (int j = 0; j < 8; ++j) {
+                float t = j * .125f;
+                Vec a = arch(t), b = arch(t + .125f);
+                stem(a, b, .018f - .014f * t, .016f - .014f * t, stalk, gold);
+                if (!j) continue;
+                Vec forward = normalized(b - a);
+                for (float sign : {-1.f, 1.f}) {
+                    float size = (.13f + .21f * sinf(3.14159f * t)) * (1.05f - .38f * t);
+                    Vec dir = normalized(forward * (.44f + .63f * t) + side * sign + z * (noise(i, j + 8) - .46f) * .5f);
+                    Vec p = mix(a, b, sign > 0 ? .15f : .42f);
+                    leaf(p, p + dir * size, size * .235f, .036f, gold * .59f, gold * (1.f + .18f * t));
                 }
             }
+            leaf(arch(.91f), arch(1.f) + d * .095f, .039f, .018f, gold * .76f, gold);
         }
         return finish();
     }
@@ -476,27 +476,74 @@ struct Cultivar : PlantMesh {
         }
     }
 
+    // A mat of evergreen shoots with small bells near the frosted tips.
+    void winterHeath() {
+        Vec dark = {.105f, .235f, .18f}, green = {.34f, .58f, .4f}, frost = {.88f, .94f, 1.f};
+        int shoots = full ? 17 : 12;
+        for (int i = 0; i < shoots; ++i) {
+            float spread = (i + .5f) / shoots;
+            Vec d = radial(i), side = axis(d);
+            float reach = (.13f + .72f * spread) * (.83f + .28f * r(i, 2));
+            float rise = (.62f - .29f * spread) * (full ? 1.f : .85f) * (.81f + .3f * r(i, 3));
+            Vec foot = d * .055f - z * .04f, tip = d * reach + z * rise;
+            Vec knee = mix(foot, tip, .55f) + d * .08f + z * .04f;
+            sprays(foot, knee, .18f, dark, green, i, 5);
+            for (int j = -1; j <= 1; ++j) {
+                int id = i * 3 + j + 1;
+                Vec end = tip + side * (.18f * j) + z * (.13f * r(id, 4) - (j ? .095f : 0.f));
+                Vec light = mix(green, frost, .25f + .58f * r(id, 5));
+                sprays(knee, end, .19f, dark * 1.4f, light, id, 6);
+                if (r(id, 6) < .45f) {
+                    for (int k = 0; k < 3; ++k) {
+                        Vec p = mix(knee, end, .69f + k * .14f) + side * (k % 2 ? .036f : -.036f);
+                        bud(p, .032f, .052f, mix({.79f, .33f, .51f}, {1.f, .84f, .93f}, r(id, k + 8)));
+                    }
+                }
+            }
+        }
+    }
+
+    // Many short shoots from the ground, with russet leaves on the outer twigs.
+    void blueberry() {
+        Vec bark = {.48f, .21f, .085f};
+        int shoots = full ? 13 : 9;
+        for (int i = 0; i < shoots; ++i) {
+            float spread = (i + .5f) / shoots;
+            Vec d = radial(i), side = axis(d);
+            float rise = (.67f - .35f * spread) * (full ? 1.f : .86f) * (.8f + .33f * r(i, 2));
+            float reach = (.19f + .62f * spread) * (.82f + .32f * r(i, 3));
+            Vec root = d * .085f - z * .045f, tip = d * reach + z * rise;
+            stem(root, tip, .021f, .006f, bark * .64f, bark);
+            for (int j = 0; j < 5; ++j) {
+                int id = i * 5 + j;
+                Vec a = mix(root, tip, .21f + .18f * j);
+                Vec v = d * .11f + side * (j % 2 ? .19f : -.19f) + z * (.08f + .12f * r(id, 4));
+                Vec red = mix({.66f, .085f, .064f}, {1.f, .54f, .095f}, r(id, 5));
+                stem(a, a + v, .009f, .003f, bark, red);
+                for (int k = 0; k < 5; ++k) {
+                    Vec dir = normalized(v + radial(id * 5 + k) * .26f - z * (.21f * r(id, k + 8)));
+                    Vec p = a + v * (.16f + .205f * k);
+                    float size = .18f + .1f * r(id, 21 + k);
+                    leaf(p, p + dir * size, .42f * size, .034f, red * .57f, red * (1.f + .31f * r(id, k + 15)));
+                }
+            }
+        }
+    }
+
     void fir(Model type) {
-        const bool ice = type == WindBentPine, high = type == SpruceSapling;
-        Vec bark = {.47f, .249f, .108f}, green = high  ? Vec{.21f, .52f, .43f}
-                                                 : ice ? Vec{.24f, .43f, .38f}
-                                                       : Vec{.37f, .62f, .24f};
+        const bool ice = type == WindBentPine;
+        Vec bark = {.47f, .249f, .108f}, green = ice ? Vec{.24f, .43f, .38f} : Vec{.37f, .62f, .24f};
         Vec frost = {.93f, 1.f, 1.f};
-        int count = high ? 1 : ice ? (full ? 3 : 2) : (full ? 6 : 4);
+        int count = ice ? (full ? 3 : 2) : (full ? 6 : 4);
         for (int limb = 0; limb < count; limb++) {
-            Vec push = ice    ? Vec{.79f, -.27f, 0} * (1.f - limb * .14f) + along(limb * 2.45f) * .37f
-                       : high ? Vec{.04f, .051f, 0}
-                              : radial(limb) * (.71f + .21f * r(limb, 2));
-            float height = (high   ? (full ? 1.94f : 1.34f)
-                            : ice  ? (full ? 1.06f : .7f)
-                            : full ? .88f
-                                   : .6f) *
-                           (.77f + .28f * r(limb, 19));
+            Vec push = ice ? Vec{.79f, -.27f, 0} * (1.f - limb * .14f) + along(limb * 2.45f) * .37f
+                           : radial(limb) * (.71f + .21f * r(limb, 2));
+            float height = (ice ? (full ? 1.06f : .7f) : (full ? .88f : .6f)) * (.77f + .28f * r(limb, 19));
             auto core = [&](float t) {
                 return push * (t * t * .68f + .32f * t) + axis(push) * (.145f * sinf(t * 7.45f + limb) * t) +
                        z * (-.05f + t * height);
             };
-            int levels = high ? (full ? 6 : 4) : ice ? 4 : 3;
+            int levels = ice ? 4 : 3;
             for (int l = 0; l <= levels; l++) {
                 float t = .18f + .82f * l / levels;
                 Vec here = core(t), past = core(l ? t - .82f / levels : 0);
@@ -505,24 +552,22 @@ struct Cultivar : PlantMesh {
                     sprays(past, here + z * .12f, .136f, green * .4f, green * 1.2f, l, 6);
                     continue;
                 }
-                int branches = high ? 7 : ice ? 5 : 4;
+                int branches = ice ? 5 : 4;
                 for (int j = 0; j < branches; j++) {
                     int id = limb * 111 + l * 8 + j;
                     Vec d = along(j * (6.2832f / branches) + l * 2.13f + r(id, 14) * .63f);
-                    float len = (high ? .86f : ice ? .63f : .61f) * (1.14f - t * .93f) * (.74f + r(id, 3) * .41f);
+                    float len = (ice ? .63f : .61f) * (1.14f - t * .93f) * (.74f + r(id, 3) * .41f);
                     Vec arm = d * len + push * .12f;
                     Vec end = here + arm + z * (.08f + (.31f * r(id, 4) - .27f) * len);
                     stem(here, end, .023f, .008f, bark * .62f, bark);
-                    int off = high ? 4 : 3;
+                    constexpr int off = 3;
                     for (int side = 0; side < off; side++) {
                         Vec base = mix(here, end, .18f + side * .172f);
                         Vec tip = side == off - 1
                                       ? end + z * .078f
                                       : base + (d * .63f + axis(d) * (side % 2 ? .73f : -.73f)) * (.62f * len) +
                                             z * (.1f + .065f * r(id, side + 7));
-                        float snow = ice    ? .36f + .48f * r(id, 14 + side)
-                                     : high ? .02f + .22f * r(id, 14 + side)
-                                            : 0.f;
+                        float snow = ice ? .36f + .48f * r(id, 14 + side) : 0.f;
                         Vec tone = mix(green * (.92f + .26f * r(id, 9)), frost, snow);
                         sprays(base, tip, .121f + .275f * len, green * .56f, tone * (1.1f + t * .26f), id + side, 6);
                         if (ice && r(id + side, 11) > .33f)
@@ -566,15 +611,15 @@ struct Cultivar : PlantMesh {
     }
 
     void twig(Model type) {
-        const bool red = type == RedTwigDogwood, autumn = type == YoungBirch;
-        int stems = red ? (full ? 10 : 6) : autumn ? (full ? 3 : 2) : full ? 5 : 3;
+        const bool red = type == RedTwigDogwood;
+        int stems = red ? (full ? 10 : 6) : (full ? 5 : 3);
         Vec base = red ? Vec{.43f, .13f, .082f} : Vec{.44f, .36f, .29f};
         Vec bark = red ? Vec{.715f, .135f, .10f} : Vec{.96f, .904f, .797f};
         Vec tips = red ? Vec{.87f, .29f, .126f} : Vec{.55f, .40f, .26f};
         for (int i = 0; i < stems; i++) {
             Vec d = radial(i), s = axis(d);
-            float h = (red ? 1.21f : autumn ? 1.95f : 1.23f) * (full ? 1.17f : .90f) * (.62f + .49f * r(i, 1));
-            float reach = (autumn ? .48f : .82f) * (.29f + .92f * r(i, 16));
+            float h = (red ? 1.21f : 1.23f) * (full ? 1.17f : .90f) * (.62f + .49f * r(i, 1));
+            float reach = .82f * (.29f + .92f * r(i, 16));
             Vec foot = d * (.12f * r(i, 14)) - z * .065f;
             auto branch = [&](float t) {
                 return foot + d * reach * t * (.57f + .45f * t) + s * (.058f * sinf(t * 8 + i)) * t + z * h * t;
@@ -582,7 +627,7 @@ struct Cultivar : PlantMesh {
             for (int j = 0; j < 6; j++) {
                 float a = j / 6.f, b = a + .166667f;
                 Vec start = branch(a), end = branch(b);
-                float width = red ? .025f : autumn ? .041f : .033f;
+                float width = red ? .025f : .033f;
                 pipe(start, end, width * (1.19f - a), width * (1.19f - b), mix(base, bark, .5f + a * .5f), bark, 5);
                 if (!red && j < 5) {
                     pipe(mix(start, end, .44f), mix(start, end, .51f), width * (1.22f - a), width * (1.22f - a),
@@ -598,16 +643,7 @@ struct Cultivar : PlantMesh {
                     Vec point =
                         at + (v * .64f + axis(v) * (k % 2 ? -.44f : .54f) + z * .45f) * (.12f + .19f * r(id, k + 4));
                     stem(at, point, .006f, .0025f, tips, tips * 1.1f);
-                    if (autumn) {
-                        for (int n = 0; n < 5; n++) {
-                            Vec root = mix(at, point, (n + .46f) / 5.f);
-                            float x = r(id, n + 36 + k * 16);
-                            Vec tip = root + normalized(radial(id * 8 + n, k) + z * (x - .64f)) * (.139f + .092f * x);
-                            Vec gold = mix(Vec{.98f, .4f, .033f}, Vec{1.f, .95f, .34f}, x);
-                            lobed(root, tip - root, normalized(axis(tip - root)), .069f, .018f, .24f, gold * .72f,
-                                  gold, 5, 5);
-                        }
-                    } else if (!red && r(id, k + 23) > .46f) {
+                    if (!red && r(id, k + 23) > .46f) {
                         Vec tip = point - z * (.085f + .065f * r(id, 33));
                         pipe(point, tip, .017f, .011f, tips, Vec{.68f, .48f, .22f}, 5);
                     } else if (red && k % 2 == 0)
@@ -725,30 +761,30 @@ struct Cultivar : PlantMesh {
 
     void acacia() {
         Vec old = {.39f, .231f, .125f}, young = {.74f, .54f, .28f}, sage = {.73f, .84f, .32f};
-        int trunks = full ? 5 : 3;
-        for (int n = 0; n < trunks; n++) {
+        // Splay low branches from the root. Alternate trailing outer sprays
+        // with upright inner ones to fill the centre and shade the base.
+        int stems = full ? 7 : 5;
+        for (int n = 0; n < stems; n++) {
             Vec d = radial(n), s = axis(d);
-            float h = (full ? 1.05f : .67f) * (.69f + .45f * r(n, 25));
-            Vec root = d * .083f - z * .09f;
-            Vec joint = d * .237f + z * h * .45f,
-                arm = joint + d * (.32f + .26f * r(n, 3)) + s * .125f + z * h * .56f;
-            pipe(root, joint, .05f, .032f, old, young * .73f);
-            pipe(joint, arm, .032f, .013f, young * .73f, young);
-            for (int j = 0; j < 6; j++) {
-                int id = n * 6 + j;
-                Vec a = mix(joint, arm, .086f + .178f * j);
-                Vec v = radial(j + n * 9);
-                Vec point = arm + v * (.25f + .33f * r(id, 8)) + z * (.35f * r(id, 23) - .04f);
-                Vec knee = mix(a, point, .47f) + z * .097f;
+            float h = (full ? .55f : .43f) * (.74f + .42f * r(n, 25));
+            Vec root = d * .083f - z * .07f;
+            Vec joint = d * .19f + z * .085f;
+            Vec arm = d * (.43f + .27f * r(n, 3)) + s * .125f + z * h;
+            pipe(root, joint, .034f, .022f, old, young * .73f);
+            pipe(joint, arm, .022f, .009f, young * .73f, young);
+            for (int j = 0; j < 5; j++) {
+                int id = n * 5 + j;
+                Vec a = mix(joint, arm, .24f * j);
+                Vec v = j == 0 ? d : j == 4 ? d * -.78f : radial(j + n * 9);
+                Vec point = a + v * (.32f + .25f * r(id, 8)) + z * (.06f + .16f * r(id, 23));
+                Vec knee = mix(a, point, .47f) + z * .044f;
                 stem(a, knee, .015f, .01f, old, young);
                 stem(knee, point, .01f, .006f, old, young);
-                for (int k = 0; k < 5; k++) {
-                    Vec start = mix(knee, point, .13f + .19f * k), dir = radial(k, id);
-                    Vec finish = start + dir * (.14f + .13f * r(id, 19 + k)) + z * (.15f * r(id, 51 + k));
-                    stem(start, finish, .007f, .002f, old, young);
+                for (int k = 0; k < 4; k++) {
+                    Vec start = mix(knee, point, .10f + .27f * k), dir = radial(k, id);
+                    Vec finish = start + dir * (.17f + .15f * r(id, 19 + k)) + z * (.115f * r(id, 51 + k));
                     stem(start, start + dir * .075f + z * .082f, .009f, .0008f, young, Vec{1, .95f, .78f});
-                    if (r(id, 31 + k) > .14f)
-                        sprays(start, finish, .152f, sage * .7f, sage * (.77f + .45f * r(id, k + 61)), id + k, 5);
+                    sprays(start, finish, .215f, sage * .59f, sage * (.77f + .45f * r(id, k + 61)), id + k, 5);
                 }
             }
         }
@@ -1218,8 +1254,8 @@ Mesh regionalPlant(Model type, bool alternate, CoverDetail* detail) {
         return plant.fan();
     case DatePalm:
         return plant.palm();
-    case AmberSapling:
-        return plant.sapling();
+    case GoldenBracken:
+        return plant.bracken();
     case CopperFern: {
         auto mesh = fern();
         for (auto& vertex : mesh.vertices) {
@@ -1251,7 +1287,12 @@ Mesh regionalPlant(Model type, bool alternate, CoverDetail* detail) {
     case VirginiaCreeper:
         form.vine(type);
         break;
-    case SpruceSapling:
+    case WinterHeath:
+        form.winterHeath();
+        break;
+    case LowbushBlueberry:
+        form.blueberry();
+        break;
     case WindBentPine:
     case MugoPine:
         form.fir(type);
@@ -1261,7 +1302,6 @@ Mesh regionalPlant(Model type, bool alternate, CoverDetail* detail) {
         break;
     case RedTwigDogwood:
     case DwarfBirch:
-    case YoungBirch:
         form.twig(type);
         break;
     case Cottongrass:

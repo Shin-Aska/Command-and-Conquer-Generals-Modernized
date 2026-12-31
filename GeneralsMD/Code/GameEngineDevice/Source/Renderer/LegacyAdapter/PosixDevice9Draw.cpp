@@ -1291,7 +1291,7 @@ RenderResult PosixDevice9::Gpu_Draw(const DrawCall &call, bool allowTerrainRelie
 		Refuse_Draw(refusal);
 		return D3D_OK;
 	}
-	// A grass batch with leaf weights contains generated firs. Ordinary grass,
+	// A grass batch can carry leaf weights for juniper. Ordinary grass,
 	// the blade pass and all shadow casters leave this varying unused.
 	const bool leafBatch = (vertex_engine == ENGINE_SHADER_TREES || vertex_engine == ENGINE_SHADER_GRASS)
 		&& VertexShaderConstants[8][3] >= 2.f;

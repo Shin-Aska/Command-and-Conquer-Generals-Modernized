@@ -27,10 +27,10 @@ enum Model { Dogwood, Maple, Palm, Pine, Crawler, Depot, TankHull, Turret, Missi
              Bush, BushBroad, BushBerry, BushLow, Lilac, LilacTall, Brush, BrushLow, BrushTall,
              SeaOats, FanPalm, Winterberry, LowJuniper, FrostedJuniper, Sagebrush, Bunchgrass,
              SpreadingShrub, WildRose, AlpineJuniper, Heather, Hawthorn, Wheat, Cattails,
-             DatePalm, Reeds, CopperFern, AmberSapling,
+             DatePalm, Reeds, CopperFern, GoldenBracken,
              // Each trio has two forms per species. See the planting palettes.
              SeaGrape, ScrewPine, BeachMorningGlory,
-             SpruceSapling, TawnySedge, RedTwigDogwood,
+             WinterHeath, TawnySedge, RedTwigDogwood,
              WindBentPine, DwarfBirch, Cottongrass,
              Yucca, ThornAcacia, PricklyPear,
              Hazel, Clover, BlueLupine,
@@ -38,7 +38,7 @@ enum Model { Dogwood, Maple, Palm, Pine, Crawler, Depot, TankHull, Turret, Missi
              Blackberry, Thistle, FieldPoppy,
              ElephantEars, RoyalFern, Pickerelweed,
              Tamarisk, Papyrus, Oleander,
-             YoungBirch, VirginiaCreeper, Mushrooms,
+             LowbushBlueberry, VirginiaCreeper, Mushrooms,
              Fern, Fir, Snag, Models };
 inline bool isShrub(int model) {return model>=Bush && model<Fern;}
 constexpr unsigned ShrubSide=512;

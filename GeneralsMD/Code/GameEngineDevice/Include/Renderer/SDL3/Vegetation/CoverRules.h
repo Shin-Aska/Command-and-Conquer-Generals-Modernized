@@ -5,7 +5,7 @@
 // Reference rules for the standalone preview's density comparison. The
 // live map uses FoliagePlacement for roots and VegetationPlanting for species.
 namespace veg {
-enum class Species : uint8_t { Bush, Lilac, Scrub, Fern, Fir, Snag, Count };
+enum class Species : uint8_t { Bush, Lilac, Scrub, Fern, Fir, Bunchgrass, Count };
 
 // Tournament Desert paints its grassy flats with SandType6. It lacks
 // "grass" in its name, so classify it independently of the normal blade

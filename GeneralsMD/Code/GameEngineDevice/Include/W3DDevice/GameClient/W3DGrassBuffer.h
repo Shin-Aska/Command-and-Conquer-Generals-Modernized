@@ -44,8 +44,8 @@
 #include "Vegetation/VegetationPlanting.h"
 #include "Platform/WeaponMark.h"
 #include "Vegetation/VegetationDraw.h"
-#include <memory>
 #endif
+#include <memory>
 #include <vector>
 
 class BaseHeightMapRenderObjClass;
@@ -53,6 +53,7 @@ class WorldHeightMap;
 class CameraClass;
 class TextureClass;
 class Matrix3D;
+class MeshClass;
 class Vector3;
 class AABoxClass;
 class Drawable;
@@ -84,7 +85,7 @@ public:
 	void clear(void);
 	/// At render sync, after the viewer's shroud and stealth looks are current.
 	void addStructureFootprint(const Coord3D &pos, Real major, Real minor, Real angle, Bool box);
-	void addCloudPanels(RenderObjClass *model);
+	void addBackdropPanels(RenderObjClass *model);
 	void applyStructureFootprints(void);
 	/// The breeze and the pause, at the render's sync point (W3DTreeBuffer::stepTrees does the same).
 #if defined(ZH_RENDERER_SDL_GPU)
@@ -126,7 +127,7 @@ private:
 		MAX_CHUNK_INDICES = 63488,
 		BUFFER_STEP = 2048,					///< a slot's buffers grow in these
 		BUILDS_PER_FRAME = 2,				///< bakes a frame, dirty slots included; missing chunks take more while BUILD_BUDGET_MS lasts
-		BUILD_BUDGET_MS = 3,				///< missing chunks only: after a minimap jump the far firs fill in a few frames, not 1 to 2 s
+		BUILD_BUDGET_MS = 3,				///< missing chunks only: after a minimap jump the far props fill in a few frames, not 1 to 2 s
 		MAX_DRAWN_THIN = 25000			///< cards (tufts, twigs, pebbles) drawn in a frame at most
 	};
 
@@ -147,8 +148,8 @@ private:
 		std::vector<veg::Plant> plants;
 		uint64_t revision = 0;
 #endif
-		struct TreeSite { Real x, y, ground, top; bool canBurn, burned; };
-		std::vector<TreeSite> treeSites; ///< include suppressed trees so moving panels can uncover them
+		struct PropSite { Real x, y, ground, top; bool canBurn, burned; };
+		std::vector<PropSite> propSites; ///< include suppressed props so moving panels can uncover them
 		std::vector<UnsignedInt> ends;
 		UnsignedInt lastUsed = 0;	///< m_drawFrame it was last drawn on
 		Bool dirty = FALSE;
@@ -185,7 +186,15 @@ private:
 	std::vector<UnsignedByte> m_cells;			///< FoliagePlacement::CELL_BYTES a cell, whole map, border included
 	std::vector<UnsignedByte> m_openGround; ///< one byte per cell, zero under a building the viewer sees
 	std::vector<FoliagePlacement::Footprint> m_footprints, m_nextFootprints;
-	std::vector<CinematicCloud::Panel> m_cloudPanels, m_nextCloudPanels;
+	struct Mountain;
+	struct Backdrops
+	{
+		std::vector<CinematicCloud::Panel> panels;
+		std::vector<std::shared_ptr<const Mountain>> mountains;
+		void clear() { panels.clear(); mountains.clear(); }
+		bool intersects(Int key, Real x, Real y, Real ground, Real top) const;
+	};
+	Backdrops m_backdrops, m_nextBackdrops;
 	std::vector<FoliagePlacement::BladeStyle> m_bladeStyles;	///< one per source tile
 	// Local bounds keep grass on a plateau from making the whole height
 	// of the map count against the visible blade budget.
@@ -237,16 +246,17 @@ private:
 	Slot m_fieldSlots[FIELD_SLOTS];
 	Bool m_replacedTufts;
 	Bool m_bladesWithProps;
-	Bool m_treeLighting = FALSE; ///< baked into the generated firs and dead trees
-	Bool m_leafLighting = FALSE; ///< leaf effects on the fir needles
+	Bool m_treeLighting = FALSE; ///< baked into the snow shrubs
+	Bool m_leafLighting = FALSE; ///< leaf effects on the juniper needles
 	std::vector<ChunkPiece> m_scratch;
 	std::vector<VertexFormatXYZNDUV1> m_vertices;	///< a chunk baked here, then copied into its slot
 	std::vector<UnsignedShort> m_indices;
 	Real m_rockCorners[8][12][3];						///< FoliagePlacement::rockCorners, ROCK_VARIANTS of them
 	std::vector<VertexFormatXYZNDUV1> m_leafVertices; ///< scratch space for optional leaf detail
 	std::vector<unsigned> m_leafStarts;
-	FoliagePlacement::TreeMesh m_deadTrees[FoliagePlacement::DEAD_TREE_VARIANTS];
-	FoliagePlacement::TreeMesh m_firs[FoliagePlacement::FIR_VARIANTS];
+	FoliagePlacement::TreeMesh m_dryGrass[FoliagePlacement::CLUMP_VARIANTS];
+	FoliagePlacement::TreeMesh m_wintergreen[FoliagePlacement::CLUMP_VARIANTS];
+	FoliagePlacement::TreeMesh m_snowShrubs[FoliagePlacement::SNOW_SHRUB_VARIANTS];
 	IDirect3DVertexShader9 *m_vertexShader;
 	IDirect3DVertexDeclaration9 *m_vertexDeclaration;
 	Bool m_deviceFailed;		///< the shader would not load; tried again after a device reset
@@ -273,6 +283,8 @@ private:
 	Bool uploadContacts(Slot &slot, const FoliagePlacement::BladeShade &shade);
 	Coord3D drawFocus(CameraClass *camera) const;
 	AABoxClass chunkBox(Int key) const;
+	void addMountain(MeshClass *part);
+	bool nearBackdrop(Int key, const Backdrops &backdrops) const;
 	/// The tree pass's states, the shader and its constants, for the screen or the sun's map.
 	void beginDraw(const Matrix3D &world, Bool sunPass, Layer layer = PROPS,
 		Real coverage = 1.f, Real spread = 0.f);
@@ -295,8 +307,8 @@ private:
 	Bool addFlat(Real x, Real y, Real yaw, Real half, Int atlasCell, UnsignedInt colour);
 	Bool addBush(const FoliagePlacement::ShrubSite &site, Bool arid, UnsignedInt light);
 	void appendShrubLeaves(Slot &slot);
-	Bool addTreeMesh(const FoliagePlacement::TreeMesh &mesh, Real x, Real y, Real ground, Real yaw, Real height,
-		const Vector3 &tint, const Vector3 &woodTint, Real dark, Real branchWidth = 1.f);
+	Bool addPlantMesh(const FoliagePlacement::TreeMesh &mesh, Real x, Real y, Real ground, Real yaw, Real height,
+		const Vector3 &tint, Bool juniper);
 	void releaseSlot(Slot &slot);	///< its buffers gone, the slot free
 	Bool addRock(Real x, Real y, Real yaw, Real radius, Real stretch, Int variant, Int atlasCell,
 		Bool detailed, Real sink, const Vector3 &tint);

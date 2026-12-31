@@ -243,7 +243,7 @@ void Scene::growCover() {
                 Vec p=surface(world(i)+t.fx*CellSize,world(j)+t.fy*CellSize);
                 cover.push_back({p,size,uint8_t(unsigned(t.yaw*(1024/art::Tau))),uint8_t(t.rank>>24),type,high});
             };
-            // Dense firs are confined to the border or to flat, impassable
+            // Extra cover is confined to the border or to flat, impassable
             // shelves with nearby grass. Do not infer cliffs from a texture.
             if(outside>0 || c.cliff) {
                 const bool arid=dry || bare==BARE_ROCKY;
@@ -253,7 +253,7 @@ void Scene::growCover() {
                     for(int u=std::max(0,i-2);u<=std::min(width-2,i+2);++u)
                         forest|=at(u,v).grass;
                 }
-                const Piece shape=arid?PIECE_DEAD_TREE:PIECE_FIR;
+                const Piece shape=arid?PIECE_DRY_GRASS:PIECE_SNOW_SHRUB;
                 const float roll=unit(hash(x,y,SALT_PIECE+shape));
                 const int salt=SALT_PIECE+(arid?0x51:white?0x52:0x53);
                 if((forest || white || arid) && roll<(arid?.12f:white?.50f:.40f) &&
@@ -261,7 +261,8 @@ void Scene::growCover() {
                     const auto t=placeTuft(x,y,pieceSlot(shape));
                     const bool high=(arid || white) && roll<(arid?.06f:.25f) &&
                                     blockActive(x,y,arid?5:4,salt,arid?.30f:.35f);
-                    plant(arid?Species::Snag:Species::Fir,t,(arid?30.f:46.f)*t.scale,high);
+                    const Species species=arid?Species::Bunchgrass:white?Species::Bush:Species::Fir;
+                    plant(species,t,(arid?DRY_GRASS_HEIGHT:white?SNOW_SHRUB_HEIGHT:46.f)*t.scale,high);
                     continue;
                 }
             }
