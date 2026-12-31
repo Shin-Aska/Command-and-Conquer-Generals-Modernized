@@ -23,8 +23,8 @@ Vec axis(Vec d) {
 float noise(int i, int j) {
     return art::randomAt(i, j, 1648);
 }
-// A folded leaf uses the atlas cutout. Ribbons, woody stems and buds carry
-// zero alpha in their tint, which selects the solid part of the cover shader.
+// Folded leaves use cutouts. Ribbons, petals and stems keep their actual
+// outlines and sample the opaque textures in the same atlas.
 struct PlantMesh {
     Mesh m;
     struct Reduction {
@@ -62,31 +62,37 @@ struct PlantMesh {
         m.indices = std::move(indices);
         return std::move(m);
     }
-    void blade(Vec a, Vec b, Vec r, Vec s, Vec c, Vec d, float lift = .38f) {
+    void blade(Vec a, Vec b, Vec r, Vec s, Vec c, Vec d, float lift = .38f, float t0 = 0, float t1 = 1) {
         Vec n = normal(b - a, r);
         n = normalized(n + z * lift);
-        m.vertices.push_back({a - r, n, colour(c, 0), 0, 0});
-        m.vertices.push_back({a + r, n, colour(c, 0), 0, 0});
-        m.vertices.push_back({b + s, n, colour(d, 0), 0, 0});
-        m.vertices.push_back({b - s, n, colour(d, 0), 0, 0});
+        m.vertices.push_back(plantPoint(a - r, n, c, Pattern::Fibre, 0, t0));
+        m.vertices.push_back(plantPoint(a + r, n, c, Pattern::Fibre, 1, t0));
+        m.vertices.push_back(plantPoint(b + s, n, d, Pattern::Fibre, 1, t1));
+        m.vertices.push_back(plantPoint(b - s, n, d, Pattern::Fibre, 0, t1));
         m.quad(false);
     }
-    void leaf(Vec a, Vec b, float w, float curl, Vec lo, Vec hi) {
+    void leaf(Vec a, Vec b, float w, float curl, Vec lo, Vec hi, Pattern pattern = Pattern::Broad) {
         Vec d = normalized(axis(b - a)), out = normalized(b - a);
         Vec n = normalized(normal(b - a, d) + z * .78f + out * .25f);
         unsigned start = unsigned(m.vertices.size());
-        float twist = .34f * sinf(a.x * 76.f + a.z * 17.f);
+        const float roll = noise(start, 827), warmth = noise(start, 828) - .5f;
+        const float twist = .75f * (roll - .5f);
+        const float cup = .16f + .25f * noise(start, 829);
+        curl *= .78f + .55f * noise(start, 830);
+        w *= .85f + .30f * noise(start, 831);
         for (int j = 0; j <= 2; j++) {
             float t = j * .5f;
-            Vec p = mix(a, b, t) + z * (j == 1 ? curl * .83f : 0.f);
+            Vec p = mix(a, b, t) + (j == 1 ? z * curl + d * (twist * w * .5f) : Vec{});
             for (int i = -1; i <= 1; i++) {
                 float side = float(i);
-                Vec at =
-                    p + d * (w * side) + z * (w * (.26f * side * side + twist * side)) + out * (.055f * twist * side);
-                Vec norm = normalized(n - d * (side * .31f + twist * .39f) + out * ((t - .5f) * .22f));
-                Vec col = mix(lo, hi, t) * (.99f - .04f * side * side + .075f * side);
-                m.vertices.push_back({at, norm, colour(col), (.5f * (1.f + side) * 255.f + 256.5f) / 512.f,
-                                      (256.5f + 255.f * t) / 512.f});
+                const float tilt = twist * (1.6f * t - .3f);
+                Vec at = p + d * (w * side) + z * (w * (cup * side * side + tilt * side))
+                         + out * (w * .4f * twist * side);
+                Vec norm = normalized(n - d * (side * cup + tilt) + out * ((t - .5f) * .48f));
+                Vec col = mix(lo, hi, t) * (1.045f - .06f * side * side + .065f * side);
+                col.x *= 1.f + .35f * warmth;
+                col.z *= 1.f - .37f * warmth;
+                m.vertices.push_back(plantPoint(at, norm, col, pattern, .5f + (roll < .5f ? -.5f : .5f) * side, t));
             }
         }
         const unsigned first = m.indices.size();
@@ -115,7 +121,7 @@ struct PlantMesh {
                 Vec n = axis * rr + z * rise;
                 Vec tint = c * (.86f + .17f * rise + .065f * axis.x);
                 Vec point = p + axis * (rr * w) + z * (h * .88f * rise);
-                m.vertices.push_back({point, n, colour(tint, 0), 0, 0});
+                m.vertices.push_back(plantPoint(point, n, tint, Pattern::Fibre, .5f + .5f * n.x, .5f + .5f * rise));
             }
         }
         const unsigned first = m.indices.size();
@@ -129,6 +135,35 @@ struct PlantMesh {
         reduce(first, base,
                {0, 14, 16, 0, 16, 18, 0, 18, 19, 0, 19, 14, 28, 16, 14, 28, 18, 16, 28, 19, 18, 28, 14, 19});
     }
+    // Four shallow lobes and a recessed throat, on the same triangle
+    // budget as a berry. Distant bells keep their base, shoulders and lip.
+    void bell(Vec root, Vec dir, float size, Vec c) {
+        const unsigned base = unsigned(m.vertices.size()), first = unsigned(m.indices.size());
+        Vec across = normalized(axis(dir));
+        Vec up = normalized(z - dir * dir.z);
+        for (int ring = 0; ring < 4; ++ring) {
+            for (int k = 0; k < 8; ++k) {
+                float angle = art::Tau * k / 8;
+                Vec radial = across * cosf(angle) + up * sinf(angle);
+                float t = ring == 0 ? 0 : ring == 1 ? .42f : ring == 2 ? .81f : (k % 2 ? .91f : 1.f);
+                float r = ring == 0 ? .18f : ring == 1 ? 1.f : ring == 2 ? .78f : (k % 2 ? .79f : 1.04f);
+                Vec p = root + (dir * (2.52f * t) + radial * r) * size;
+                Vec n = normalized(radial + dir * (ring == 0 ? -.75f : ring == 3 ? .78f : .19f));
+                Vec tint = c * (.56f + .64f * t + .075f * (k % 2));
+                m.vertices.push_back(plantPoint(p, n, tint, Pattern::Fibre, .5f + .5f * cosf(angle), t));
+                if (ring) {
+                    unsigned a = base + 8 * (ring - 1) + k, b = base + 8 * (ring - 1) + (k + 1) % 8;
+                    for (unsigned index : {a, b, b + 8, a, b + 8, a + 8}) m.indices.push_back(uint16_t(index));
+                }
+            }
+        }
+        m.vertices.push_back(plantPoint(root + dir * (size * 1.95f), dir, c * .4f, Pattern::Fibre, .5f, .76f));
+        for (unsigned k = 0; k < 8; ++k)
+            for (unsigned index : {24 + k, 24 + (k + 1) % 8, 32u}) m.indices.push_back(uint16_t(base + index));
+        reduce(first, base, {0, 8, 10, 0, 10, 12, 0, 12, 14, 0, 14, 8,
+                             32, 10, 8, 32, 12, 10, 32, 14, 12, 32, 8, 14});
+    }
+
     // The outer fronds arch back down. The inner ones are still unfurling.
     Mesh bracken() {
         Vec stalk = {.54f, .32f, .105f};
@@ -152,7 +187,7 @@ struct PlantMesh {
                     float size = (.13f + .21f * sinf(3.14159f * t)) * (1.05f - .38f * t);
                     Vec dir = normalized(forward * (.44f + .63f * t) + side * sign + z * (noise(i, j + 8) - .46f) * .5f);
                     Vec p = mix(a, b, sign > 0 ? .15f : .42f);
-                    leaf(p, p + dir * size, size * .235f, .036f, gold * .59f, gold * (1.f + .18f * t));
+                    leaf(p, p + dir * size, size * .235f, .036f, gold * .59f, gold * (1.f + .18f * t), Pattern::Pinna);
                 }
             }
             leaf(arch(.91f), arch(1.f) + d * .095f, .039f, .018f, gold * .76f, gold);
@@ -187,7 +222,7 @@ struct PlantMesh {
                         z * (height * t + (.12f + .15f * q) * sinf(t * 3.14159f)) + s * (.14f * (e - .5f) * t);
                 Vec r = (s + d * (.46f * t)) * ((1.f - t * t * .98f) * width);
                 Vec h = mix(deep, pale, t * (.63f + .37f * noise(i, 3))) * (1.f + .28f * noise(i, 4));
-                blade(p, b, side, r, c, h, .48f);
+                blade(p, b, side, r, c, h, .48f, t - .25f, t);
                 p = b;
                 side = r;
                 c = h;
@@ -278,7 +313,8 @@ struct PlantMesh {
                                 b = mix(b, {.82f, .9f, .96f}, .42f + .46f * rand);
                                 a = mix(a, {.73f, .82f, .87f}, .21f + .30f * t);
                             }
-                            leaf(p, p + dir * size, size * aspect, size * (.023f + .10f * rand), a, b);
+                            leaf(p, p + dir * size, size * aspect, size * (.023f + .10f * rand), a, b,
+                                 pine ? Pattern::Needle : Pattern::Broad);
                         }
                     }
                 if (winter && berry) {
@@ -307,8 +343,11 @@ struct PlantMesh {
                     stem(end, end + wand, .007f, .005f, bark, bark);
                     for (int l = 0; l < 6; l++) {
                         Vec c = mix(Vec{.66f, .28f, .69f}, Vec{.97f, .69f, 1.f}, l / 6.f);
-                        bud(end + wand * (l / 5.f) + along(l * 2.4f + u) * .041f, .045f - .002f * l,
-                            .063f - .003f * l, c);
+                        const float age = noise(i * 3 + j, 110 + l);
+                        const float size = (.86f + .27f * age) * (1.f - .065f * l);
+                        Vec base = end + wand * ((l + .25f * (age - .5f)) / 5.f);
+                        Vec dir = normalized(along(l * 2.4f + u) + z * (.44f + .21f * l + .44f * age));
+                        bell(base, dir, .043f * size, c * (.85f + .26f * age));
                     }
                 } else if (flowers && (!j || noise(i, 26 + j) > .74f)) {
                     float r = .091f + .027f * noise(i, 42 + j);
@@ -321,7 +360,8 @@ struct PlantMesh {
                     }
                     bud(tip + z * .034f, .034f, .046f, {1.f, .75f, .17f});
                 } else if (!berry) {
-                    leaf(end - v * .034f, end + v * .132f, .044f, .02f, deep, light);
+                    leaf(end - v * .034f, end + v * .132f, pine ? .027f : .044f, .02f, deep, light,
+                         pine ? Pattern::Needle : Pattern::Broad);
                 }
             }
         }
@@ -348,7 +388,7 @@ struct PlantMesh {
                     Vec tip =
                         p + (side * (s * (1.f - t * .45f)) + d * (.25f + .35f * t) + z * (.17f - .34f * t)) * size;
                     Vec c = Vec{.55f, .764f, .213f} * (.65f + .42f * noise(i, 54 + j));
-                    leaf(p, tip, size * .139f, size * .205f, c * .72f, c * 1.32f);
+                    leaf(p, tip, size * .139f, size * .205f, c * .72f, c * 1.32f, Pattern::Needle);
                 }
             }
         }
@@ -367,8 +407,8 @@ struct PlantMesh {
                 Vec p = stalk + out * extent + z * ((slope - .53f) * extent * .79f - .10f * fabsf(a));
                 Vec mid = mix(stalk, p, .55f) + z * .12f;
                 Vec hi = Vec{.53f, .80f, .26f} * (.72f + .35f * noise(i, k + 73));
-                blade(stalk, mid, axis(out) * .018f, axis(out) * (.063f * extent + .008f), low, hi * .77f);
-                blade(mid, p, axis(out) * (.063f * extent + .008f), axis(out) * .006f, hi * .77f, hi);
+                blade(stalk, mid, axis(out) * .018f, axis(out) * (.063f * extent + .008f), low, hi * .77f, .38f, 0, .55f);
+                blade(mid, p, axis(out) * (.063f * extent + .008f), axis(out) * .006f, hi * .77f, hi, .38f, .55f, 1);
             }
         }
         return finish();
@@ -390,8 +430,6 @@ struct Cultivar : PlantMesh {
             m.indices.push_back(uint16_t(idx));
     }
 
-    void vert(Vec p, Vec n, Vec c) { m.vertices.push_back({p, normalized(n), colour(c, 0), 0, 0}); }
-
     void pipe(Vec a, Vec b, float w, float w2, Vec c, Vec c2, int sides = 6) {
         Vec u = normalized(b - a);
         Vec h = normalized(Vec{u.z, 0, -u.x});
@@ -401,8 +439,9 @@ struct Cultivar : PlantMesh {
         for (int j = 0; j < sides; ++j) {
             float t = art::Tau * j / sides;
             Vec n = h * cosf(t) + v * sinf(t);
-            vert(a + n * w, n + z * .14f, c);
-            vert(b + n * w2, n + z * .16f, c2);
+            float across = .5f + .5f * cosf(t);
+            m.vertices.push_back(plantPoint(a + n * w, normalized(n + z * .14f), c, Pattern::Fibre, across, 0));
+            m.vertices.push_back(plantPoint(b + n * w2, normalized(n + z * .16f), c2, Pattern::Fibre, across, 1));
         }
         for (int j = 0; j < sides; ++j) {
             unsigned i = first + 2 * j, k = first + 2 * ((j + 1) % sides);
@@ -415,6 +454,10 @@ struct Cultivar : PlantMesh {
     void lobed(Vec a, Vec v, Vec s, float w, float arc, float fold, Vec dark, Vec bright, int kind = 0, int steps = 6,
                float twist = .02f) {
         unsigned base = m.vertices.size();
+        const float roll = noise(base, 916) - .5f;
+        twist += .24f * roll;
+        arc += .19f * roll * w;
+        const Pattern pattern = kind == 1 || kind == 2 ? Pattern::Fibre : Pattern::Veined;
         const unsigned first = m.indices.size();
         Vec n = normal(v, s);
         n = normalized(n + z * .42f);
@@ -433,7 +476,8 @@ struct Cultivar : PlantMesh {
                 Vec nn =
                     n - s * (sign * fold * 1.4f + twist * (t - .5f)) + (normalized(v) * ((t - .5f) * arc * 1.9f));
                 Vec co = mix(dark, bright, t) * (.96f + .075f * sign + .075f * (k == 0));
-                vert(pt, nn, co);
+                m.vertices.push_back(plantPoint(pt, normalized(nn), co, pattern,
+                                                .5f + (roll > 0 ? .5f : -.5f) * sign, t));
             }
             if (j)
                 for (int side = 0; side < 2; side++) {
@@ -471,7 +515,7 @@ struct Cultivar : PlantMesh {
                                      z * (v * .67f - .22f));
                 float size = width * (.72f + .35f * v) * (1.f - t * .48f);
                 leaf(a, a + dir * size, size * (r(id, 92) * .064f + .151f), size * .094f, base,
-                     tip * (.9f + .15f * v));
+                     tip * (.9f + .15f * v), Pattern::Needle);
             }
         }
     }
@@ -804,7 +848,8 @@ struct Cultivar : PlantMesh {
                     Vec normal = normalized(up * (sinf(ang) * .33f) + side * (cosf(v) * .42f) + face * sinf(v));
                     Vec p = core + up * (h * .5f * sinf(ang)) +
                             (side * cosf(v) + face * (sinf(v) * .34f)) * wide * radius;
-                    vert(p, normal, mix(deep, light, .15f + .73f * t) * (.85f + .22f * r(n, k + 61)));
+                    Vec hue = mix(deep, light, .15f + .73f * t) * (.85f + .22f * r(n, k + 61));
+                    m.vertices.push_back(plantPoint(p, normal, hue, Pattern::Fibre, .5f + .5f * cosf(v) * wide, t));
                     if (j) {
                         unsigned p0 = index + (j - 1) * cols + k, p1 = index + (j - 1) * cols + (k + 1) % cols;
                         tri(p0, p1, p0 + cols);
@@ -1108,7 +1153,9 @@ struct Cultivar : PlantMesh {
                     Vec p =
                         top +
                         (u * (sinf(a) * (.971f + .049f * r(k, i))) + z * (.66f * cosf(a) + .08f * dot(d, u))) * cap;
-                    vert(p, normal, j == 0 ? tan : tawny * (.9f + .26f * cosf(a)));
+                    Vec hue = j == 0 ? tan : tawny * (.9f + .26f * cosf(a));
+                    m.vertices.push_back(plantPoint(p, normal, hue, Pattern::Fibre,
+                                                    .5f + .5f * normal.x, .5f + .5f * normal.y));
                     if (j) {
                         int l = first + (j - 1) * cols + k, rr = first + (j - 1) * cols + (k + 1) % cols;
                         tri(l, rr, rr + cols);
@@ -1149,7 +1196,9 @@ struct Cultivar : PlantMesh {
                     float u = j / 9.f, v = k / 3.f - 1.f;
                     Vec p = vec(u, v);
                     Vec n = normal(vec(u + .013f, v) - p, vec(u, v + .013f) - p);
-                    vert(p, n + z * .36f, hue * (.86f + .22f * u + .12f * (k % 2)));
+                    Vec shade = hue * (.86f + .22f * u + .12f * (k % 2));
+                    m.vertices.push_back(plantPoint(p, normalized(n + z * .36f), shade, Pattern::Veined,
+                                                    .5f + .5f * v, u));
                     if (j && k) {
                         int point = first + j * 7 + k;
                         tri(point - 8, point - 7, point);
@@ -1231,6 +1280,47 @@ struct Cultivar : PlantMesh {
 };
 } // namespace
 
+// Stagger the paired leaflets slightly along a curved rib. Their middle
+// sections share the regional leaf LOD, so only close views pay for the curl.
+Mesh fern(CoverDetail* detail) {
+    PlantMesh plant(detail);
+    for (int i = 0; i < 7; ++i) {
+        auto roll = [i](int k) { return art::randomAt(i, k, 814); };
+        Vec d = along(i * 2.4f), side = axis(d);
+        float reach = .62f + .39f * roll(0), lift = .15f + .27f * roll(1), arc = .24f + .27f * roll(2);
+        Vec green = Vec{.335f, .54f, .16f} * (.76f + .45f * roll(3));
+        auto spine = [&](float t) {
+            return d * (reach * t * (.52f + .48f * t)) + z * (sinf(t * art::Tau * .5f) * arc + lift * t - .04f)
+                 + side * ((roll(4) - .5f) * .18f * t * t);
+        };
+        // As the rib turns down it covers more distance per step. Space
+        // the outer pairs closer in t so the tip doesn't turn into bare stem.
+        constexpr int pairs = 11;
+        auto spacing = [](float u) { return u * (1.55f - .55f * u); };
+        for (int j = 0; j < pairs; ++j) {
+            float t = spacing(float(j) / pairs), next = spacing(float(j + 1) / pairs);
+            Vec a = spine(t), b = spine(next);
+            float radius = .014f - .011f * t;
+            plant.blade(a, b, side * radius, side * (.014f - .011f * next), green * .75f, green * .91f);
+            if (!j) continue;
+            for (float sign : {-1.f, 1.f}) {
+                int seed = j * 4 + (sign > 0 ? 20 : 22);
+                float age = roll(seed);
+                float size = (.106f + .174f * sinf(t * art::Tau * .5f)) * (.85f + .29f * age) * (1.1f - .26f * t);
+                Vec base = mix(a, b, .16f + .13f * sign + .14f * age);
+                Vec tip = base + normalized(side * sign + normalized(b - a) * (.34f + .87f * t)
+                                          + z * (.55f * roll(seed + 1) - .26f)) * size;
+                plant.leaf(base, tip, size * (.165f + .056f * age), size * (.072f + .095f * age),
+                           green * (.64f + .17f * t), green * (1.19f + .33f * age), Pattern::Pinna);
+            }
+        }
+        Vec end = spine(1);
+        plant.leaf(end, end + normalized(end - spine(.9f)) * .084f, .018f, .010f,
+                   green * .86f, green * 1.38f, Pattern::Pinna);
+    }
+    return plant.finish();
+}
+
 Mesh regionalPlant(Model type, bool alternate, CoverDetail* detail) {
     PlantMesh plant(detail);
     switch (type) {
@@ -1257,7 +1347,7 @@ Mesh regionalPlant(Model type, bool alternate, CoverDetail* detail) {
     case GoldenBracken:
         return plant.bracken();
     case CopperFern: {
-        auto mesh = fern();
+        auto mesh = fern(detail);
         for (auto& vertex : mesh.vertices) {
             const float t = std::clamp(vertex.position.z + .22f, .12f, 1.f);
             vertex.position.z *= 1.24f;

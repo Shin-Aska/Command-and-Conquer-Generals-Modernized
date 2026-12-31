@@ -630,7 +630,7 @@ SamplerState Linear:register(s0,space2);
 float4 main([[vk::location(0)]] float2 uv:TEXCOORD0,[[vk::location(1)]] float3 c:COLOR0,
             [[vk::location(2)]] nointerpolation float2 state:TEXCOORD1):SV_Target0 {
     float4 texel=Atlas.Sample(Linear,uv);
-    if(state.y<.5) return float4(c,1);
+    if(state.y<.5) return float4(c*texel.rgb,1);
     clip(texel.a-.35);
     clip(.14+.64*texel.g-state.x);
     return float4(texel.rgb*c,1);

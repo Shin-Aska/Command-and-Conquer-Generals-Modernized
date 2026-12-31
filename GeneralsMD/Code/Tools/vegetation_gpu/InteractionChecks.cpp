@@ -24,14 +24,17 @@ void verifyInteractions() {
     {
         using namespace artwork;
         const auto pixels=shrubAtlas();
-        for(unsigned cell=0;cell<4;++cell) {
+        require(pixels.size()==ShrubWidth*ShrubHeight,"shrub atlas size");
+        for(unsigned cell=0;cell<2*ShrubColumns;++cell) {
             int opaque=0;
-            for(int y=0;y<256;++y) for(int x=0;x<256;++x) {
-                const Pixel p=pixels[((cell/2)*256+y)*ShrubSide+(cell%2)*256+x];
+            for(unsigned y=0;y<ShrubCell;++y) for(unsigned x=0;x<ShrubCell;++x) {
+                const Pixel p=pixels[((cell/ShrubColumns)*ShrubCell+y)*ShrubWidth+(cell%ShrubColumns)*ShrubCell+x];
                 opaque+=unsigned(p>>24)>127;
                 for(int shift:{0,8,16}) require(((p>>shift)&255)<=(p>>24),"shrub atlas alpha");
             }
-            require(opaque>2000 && opaque<62000,"empty or solid shrub cutout");
+            if(cell<FirstPattern || cutout(Pattern(cell-FirstPattern)))
+                require(opaque>2000 && opaque<62000,"empty or solid shrub cutout");
+            else require(opaque==ShrubCell*ShrubCell,"gap in a solid plant texture");
         }
         for(int type=Bush;type<=Fern;++type) {
             unsigned body=0;

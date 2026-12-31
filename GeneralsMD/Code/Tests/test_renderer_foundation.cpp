@@ -752,6 +752,7 @@ static void check_cover_and_radiation()
     CHECK(steppePaint("SANDTYPE6") && !steppePaint("SandType60"));
     CHECK(!steppePaint("SandType5") && !steppePaint("WetSandType6") && !steppePaint(nullptr));
     CHECK(!artwork::isCover(0));
+    std::array<bool,artwork::ShrubColumns*2> sampled{};
     for(int m=artwork::Bush;m<=artwork::Fern;++m) for(bool alternate:{false,true}) {
         if(alternate && (m<artwork::SeaGrape || m==artwork::Fern)) continue;
         const auto model=artwork::Model(m);
@@ -786,6 +787,20 @@ static void check_cover_and_radiation()
             CHECK(v.position.z<artwork::CrownHeight && v.position.z>-1.f);
             CHECK(std::hypot(v.position.x,v.position.y)+.133f*v.position.z*v.position.z<artwork::CrownRadius);
             CHECK(std::isfinite(v.attrib.x+v.attrib.y+v.attrib.z+v.u+v.v));
+            const bool validUV=v.u>0 && v.u<1 && v.v>0 && v.v<1;
+            CHECK(validUV);
+            if(!validUV) continue;
+            const unsigned tile=unsigned(v.u*artwork::ShrubColumns)+artwork::ShrubColumns*unsigned(v.v*2);
+            sampled[tile]=true;
+            // The shader uses tint alpha for cutout, snow and fire behaviour.
+            const bool masked=tile<artwork::FirstPattern || cutout(artwork::Pattern(tile-artwork::FirstPattern));
+            CHECK((v.tint>>24)==(masked?255u:0u));
+            if(tile>=artwork::FirstPattern) {
+                float x=std::fmod(v.u*artwork::ShrubWidth,float(artwork::ShrubCell));
+                float y=std::fmod(v.v*artwork::ShrubHeight,float(artwork::ShrubCell));
+                CHECK(x>=artwork::ShrubGuard && x<=artwork::ShrubCell-artwork::ShrubGuard);
+                CHECK(y>=artwork::ShrubGuard && y<=artwork::ShrubCell-artwork::ShrubGuard);
+            }
         }
         for(const auto index:mesh.indices) CHECK(index<mesh.vertices.size());
         if(model!=artwork::Fern) {
@@ -793,15 +808,13 @@ static void check_cover_and_radiation()
             CHECK(artwork::shrubIndices(body,mesh.indices.size(),100)==mesh.indices.size());
             CHECK(artwork::shrubIndices(body,mesh.indices.size(),400)==body);
         }
-        if(model>=artwork::SeaOats && model<artwork::Fern) {
+        if(model>=artwork::SeaOats) {
             artwork::CoverDetail detail;
-            const Mesh lod=artwork::shrub(model,body,alternate,&detail);
-            CHECK(lod.vertices.size()==mesh.vertices.size() && body==mesh.indices.size());
+            const Mesh lod=model==artwork::Fern ? artwork::fern(&detail) : artwork::shrub(model,body,alternate,&detail);
+            CHECK(lod.vertices.size()==mesh.vertices.size());
+            if(model==artwork::Fern) body=unsigned(mesh.indices.size());
+            CHECK(body==mesh.indices.size());
             for(auto index:lod.indices) CHECK(index<lod.vertices.size());
-            if(model==artwork::CopperFern) {
-                CHECK(detail.select(800).count==0 && mesh.indices==lod.indices);
-                continue;
-            }
             CHECK(detail.select(250).first==0 && detail.select(250).count==body);
             unsigned first=0,previous=body;
             for(const auto range:detail.ranges) {
@@ -812,9 +825,11 @@ static void check_cover_and_radiation()
                 previous=range.count;
             }
             CHECK(detail.select(800).count==previous && first+previous==lod.indices.size());
-            if(model==artwork::Hazel || model==artwork::BlueLupine) CHECK(previous<body/2);
+            if(model==artwork::Hazel || model==artwork::BlueLupine || model==artwork::Fern ||
+               model==artwork::CopperFern) CHECK(previous<body/2);
         }
     }
+    for(bool used:sampled) CHECK(used);
     for(int i=fp::WOODLAND;i<=fp::DRY_GRASS;++i)
         CHECK(!artwork::isCover(topology(i,13,27,true,1)));
     float density=1, taper=1;

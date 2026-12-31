@@ -335,7 +335,7 @@ struct Renderer::Impl : gpu::PlantBuffer {
                 const auto type=artwork::Model(i);
                 if(artwork::isShrub(i) || i==artwork::Fern) {
                     if(!shrubAtlas)
-                        shrubAtlas=texture(artwork::ShrubSide,artwork::ShrubSide,artwork::shrubAtlas(),
+                        shrubAtlas=texture(artwork::ShrubWidth,artwork::ShrubHeight,artwork::shrubAtlas(),
                                            artwork::Levels,&artBytes);
                     models[i]=mesh(i==artwork::Fern?artwork::fern():artwork::shrub(type,shrubBodies[i]));
                 } else models[i]=mesh(artwork::model(type));

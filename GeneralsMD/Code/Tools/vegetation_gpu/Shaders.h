@@ -228,7 +228,7 @@ ObjectOut main(Input i,uint instance:SV_InstanceID) {
     // These are per-triangle flags. Interpolating them produced isolated
     // holes in the cutouts on perspective views near a material boundary.
     o.colour=col;
-    o.state=float2(material.z,leaves<.5?-1.:tree>1.5?2.:material.w<0?1.:0.);
+    o.state=float2(material.z,leaves<.5?(tree>1.5?-2.:-1.):tree>1.5?2.:material.w<0?1.:0.);
     return o;
 }
 )";
@@ -236,7 +236,7 @@ constexpr char objectPixel[]=R"(
 float4 main([[vk::location(0)]] float2 uv:TEXCOORD0,[[vk::location(1)]] float3 c:COLOR0,
             [[vk::location(2)]] nointerpolation float2 state:TEXCOORD1):SV_Target0 {
     float4 texel=T.Sample(S,uv);
-    if(state.y<0) return float4(c,1);
+    if(state.y<0) return float4(state.y==-2?c*texel.rgb:c,1);
     clip(texel.a-.35);
     float3 colour=texel.rgb*c;
     if(state.x>0) {

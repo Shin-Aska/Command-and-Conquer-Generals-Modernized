@@ -1,18 +1,16 @@
 // One mesh per variant for every instance on the map.
 #include "Vegetation/VegetationCover.h"
-#include "W3DDevice/GameClient/ShrubArt.h"
 
 namespace veg::artwork {
 namespace {
 namespace shrub=fp::ShrubArt;
 Vec along(float a) { return {cosf(a),sinf(a),0}; }
-constexpr unsigned Cell=256;
-static_assert(2*Cell==ShrubSide && fp::ATLAS_SHRUB_LEAFY==8 &&
+static_assert(ShrubCell==256 && fp::ATLAS_SHRUB_LEAFY==8 &&
               fp::ATLAS_SHRUB_SCRUB==9 && fp::ATLAS_SHRUB_BERRY==10);
 constexpr Pixel tiles[]={
 #include "ShrubTiles.inc"
 };
-static_assert(std::size(tiles)==3*Cell*Cell);
+static_assert(std::size(tiles)==FirstPattern*ShrubCell*ShrubCell);
 
 Pixel premultiply(Pixel p) {
     const unsigned a=p>>24;
@@ -34,12 +32,14 @@ struct Sink {
     bool leaves;
 
     void point(Vec p,int tile,float u,float v,Vec c,float,float) {
-        const bool stem=tile==shrub::leafTile && !leaves;
-        const int k=tile==shrub::leafTile?3:tile-fp::ATLAS_SHRUB_LEAFY;
         p=p*(1.f/radius);
         const Vec n=art::normalized(Vec{p.x,p.y,.52f});
-        vertices.push_back({p,n,colour(c,stem?0:255),
-            ((k&1)*Cell+.5f+u*(Cell-1))/ShrubSide,((k>>1)*Cell+.5f+v*(Cell-1))/ShrubSide});
+        if(tile!=shrub::leafTile)
+            vertices.push_back(coverPoint(p,n,colour(c),tile-fp::ATLAS_SHRUB_LEAFY,u,v));
+        else if(leaves)
+            vertices.push_back(plantPoint(p,n,c,Pattern::Broad,u,v));
+        else
+            vertices.push_back(plantPoint(p,n,c,Pattern::Fibre,u,v));
     }
     void quad(unsigned a,unsigned b,unsigned c,unsigned d) {
         for(auto i:{a,b,c,a,c,d}) indices.push_back(uint16_t(i));
@@ -61,10 +61,12 @@ void flowers(Sink& body,unsigned shoots) {
             const Vec wing=Vec{-d.y,d.x,0}*(.052f-.022f*t);
             const Vec mid=a+d*.05f+axis*.042f;
             const Vec n=art::normalized(up+d);
-            const Pixel tint=colour(Vec{.86f,.52f,.91f}*(.65f+.40f*t),0);
+            const Vec tint=Vec{.86f,.52f,.91f}*(.65f+.40f*t);
             unsigned start=unsigned(body.vertices.size());
-            for(Vec p:{a,mid-wing,mid+up*.044f,mid+wing})
-                body.vertices.push_back({p,n,tint,0,0});
+            body.vertices.push_back(plantPoint(a,n,tint,Pattern::Fibre,.5f,0));
+            body.vertices.push_back(plantPoint(mid-wing,n,tint,Pattern::Fibre,0,.5f));
+            body.vertices.push_back(plantPoint(mid+up*.044f,n,tint,Pattern::Fibre,.5f,1));
+            body.vertices.push_back(plantPoint(mid+wing,n,tint,Pattern::Fibre,1,.5f));
             body.quad(start,start+1,start+2,start+3);
         }
     }
@@ -72,54 +74,20 @@ void flowers(Sink& body,unsigned shoots) {
 } // namespace
 
 std::vector<Pixel> shrubAtlas() {
-    std::vector<Pixel> pixels(ShrubSide*ShrubSide);
+    std::vector<Pixel> pixels(ShrubWidth*ShrubHeight);
     // Source atlas uses straight alpha. Renderer::texture filters premultiplied
     // colours before converting each mip back to a straight-alpha cutout.
-    for(unsigned k=0;k<3;++k) for(unsigned y=0;y<Cell;++y) for(unsigned x=0;x<Cell;++x)
-        pixels[((k>>1)*Cell+y)*ShrubSide+(k&1)*Cell+x]=premultiply(tiles[(y*3+k)*Cell+x]);
-    Pixel* leaf=pixels.data()+Cell*(ShrubSide+1);
-    shrub::bakeLeaf(leaf,ShrubSide);
-    for(unsigned y=0;y<Cell;++y) for(unsigned x=0;x<Cell;++x) {
-        Pixel& p=leaf[y*ShrubSide+x]; // The game generator packs ARGB.
-        p=premultiply((p&0xff00ff00u)|((p&255)<<16)|((p>>16)&255));
-    }
-    return pixels;
-}
-
-// Arc each frond out of the crown. The blades taper to pointed ends and
-// share the individual shrub leaf cutout rather than a green solid face.
-Mesh fern() {
-    Sink frond{{},{},1,true};
-    constexpr Vec z{0,0,1};
-    for(int i=0;i<7;++i) {
-        const auto roll=[&](int k){return art::randomAt(i,k,814);};
-        const Vec d=along(i*2.4f),side={-d.y,d.x,0};
-        const float reach=.62f+.39f*roll(0),lift=.15f+.27f*roll(1),arc=.24f+.27f*roll(2);
-        const Vec colour=Vec{.32f,.495f,.16f}*(.76f+.45f*roll(3));
-        auto spine=[&](float t) {
-            return d*(reach*t*(.52f+.48f*t))+z*(sinf(t*art::Tau*.5f)*arc+lift*t-.04f);
-        };
-        for(int j=0;j<8;++j) {
-            const float t=j/8.f;
-            const Vec a=spine(t),b=spine(t+.125f),rib=side*(.014f-.009f*t);
-            unsigned start=unsigned(frond.vertices.size());
-            for(auto p:{a-rib,a+rib,b+rib*.91f,b-rib*.91f})
-                frond.vertices.push_back({p,z,veg::colour(colour*.82f,0),0,0});
-            frond.quad(start,start+1,start+2,start+3);
-            if(!j) continue;
-            for(float sign:{-1.f,1.f}) {
-                const float size=(.08f+.195f*sinf(t*art::Tau*.5f))*(.82f+.32f*roll(j+5));
-                const Vec tip=b+side*(sign*size*(1-t*.45f))+d*(.095f*t)+z*(size*.16f);
-                const Vec width=art::normalized(Vec{a.y-tip.y,tip.x-a.x,sign*.05f})*(size*.24f);
-                start=unsigned(frond.vertices.size());
-                for(int end=0;end<2;++end) for(float s:{-1.f,1.f})
-                    frond.point((end?tip:a)+width*s,shrub::leafTile,.5f+.5f*s,float(end),
-                                colour*(.74f+.51f*end+.18f*t),0,0);
-                frond.quad(start,start+1,start+3,start+2);
-            }
+    for(unsigned y=0;y<ShrubCell;++y) for(unsigned x=0;x<FirstPattern*ShrubCell;++x)
+        pixels[y*ShrubWidth+x]=premultiply(tiles[y*FirstPattern*ShrubCell+x]);
+    for(unsigned k=FirstPattern;k<ShrubColumns*2;++k) {
+        Pixel* leaf=pixels.data()+ShrubCell*((k/ShrubColumns)*ShrubWidth+k%ShrubColumns);
+        shrub::bakeLeaf(leaf,ShrubWidth,Pattern(k-FirstPattern),ShrubGuard);
+        for(unsigned y=0;y<ShrubCell;++y) for(unsigned x=0;x<ShrubCell;++x) {
+            Pixel& p=leaf[y*ShrubWidth+x]; // The game generator packs ARGB.
+            p=premultiply((p&0xff00ff00u)|((p&255)<<16)|((p>>16)&255));
         }
     }
-    return {std::move(frond.vertices),std::move(frond.indices)};
+    return pixels;
 }
 
 Mesh regionalPlant(Model type,bool alternate,CoverDetail* detail);

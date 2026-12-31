@@ -1054,6 +1054,35 @@ TEST(foliage_shrub_detail_preserves_the_body_and_sits_on_sloped_ground)
 	CHECK_EQ(leaf[128*256+255] >> 24,0u);
 }
 
+TEST(foliage_leaf_patterns_keep_their_edges_and_pigment_in_a_strided_atlas)
+{
+	using namespace ShrubArt;
+	constexpr int guard=16, stride=leafSide+3;
+	std::vector<unsigned> pixels(stride*leafSide,0x12345678u);
+	std::vector<unsigned> previous;
+	for (Pattern p : {Pattern::Broad,Pattern::Needle,Pattern::Pinna,Pattern::Veined,Pattern::Fibre}) {
+		bakeLeaf(pixels.data(),stride,p,guard);
+		CHECK(pixels!=previous);
+		previous=pixels;
+		bakeLeaf(pixels.data(),stride,p,guard);
+		CHECK(pixels==previous);
+		int solid=0,low=255,high=0;
+		for (int y=0;y<leafSide;++y) {
+			for (int x=0;x<leafSide;++x) {
+				const unsigned pixel=pixels[y*stride+x];
+				if (!(pixel>>24)) continue;
+				if (cutout(p)) CHECK(x>=guard && x<leafSide-guard && y>=guard && y<leafSide-guard);
+				++solid;
+				low=(std::min)(low,int(pixel>>8&255));
+				high=(std::max)(high,int(pixel>>8&255));
+			}
+			for (int x=leafSide;x<stride;++x) CHECK_EQ(pixels[y*stride+x],0x12345678u);
+		}
+		CHECK(cutout(p) ? solid>15000 && solid<40000 : solid==leafSide*leafSide);
+		CHECK(high-low>40);
+	}
+}
+
 TEST(foliage_legacy_preview_bush_dome_is_open_only_underneath)
 {
 	const int (*faces)[3] = bushFaces();

@@ -70,9 +70,9 @@ class SceneRenderer : public PlantBuffer {
         const auto type=artwork::coverModel(shape);
         const bool alternate=artwork::alternateForm(shape);
         auto& model=cover.at(2*(type-artwork::Bush)+alternate);
-        if(!leaves) leaves=texture(artwork::ShrubSide,artwork::ShrubSide,artwork::shrubAtlas(),6);
+        if(!leaves) leaves=texture(artwork::ShrubWidth,artwork::ShrubHeight,artwork::shrubAtlas(),6);
         if(!model.count) {
-            const Mesh mesh=type==artwork::Fern?artwork::fern():
+            const Mesh mesh=type==artwork::Fern?artwork::fern(&model.detail):
                 artwork::shrub(type,model.body,alternate,&model.detail);
             uint64_t bytes=0;
             model.vertices=copy(mesh.vertices,SDL_GPU_BUFFERUSAGE_VERTEX,1,bytes);
