@@ -23,6 +23,7 @@ const Capabilities Features = [] {
 	caps.WaterCapture = true;
 	caps.WaterMaterialProfiles = true;
 	caps.SceneColourTailByDefault = true;
+	caps.DeviceLocalMemory = true;
 	return caps;
 }();
 
@@ -59,6 +60,11 @@ SDL_GPUDevice *CreateWithProperties(SDL_PropertiesID props, GraphicsAdapters *ad
 	return device;
 }
 
+bool IsDiscrete(SDL_GPUDevice *device)
+{
+	return device && SDL_GetBooleanProperty(SDL_GetGPUDeviceProperties(device), "zhr.vulkan.device.discrete", false);
+}
+int DeviceLocalMemoryMiB(SDL_GPUDevice *device) { return GM_SDLVulkanDeviceLocalMemoryMiB(device); }
 bool SavePipelineCache(SDL_GPUDevice *device) { return GM_SDLSavePipelineCache(device); }
 bool RayQueriesSupported(SDL_GPUDevice *device, char *diagnostic, std::size_t capacity)
 {

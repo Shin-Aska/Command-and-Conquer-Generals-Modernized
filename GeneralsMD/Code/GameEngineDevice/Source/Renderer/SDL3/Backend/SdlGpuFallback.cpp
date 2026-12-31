@@ -15,6 +15,8 @@ SDL_GPUDevice *CreateWithProperties(SDL_PropertiesID props, GraphicsAdapters *)
 {
     return SDL_CreateGPUDeviceWithProperties(props);
 }
+bool IsDiscrete(SDL_GPUDevice *) { return false; }
+int DeviceLocalMemoryMiB(SDL_GPUDevice *) { return 0; }
 bool SavePipelineCache(SDL_GPUDevice *) { return false; }
 bool UseOceanCompute(SDL_GPUDevice *) { return false; }
 void TraceTargetAlias(unsigned) {}

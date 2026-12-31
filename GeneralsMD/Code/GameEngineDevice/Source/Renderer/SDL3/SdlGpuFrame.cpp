@@ -195,7 +195,7 @@ SdlGpuFrame::SdlGpuFrame() :
 	VisiblePresentSubmissions(0),
 	ShownWidth(0),
 	ShownHeight(0),
-	FlushLimit(3),
+	FlushLimit(SdlGpuFlushPolicy::ConservativeSubmissionLimit),
 	FlushesTotal(0),
 	FlushInFlightMost(0),
 	FlushWaits(0),
@@ -270,17 +270,14 @@ SdlGpuFrame * SdlGpuFrame::Create_With_Diagnostics(SDL_Window *window, unsigned 
 	fprintf(stderr, "SDL GPU driver: %s (%s), device: %s\n", actualDriver,
 		window ? "window" : "offscreen",
 		SDL_GetStringProperty(deviceProperties, SDL_PROP_GPU_DEVICE_NAME_STRING, "unknown"));
-    // Use the selected backend/adapter's advertised type, not a vendor/name guess.
-    // Unknown/shared/software devices and lower-memory hosts keep the original bound.
-#if defined(__linux__)
-    const bool linuxHost = true;
-#else
-    const bool linuxHost = false;
-#endif
-    const bool discrete = SDL_GetBooleanProperty(deviceProperties,
-        "zhr.vulkan.device.discrete", false);
-    frame->FlushLimit = SdlGpuFlushPolicy::Select(linuxHost, SDL_GetGPUDeviceDriver(frame->GpuDevice),
-        discrete, SDL_GetSystemRAM(), getenv("ZH_GPU_FLUSH_LIMIT"));
+	// Shared heaps on integrated GPUs cannot be counted separately from system RAM.
+	const bool discrete = SdlGpuBackend::IsDiscrete(frame->GpuDevice);
+	const int systemRamMiB = SDL_GetSystemRAM();
+	const int vramMiB = discrete ? SdlGpuBackend::DeviceLocalMemoryMiB(frame->GpuDevice) : 0;
+	const char *explicitLimit = getenv("ZH_GPU_FLUSH_LIMIT");
+	frame->FlushLimit = SdlGpuFlushPolicy::Select(actualDriver, discrete, systemRamMiB, vramMiB, explicitLimit);
+	fprintf(stderr, "SDL GPU mid-frame submission limit: %u (%s, RAM %d MiB, dedicated VRAM %d MiB)\n",
+		frame->FlushLimit, explicitLimit ? "override" : "automatic", systemRamMiB, vramMiB);
 	// The adapter supplies the real SDL window at the native boundary.
 	frame->Window = window;
 	if (frame->Window != NULL && !SDL_ClaimWindowForGPUDevice(frame->GpuDevice, frame->Window)) {

@@ -15,10 +15,13 @@ struct Capabilities {
     bool WaterCapture = false;
     bool WaterMaterialProfiles = false;
     bool SceneColourTailByDefault = false;
+    bool DeviceLocalMemory = false;
 };
 extern const Capabilities Features;
 
 SDL_GPUDevice *CreateDevice(bool optionalRayQuery, GraphicsAdapters *adapters, std::string &error);
+bool IsDiscrete(SDL_GPUDevice *device);
+int DeviceLocalMemoryMiB(SDL_GPUDevice *device);
 bool SavePipelineCache(SDL_GPUDevice *device);
 bool HardwareSunRequested();
 bool HardwareWaterRequested();

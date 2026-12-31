@@ -1,6 +1,7 @@
 // Exact shared model arithmetic, native scene-copy admission and immutable draw policy.
 #include "PosixDevice9.h"
 #include "SdlGpuFrame.h"
+#include "SdlGpuFlushPolicy.h"
 #include "SdlGpuBackend.h"
 #include "Platform/RenderEffects.h"
 #include "Platform/SunShadow.h"
@@ -10,6 +11,7 @@
 #include <SDL3/SDL.h>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <vector>
 static unsigned checks=0,failures=0;
@@ -98,6 +100,14 @@ static int gpu()
     if(!SDL_Init(SDL_INIT_VIDEO))return 77;
     int result=0;{
         Fixture f;if(!f.create()){std::printf("SKIP GPU: %s\n",SDL_GetError());f.release();SDL_Quit();return 77;}
+        auto *gpu=f.Frame->Device();
+        const bool discrete=SdlGpuBackend::IsDiscrete(gpu);
+        const int vramMiB=SdlGpuBackend::DeviceLocalMemoryMiB(gpu);
+        if(SdlGpuBackend::Features.DeviceLocalMemory)CHECK(!discrete || vramMiB>0);
+        else CHECK(vramMiB==0);
+        const unsigned expectedLimit=SdlGpuFlushPolicy::Select(SDL_GetGPUDeviceDriver(gpu),discrete,
+            SDL_GetSystemRAM(),vramMiB,std::getenv("ZH_GPU_FLUSH_LIMIT"));
+        CHECK(f.Frame->Flush_Limit()==expectedLimit);
         const float numbers[4]={1,1,0.123f,CombinerShader_Pack_Stealth(20,STEALTH_FRONT_SWEEP,false,1.0f)};
         f.begin();CHECK(RenderEffects::DrawEffectsAvailable(f.Device));CHECK(f.Device->Takes_Model_Effect(DRAW_EFFECT_OUTAGE));
         f.mesh(DRAW_EFFECT_NONE,numbers);const auto plain=f.read();CHECK(plain.size()==16*16*4 && plain[(8*16+8)*4+2]==204);f.end();

@@ -86,6 +86,20 @@ struct ZHR_SDLRayScene {
     bool profilePending, profileHadBuild;
 };
 
+int GM_SDLVulkanDeviceLocalMemoryMiB(SDL_GPUDevice *device)
+{
+    if (!device || SDL_strcmp(SDL_GetGPUDeviceDriver(device), "vulkan")) return 0;
+    const VulkanRenderer *r = (const VulkanRenderer *)device->driverData;
+    const VkPhysicalDeviceMemoryProperties *memory = &r->memoryProperties;
+    // Several memory types can reference the same heap. Count each heap once.
+    Uint64 bytes = 0;
+    for (Uint32 i = 0; i < memory->memoryHeapCount; ++i) {
+        const VkMemoryHeap *heap = &memory->memoryHeaps[i];
+        if (heap->flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) bytes += heap->size;
+    }
+    return (int)(bytes / (1024 * 1024));
+}
+
 bool GM_SDLSavePipelineCache(SDL_GPUDevice *device)
 {
 #ifdef GM_VULKAN_PIPELINE_CACHE
