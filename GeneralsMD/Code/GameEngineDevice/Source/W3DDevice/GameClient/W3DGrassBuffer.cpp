@@ -403,7 +403,6 @@ W3DGrassBuffer::W3DGrassBuffer(BaseHeightMapRenderObjClass *terrain) :
 	m_vertexDeclaration(NULL),
 	m_deviceFailed(FALSE),
 	m_texture(NULL),
-	m_white(NULL),
 	m_textureMissing(FALSE),
 	m_drawFrame(0),
 	m_contentVersion(-1),
@@ -546,7 +545,7 @@ void W3DGrassBuffer::freeGrassBuffers(void)
 	REF_PTR_RELEASE(m_shrubLeaf);
 	for (Slot &slot : m_bladeSlots) releaseSlot(slot);
 	for (Slot &slot : m_fieldSlots) releaseSlot(slot);
-	REF_PTR_RELEASE(m_white);
+	REF_PTR_RELEASE(m_bladeAtlas);
 	REF_PTR_RELEASE(m_tufts);
 	if (m_vertexShader) {
 		m_vertexShader->Release();
@@ -1490,8 +1489,8 @@ static TextureClass *uploadCutout(std::vector<unsigned> &pixels, Int side, bool 
 	texture->Get_Filter().Set_U_Addr_Mode(TextureFilterClass::TEXTURE_ADDRESS_CLAMP);
 	texture->Get_Filter().Set_V_Addr_Mode(TextureFilterClass::TEXTURE_ADDRESS_CLAMP);
 	texture->Get_Filter().Set_Mip_Mapping(TextureFilterClass::FILTER_TYPE_BEST);
-	// Tufts use premultiplied colours for filtering. The single leaf
-	// contains valid colour beyond its outline and is already straight alpha.
+	// Tufts use premultiplied colours for filtering. The leaves and blades
+	// have pigment beyond their outlines and already use straight alpha.
 	for (int level=0,w=side; level<5; ++level,w/=2) {
 		SurfaceClass *surface = texture->Get_Surface_Level(level);
 		Int pitch;
@@ -1555,18 +1554,11 @@ static TextureClass *makeShrubLeaf()
 Bool W3DGrassBuffer::makeDeviceObjects(Bool foliage, Bool blades)
 {
 	if (m_deviceFailed) return FALSE;
-	if (blades && m_white == NULL) {
-		// Vertex colours carry the local grass colour. Keep the same wind and shroud shader.
-		m_white = MSGNEW("TextureClass") TextureClass(1, 1, WW3D_FORMAT_A8R8G8B8, MIP_LEVELS_1);
-		SurfaceClass *surface = m_white->Get_Surface_Level();
-		if (surface) {
-			surface->DrawPixel(0, 0, 0xffffffff);
-			REF_PTR_RELEASE(surface);
-			m_tufts = makeTuftAtlas();
-			if (!m_tufts) DEBUG_LOG(("GROUNDFOLIAGE tuft atlas unavailable, retaining ground cover\n"));
-		} else {
-			REF_PTR_RELEASE(m_white);
-		}
+	if (blades && !m_bladeAtlas) {
+		auto pixels = GrassArt::bladeAtlas();
+		m_bladeAtlas = uploadCutout(pixels,GrassArt::atlasSide,false);
+		if (m_bladeAtlas) m_tufts = makeTuftAtlas();
+		if (!m_tufts) DEBUG_LOG(("GROUNDFOLIAGE grass atlas unavailable, retaining ground cover\n"));
 	}
 	if (foliage && !m_textureMissing && m_texture == NULL) {
 		if (TheFileSystem == NULL || !TheFileSystem->doesFileExist(GRASS_TEXTURE_PATH)) {
@@ -1577,7 +1569,7 @@ Bool W3DGrassBuffer::makeDeviceObjects(Bool foliage, Bool blades)
 		m_textureMissing = m_texture == NULL;
 	}
 	if (foliage && m_texture && !m_shrubLeaf) m_shrubLeaf = makeShrubLeaf();
-	if ((!foliage || !m_texture) && (!blades || !m_white || !m_tufts)) return FALSE;
+	if ((!foliage || !m_texture) && (!blades || !m_bladeAtlas || !m_tufts)) return FALSE;
 	if (m_vertexShader == NULL) {
 		// DX8_FVF_XYZNDUV1, the tree buffer's layout: the normal carries the sway type, the colour
 		// factor and the root's height (W3DTreeBuffer::allocateTreeBuffers)
@@ -2154,8 +2146,9 @@ void W3DGrassBuffer::buildBlades(Slot &slot, Int key, Bool field)
 				for (const auto &blade : clump.vertices) {
 					const auto &light = blade.light;
 					m_vertices.emplace_back();
+					const UnsignedInt rgb = tinted(c.light,Vector3(light.x,light.y,light.z));
 					putVertex(m_vertices.back(),blade.p.x,blade.p.y,blade.p.z,sway,z,
-						tinted(c.light,Vector3(light.x,light.y,light.z)),blade.u,blade.v);
+						(rgb&0xffffffu) | (blade.facingByte()<<24),blade.uv.u,blade.uv.v);
 				}
 				for (unsigned k : clump.indices) m_indices.push_back(UnsignedShort(first+k));
 			}
@@ -2516,17 +2509,17 @@ void W3DGrassBuffer::drawGrass(CameraClass *camera, Int contentVersion, const Ma
 	// grass until the setting is toggled or a new map is loaded.
 	const Bool useGrass = TheGlobalData->m_grassQuality != GRASS_OFF;
 	Bool blades = active && useGrass && !grassChunks().blades.empty();
-	if (!blades && m_white) {
+	if (!blades && m_bladeAtlas) {
 		for (Slot &slot : m_bladeSlots) releaseSlot(slot);
 		for (Slot &slot : m_fieldSlots) releaseSlot(slot);
-		REF_PTR_RELEASE(m_white);
+		REF_PTR_RELEASE(m_bladeAtlas);
 		REF_PTR_RELEASE(m_tufts);
 	}
 	if (!foliage && !blades && !interactive) return;
 	if ((foliage || blades) && !makeDeviceObjects(foliage, blades) && !interactive) return;
 
 	// A live switch must never show both sets of grass, even while the cache is filling.
-	const Bool replace = useGrass && (!blades || (m_white && m_tufts));
+	const Bool replace = useGrass && (!blades || (m_bladeAtlas && m_tufts));
 	if (m_replacedTufts != replace) {
 		m_replacedTufts = replace;
 		for (Slot &slot : m_slots) slot.key = -1;
@@ -2586,7 +2579,7 @@ void W3DGrassBuffer::drawGrass(CameraClass *camera, Int contentVersion, const Ma
 		const Real detail = 1.f-GrassDetail::fade((span-150.f)/280.f);
 		drawChunks(camera, world, focus, PROPS, deadline, lod, detail);
 	}
-	if (blades && m_white && m_tufts) {
+	if (blades && m_bladeAtlas && m_tufts) {
 		if (lod.blades > 0) drawChunks(camera, world, focus, DETAIL_GRASS, deadline, lod);
 		if (lod.tufts() > 0) drawChunks(camera, world, focus, FIELD_GRASS, deadline, lod);
 	}
@@ -2601,7 +2594,7 @@ void W3DGrassBuffer::drawGrass(CameraClass *camera, Int contentVersion, const Ma
 		blades=useGrass && !grassChunks().blades.empty();
 		for (Slot &slot : m_bladeSlots) releaseSlot(slot);
 		for (Slot &slot : m_fieldSlots) releaseSlot(slot);
-		if (blades && m_white && m_tufts) {
+		if (blades && m_bladeAtlas && m_tufts) {
 			if (lod.blades > 0) drawChunks(camera, world, focus, DETAIL_GRASS, deadline, lod);
 			if (lod.tufts() > 0) drawChunks(camera, world, focus, FIELD_GRASS, deadline, lod);
 		}
@@ -2727,6 +2720,7 @@ bool W3DGrassBuffer::drawInstances(CameraClass *camera, const Matrix3D &world, c
 	scene.marks = &m_marks;
 	scene.slots = NATIVE_SLOTS+FIELD_SLOTS+unsigned(m_coverChunks.size());
 	scene.tufts = m_tufts ? m_tufts->Peek_D3D_Base_Texture() : nullptr;
+	scene.bladeAtlas = m_bladeAtlas ? m_bladeAtlas->Peek_D3D_Base_Texture() : nullptr;
 	scene.fog = nullptr;
 	if (W3DShroud *shroud = m_terrain->getShroud()) {
 		if (TextureClass *texture = shroud->getShroudTexture()) {
@@ -3101,12 +3095,8 @@ void W3DGrassBuffer::beginDraw(const Matrix3D &world, Bool sunPass, Layer layer,
 	D3DXMatrixMultiply(&mat, &matWorld, &mat);
 	D3DXMatrixTranspose(&mat, &mat);
 
-	// Solid triangles already have the blade silhouette. Skip the atlas
-	// alpha test so the GPU can reject hidden samples before shading them.
-	ShaderClass shader(grassShader);
-	if (blades) shader.Set_Alpha_Test(ShaderClass::ALPHATEST_DISABLE);
-	DX8Wrapper::Set_Shader(shader);
-	DX8Wrapper::Set_Texture(0, blades ? m_white : field ? m_tufts : m_texture);
+	DX8Wrapper::Set_Shader(grassShader);
+	DX8Wrapper::Set_Texture(0, blades ? m_bladeAtlas : field ? m_tufts : m_texture);
 	DX8Wrapper::Set_Texture(1, NULL);
 	DX8Wrapper::Set_DX8_Texture_Stage_State(0, D3DTSS_TEXCOORDINDEX, 0);
 	DX8Wrapper::Set_DX8_Texture_Stage_State(1, D3DTSS_TEXCOORDINDEX, 1);

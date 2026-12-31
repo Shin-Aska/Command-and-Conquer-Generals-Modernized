@@ -44,7 +44,7 @@ struct SceneGrass {
     static constexpr unsigned LightCount=3;
     Vec ambient{1,1,1}, lightDir[LightCount]{}, diffuse[LightCount]{};
     float sunlight=0, spread=0, cutoff=0, lean=0;
-    IDirect3DBaseTexture9 *fog=nullptr,*tufts=nullptr;
+    IDirect3DBaseTexture9 *fog=nullptr,*tufts=nullptr,*bladeAtlas=nullptr;
     const Surface *surface=nullptr;
     const Marks *marks=nullptr;
     float span=0,bendMix=1;

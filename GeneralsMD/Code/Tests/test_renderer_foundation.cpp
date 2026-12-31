@@ -1444,6 +1444,21 @@ static void check_vegetation_gpu(PosixDevice9 *device, SdlGpuFrame &frame)
     Plant fern{{20,20,0},5,0xffffffffu,0,13,artwork::coverShape(artwork::Fern)};
     Plant large=cover;
     large.height=8;
+    IDirect3DTexture9 *bladeAtlas=nullptr;
+    CHECK(device->CreateTexture(art::atlasSide,art::atlasSide,1,0,D3DFMT_A8R8G8B8,D3DPOOL_MANAGED,
+                                &bladeAtlas,nullptr)==D3D_OK);
+    if(bladeAtlas) {
+        const auto pixels=art::bladeAtlas();
+        D3DLOCKED_RECT lock{};
+        CHECK(bladeAtlas->LockRect(0,&lock,nullptr,0)==D3D_OK);
+        if(lock.pBits) {
+            for(int y=0;y<art::atlasSide;++y)
+                std::memcpy(static_cast<uint8_t*>(lock.pBits)+y*lock.Pitch,
+                            pixels.data()+y*art::atlasSide,art::atlasSide*sizeof(Pixel));
+            CHECK(bladeAtlas->UnlockRect(0)==D3D_OK);
+        }
+    }
+    grass.bladeAtlas=bladeAtlas;
     for(auto *plant:{&blades,&tuft,&fern,&cover,&large}) {
         Battlefield meadow(12,12,0,{},0);
         grass.surface=&meadow.surface;
@@ -1451,6 +1466,11 @@ static void check_vegetation_gpu(PosixDevice9 *device, SdlGpuFrame &frame)
         grass.batches={{plant,0,1,1}};
         for(auto& w:grass.wind) {w[0]=-.6f;w[1]=w[3]=0;}
         const auto west=capture();
+        // Changing only the atlas must affect grass blades, while
+        // distant tufts and Ground Foliage keep their own materials.
+        grass.bladeAtlas=nullptr;
+        CHECK((capture()!=west)==(plant==&blades));
+        grass.bladeAtlas=bladeAtlas;
         if(plant==&tuft) {
             // No slot revision or upload on zoom. Both directions must agree,
             // including the depth-writing cutout left during the crossover.
@@ -1513,6 +1533,9 @@ static void check_vegetation_gpu(PosixDevice9 *device, SdlGpuFrame &frame)
             CHECK(capture()!=bent); // vehicles press foliage harder than feet
         }
     }
+
+    grass.bladeAtlas=nullptr;
+    if(bladeAtlas) bladeAtlas->Release();
 
     HazardCloud::Camera camera{};
     camera.view[0]=camera.view[5]=camera.view[10]=camera.view[15]=1;

@@ -197,23 +197,20 @@ float4 project(float3 p) {
     return float4(dot(d,Right.xyz),dot(d,Up.xyz),z*1.0001-1,z);
 #endif
 }
-struct ColourOut { float4 p:SV_Position; [[vk::location(0)]] float3 c:COLOR0; };
-ColourOut swayingBlade(float3 p,float3 colour,float height,float facing,float tip,float4 sway) {
-    ColourOut o;
-    o.p=project(p+height*sway.xyz);
-    float gleam=saturate(.39+.82*facing+1.85*sway.w);
-    float detail=1-.5*saturate((o.p.w-78)/175);
-    o.c=colour*(1+Params.x*detail*(.44*facing+.18*tip*gleam*gleam));
-    return o;
-}
-ColourOut blade(float3 p,float3 colour,float height,float facing,float tip,uint band,float stiffness) {
-    return swayingBlade(p,colour,height,facing,tip,Wind[band]*(1-stiffness));
-}
 struct UVOut {
     float4 p:SV_Position;
     [[vk::location(0)]] float2 uv:TEXCOORD0;
     [[vk::location(1)]] float4 c:COLOR0;
 };
+UVOut swayingBlade(float3 p,float3 colour,float height,float facing,float tip,float4 sway,float2 uv) {
+    UVOut o;
+    o.p=project(p+height*sway.xyz);
+    o.uv=uv;
+    float gleam=saturate(.39+.82*facing+1.85*sway.w);
+    float detail=1-.5*saturate((o.p.w-78)/175);
+    o.c=float4(colour*(1+Params.x*detail*(.44*facing+.18*tip*gleam*gleam)),1);
+    return o;
+}
 )";
 
 constexpr char instanced[]=R"(
@@ -240,9 +237,9 @@ static const float leans[6]={1,1.45,.80,1.10,.64,1.33};
 static const float3 petals[4]={float3(1,.97,.83),float3(1,.73,.13),float3(.77,.63,.98),float3(1,.96,.89)};
 
 #ifdef GAME_VEGETATION
-ColourOut main([[vk::location(0)]] uint vertex:TEXCOORD0,uint instance:SV_InstanceID) {
+UVOut main([[vk::location(0)]] uint vertex:TEXCOORD0,uint instance:SV_InstanceID) {
 #else
-ColourOut main(uint vertex:SV_VertexID,uint instance:SV_InstanceID) {
+UVOut main(uint vertex:SV_VertexID,uint instance:SV_InstanceID) {
 #endif
     uint slot=(uint(Detail.x)+instance)*2;
     float4 anchor=asfloat(Plants[slot]);
@@ -255,6 +252,7 @@ ColourOut main(uint vertex:SV_VertexID,uint instance:SV_InstanceID) {
     bool meadow=form==1, fine=form==2, bloom=form==4, dormant=form==5;
     bool seeded=form==3 || dormant, crop=form==6;
 #endif
+    float2 leaf=0; // Neutral texel for stalks.
     float3 p=anchor.xyz, col;
     float facing=0,tip=0,shade=1;
     float ao=((flags>>17)&255u)/255.;
@@ -274,8 +272,13 @@ ColourOut main(uint vertex:SV_VertexID,uint instance:SV_InstanceID) {
         p.xy+=dir*(.33*rnd(seed,61+k)+h*lean*(part==4?1:part>=2?.23:0))
               +perpendicular(dir)*w*side;
         p.z+=h*(part==4?1:part>=2?.66:0);
-        col=lerp(rgb(material.x),rgb(material.y),part==4?1:part>=2?.69:0)*(.80+.34*rnd(seed,91+k));
+        uint variant=hashSite(seed,91+k);
+        col=lerp(rgb(material.x),rgb(material.y),part==4?1:part>=2?.69:0)*(.80+.34*unit(variant));
         if (part<2) shade=ao;
+        // The low bits left over from brightness select and mirror one of
+        // the two strips. Match GrassArt::Blade before any motion is applied.
+        float across=16+32*(variant&1)+side*((variant&2)?-14.:14.);
+        leaf=float2(across,56+56*(part==4?1:part>=2?.66:0))/256.;
 #ifdef GAME_VEGETATION
         col*=grassLight(material.x,flags);
         facing=dot(normalize(float3(-dir,lean)),LightDir[0].xyz)-.26;
@@ -295,29 +298,30 @@ ColourOut main(uint vertex:SV_VertexID,uint instance:SV_InstanceID) {
             else {p=head+side*(vertex==37?.55:-.55);col=float3(.77,.71,.31);}
         } else if(kind==3) {
             float radius=.32+.19*rand;
+            float2 petal=0;
 #ifdef GAME_VEGETATION
             if(bloom) radius*=1.08;
 #endif
             p=head+float3(0,0,radius*.18);
-            col=float3(1,.55,.04);
+            col=float3(1,.73,.13);
             if(vertex!=39) {
                 float2 rot=direction(tau*rand),a=direction(tau*((vertex-40)/3)/5.);
                 float3 u=float3(rot,.34),v=float3(perpendicular(rot),-.25);
-                float3 axis=u*a.x+v*a.y,across=v*a.x-u*a.y;
                 uint part=(vertex-40)%3;
-                p=head+axis*(radius*(part==0?.31:1));
-                col=float3(1,.77,.2);
-                if(part!=0) {
-                    p+=across*(radius*(part==1?.34:-.34))+float3(0,0,radius*.15);
-                    col=petals[(value>>8)&3u]*(part==1?1:.93);
-                }
+                petal=a*(part==0?.275:1)+perpendicular(a)*(part==0?-.2:part==1?.54:-.54);
+                p=head+(u*petal.x+v*petal.y+float3(0,0,part==0?0:.15))*radius;
+                col=petals[(value>>8)&3u];
+                col=part==0 ? col*.74+float3(1,.68,.13)*.26 : col*(part==1?1:.93);
             }
+            leaf=(float2(40,24)+17*petal)/256.;
         } else {
             float3 axis=normalize(delta);
             col=float3(.96,.84,.51);
             p=head+axis*.39+side*((2.4+1.65*rand)*(vertex==40?1:-1));
             if(vertex==39) {p=head;col=float3(.77,.71,.31);}
             if(vertex==41) {p=head+axis*(.83+.49*rand);col=float3(1,.93,.66);}
+            float2 grain=float2(vertex==40?1:vertex==42?-1:0,vertex==39?0:vertex==41?1:.38);
+            leaf=(float2(96,16)+float2(24,96)*grain)/256.;
         }
     }
     float stiff=kind==1||kind==2?.36:kind==5?.20:0;
@@ -350,13 +354,23 @@ ColourOut main(uint vertex:SV_VertexID,uint instance:SV_InstanceID) {
         float4 wind=Wind[(flags>>25)&15u]*(1-stiff);
         sway=grassSway(anchor.xy,meadowWind(anchor.xy,wind,give*(1.-stiff)*(.78+.32*stretch)));
     }
-    return swayingBlade(p,col*shade,p.z-anchor.z,facing,tip,sway);
 #else
 #ifdef SURFACE_VERTEX
     press(anchor.xy,p.z-anchor.z,p,col);
 #endif
-    return blade(p,col*shade,p.z-anchor.z,facing,tip,flags>>25,stiff);
+    float4 sway=Wind[flags>>25]*(1-stiff);
 #endif
+    return swayingBlade(p,col*shade,p.z-anchor.z,facing,tip,sway,leaf);
+}
+)";
+
+constexpr char bladeFragment[]=R"(
+Texture2D<float4> Leaves:register(t0,space2);
+SamplerState Linear:register(s0,space2);
+float4 main([[vk::location(0)]] float2 uv:TEXCOORD0,[[vk::location(1)]] float4 c:COLOR0):SV_Target0 {
+    float4 leaf=Leaves.Sample(Linear,uv);
+    clip(leaf.a-.5);
+    return float4(c.rgb*(1.45*leaf.rgb),1);
 }
 )";
 

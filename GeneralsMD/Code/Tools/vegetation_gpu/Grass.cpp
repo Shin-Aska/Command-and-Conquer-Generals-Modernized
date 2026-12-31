@@ -288,7 +288,8 @@ PatchData makeGrass(const Scene& scene,const Patch& p,bool field,bool expanded,f
                                    plant.root,plant.tip,plant.edge>.55f,plant.flowers,Sun);
                     auto offset=data.mesh.vertices.size();
                     for(const auto& v:clump.vertices)
-                        data.mesh.vertices.push_back({v.p,{plant.sway,1,plant.pos.z},colour(v.light*plant.shade),v.u,v.v});
+                        data.mesh.vertices.push_back({v.p,{plant.sway,1,plant.pos.z},
+                                                      colour(v.light*plant.shade,v.facingByte()),v.uv.u,v.uv.v});
                     for(auto k:clump.indices) data.mesh.indices.push_back(uint16_t(offset+k));
                     indices=int(data.mesh.indices.size());
                     data.ends.push_back(unsigned(indices));

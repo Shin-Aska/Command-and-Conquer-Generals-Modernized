@@ -164,7 +164,7 @@ struct Renderer::Impl : gpu::PlantBuffer {
     Resource<SDL_GPUSampler> sampler;
     std::array<Program,Count> programs,frost;
     bool snow=false;
-    Texture terrain,atlas;
+    Texture terrain,atlas,bladeAtlas;
     SurfaceCache mask;
     Texture artworkAtlas,shrubAtlas;
     std::array<unsigned,artwork::Models> shrubBodies{};
@@ -191,12 +191,12 @@ struct Renderer::Impl : gpu::PlantBuffer {
     void materials(std::array<Program,Count>& target,bool winter) {
         target[Land]=pipeline(f,Land,shader::ground,shader::groundPixel,winter);
         target[Tuft]=pipeline(f,Tuft,shader::field,shader::fieldPixel,winter);
-        target[Blade]=pipeline(f,Blade,shader::expanded,shader::colourPixel,winter);
-        target[Instance]=pipeline(f,Instance,shader::instanced,shader::colourPixel,winter);
+        target[Blade]=pipeline(f,Blade,shader::expanded,shader::bladeFragment,winter);
+        target[Instance]=pipeline(f,Instance,shader::instanced,shader::bladeFragment,winter);
         target[MarkedLand]=pipeline(f,MarkedLand,shader::ground,shader::groundPixel,winter);
         target[MarkedTuft]=pipeline(f,MarkedTuft,shader::field,shader::fieldPixel,winter);
-        target[MarkedBlade]=pipeline(f,MarkedBlade,shader::expanded,shader::colourPixel,winter);
-        target[MarkedInstance]=pipeline(f,MarkedInstance,shader::instanced,shader::colourPixel,winter);
+        target[MarkedBlade]=pipeline(f,MarkedBlade,shader::expanded,shader::bladeFragment,winter);
+        target[MarkedInstance]=pipeline(f,MarkedInstance,shader::instanced,shader::bladeFragment,winter);
         target[Billboard]=pipeline(f,Billboard,shader::billboard,shader::billboardPixel,winter);
         target[Object]=pipeline(f,Object,shader::object,shader::objectPixel,winter);
     }
@@ -216,6 +216,10 @@ struct Renderer::Impl : gpu::PlantBuffer {
         terrain=texture(32*34,rows*34,terrainAtlas(scene,rows));
         using namespace art::Tufts;
         atlas=texture(variants*size,variants*size,fieldAtlas(),5,&atlasBytes);
+        auto pixels=art::bladeAtlas();
+        // Convert the game's binary-alpha ARGB to premultiplied RGBA.
+        for(auto& p:pixels) p=p>>24 ? (p&0xff00ff00u)|((p>>16)&255)|((p&255)<<16) : 0;
+        bladeAtlas=texture(art::atlasSide,art::atlasSide,std::move(pixels),5,&atlasBytes);
     }
 
     Geometry mesh(const Mesh& source,unsigned step=1) {
@@ -443,7 +447,7 @@ struct Renderer::Impl : gpu::PlantBuffer {
             const auto& group=groups[shape];
             if(!group.count) throw std::runtime_error("Invalid topology");
             u.detail.x=float(stream.base(shape));
-            auto& d=draw(Instance,group.count);
+            auto& d=draw(Instance,group.count,bladeAtlas.get());
             d.IndexBuffer=templates.get();
             d.First=group.first;
             d.InstanceCount=n;
@@ -557,7 +561,7 @@ struct Renderer::Impl : gpu::PlantBuffer {
             unsigned n=slot.needed(fraction);
             if(!n) continue;
             unsigned count=slot.ends.at(n-1);
-            triangles(Blade,slot.geometry,count);
+            triangles(Blade,slot.geometry,count,bladeAtlas.get());
             ++s.bladeDraws;
             s.clumps+=n;s.triangles+=count/3;
         }

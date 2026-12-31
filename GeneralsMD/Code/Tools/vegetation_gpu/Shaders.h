@@ -4,7 +4,7 @@
 // pattern per topology. It needs no transient vertex stream or instance matrix.
 namespace veg::shader {
 constexpr char expanded[]=R"(
-ColourOut main(Input i) {
+UVOut main(Input i) {
     float3 p=i.p,c=i.c.rgb;
 #ifdef WINTER
     frost(i.p.z-i.a.z,p,c);
@@ -12,12 +12,12 @@ ColourOut main(Input i) {
 #ifdef SURFACE_VERTEX
     press(i.p.xy,p.z-i.a.z,p,c);
 #endif
-    return blade(p,c*i.a.y,p.z-i.a.z,i.t.x,i.t.y,uint(i.a.x),frac(i.a.x)*4);
+    // Decode GrassArt::Vertex as in the game's expanded grass shader.
+    float facing=i.c.a<1 ? (255*i.c.a-127)/127.-.26 : 0;
+    float tip=i.c.a<1 ? (i.t.y>.40?1:i.t.y>.30?.48:0) : 0;
+    float4 sway=Wind[uint(i.a.x)]*(1-frac(i.a.x)*4);
+    return swayingBlade(p,c*i.a.y,p.z-i.a.z,facing,tip,sway,i.t);
 }
-)";
-
-constexpr char colourPixel[]=R"(
-float4 main([[vk::location(0)]] float3 c:COLOR0):SV_Target0 {return float4(c,1);}
 )";
 constexpr char ground[]=R"(
 struct Land {

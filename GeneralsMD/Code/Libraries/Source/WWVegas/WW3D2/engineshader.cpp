@@ -255,17 +255,22 @@ static void write_trees(std::string & hlsl, bool grass = false)
 		"    output.TexCoord0 = input.TexCoord0;\n"
 		"    output.TexCoord1 = ((float4(input.Position, 1.0) + c[32]) * c[33]).xy;\n";
 	if (grass) {
-		// c20.y is zero for ordinary foliage and its sun pass. The blade batch
-		// reuses its white texture's UVs and the wind constant's spare component.
+		// Only dense grass packs the blade normal's sun cosine in diffuse
+		// alpha. Restore opacity before the cutout test, even after sunset.
 		hlsl +=
+			"    if (c[20].w < 0.0 && c[20].y >= 0.0) {\n"
+			"        output.Diffuse.a = 1.0;\n"
+			"        output.Diffuse.rgb *= 1.45;\n"
+			"    }\n"
 			"    if (c[20].y > 0.0) {\n"
-			"        float facing = input.TexCoord0.x;\n"
+			"        float facing = (255.0*input.Diffuse.a-127.0)/127.0 - 0.26;\n"
 			"        float wind = c[8 + sway_type].w * (1.0 - suppression);\n"
 			"        float gleam = saturate(0.39 + 0.82*facing + 1.85*wind);\n"
 			"        float detail = 1.0 - 0.5*saturate((output.Position.w - 78.0) / 175.0);\n"
-			"        float tip = input.TexCoord0.y;\n"
-			"        output.Diffuse.rgb *= 1.0 + c[20].y * detail * (0.44*facing + 0.18*tip*gleam*gleam);\n"
-			"        output.TexCoord0 = float2(0.5, 0.5);\n"
+			// GrassArt::Blade places roots, bends and tips at rows 56, 93 and 112.
+			"        float tip = input.TexCoord0.y > .40 ? 1.0 : input.TexCoord0.y > .30 ? .48 : 0.0;\n"
+			"        if (input.Diffuse.a < 1.0)\n"
+			"            output.Diffuse.rgb *= 1.0 + c[20].y * detail * (0.44*facing + 0.18*tip*gleam*gleam);\n"
 			"    } else if (c[20].y < 0.0) {\n"
 			"        output.Diffuse.rgb *= c[20].z;\n"
 			"    }\n";

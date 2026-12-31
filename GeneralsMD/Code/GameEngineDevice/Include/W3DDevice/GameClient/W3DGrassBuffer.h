@@ -261,7 +261,7 @@ private:
 	IDirect3DVertexDeclaration9 *m_vertexDeclaration;
 	Bool m_deviceFailed;		///< the shader would not load; tried again after a device reset
 	TextureClass *m_texture;
-	TextureClass *m_white;
+	TextureClass *m_bladeAtlas = NULL;
 	TextureClass *m_tufts = NULL;
 	TextureClass *m_shrubLeaf = NULL;
 	Bool m_textureMissing;

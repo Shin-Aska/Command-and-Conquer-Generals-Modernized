@@ -44,7 +44,26 @@ constexpr Shape styles[]={
 };
 static_assert(sizeof(styles)/sizeof(Shape)==DRY_GRASS+1);
 
-struct Vertex { Vec p; float u,v; Vec light; };
+// In the top left 128x128 tile the right half holds a seed head. On the
+// left the flower sits above two strips of grass. Leave the origin neutral
+// for stems. The shader multiplies by 1.45, so 176 is unit modulation.
+constexpr int atlasSide=256, tileSide=atlasSide/2;
+struct UV {
+    float u,v;
+    bool blade() const { return u<64.f/atlasSide && v>=48.f/atlasSide && v<.5f; }
+};
+struct Vertex {
+    Vec p;
+    float facing,tip;
+    Vec light;
+    UV uv{};
+    // The expanded mesh has only one UV pair. Use the unused diffuse
+    // alpha for the sun cosine, reserving 255 for parts without blade glint.
+    unsigned facingByte() const {
+        if(!uv.blade()) return 255;
+        return unsigned(127.5f+127.f*std::clamp(facing+.26f,-1.f,1.f));
+    }
+};
 struct Mesh {
     std::vector<Vertex> vertices;
     std::vector<unsigned> indices;
@@ -53,20 +72,86 @@ struct Mesh {
     }
 };
 
+inline Pixel pigment(float r,float g,float b,bool opaque) {
+    auto byte=[](float c) {return unsigned(255.f*std::clamp(c,0.f,1.f)+.5f);};
+    return (opaque?0xff000000u:0u) | (byte(r)<<16) | (byte(g)<<8) | byte(b);
+}
+namespace Blade {
+inline UV bladeUV(unsigned variant,float side,float t) {
+    const float middle=16.f+32.f*(variant&1);
+    return {(middle+side*((variant&2)?-14.f:14.f))/atlasSide,(56.f+56.f*t)/atlasSide};
+}
+inline UV seedUV(float side,float t) {
+    return {(96.f+24.f*side)/atlasSide,(16.f+96.f*t)/atlasSide};
+}
+inline UV flowerUV(float x,float y) {
+    return {(40.f+17.f*x)/atlasSide,(24.f+17.f*y)/atlasSide};
+}
+inline Pixel flowerPixel(int x,int y) {
+    if(x<16) return 0xffb0b0b0u;
+    const float u=(x-39.5f)/17.f,v=(y-23.5f)/17.f;
+    const float r=sqrtf(u*u+v*v), phase=atan2f(v,u)*5/Tau;
+    const float angle=(phase-roundf(phase))*Tau/5;
+    const float along=(r*cosf(angle)-.56f)/.425f,side=r*sinf(angle)/.277f;
+    const float grain=randomAt(x,y,751)-.5f;
+    const bool petal=along*along+side*side<1+.09f*grain;
+    const float light=.62f+.10f*r+.048f*cosf(23*angle)+.10f*grain;
+    if(r<.25f+.05f*grain) return pigment(.66f+.29f*grain,.46f+.23f*grain,.16f,true);
+    return pigment(light,light,light*.96f,petal || r<.32f);
+}
+inline Pixel bladePixel(int x,int y) {
+    const int tile=x/32;
+    const float u=(x%32-15.5f)/14.f,t=(y-55.5f)/56.f;
+    // The two sides of the central crease catch different amounts of light.
+    // Elongated fibres follow it all the way up the narrowing triangle.
+    const float ridge=u+.035f*sinf(8*t+tile*3.f);
+    const float rib=1-smooth(fabsf(ridge)/.13f);
+    const float fold=smooth(.5f+ridge*5)-.5f;
+    const float streak=patch(12*ridge,2*t,710+tile)-.5f;
+    const float fleck=patch(4*u,12*t,720+tile)-.5f;
+    const float grain=randomAt(x,y,730)-.5f;
+    const float tone=.66f+.18f*fold+.18f*rib+.23f*streak+.12f*fleck+.06f*grain;
+    const float dry=smooth((t-(tile?.68f:.93f))*3.8f);
+    return pigment(tone+.06f*fleck+.09f*dry,tone+.012f,tone-.07f*fleck-.06f*dry,true);
+}
+inline Pixel seedPixel(int x,int y) {
+    const float u=(x-95.5f)/24.f,t=(y-15.5f)/96.f;
+    // Alternating, upward-pointing grains on a slender stem. Keep the
+    // pigment outside the silhouette so filtered tips stay warm.
+    bool solid=fabsf(u)<.095f*(1-.7f*t);
+    float light=.53f;
+    for(int k=0;k<12;++k) {
+        const float base=.035f+.066f*k, h=(t-base)/.205f;
+        if(h<0 || h>1) continue;
+        const float size=(std::min)({1.f,(base+.07f)*4.f,(1-base)*1.45f});
+        const float r=(k&1?u:-u)/size-.04f-.54f*h;
+        const float width=.26f*sqrtf(4*h*(1-h));
+        if(fabsf(r)>width) continue;
+        solid=true;
+        light=.48f+.19f*h+.12f*(1-fabsf(r)/.26f)+.07f*randomAt(k,0,740);
+    }
+    light+=.12f*(randomAt(x,y,741)-.5f);
+    return pigment(light,light*.95f,light*.81f,solid && t>=0 && t<=1);
+}
+}
+
 inline void flowerHead(Mesh& grass,Vec center,float radius,unsigned tint,float angle) {
     constexpr Vec petals[]={{1,.97f,.83f},{1,.73f,.13f},{.77f,.63f,.98f},{1,.96f,.89f}};
     const Vec color=petals[tint%4];
     const Vec u{cosf(angle),sinf(angle),.34f},v{-sinf(angle),cosf(angle),-.25f};
     const unsigned first=unsigned(grass.vertices.size());
-    auto add=[&](Vec p,Vec c) { grass.vertices.push_back({p,0,0,c}); };
-    add(center+Vec{0,0,radius*.18f},{1,.55f,.04f});
+    auto add=[&](float x,float y,float lift,Vec c) {
+        const Vec p=center+(u*x+v*y+Vec{0,0,lift})*radius;
+        grass.vertices.push_back({p,0,0,c,Blade::flowerUV(x,y)});
+    };
+    add(0,0,.18f,{1,.73f,.13f});
     for (int k=0;k<5;++k) {
         const float a=Tau*k/5;
-        const Vec dir=u*cosf(a)+v*sinf(a), side=v*cosf(a)-u*sinf(a);
-        const Vec rim=center+dir*(radius*.31f);
-        add(rim,{1,.77f,.2f});
-        add(center+dir*radius+side*(radius*.34f)+Vec{0,0,radius*.15f},color);
-        add(center+dir*radius-side*(radius*.34f)+Vec{0,0,radius*.15f},color*.93f);
+        const float c=cosf(a),s=sinf(a);
+        // Start between adjacent petals so both sides of the cutout fit.
+        add(.275f*c+.20f*s,.275f*s-.20f*c,0,color*.74f+Vec{1,.68f,.13f}*.26f);
+        add(c-.54f*s,s+.54f*c,.15f,color);
+        add(c+.54f*s,s-.54f*c,.15f,color*.93f);
         const unsigned p=first+1+3*k,q=first+1+3*((k+1)%5);
         grass.indices.insert(grass.indices.end(),{first,p,q,p,p+1,p+2,p,p+1,q});
     }
@@ -87,12 +172,24 @@ inline void stalk(Mesh& grass,Vec base,Vec side,Vec head,bool flower,unsigned se
         const Vec middle=head+axis*.39f;
         const Vec straw{.96f,.84f,.51f};
         k+=4;
-        grass.vertices.push_back({head,0,0,tip});
-        grass.vertices.push_back({middle+across,0,0,straw});
-        grass.vertices.push_back({head+axis*(.83f+.49f*unit(seed)),0,0,{1,.93f,.66f}});
-        grass.vertices.push_back({middle-across,0,0,straw});
+        grass.vertices.push_back({head,0,0,tip,Blade::seedUV(0,0)});
+        grass.vertices.push_back({middle+across,0,0,straw,Blade::seedUV(1,.38f)});
+        grass.vertices.push_back({head+axis*(.83f+.49f*unit(seed)),0,0,{1,.93f,.66f},Blade::seedUV(0,1)});
+        grass.vertices.push_back({middle-across,0,0,straw,Blade::seedUV(-1,.38f)});
         grass.quad(k,k+1,k+2,k+3);
     }
+}
+
+inline Pixel atlasPixel(int x,int y) {
+    if(x>=tileSide || y>=tileSide) return 0;
+    if(x>=64) return Blade::seedPixel(x,y);
+    return y<48 ? Blade::flowerPixel(x,y) : Blade::bladePixel(x,y);
+}
+inline std::vector<Pixel> bladeAtlas() {
+    std::vector<Pixel> pixels(atlasSide*atlasSide);
+    for(int y=0;y<atlasSide;++y) for(int x=0;x<atlasSide;++x)
+        pixels[y*atlasSide+x]=atlasPixel(x,y);
+    return pixels;
 }
 
 // Reuse the real blade geometry for both the close mesh and the distant tuft textures.
@@ -109,26 +206,25 @@ inline void growClump(Mesh& grass,int kind,int i,int j,Vec anchor,float height,
         const float lean=h*(.14f+.42f*randomAt(i,j,81+k))*style.lean;
         const Vec base{x+r*c,y+r*s,rootZ};
         const Vec side{-s*w,c*w,0};
-        const float brightness=.80f+.34f*randomAt(i,j,91+k);
+        const unsigned variant=hash(i,j,91+k);
+        const float brightness=.80f+.34f*unit(variant);
         const Vec root=rootColor*brightness,tip=tipColor*brightness;
-        // Blades use no atlas. Their two free texture coordinates carry the
-        // tilted blade's sun response and the weight of its tip highlight.
         const Vec normal=normalized({-c*h,-s*h,lean});
         const float facing=sun.x*normal.x+sun.y*normal.y+sun.z*normal.z-.26f;
         unsigned n=unsigned(grass.vertices.size());
-        grass.vertices.push_back({base+side,facing,0,root});
-        grass.vertices.push_back({base-side,facing,0,root});
+        grass.vertices.push_back({base+side,facing,0,root,Blade::bladeUV(variant,1,0)});
+        grass.vertices.push_back({base-side,facing,0,root,Blade::bladeUV(variant,-1,0)});
         // Two bent blades give the clump its silhouette. Keep the rest
         // single triangles, including in the texture baked for the field.
         if ((kind==WOODLAND && k<2) || (kind==TALL_FIELD && randomAt(i,j,112+k)<.4f)) {
             const Vec mid=base+Vec{lean*c*.23f,lean*s*.23f,h*.66f};
             const Vec color=root*.31f+tip*.69f;
-            grass.vertices.push_back({mid+side*.69f,facing,.48f,color});
-            grass.vertices.push_back({mid-side*.69f,facing,.48f,color});
+            grass.vertices.push_back({mid+side*.69f,facing,.48f,color,Blade::bladeUV(variant,.69f,.66f)});
+            grass.vertices.push_back({mid-side*.69f,facing,.48f,color,Blade::bladeUV(variant,-.69f,.66f)});
             grass.quad(n,n+1,n+3,n+2);
             n+=2;
         }
-        grass.vertices.push_back({base+Vec{lean*c,lean*s,h},facing,1,tip});
+        grass.vertices.push_back({base+Vec{lean*c,lean*s,h},facing,1,tip,Blade::bladeUV(variant,0,1)});
         grass.indices.insert(grass.indices.end(),{n,n+1,n+2});
     }
     const bool flower=kind==FLOWERS;
@@ -217,16 +313,16 @@ inline float growMeadow(Mesh& mesh,int layer) {
             const Vec p=base+Vec{.12f+.42f*drift,0,tall*1.13f};
             const Vec side{.042f,0,0}, axis{.21f+.11f*drift,0,.72f+.33f*rnd(36)};
             const unsigned f=unsigned(mesh.vertices.size());
-            auto add=[&](Vec v,Vec c){mesh.vertices.push_back({v,0,0,c});};
+            auto add=[&](Vec v,Vec c,UV uv=UV{}){mesh.vertices.push_back({v,0,0,c,uv});};
             add(base-side,low);
             add(base+side,low);
             add(p+side,{.68f,.65f,.33f});
             add(p-side,{.68f,.65f,.33f});
             mesh.quad(f,f+1,f+2,f+3);
-            add(p,{.75f,.62f,.25f});
-            add(p+axis*.36f+side*2.9f,{.93f,.77f,.43f});
-            add(p+axis,{.965f,.85f,.56f});
-            add(p+axis*.36f-side*2.9f,{.87f,.73f,.36f});
+            add(p,{.75f,.62f,.25f},Blade::seedUV(0,0));
+            add(p+axis*.36f+side*2.9f,{.93f,.77f,.43f},Blade::seedUV(1,.38f));
+            add(p+axis,{.965f,.85f,.56f},Blade::seedUV(0,1));
+            add(p+axis*.36f-side*2.9f,{.87f,.73f,.36f},Blade::seedUV(-1,.38f));
             mesh.quad(f+4,f+5,f+6,f+7);
         }
     }
@@ -241,7 +337,7 @@ inline std::vector<Pixel> bake(int layer) {
     for (auto& v:mesh.vertices) {
         v.p.x=(.5f+v.p.x/width)*size;
         v.p.y=(v.p.z+.26f*v.p.y)*size/extent;
-        v.light=v.light*(1+.39f*v.u+.13f*v.v);
+        v.light=v.light*(1+.39f*v.facing+.13f*v.tip);
     }
     std::vector<Pixel> pixels(size*size);
     auto edge=[](Vec a,Vec b,float x,float y){return (x-a.x)*(b.y-a.y)-(y-a.y)*(b.x-a.x);};
@@ -258,7 +354,16 @@ inline std::vector<Pixel> bake(int layer) {
         for (int y=y0;y<=y1;++y) for (int x=x0;x<=x1;++x) {
             const float u=edge(b.p,c.p,x+.5f,y+.5f)/area,v=edge(c.p,a.p,x+.5f,y+.5f)/area;
             if (u<0 || v<0 || u+v>1) continue;
-            const Vec color=a.light*u+b.light*v+c.light*(1-u-v);
+            Vec color=a.light*u+b.light*v+c.light*(1-u-v);
+            // Blades are only a pixel or two across in a tuft. Keep their
+            // mean tint, but retain seed and flower outlines.
+            if(a.uv.u>0 && !a.uv.blade()) {
+                const int tx=int(atlasSide*(a.uv.u*u+b.uv.u*v+c.uv.u*(1-u-v)));
+                const int ty=int(atlasSide*(a.uv.v*u+b.uv.v*v+c.uv.v*(1-u-v)));
+                const Pixel leaf=atlasPixel(tx,ty);
+                if(!(leaf>>24)) continue;
+                color=Vec{color.x*((leaf>>16)&255),color.y*((leaf>>8)&255),color.z*(leaf&255)}*(1.45f/255);
+            }
             const float coverage=smooth((std::min)({x,size-1-x,size-1-y,y})/16.f);
             auto channel=[&](float f){return unsigned(std::clamp(f,0.f,1.f)*coverage*255+.5f);};
             pixels[y*size+x]=channel(1)<<24|channel(color.x)<<16|channel(color.y)<<8|channel(color.z);

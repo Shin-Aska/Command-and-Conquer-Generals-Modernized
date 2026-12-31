@@ -110,8 +110,7 @@ class SceneRenderer : public PlantBuffer {
         field(DistantTufts,"#define FIELD_DISTANT\n");
         field(FadingTufts,"#define FIELD_FADING\n");
         build(Cover,marked+shader::coverVertex,shader::coverFragment);
-        build(Blades,marked+shader::instanced,
-              "float4 main([[vk::location(0)]] float3 c:COLOR0):SV_Target0 {return float4(c,1);}");
+        build(Blades,marked+shader::instanced,shader::bladeFragment);
         initScatter();
         // One shared input for every topology. A real vertex layout lets the
         // scene use its usual MSAA colour and alpha-tested depth replay.
@@ -300,7 +299,12 @@ public:
                     bushes+=stream.count(shape);
                     submit(shape,draw);
                 } else {
-                    if(!blades.Pipeline) blades=command(Blades,target,viewport);
+                    if(!blades.Pipeline) {
+                        blades=command(Blades,target,viewport);
+                        blades.SamplerCount=1;
+                        blades.Textures[0]=sample(device,data.bladeAtlas);
+                        blades.Samplers[0]=sampler.get();
+                    }
                     grassMesh(shape,blades);
                 }
             }

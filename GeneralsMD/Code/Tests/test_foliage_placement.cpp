@@ -212,10 +212,60 @@ TEST(dense_grass_roots_and_clump_indices_are_stable_and_bounded)
 			CHECK(mesh.indices.size()>=15 && mesh.indices.size()<=66 && mesh.indices.size()%3==0);
 			CHECK(*std::max_element(mesh.indices.begin(),mesh.indices.end())<mesh.vertices.size());
 			CHECK_EQ(mesh.vertices[0].p.z,3.f);
+			for (const auto &v : mesh.vertices) {
+				if (v.uv.blade()) {
+					CHECK(v.facingByte()<255);
+					CHECK_NEAR((v.facingByte()-127.f)/127.f-.26f,v.facing,.004f);
+				} else CHECK_EQ(v.facingByte(),255u);
+			}
 			if (kind==FLOWERS && mesh.indices.size()==66) flower = true;
 		}
 	}
 	CHECK(flower);
+}
+
+TEST(grass_texture_follows_the_fold_and_keeps_stalks_neutral)
+{
+	using namespace GrassArt;
+	auto sample=[](UV uv) { return atlasPixel(int(uv.u*atlasSide),int(uv.v*atlasSide)); };
+	CHECK_EQ(sample({}),0xffb0b0b0u);
+	for (unsigned variant=0; variant<4; ++variant) {
+		int ridge=0, sides=0;
+		for (int j=0; j<32; ++j) {
+			const float t=j/32.f;
+			for (float side : {-1.f,0.f,1.f}) {
+				const UV uv=Blade::bladeUV(variant,side,t);
+				CHECK(uv.blade());
+				const auto pixel=sample(uv);
+				CHECK_EQ(pixel>>24,255u);
+				CHECK_EQ(pixel,sample(Blade::bladeUV(variant^2,-side,t)));
+				(side==0 ? ridge : sides)+=(pixel>>8)&255;
+			}
+		}
+		CHECK(2*ridge>sides+64*8);
+	}
+}
+
+TEST(grass_seeds_and_flowers_keep_cutouts_around_a_solid_centre)
+{
+	using namespace GrassArt;
+	auto sample=[](UV uv) { return atlasPixel(int(uv.u*atlasSide),int(uv.v*atlasSide)); };
+	int gaps=0;
+	for (int j=0; j<32; ++j) {
+		const float t=.24f+.012f*j;
+		CHECK_EQ(sample(Blade::seedUV(0,t))>>24,255u);
+		if (!(sample(Blade::seedUV(.43f,t))>>24)) ++gaps;
+	}
+	CHECK(gaps>0 && gaps<32);
+	CHECK_EQ(sample(Blade::seedUV(1,.38f))>>24,0u);
+	CHECK(!Blade::seedUV(0,.5f).blade());
+	CHECK_EQ(sample(Blade::flowerUV(0,0))>>24,255u);
+	for (int i=0; i<10; ++i) {
+		const float a=Tau*i/10;
+		const auto uv=Blade::flowerUV(.72f*cosf(a),.72f*sinf(a));
+		CHECK(!uv.blade());
+		CHECK_EQ(sample(uv)>>24,i%2 ? 0u : 255u);
+	}
 }
 
 TEST(distant_grass_has_blade_gaps_and_premultiplied_colours_for_mips)
