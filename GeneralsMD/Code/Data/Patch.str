@@ -3001,6 +3001,34 @@ GUI:ModsLibrary
 "Installed mods"
 END
 
+GUI:ModsMove
+"Move Mod"
+END
+
+GUI:ModsMoveFolder
+"Choose a destination folder for this mod and its profile."
+END
+
+GUI:ModsMovePrompt
+"Move %s with its saves, replays and settings? The game will verify the copies before deleting the originals. Other mods keep their shared files.\n\nCurrent folder\n"
+END
+
+GUI:ModsMoveTo
+"\n\nCreate a new folder in\n"
+END
+
+GUI:ModsMoving
+"Copying and verifying mod files"
+END
+
+GUI:ModsMoved
+"Mod and profile moved. Future updates will use the new location."
+END
+
+GUI:ModsMoveLeftovers
+"The mod now uses the new location. Some files remain in the original folder."
+END
+
 GUI:ModsPriority
 "File priority"
 END
@@ -3110,7 +3138,7 @@ GUI:ModsCloned
 END
 
 GUI:ModsKeep
-"Keep mod"
+"Keep Mod"
 END
 
 GUI:ModsRenamed
@@ -3174,7 +3202,115 @@ GUI:ModsAffected
 END
 
 GUI:ModsRetainedVersions
-"Version files stay on disk for profiles and replays."
+"The mod stays on disk for recovery. Use Reclaim Space to delete unused files."
+END
+
+GUI:ModsRestoreDeleted
+"Restore Deleted Mod"
+END
+
+GUI:ModsDeletedHeading
+"Deleted mods"
+END
+
+GUI:ModsDeletedScan
+"Looking for deleted mods..."
+END
+
+GUI:ModsDeletedEmpty
+"No deleted mods are available to restore. If you reclaimed the files, import the mod again."
+END
+
+GUI:ModsDeletedChoose
+"Choose a mod from this list to see what you can restore."
+END
+
+GUI:ModsDeletedProfile
+"Restoring this mod will reuse its profile, including any saves, replays and settings you kept."
+END
+
+GUI:ModsDeletedFiles
+"Only the mod files remain. The game will create a new profile when you play."
+END
+
+GUI:ModsDeletedPending
+"Removal is scheduled for the next restart. Undoing it keeps the mod and its profile."
+END
+
+GUI:ModsDeletedUnavailable
+"Storage is unavailable. Reconnect the drive and open Restore Deleted Mod again."
+END
+
+GUI:ModsDeletedPrompt
+"Restoring a mod returns it to the installed list. Your current game stays unchanged."
+END
+
+GUI:ModsDeletedConfirm
+"Restore Mod"
+END
+
+GUI:ModsUndoRemoval
+"Undo Removal"
+END
+
+GUI:ModsRestoreBack
+"Back to Mods"
+END
+
+GUI:ModsRestoring
+"Restoring and verifying mod files"
+END
+
+GUI:ModsRestored
+"Mod restored. Press Accept to play it on the next launch."
+END
+
+GUI:ModsRemovalUndone
+"Removal cancelled. The mod and its profile are safe."
+END
+
+GUI:ModsRestoreCancelled
+"Restore cancelled. The stored files are unchanged."
+END
+
+GUI:ModsReclaim
+"Reclaim Space"
+END
+
+GUI:ModsReclaimScan
+"Checking stored versions of removed mods..."
+END
+
+GUI:ModsReclaimEmpty
+"No space to reclaim. Installed mods and their saved versions keep the files they need."
+END
+
+GUI:ModsReclaimHeading
+"Removed mods (about %s)"
+END
+
+GUI:ModsReclaimNote
+"To recover a mod first, choose Keep Files, then Restore Deleted Mod. Cleanup keeps your saves and replays."
+END
+
+GUI:ModsReclaimPrompt
+"Permanently delete unused files for all listed mods? Restoring them may require a new import."
+END
+
+GUI:ModsReclaimConfirm
+"Delete Files"
+END
+
+GUI:ModsReclaimKeep
+"Keep Files"
+END
+
+GUI:ModsReclaimBusy
+"Deleting unused mod files..."
+END
+
+GUI:ModsReclaimDone
+"Deleted unused mod files and freed about %s."
 END
 
 GUI:ModsHistory
@@ -3214,7 +3350,7 @@ GUI:ModsCancel
 END
 
 GUI:ModsErase
-"Delete profile"
+"Also delete saves, replays and settings"
 END
 
 GUI:ModsUpdate
@@ -3258,7 +3394,7 @@ GUI:ModsUnchanged
 END
 
 GUI:ModsRunningNotice
-"Switch to Vanilla and restart before updating or patching the running mod."
+"Switch to Vanilla and restart before moving, updating or patching the running mod."
 END
 
 GUI:ModsReplace
@@ -3302,11 +3438,23 @@ GUI:ModsNotice
 END
 
 GUI:ModsRemoval
-"Remove this mod? Your original files stay in place. Select 'Delete profile' to remove its saves, replays and settings."
+"Remove this mod from the installed list? You can restore it until you reclaim its files."
 END
 
 GUI:ModsRemovalActive
-"Remove this mod on restart and return to Vanilla? Select 'Delete profile' to remove its saves, replays and settings."
+"Remove this mod on restart and return to Vanilla? You can undo removal before restarting."
+END
+
+GUI:ModsEraseWarning
+"This permanently deletes the profile. Restoring the mod cannot recover deleted saves, replays or settings."
+END
+
+GUI:ModsRemoved
+"Mod removed. Choose Restore Deleted Mod to bring it back or Reclaim Space to free disk space."
+END
+
+GUI:ModsRemovalPending
+"Removal is scheduled for the next restart. Choose Restore Deleted Mod to undo it."
 END
 
 GUI:ModsBusy

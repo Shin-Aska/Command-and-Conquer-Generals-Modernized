@@ -16,6 +16,7 @@
 #include <future>
 #include <fstream>
 #include <algorithm>
+#include <cstdio>
 #include <mutex>
 #if defined(ZH_RENDERER_SDL_GPU) || !defined(_WIN32)
 #include <SDL3/SDL.h>
@@ -27,9 +28,11 @@ namespace {
 GameWindow *list = nullptr, *status = nullptr, *priority = nullptr, *order = nullptr;
 GameWindow *water = nullptr, *waterSummary = nullptr, *waterHelp = nullptr;
 GameWindow *clouds = nullptr, *cloudHelp = nullptr;
-GameWindow *importFile = nullptr, *importFolder = nullptr, *removeButton = nullptr;
+GameWindow *importFile = nullptr, *importFolder = nullptr, *removeButton = nullptr, *reclaimButton = nullptr;
 GameWindow *erase = nullptr, *cancel = nullptr, *update = nullptr, *patch = nullptr;
 GameWindow *profileName = nullptr, *renameButton = nullptr, *cloneButton = nullptr, *historyButton = nullptr;
+GameWindow *moveButton = nullptr, *restoreDeletedButton = nullptr, *actionButton = nullptr, *keepButton = nullptr;
+std::future<bool> movingMod;
 bool historyMode = false;
 std::vector<Mods::ProfileVersion> versionRows;
 GameWindow *packageToggle = nullptr, *parentChoice = nullptr, *parentList = nullptr, *excludePath = nullptr;
@@ -44,7 +47,13 @@ std::vector<GameWindow *> compatibilityControls;
 std::vector<Mods::Mod> parentRows;
 Mods::PackageRules packageDraft;
 bool packageMode = false, packageDirty = false;
-bool confirming = false, filling = false;
+bool removing = false, filling = false;
+std::future<Mods::Manager::ReclaimPlan> scanningSpace;
+std::optional<Mods::Manager::ReclaimPlan> reclaimPlan;
+std::future<uint64_t> deletingFiles;
+using DeletedMod = Mods::Manager::DeletedMod;
+std::future<std::vector<DeletedMod>> scanningDeleted;
+std::vector<DeletedMod> deletedRows;
 bool restartForImport = false;
 std::vector<Mods::Mod> rows;
 std::string selection, selectedName, selectedTitle, saved;
@@ -53,7 +62,7 @@ Mods::WaterRendering savedWater = Mods::WaterRendering::Automatic;
 Mods::CloudRendering savedClouds = Mods::CloudRendering::Automatic;
 Mods::Progress progress;
 std::future<Mods::Mod> pending;
-enum class Operation { Import, Clone, Patch, Configure, Restore };
+enum class Operation { Import, Clone, Patch, Configure, Restore, RestoreDeleted, UndoRemoval };
 Operation operation = Operation::Import;
 std::future<Mods::PackagePreview> pendingPreview;
 std::future<Mods::Manager::Selection> checkingAcceptance;
@@ -74,7 +83,7 @@ struct Choice {
     std::mutex mutex;
     Mods::fs::path path;
     std::string target, targetName;
-    bool patch = false, rules = false;
+    bool patch = false, rules = false, move = false;
     Mods::FilePriority priority = Mods::FilePriority::Mod;
     Mods::WaterRendering water = Mods::WaterRendering::Automatic;
     Mods::CloudRendering clouds = Mods::CloudRendering::Automatic;
@@ -83,11 +92,57 @@ struct Choice {
 };
 std::shared_ptr<Choice> picker;
 
+bool modsBusy()
+{
+    return pending.valid() || pendingPreview.valid() || checkingAcceptance.valid() || picker ||
+           scanningSpace.valid() || scanningDeleted.valid() || deletingFiles.valid() || movingMod.valid();
+}
+
+bool reviewing()
+{
+    return removing || reclaimPlan || !deletedRows.empty();
+}
+
+void clearReview()
+{
+    removing = false;
+    reclaimPlan.reset();
+    deletedRows.clear();
+}
+
+const DeletedMod *selectedDeleted()
+{
+    if (deletedRows.empty()) return nullptr;
+    Int pos = -1;
+    GadgetListBoxGetSelected(affectedList,&pos);
+    return size_t(pos)<deletedRows.size() ? &deletedRows[pos] : nullptr;
+}
+
+void resetReviewList(size_t count)
+{
+    GadgetListBoxReset(affectedList);
+    if (count > size_t(GadgetListBoxGetListLength(affectedList)))
+        GadgetListBoxSetListLength(affectedList,Int(count));
+}
+
 UnicodeString label(const std::string &s)
 {
     std::vector<WideChar> text(s.size()+1);
     WideCharFromUtf8(s.c_str(),text.data(),text.size());
     return UnicodeString(text.data());
+}
+
+UnicodeString spaceMessage(const UnicodeString &format, uint64_t bytes)
+{
+    const char *units[] = {"B","KiB","MiB","GiB","TiB"};
+    double size = double(bytes);
+    int unit = 0;
+    while (size >= 1024 && unit < 4) { size /= 1024; ++unit; }
+    char amount[48];
+    std::snprintf(amount,sizeof(amount),"%.*f %s",unit ? 2 : 0,size,units[unit]);
+    UnicodeString message;
+    message.format(format,label(amount).str());
+    return message;
 }
 
 // Preserve an explicit name. The entry starts with the selected label, so
@@ -341,10 +396,44 @@ bool needsRestart(const std::string &id, Mods::FilePriority preference)
     return id != Mods::running() || (!id.empty() && preference != Mods::current().priority);
 }
 
+void showReview(bool available)
+{
+    const char *heading = "GUI:ModsAffected", *help = "GUI:ModsRetainedVersions";
+    const char *action = "GUI:ModsConfirm", *back = "GUI:ModsKeep";
+    if (!deletedRows.empty()) {
+        heading = "GUI:ModsDeletedHeading";
+        help = "GUI:ModsDeletedChoose";
+        action = "GUI:ModsDeletedConfirm";
+        back = "GUI:ModsRestoreBack";
+        const auto *mod = selectedDeleted();
+        if (!mod || mod->state==DeletedMod::Unavailable) available = false;
+        if (mod) switch (mod->state) {
+            case DeletedMod::WithProfile: help = "GUI:ModsDeletedProfile"; break;
+            case DeletedMod::ModOnly: help = "GUI:ModsDeletedFiles"; break;
+            case DeletedMod::Unavailable: help = "GUI:ModsDeletedUnavailable"; break;
+            case DeletedMod::PendingRemoval:
+                action = "GUI:ModsUndoRemoval";
+                help = "GUI:ModsDeletedPending";
+                break;
+        }
+    } else if (reclaimPlan) {
+        action = "GUI:ModsReclaimConfirm";
+        back = "GUI:ModsReclaimKeep";
+        help = "GUI:ModsReclaimNote";
+    }
+    if (affectedHeading) GadgetStaticTextSetText(affectedHeading,reclaimPlan ?
+        spaceMessage(TheGameText->fetch("GUI:ModsReclaimHeading"),reclaimPlan->bytes) : TheGameText->fetch(heading));
+    if (retainedNote) GadgetStaticTextSetText(retainedNote,TheGameText->fetch(help));
+    GadgetButtonSetText(actionButton,TheGameText->fetch(action));
+    GadgetButtonSetText(keepButton,TheGameText->fetch(back));
+    actionButton->winEnable(available);
+}
+
 void show(const UnicodeString &note = {})
 {
     if (!list) return;
-    bool busy = pending.valid() || pendingPreview.valid() || checkingAcceptance.valid() || picker;
+    const bool busy = modsBusy();
+    const bool confirming = reviewing();
     bool available = canSwitch() && !busy;
     const bool patching = GadgetCheckBoxIsChecked(patch);
     UnicodeString message = canSwitch() ? note : TheGameText->fetch("GUI:ModsDisabled");
@@ -355,13 +444,17 @@ void show(const UnicodeString &note = {})
         else if (GadgetCheckBoxIsChecked(update)) message = TheGameText->fetch("GUI:ModsUpdateHelp");
         else message = TheGameText->fetch("GUI:ModsNotice");
     }
-    if (available && !confirming && selectedTitle == "Reborn Omega") {
+    if (available && !confirming && note.isEmpty() && selectedTitle == "Reborn Omega") {
         message.concat(label(" "));
         message.concat(TheGameText->fetch("GUI:ModsOrderReborn"));
     }
     GadgetStaticTextSetText(status,message);
-    if (auto *accept=TheWindowManager->winGetWindowFromId(nullptr,NAMEKEY("OptionsMenu.wnd:ButtonAccept")))
+    if (auto *accept=TheWindowManager->winGetWindowFromId(nullptr,NAMEKEY("OptionsMenu.wnd:ButtonAccept"))) {
         GadgetButtonSetText(accept,TheGameText->fetch(checkingAcceptance.valid() ? "GUI:ModsVerifying" : "GUI:Accept"));
+        accept->winEnable(!busy && !confirming && !packageDirty);
+    }
+    if (auto *defaults=TheWindowManager->winGetWindowFromId(nullptr,NAMEKEY("OptionsMenu.wnd:ButtonDefaults")))
+        defaults->winEnable(!busy && !confirming);
     list->winEnable(available && !confirming);
     priority->winEnable(available && !confirming);
     water->winEnable(available && !confirming);
@@ -370,17 +463,29 @@ void show(const UnicodeString &note = {})
     importFolder->winEnable(available && !confirming);
     GadgetButtonSetText(importFile,TheGameText->fetch(patching ? "GUI:ModsPatchFile" : "GUI:ModsImport"));
     GadgetButtonSetText(importFolder,TheGameText->fetch(patching ? "GUI:ModsPatchFolder" : "GUI:ModsFolder"));
-    removeButton->winEnable(available && !selection.empty());
+    removeButton->winEnable(available && !confirming && !selection.empty());
+    if (moveButton) moveButton->winEnable(available && !confirming && !packageDirty &&
+                                         !selection.empty() && selection!=Mods::running());
     for (auto *control : {profileName, renameButton, cloneButton, historyButton})
         if (control) control->winEnable(available && !confirming && !selection.empty());
-    GadgetButtonSetText(removeButton,TheGameText->fetch(confirming ? "GUI:ModsConfirm" : "GUI:ModsRemove"));
-    erase->winHide(!confirming);
+    GadgetButtonSetText(removeButton,TheGameText->fetch("GUI:ModsRemove"));
+    erase->winHide(!removing);
     for (auto *control : {update,patch}) {
-        control->winHide(!available || confirming);
+        control->winHide(removing);
         control->winEnable(available && !confirming && !selection.empty() && selection != Mods::running());
     }
-    GadgetButtonSetText(cancel, TheGameText->fetch(confirming ? "GUI:ModsKeep" : "GUI:ModsCancel"));
-    cancel->winHide(!confirming && !busy && !packageDirty);
+    GadgetButtonSetText(cancel,TheGameText->fetch("GUI:ModsCancel"));
+    const bool cancellable = (busy && !deletingFiles.valid()) || packageDirty;
+    cancel->winHide(!cancellable);
+    const bool canReview = available && !confirming && !packageDirty && affectedList && affectedHeading && retainedNote;
+    if (restoreDeletedButton) restoreDeletedButton->winEnable(canReview);
+    if (reclaimButton) {
+        reclaimButton->winHide(cancellable || (confirming && keepButton==cancel));
+        reclaimButton->winEnable(canReview);
+    }
+    if (actionButton!=removeButton) actionButton->winHide(!confirming);
+    if (keepButton!=cancel || confirming) keepButton->winHide(!confirming);
+    if (confirming) showReview(available);
     const bool showAffected = confirming && affectedList;
     for (auto *control : {affectedHeading, affectedList, retainedNote})
         if (control) control->winHide(!showAffected);
@@ -413,7 +518,7 @@ void show(const UnicodeString &note = {})
 void fill(const std::string &wanted, const UnicodeString &note = {}, bool keepSettings = false)
 {
     if (!list) return;
-    confirming = false;
+    clearReview();
     filling = true;
     rows.clear();
     rows.push_back({});
@@ -581,6 +686,7 @@ void OptionsModsInit()
     importFile = TheWindowManager->winGetWindowFromId(nullptr,NAMEKEY("OptionsMenu.wnd:ButtonModImport"));
     importFolder = TheWindowManager->winGetWindowFromId(nullptr,NAMEKEY("OptionsMenu.wnd:ButtonModFolder"));
     removeButton = TheWindowManager->winGetWindowFromId(nullptr,NAMEKEY("OptionsMenu.wnd:ButtonModRemove"));
+    reclaimButton = TheWindowManager->winGetWindowFromId(nullptr,NAMEKEY("OptionsMenu.wnd:ButtonModReclaim"));
     erase = TheWindowManager->winGetWindowFromId(nullptr,NAMEKEY("OptionsMenu.wnd:CheckModErase"));
     update = TheWindowManager->winGetWindowFromId(nullptr,NAMEKEY("OptionsMenu.wnd:CheckModUpdate"));
     patch = TheWindowManager->winGetWindowFromId(nullptr,NAMEKEY("OptionsMenu.wnd:CheckModPatch"));
@@ -596,6 +702,12 @@ void OptionsModsInit()
     historyButton = TheWindowManager->winGetWindowFromId(nullptr,NAMEKEY("OptionsMenu.wnd:ButtonModHistory"));
     historyMode = false;
     auto window = [](const char *name) { return TheWindowManager->winGetWindowFromId(nullptr,NAMEKEY(name)); };
+    moveButton = window("OptionsMenu.wnd:ButtonModMove");
+    restoreDeletedButton = window("OptionsMenu.wnd:ButtonModRestoreDeleted");
+    actionButton = window("OptionsMenu.wnd:ButtonModConfirm");
+    keepButton = window("OptionsMenu.wnd:ButtonModKeep");
+    // Older layouts use the original Remove and Cancel slots for confirmation.
+    if (!actionButton || !keepButton) { actionButton = removeButton; keepButton = cancel; }
     packageToggle = window("OptionsMenu.wnd:ButtonModPackages");
     parentChoice = window("OptionsMenu.wnd:ComboBoxModParent");
     parentList = window("OptionsMenu.wnd:ListboxModParents");
@@ -647,6 +759,15 @@ void OptionsModsClose()
     if (pending.valid()) pending.wait();
     if (pendingPreview.valid()) pendingPreview.wait();
     if (checkingAcceptance.valid()) checkingAcceptance.wait();
+    if (scanningSpace.valid()) scanningSpace.wait();
+    if (scanningDeleted.valid()) scanningDeleted.wait();
+    if (deletingFiles.valid()) deletingFiles.wait();
+    if (movingMod.valid()) movingMod.wait();
+    movingMod = {};
+    scanningSpace = {};
+    scanningDeleted = {};
+    deletingFiles = {};
+    clearReview();
     checkingAcceptance = {};
     pendingPreview = {};
     pending = {};
@@ -657,6 +778,71 @@ void OptionsModsUpdate()
 {
     if (!list) return;
     try {
+        // Leaving Mods dismisses a preview without confirming its action.
+        if (reviewing() && list->winGetParent()->winIsHidden()) {
+            clearReview();
+            show();
+        }
+        if (movingMod.valid()) {
+            if (movingMod.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+                const bool clean = movingMod.get();
+                show(TheGameText->fetch(clean ? "GUI:ModsMoved" : "GUI:ModsMoveLeftovers"));
+            } else {
+                auto text = TheGameText->fetch("GUI:ModsMoving");
+                text.concat(label("  " + std::to_string(progress.bytes.load() / 1048576) + " MiB"));
+                show(text);
+            }
+            return;
+        }
+        if (scanningDeleted.valid()) {
+            if (scanningDeleted.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return;
+            if (progress.cancel) {
+                scanningDeleted = {};
+                show();
+                return;
+            }
+            auto found = scanningDeleted.get();
+            if (found.empty()) {
+                show(TheGameText->fetch("GUI:ModsDeletedEmpty"));
+                return;
+            }
+            resetReviewList(found.size());
+            std::map<std::string,int> counts;
+            for (const auto &mod : found) ++counts[mod.name];
+            for (const auto &mod : found) {
+                auto name = mod.name;
+                if (counts[name]>1) name += " ["+mod.id.substr(0,8)+"]";
+                GadgetListBoxAddEntryText(affectedList,label(name),UIStyle::INK,-1,0);
+            }
+            deletedRows = std::move(found);
+            GadgetListBoxSetSelected(affectedList,deletedRows.size()==1 ? 0 : -1);
+            show(TheGameText->fetch("GUI:ModsDeletedPrompt"));
+            return;
+        }
+        if (scanningSpace.valid()) {
+            if (scanningSpace.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return;
+            if (progress.cancel) {
+                scanningSpace = {};
+                show();
+                return;
+            }
+            auto plan = scanningSpace.get();
+            if (!plan.bytes) {
+                show(TheGameText->fetch("GUI:ModsReclaimEmpty"));
+                return;
+            }
+            resetReviewList(plan.profiles.size());
+            for (const auto &name : plan.profiles)
+                GadgetListBoxAddEntryText(affectedList,label(name),UIStyle::INK,-1,0);
+            reclaimPlan = std::move(plan);
+            show(TheGameText->fetch("GUI:ModsReclaimPrompt"));
+            return;
+        }
+        if (deletingFiles.valid()) {
+            if (deletingFiles.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return;
+            show(spaceMessage(TheGameText->fetch("GUI:ModsReclaimDone"),deletingFiles.get()));
+            return;
+        }
         if (checkingAcceptance.valid()) {
             if (checkingAcceptance.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return;
             try { verifiedAcceptance.emplace(checkingAcceptance.get()); }
@@ -702,6 +888,22 @@ void OptionsModsUpdate()
                 show(label(reply->error));
                 return;
             }
+            if (reply->move) {
+                UnicodeString prompt;
+                prompt.format(TheGameText->fetch("GUI:ModsMovePrompt"),label(reply->targetName).str());
+                prompt.concat(label(Mods::manager().content(reply->target).u8string()));
+                prompt.concat(TheGameText->fetch("GUI:ModsMoveTo"));
+                prompt.concat(label(reply->path.u8string()));
+                if (!confirm(prompt,"GUI:ModsMove")) { show(); return; }
+                finishWaterCheck();
+                progress.cancel = false;
+                progress.bytes = 0;
+                movingMod = std::async(std::launch::async,[reply] {
+                    return Mods::manager().moveMod(reply->target,reply->path,progress);
+                });
+                show(TheGameText->fetch("GUI:ModsMoving"));
+                return;
+            }
             if (reply->rules) {
                 if (Mods::fs::file_size(reply->path) > 1024*1024) throw std::runtime_error("Package rules are too large.");
                 std::ifstream in(reply->path,std::ios::binary);
@@ -743,14 +945,24 @@ void OptionsModsUpdate()
             });
         }
         if (!pending.valid()) return;
+        const bool restoring = operation==Operation::RestoreDeleted || operation==Operation::UndoRemoval;
         if (pending.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
-            auto mod = pending.get();
+            Mods::Mod mod;
+            try { mod = pending.get(); }
+            catch (const std::exception &) {
+                if (!restoring || !progress.cancel) throw;
+                show(TheGameText->fetch("GUI:ModsRestoreCancelled"));
+                return;
+            }
             waterChecks.erase(mod.digest);
             const bool patching = operation == Operation::Patch;
             if (mod.id == Mods::running() || (patching && mod.id == saved))
                 restartForImport = needsRestart(mod.id,mod.priority);
             const char *success = "GUI:ModsImported";
-            if (operation == Operation::Configure || operation == Operation::Restore) {
+            if (restoring) {
+                packageMode = historyMode = false;
+                success = operation==Operation::UndoRemoval ? "GUI:ModsRemovalUndone" : "GUI:ModsRestored";
+            } else if (operation == Operation::Configure || operation == Operation::Restore) {
                 packageDirty = false;
                 restartForImport = true;
                 success = operation == Operation::Restore ? "GUI:ModsVersionRestored" : "GUI:ModsRulesApplied";
@@ -761,7 +973,8 @@ void OptionsModsUpdate()
             }
             fill(mod.id,mod.blocker.empty() ? TheGameText->fetch(success) : label(mod.blocker),patching);
         } else {
-            auto text = TheGameText->fetch(operation == Operation::Patch ? "GUI:ModsPatching" : "GUI:ModsBusy");
+            auto text = TheGameText->fetch(restoring ? "GUI:ModsRestoring" :
+                                           operation == Operation::Patch ? "GUI:ModsPatching" : "GUI:ModsBusy");
             text.concat(label("  " + std::to_string(progress.bytes.load() / 1048576) + " MiB"));
             show(text);
         }
@@ -780,6 +993,13 @@ Bool OptionsModsHandle(UnsignedInt msg, GameWindow *control, WindowMsgData row)
         return TRUE;
     }
     if (!canSwitch()) return FALSE;
+    if (control == affectedList && (msg == GLM_SELECTED || msg == GLM_DOUBLE_CLICKED)) {
+        if (!deletedRows.empty()) show(TheGameText->fetch("GUI:ModsDeletedPrompt"));
+        // Removal and cleanup lists are informational. Highlighting a single
+        // row would imply cleanup only deletes that row.
+        else if (reviewing() && Int(row)>=0) GadgetListBoxSetSelected(affectedList,-1);
+        return TRUE;
+    }
     if (control == priority && msg == GCM_SELECTED) {
         showPriority();
         showEffects();
@@ -795,6 +1015,7 @@ Bool OptionsModsHandle(UnsignedInt msg, GameWindow *control, WindowMsgData row)
         return TRUE;
     }
     if (control == list && (msg == GLM_SELECTED || msg == GLM_DOUBLE_CLICKED)) {
+        if (modsBusy() || reviewing()) return TRUE;
         if (size_t(row) < rows.size()) {
             const auto &m = rows[size_t(row)];
             if (selection != m.id) selectRow(m);
@@ -803,8 +1024,9 @@ Bool OptionsModsHandle(UnsignedInt msg, GameWindow *control, WindowMsgData row)
         return TRUE;
     }
     if (msg != GBM_SELECTED) return FALSE;
-    if ((pendingPreview.valid() || pending.valid() || picker) && control != cancel) return TRUE;
+    if (modsBusy() && control != cancel) return TRUE;
     try {
+        const bool confirming = reviewing();
         if (control == renameButton || control == cloneButton) {
             if (pending.valid() || picker || confirming || selection.empty() || !profileName) return TRUE;
             const auto entered=GadgetTextEntryGetText(profileName);
@@ -901,8 +1123,11 @@ Bool OptionsModsHandle(UnsignedInt msg, GameWindow *control, WindowMsgData row)
             if (GadgetCheckBoxIsChecked(control) && GadgetCheckBoxIsChecked(other))
                 GadgetCheckBoxSetChecked(other,FALSE);
             show();
+        } else if (control == keepButton && confirming) {
+            clearReview();
+            show();
         } else if (control == cancel) {
-            confirming = false;
+            clearReview();
             progress.cancel = true;
             picker.reset();
             if (packageDirty) resetPackageDraft();
@@ -940,28 +1165,64 @@ Bool OptionsModsHandle(UnsignedInt msg, GameWindow *control, WindowMsgData row)
             }
             GadgetCheckBoxSetChecked(update,FALSE);
             show(TheGameText->fetch("GUI:ModsPicking"));
-        } else if (control == removeButton && !selection.empty()) {
-            bool running = selection == Mods::running();
-            if (!confirming) {
-                auto prompt = TheGameText->fetch(running ? "GUI:ModsRemovalActive" : "GUI:ModsRemoval");
-                if (affectedList) {
-                    GadgetListBoxReset(affectedList);
-                    for (const auto &mod : affectedProfiles(selection))
-                        GadgetListBoxAddEntryText(affectedList, label(mod.label()),
-                                                  mod.id == selection ? UIStyle::GOLD : UIStyle::INK, -1, 0);
-                } else {
-                    prompt.concat(label(" "));
-                    prompt.concat(retentionNotice(selection));
-                }
-                confirming = true;
-                GadgetCheckBoxSetChecked(erase, FALSE);
-                show(prompt);
+        } else if (control == moveButton && !confirming && !packageDirty && !selection.empty() &&
+                   selection!=Mods::running()) {
+            choose(true);
+            picker->move = true;
+            picker->target = selection;
+            picker->targetName = selectedName;
+            show(TheGameText->fetch("GUI:ModsMoveFolder"));
+        } else if (control == restoreDeletedButton && !confirming && !packageDirty) {
+            progress.cancel = false;
+            scanningDeleted = std::async(std::launch::async,[] { return Mods::manager().deletedMods(&progress); });
+            show(TheGameText->fetch("GUI:ModsDeletedScan"));
+        } else if (control == actionButton && !deletedRows.empty()) {
+            const auto *mod = selectedDeleted();
+            if (!mod || mod->state==DeletedMod::Unavailable) return TRUE;
+            finishWaterCheck();
+            progress.cancel = false;
+            progress.bytes = 0;
+            operation = mod->state==DeletedMod::PendingRemoval ? Operation::UndoRemoval : Operation::RestoreDeleted;
+            pending = std::async(std::launch::async,[id=mod->id] {
+                return Mods::manager().restoreDeleted(id,progress);
+            });
+            clearReview();
+            show(TheGameText->fetch("GUI:ModsRestoring"));
+        } else if (control == reclaimButton && !confirming && !packageDirty) {
+            progress.cancel = false;
+            scanningSpace = std::async(std::launch::async,[] { return Mods::manager().reclaimable(&progress); });
+            show(TheGameText->fetch("GUI:ModsReclaimScan"));
+        } else if (control == actionButton && reclaimPlan) {
+            deletingFiles = std::async(std::launch::async,[plan = *reclaimPlan] {
+                Mods::manager().reclaim(plan);
+                return plan.bytes;
+            });
+            reclaimPlan.reset();
+            show(TheGameText->fetch("GUI:ModsReclaimBusy"));
+        } else if (control == actionButton && removing) {
+            const bool running = selection==Mods::running();
+            finishWaterCheck();
+            Mods::manager().remove(selection,GadgetCheckBoxIsChecked(erase),Mods::running());
+            fill(Mods::manager().read().selected,TheGameText->fetch(running ? "GUI:ModsRemovalPending" : "GUI:ModsRemoved"));
+            if (running) offerRestart();
+        } else if (control == erase && removing) {
+            show(TheGameText->fetch(GadgetCheckBoxIsChecked(erase) ? "GUI:ModsEraseWarning" :
+                                    selection==Mods::running() ? "GUI:ModsRemovalActive" : "GUI:ModsRemoval"));
+        } else if (control == removeButton && !confirming && !selection.empty()) {
+            auto prompt = TheGameText->fetch(selection==Mods::running() ? "GUI:ModsRemovalActive" : "GUI:ModsRemoval");
+            if (affectedList) {
+                const auto linked = affectedProfiles(selection);
+                resetReviewList(linked.size());
+                for (const auto &mod : linked)
+                    GadgetListBoxAddEntryText(affectedList, label(mod.label()),
+                                              mod.id == selection ? UIStyle::GOLD : UIStyle::INK, -1, 0);
             } else {
-                finishWaterCheck();
-                Mods::manager().remove(selection,GadgetCheckBoxIsChecked(erase),Mods::running());
-                fill(Mods::manager().read().selected,running ? TheGameText->fetch("GUI:ModsPending") : UnicodeString());
-                if (running) offerRestart();
+                prompt.concat(label(" "));
+                prompt.concat(retentionNotice(selection));
             }
+            removing = true;
+            GadgetCheckBoxSetChecked(erase, FALSE);
+            show(prompt);
         } else return FALSE;
     } catch (const std::exception &e) { showPackageFailure(e.what()); show(label(e.what())); }
     return TRUE;
@@ -970,7 +1231,7 @@ Bool OptionsModsHandle(UnsignedInt msg, GameWindow *control, WindowMsgData row)
 Bool OptionsModsAccept()
 {
     if (!list || !canSwitch()) return TRUE;
-    if (picker || pending.valid() || pendingPreview.valid() || checkingAcceptance.valid() || confirming || packageDirty) return FALSE;
+    if (modsBusy() || reviewing() || packageDirty) return FALSE;
     const auto preference = filePriority();
     const auto waterMode = waterRendering();
     const auto cloudMode = cloudRendering();
@@ -1014,6 +1275,6 @@ Bool OptionsModsAccept()
 
 void OptionsModsDefaults()
 {
-    if (list && canSwitch() && !picker && !pending.valid() && !pendingPreview.valid() && !checkingAcceptance.valid())
+    if (list && canSwitch() && !modsBusy() && !reviewing())
         fill("");
 }

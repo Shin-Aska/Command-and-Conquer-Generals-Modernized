@@ -841,7 +841,7 @@ def build_mods_page(page, templates):
         heading = make_heading(templates, "GroupHeadingMods" + name, "GUI:" + key)
         heading.place(x - TEXT_NUDGE, top, width, ROW_HEIGHT)
         page.children.append(heading)
-    page.children.append(make_list(templates, ("ListboxMods", 40, 180, 366, 70), (65, 35)))
+    page.children.append(make_list(templates, ("ListboxMods", 40, 174, 366, 70), (65, 35)))
     for name, top in (("Priority", 174), ("Water", 254), ("Clouds", 354)):
         combo = clone(templates[COMBO], _named("ComboBoxMod" + name))
         combo.place(426, top, 334, 24)
@@ -854,26 +854,17 @@ def build_mods_page(page, templates):
     page.children.append(summary)
     for name, rect in (("ModsOrder", (426, 198, 334, 32)), ("ModsWaterHelp", (426, 298, 334, 32)),
                        ("ModsCloudHelp", (426, 378, 334, 36)),
-                       ("ModsStatus", (38, 416, 722, 38))):
+                       ("ModsStatus", (38, 426, 722, 36))):
         note = make_note(templates[LABEL], name)
         note.place(*rect)
         page.children.append(note)
-    for name, left, top, width in (("Import", 40, 346, 178), ("Folder", 228, 346, 178),
-                                    ("Remove", 40, 382, 178), ("Cancel", 228, 382, 178)):
-        button = clone(templates["ButtonFirewallRefresh"], _named("ButtonMod" + name))
-        button.children = []
-        button.place(left, top, width, 32)
-        button.put_prop("TEXT", '"GUI:Mods%s"' % name)
-        drop_prop(button, "TOOLTIPTEXT")
-        restyle(button, templates["ButtonDefaults"])
-        page.children.append(button)
-    # Delete profile takes the patch checkbox's place during removal only.
-    for name, left in (("Erase", 228), ("Update", 40), ("Patch", 228)):
+    # Profile deletion replaces both update options during removal.
+    for name, left in (("Erase", 40), ("Update", 40), ("Patch", 236)):
         check = clone(templates[CHECK], _named("CheckMod" + name))
         check.children = []
         check.put_prop("TEXT", '"GUI:Mods%s"' % name)
         drop_prop(check, "TOOLTIPTEXT")
-        check.place(left, 315, 178, 28)
+        check.place(left, 306, 366 if name == "Erase" else 170, 26)
         set_hidden(check, name == "Erase")
         page.children.append(check)
     # Package choices share the effects pane; runtime switches their visibility.
@@ -891,7 +882,7 @@ def build_mods_page(page, templates):
         page.children.append(button)
 
     entry_source = wndlayout.load(LAYOUT).find("TextEntryFirewallPortOverride")
-    for name, x, y, width, hidden in (("Name", 40, 254, 366, False), ("Exclude", 426, 270, 334, True)):
+    for name, x, y, width, hidden in (("Name", 40, 248, 366, False), ("Exclude", 426, 270, 334, True)):
         entry = clone(entry_source, _named("TextEntryMod" + name))
         entry.place(x, y, width, 24)
         entry.put_prop("TEXT", '""')
@@ -900,7 +891,12 @@ def build_mods_page(page, templates):
         set_hidden(entry, hidden)
         page.children.append(entry)
     for name, x, width in (("Rename", 40, 116), ("Clone", 164, 116), ("History", 288, 118)):
-        mod_button(name, name, x, 282, width, 30, False)
+        mod_button(name, name, x, 276, width, 28, False)
+    for left, right, y in (("Import", "Folder", 334), ("Move", "Remove", 366),
+                           ("RestoreDeleted", "Reclaim", 398)):
+        mod_button(left, left, 40, y, 188, 28, False)
+        mod_button(right, right, 236, y, 170, 28, False)
+    mod_button("Cancel", "Cancel", 236, 398, 170, 28)
     mod_button("Packages", "Packages", 620, 146, 140, 26, False)
     parent = clone(templates[COMBO], _named("ComboBoxModParent"))
     parent.place(426, 174, 334, 24)
@@ -908,17 +904,18 @@ def build_mods_page(page, templates):
     parent.set_prop("COMBOBOXDATA", "ISEDITABLE: 0, MAXCHARS: 96, MAXDISPLAY: 8, ASCIIONLY: 0, LETTERSANDNUMBERS: 0")
     set_hidden(parent, True)
     page.children.append(parent)
-    # During removal the affected profiles take the right pane. Keep long
-    # lists out of the two-line confirmation text at the bottom of the page.
+    # Review actions stay beside the list, away from the opening buttons.
     affected = make_heading(templates, "GroupHeadingModsAffected", "GUI:ModsAffected")
     affected.place(426 - TEXT_NUDGE, HEADING_TOP, 334, ROW_HEIGHT)
     retained = make_note(templates[LABEL], "ModsRetainedVersions")
     retained.put_prop("TEXT", '"GUI:ModsRetainedVersions"')
-    retained.place(426, 362, 334, 52)
+    retained.place(426, 336, 334, 56)
     for control in (affected, retained):
         set_hidden(control, True)
         page.children.append(control)
-    for name, y, height in (("Parents", 200, 42), ("Sources", 348, 40), ("Affected", 174, 182)):
+    mod_button("Confirm", "Confirm", 426, 396, 164, 30)
+    mod_button("Keep", "Keep", 596, 396, 164, 30)
+    for name, y, height in (("Parents", 200, 42), ("Sources", 348, 40), ("Affected", 174, 158)):
         control = make_list(templates, ("ListboxMod"+name, 426, y, 334, height), (100,))
         set_hidden(control, True)
         page.children.append(control)

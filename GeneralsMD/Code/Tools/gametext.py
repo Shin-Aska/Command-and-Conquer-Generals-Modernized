@@ -330,29 +330,31 @@ MOD_COMBO_LABELS = {
 }
 MOD_COMBO_SITE = "menus/optionsmenuclassic.wnd 334px@800x600 mod rendering combobox"
 
-# The original asset footer and modal buttons have wider measured sites than ordinary
+# The asset and mod menus have wider measured controls than ordinary
 # 15-character controls. Formatting uses live sizes, so the full-set button also reserves
 # room for the formatted amount. No allowance applies if a label is reused elsewhere.
-NATIVE_ASSET_LABELS = {
-    "GUI:HDAssetsManage": (22, "menus/optionsmenuclassic.wnd", "ButtonHDAssets", 176, 32, "Generals", 15),
-    "GUI:HDAssetsSources": (28, "menus/hdassetsmenu.wnd", "SourcesButton", 158, 28, "Arial", 10),
-    "GUI:HDAssetsFullSet": (40, "menus/hdassetsmenu.wnd", "FullSet", 240, 28, "Arial", 10),
-    "GUI:HDAssetsInviteTextures": (30, "menus/hdassetsmenu.wnd", "InviteTextures", 186, 28, "Arial", 10),
+MEASURED_CONTROLS = {
+    "GUI:HDAssetsManage": (22, "menus/optionsmenuclassic.wnd", "ButtonHDAssets", "PUSHBUTTON", 176, 32, "Generals", 15),
+    "GUI:HDAssetsSources": (28, "menus/hdassetsmenu.wnd", "SourcesButton", "PUSHBUTTON", 158, 28, "Arial", 10),
+    "GUI:HDAssetsFullSet": (40, "menus/hdassetsmenu.wnd", "FullSet", "PUSHBUTTON", 240, 28, "Arial", 10),
+    "GUI:HDAssetsInviteTextures": (30, "menus/hdassetsmenu.wnd", "InviteTextures", "PUSHBUTTON", 186, 28, "Arial", 10),
+    "GUI:ModsRestoreDeleted": (19, "menus/optionsmenuclassic.wnd", "ButtonModRestoreDeleted", "PUSHBUTTON", 188, 28, "Generals", 15),
+    "GUI:ModsErase": (39, "menus/optionsmenuclassic.wnd", "CheckModErase", "CHECKBOX", 366, 26, "Arial", 14),
 }
 
 
-def native_asset_label_site(key, path, window):
-    expected = NATIVE_ASSET_LABELS.get(key)
+def measured_control_site(key, path, window):
+    expected = MEASURED_CONTROLS.get(key)
     if not expected:
         return None
-    _limit, layout_path, name, width, height, face, point_size = expected
+    _limit, layout_path, name, kind, width, height, face, point_size = expected
     font = re.search(r'NAME:\s*"([^"]+)"\s*,\s*SIZE:\s*(\d+)', _statement(window, "FONT") or "")
     left, top, right, bottom, cw, ch = window.rect
     if (path == layout_path and (window.name or "").split(":")[-1] == name
-            and (_statement(window, "WINDOWTYPE") or "").upper() == "PUSHBUTTON"
+            and (_statement(window, "WINDOWTYPE") or "").upper() == kind
             and (right - left, bottom - top, cw, ch) == (width, height, 800, 600)
             and font and (font.group(1), int(font.group(2))) == (face, point_size)):
-        return "%s %s %dpx@800x600 pushbutton" % (path, name, width)
+        return "%s %s %dpx@800x600 %s" % (path, name, width, kind.lower())
     return None
 
 
@@ -405,9 +407,9 @@ def label_limit(key, sites):
         return 19
     if key in MOD_COMBO_LABELS and sites == [MOD_COMBO_SITE]:
         return 28
-    if key in NATIVE_ASSET_LABELS and sites:
-        limit, path, name, width, _height, _face, _point_size = NATIVE_ASSET_LABELS[key]
-        expected = "%s %s %dpx@800x600 pushbutton" % (path, name, width)
+    if key in MEASURED_CONTROLS and sites:
+        limit, path, name, kind, width, _height, _face, _point_size = MEASURED_CONTROLS[key]
+        expected = "%s %s %dpx@800x600 %s" % (path, name, width, kind.lower())
         if all(site == expected for site in sites):
             return limit
     if key in NATIVE_OPTIONS_LABELS and sites:
@@ -556,7 +558,7 @@ def layout_strings(layouts):
                 parked = "HIDDEN" in (_statement(window, "STATUS") or "").upper() and (
                     right - left <= 2 or bottom - top <= 2)
                 label = bool(size) and not parked and bottom - top < 2 * int(size.group(1))
-            site = (native_asset_label_site(text.group(1), path, window)
+            site = (measured_control_site(text.group(1), path, window)
                     or native_options_site(text.group(1), path, window)
                     or "%s %s" % (where, kind.lower()))
             yield text.group(1), "label" if label else "text", site, path
@@ -946,28 +948,28 @@ def selfcheck(_arguments):
     if label_limit("GUI:HDPortraits", [portrait_site, "another small checkbox"]) != LABEL_LIMIT:
         problems.append("portrait label allowance leaked to a small checkbox")
 
-    for key, (limit, path, name, width, height, face, point_size) in NATIVE_ASSET_LABELS.items():
+    for key, (limit, path, name, kind, width, height, face, point_size) in MEASURED_CONTROLS.items():
         native.name = "Native.wnd:" + name
-        native.put_prop("WINDOWTYPE", "PUSHBUTTON")
+        native.put_prop("WINDOWTYPE", kind)
         native.put_prop("FONT", 'NAME: "%s", SIZE: %d, BOLD: 0' % (face, point_size))
         native.rect = (0, 0, width, height, 800, 600)
-        site = native_asset_label_site(key, path, native)
+        site = measured_control_site(key, path, native)
         if not site or label_limit(key, [site]) != limit:
-            problems.append("%s lost its measured asset button allowance" % key)
+            problems.append("%s lost its measured control allowance" % key)
         if label_limit(key, [site, "another small button"]) != LABEL_LIMIT:
-            problems.append("%s asset allowance leaked to another site" % key)
-        if native_asset_label_site(key, "menus/other.wnd", native):
-            problems.append("%s asset allowance leaked to another layout" % key)
+            problems.append("%s control allowance leaked to another site" % key)
+        if measured_control_site(key, "menus/other.wnd", native):
+            problems.append("%s control allowance leaked to another layout" % key)
         native.rect = (0, 0, width - 1, height, 800, 600)
-        if native_asset_label_site(key, path, native):
-            problems.append("%s asset allowance accepted a smaller control" % key)
+        if measured_control_site(key, path, native):
+            problems.append("%s control allowance accepted a smaller control" % key)
         native.rect = (0, 0, width, height, 1920, 1080)
-        if native_asset_label_site(key, path, native):
-            problems.append("%s asset allowance accepted a different creation resolution" % key)
+        if measured_control_site(key, path, native):
+            problems.append("%s control allowance accepted a different creation resolution" % key)
         native.rect = (0, 0, width, height, 800, 600)
         native.put_prop("FONT", 'NAME: "%s", SIZE: %d, BOLD: 0' % (face, point_size + 1))
-        if native_asset_label_site(key, path, native):
-            problems.append("%s asset allowance accepted a larger font" % key)
+        if measured_control_site(key, path, native):
+            problems.append("%s control allowance accepted a larger font" % key)
 
     texts = TextSet()
     if "GUI:Accept" not in texts.labels and texts.layouts:

@@ -53,22 +53,40 @@ def profile_controls(control, catalog):
         raise RuntimeError(("Timed out in Mods", ui.get("ModsStatus"), ui.get("ListboxMods")))
 
     def click(name):
-        send("uiclick " + prefix + name)
+        result = send("uiclick " + prefix + name)
+        if result["at"]["hit"] != prefix + name:
+            raise RuntimeError(("Wrong Mods control received click", name, result))
+
+    def select(name, index):
+        row = send("uirow " + prefix + name + " " + str(index))
+        if not row["shown"] or row["hitRow"] != index:
+            raise RuntimeError(("Mods row is not selectable", name, row))
+        send("uiclickat %d %d" % (row["x"], row["y"]))
+
+    def check_labels(ui, names):
+        for name in names:
+            item = ui[name]
+            if (not item.get("tx") or "MISSING:" in item["tx"] or item["wh"] > item["r"][3] or
+                    (item["t"] == "button" and item["tw"] > item["r"][2])):
+                raise RuntimeError(("Clipped or missing Mods text", name, item))
 
     wait_until(lambda ui: "TabMods" in ui)
     click("TabMods")
-    wait_until(lambda ui: "TextEntryModName" in ui)
+    state = wait_until(lambda ui: "TextEntryModName" in ui)
+    check_labels(state, ("ButtonModMove", "ButtonModRemove", "ButtonModRestoreDeleted", "ButtonModReclaim"))
+    if state["ButtonModMove"]["e"]:
+        raise RuntimeError("The running mod can be moved")
     for number in (2, 3):
         if number == 3:
-            row = send("uirow " + prefix + "ListboxMods 1")
-            if not row["shown"] or row["hitRow"] != 1:
-                raise RuntimeError(("Original profile is not selectable", row))
-            send("uiclickat %d %d" % (row["x"], row["y"]))
+            select("ListboxMods", 1)
         wait_until(lambda ui: ui["TextEntryModName"].get("tx") == "Original")
         click("ButtonModClone")
         state = wait_until(lambda ui: ui["ListboxMods"]["rows"] == number + 1)
         if state["TextEntryModName"].get("tx") != "Original (%d)" % number:
             raise RuntimeError(("Ambiguous default clone name", state["TextEntryModName"]))
+        move = state["ButtonModMove"]
+        if not move["e"] or "MISSING:" in move.get("tx", "") or move["tw"] > move["r"][2]:
+            raise RuntimeError(("Move Mod is unavailable for an inactive profile", move))
 
     before = catalog.read_bytes()
     for pane in ("ComboBoxModPriority", "ButtonModParentAdd"):
@@ -81,10 +99,82 @@ def profile_controls(control, catalog):
                 not state["ModsStatus"].get("tx") or "MISSING:" in state["ModsStatus"]["tx"] or
                 state["ModsStatus"]["wh"] > state["ModsStatus"]["r"][3]):
             raise RuntimeError(("Removal hides dependencies or warning", state["ModsStatus"]))
-        click("ButtonModCancel")
+        check_labels(state, ("ButtonModConfirm", "ButtonModKeep", "ModsRetainedVersions", "CheckModErase"))
+        click("CheckModErase")
+        wait_until(lambda ui: "permanently" in ui["ModsStatus"].get("tx", "").lower())
+        click("ButtonModKeep")
         wait_until(lambda ui: pane in ui and "ListboxModAffected" not in ui)
         if catalog.read_bytes() != before:
             raise RuntimeError("Canceling removal changed the profile library")
+
+    # Back out of recovery without losing the package pane or changing the library.
+    click("ButtonModRestoreDeleted")
+    state = wait_until(lambda ui: "ListboxModAffected" in ui)
+    check_labels(state, ("ButtonModConfirm", "ButtonModKeep", "ModsRetainedVersions", "ModsStatus"))
+    if (state["ListboxModAffected"]["rows"] != 1 or "ButtonModParentAdd" in state or
+            "CheckModErase" in state or not state["ButtonModConfirm"]["e"]):
+        raise RuntimeError(("Invalid recovery preview", state["ModsStatus"]))
+    click("ButtonModKeep")
+    wait_until(lambda ui: "ButtonModParentAdd" in ui and "ListboxModAffected" not in ui)
+    if catalog.read_bytes() != before:
+        raise RuntimeError("Leaving recovery changed the library")
+    click("ButtonModRestoreDeleted")
+    wait_until(lambda ui: "ListboxModAffected" in ui and not ui["ButtonAccept"]["e"])
+    click("TabDisplay")
+    wait_until(lambda ui: "ListboxMods" not in ui and ui["ButtonAccept"]["e"])
+    click("TabMods")
+    wait_until(lambda ui: "ButtonModParentAdd" in ui and "ListboxModAffected" not in ui)
+
+    # Remove a clone which shares all its files, then select just that row for
+    # recovery. The other deleted profile must stay out of the installed list.
+    click("ButtonModRemove")
+    wait_until(lambda ui: "ButtonModConfirm" in ui and not ui["CheckModErase"].get("v"))
+    click("ButtonModConfirm")
+    wait_until(lambda ui: ui["ListboxMods"]["rows"] == 3)
+    click("ButtonModRestoreDeleted")
+    state = wait_until(lambda ui: "ListboxModAffected" in ui)
+    if state["ListboxModAffected"]["rows"] != 2 or state["ButtonModConfirm"]["e"]:
+        raise RuntimeError("Recovery must wait for a selection when multiple mods were removed")
+    select("ListboxModAffected", 1)
+    state = wait_until(lambda ui: ui["ButtonModConfirm"]["e"])
+    check_labels(state, ("ModsRetainedVersions", "ModsStatus"))
+    click("ButtonModConfirm")
+    state = wait_until(lambda ui: ui["ListboxMods"]["rows"] == 4 and "ListboxModAffected" not in ui)
+    if (state["TextEntryModName"].get("tx") != "Original (3)" or not state["ButtonModMove"]["e"] or
+            catalog.read_bytes() != before):
+        raise RuntimeError("Recovery changed the selected launch profile or restored the wrong clone")
+
+    # Reclaim must work without selecting any installed mod or deleting the player's profile.
+    select("ListboxMods", 0)
+    wait_until(lambda ui: not ui["ButtonModRemove"]["e"] and not ui["ButtonModMove"]["e"] and
+               ui["ButtonModReclaim"]["e"])
+    packages = catalog.parent / "packages"
+    retained = next(packages.glob("*/Data/INI/Removed.ini"))
+    for action in ("ButtonModKeep", "ButtonModConfirm"):
+        click("ButtonModReclaim")
+        state = wait_until(lambda ui: "ListboxModAffected" in ui)
+        if (state["ListboxModAffected"]["rows"] != 1 or "CheckModErase" in state or
+                not state["ButtonModConfirm"]["e"] or state["ButtonModReclaim"]["e"] or state["ButtonAccept"]["e"] or
+                "KiB" not in state["GroupHeadingModsAffected"].get("tx", "") or
+                any(state[name]["wh"] > state[name]["r"][3] or "MISSING:" in state[name].get("tx", "")
+                    for name in ("ModsStatus", "ModsRetainedVersions", "GroupHeadingModsAffected"))):
+            raise RuntimeError(("Invalid reclaim preview", state["ModsStatus"], state["ModsRetainedVersions"]))
+        if not retained.exists():
+            raise RuntimeError("Preview or Cancel deleted package files")
+        select("ListboxModAffected", 0)
+        click(action)
+        state = wait_until(lambda ui: "ButtonModReclaim" in ui and ui["ButtonModReclaim"]["e"] and
+                           "ListboxModAffected" not in ui)
+    if "KiB" not in state["ModsStatus"].get("tx", ""):
+        raise RuntimeError(("Cleanup did not report the space freed", state["ModsStatus"]))
+    if retained.exists() or catalog.read_bytes() != before or not list(packages.glob("*/Data/INI/ProfileProbe.ini")):
+        raise RuntimeError("Cleanup missed the removed mod or changed the installed library")
+    click("ButtonModRestoreDeleted")
+    wait_until(lambda ui: "ListboxModAffected" not in ui and ui["ButtonModRestoreDeleted"]["e"] and
+               "import" in ui["ModsStatus"].get("tx", "").lower())
+    click("ButtonModReclaim")
+    wait_until(lambda ui: "ButtonModReclaim" in ui and "ListboxModAffected" not in ui and
+               "KiB" not in ui["ModsStatus"].get("tx", ""))
     send("quit")
 
 
@@ -274,14 +364,19 @@ def run_mod_ui(game, manager, overlay, scenario):
         user, source = Path(tmp) / "user", Path(tmp) / "Original"
         user.mkdir()
         (source / "Data/INI").mkdir(parents=True)
+        prepare = [manager, "--prepare-game-test", user, source]
         if scenario != "profiles":
             write_campaigns(source / "Data/INI/Campaign.ini", scenario)
             if scenario == "campaigns":
                 write_chapter_layout(source / "Window/Menus/ChaptersMenu.wnd")
         else:
             (source / "Data/INI/ProfileProbe.ini").write_text("; profile controls\n")
+            removed = Path(tmp) / "Removed"
+            (removed / "Data/INI").mkdir(parents=True)
+            (removed / "Data/INI/Removed.ini").write_text(";" * 8192)
+            prepare.append(removed)
         env = dict(os.environ, ZH_USER_DATA_DIR=str(user), ZH_UNATTENDED="1")
-        subprocess.run([manager, "--prepare-game-test", user, source], env=env, check=True)
+        subprocess.run(prepare, env=env, check=True)
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
             port = sock.getsockname()[1]

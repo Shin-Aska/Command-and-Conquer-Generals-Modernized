@@ -122,8 +122,12 @@
   of a mod side by side. Each clone has its own settings, saves and replays.
   In Packages, preview which add-on supplies each file before changing the
   load order or excluding archives. If a save or replay needs a different
-  setup, look for its 12-character ID in Versions. Retained versions use
-  disk space even after you remove a profile.
+  setup, look for its 12-character ID in Versions.
+
+- **Options → Mods** lets you move an inactive mod and its profile to
+  another drive, undo a pending removal or restore a removed mod from
+  retained files. **Reclaim Space** shows how much disk space you can
+  free by deleting unused versions of removed mods.
 
 - Options → Mods can import RAR, RAR5, 7-Zip and Deflate64 ZIP archives.
   It also reads self-extracting RAR, 7-Zip and ZIP packages and single-volume
