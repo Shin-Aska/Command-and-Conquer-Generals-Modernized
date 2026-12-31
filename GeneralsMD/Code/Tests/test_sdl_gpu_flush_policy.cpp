@@ -11,7 +11,9 @@ int main()
 {
     using namespace SdlGpuFlushPolicy;
     CHECK(AutomaticLimit(true, "vulkan", true, 8192) == DiscreteVulkanLimit);
-    CHECK(AutomaticLimit(true, "vulkan", true, 16384) == DiscreteVulkanLimit);
+    CHECK(AutomaticLimit(true, "vulkan", true, 16383) == DiscreteVulkanLimit);
+    CHECK(AutomaticLimit(true, "vulkan", true, 16384) == 8);
+    CHECK(AutomaticLimit(true, "vulkan", true, 32768) == LargeMemoryVulkanLimit);
     CHECK(AutomaticLimit(true, "vulkan", true, 8191) == LegacyLimit);
     CHECK(AutomaticLimit(true, "vulkan", true, 0) == LegacyLimit);
     CHECK(AutomaticLimit(true, "vulkan", true, -1) == LegacyLimit);
@@ -25,7 +27,7 @@ int main()
         CHECK(Select(true, "vulkan", true, 16384, overrideValue) == original);
         CHECK(Select(false, "metal", false, 0, overrideValue) == original);
     }
-    CHECK(Select(true, "vulkan", true, 16384, nullptr) == DiscreteVulkanLimit);
+    CHECK(Select(true, "vulkan", true, 16384, nullptr) == LargeMemoryVulkanLimit);
     CHECK(Select(true, "vulkan", false, 16384, nullptr) == LegacyLimit);
     CHECK(Select(false, "direct3d12", true, 16384, nullptr) == LegacyLimit);
     std::printf("GPU flush policy: %u checks; advertised discrete Linux Vulkan/RAM gate and exact overrides\n", checks);

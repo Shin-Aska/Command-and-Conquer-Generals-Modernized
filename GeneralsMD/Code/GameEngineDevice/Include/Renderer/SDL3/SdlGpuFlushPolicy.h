@@ -7,11 +7,16 @@ namespace SdlGpuFlushPolicy {
 constexpr unsigned LegacyLimit = 3;
 constexpr unsigned DiscreteVulkanLimit = 5;
 constexpr int MinimumSystemRamMiB = 8192;
+// Large particle volleys can need eight submissions in one frame, including
+// scene depth, shadows and post processing. Keep a bound on outstanding uploads.
+constexpr unsigned LargeMemoryVulkanLimit = 8;
+constexpr int LargeMemoryMiB = 16384;
 
 inline unsigned AutomaticLimit(bool linuxHost, const char *backend, bool discrete, int systemRamMiB)
 {
-    return linuxHost && backend && std::strcmp(backend, "vulkan") == 0 && discrete &&
-        systemRamMiB >= MinimumSystemRamMiB ? DiscreteVulkanLimit : LegacyLimit;
+    if (!linuxHost || !backend || std::strcmp(backend, "vulkan") != 0 || !discrete ||
+        systemRamMiB < MinimumSystemRamMiB) return LegacyLimit;
+    return systemRamMiB >= LargeMemoryMiB ? LargeMemoryVulkanLimit : DiscreteVulkanLimit;
 }
 
 inline unsigned Select(bool linuxHost, const char *backend, bool discrete, int systemRamMiB,
