@@ -33,7 +33,7 @@
 namespace FloodPhysics {
 using namespace WaterFlood;
 namespace {
-constexpr unsigned MaxActive=192, MaxTrees=128, MaxSwept=4096;
+constexpr unsigned MaxActive=192, MaxTrees=128, MaxSwept=4096, MaxDebris=48;
 
 bool trace() {
     static const bool active=[]{
@@ -60,6 +60,8 @@ struct Piece {
     AsciiString type;
     int moduleIndex=0;
     float scale=1,orientation=0;
+    Vector3 centre{0,0,0};
+    UnsignedByte fragmentModel=0;
     bool prone=false;
     std::unique_ptr<RenderObjClass,Release> copy;
     bool pending() const { return motion.spin==0; }
@@ -69,6 +71,8 @@ struct State {
     int tick=-1,observer=-1;
     bool rebind=false;
     std::map<unsigned,Piece> pieces;
+    // A building can shed several pieces, none of which owns a drawable.
+    std::map<std::pair<unsigned,unsigned>,Piece> debris;
     std::set<unsigned> swept;
 
     bool roomForTree() const {
@@ -136,6 +140,48 @@ bool createCopy(Piece &p,unsigned id) {
     return true;
 }
 
+void createFragment(Piece &p,Fragment fragment) {
+    if(!W3DDisplay::m_assetManager || !W3DDisplay::m_3DScene) return;
+    // Use loose props from the stock collapse effects, including for houses
+    // that only switch their model to rubble. Lay standing slabs on a face.
+    const unsigned variant=fragment.seed()>>29;
+    const char *name=nullptr;
+    if(p.fragmentModel) {
+        const auto &model=WaterInteractions::CollapseArt::models[p.fragmentModel];
+        name=model.name;
+        if(model.upright) p.orientation=1.57079633f;
+    } else switch(fragment.slot) {
+        case 0:
+            if(variant<3) {name="PMLumber"; p.scale=variant==1 ? .92f : .76f;}
+            else if(variant<5) name="PMCrates01";
+            else if(variant==5) {name="PMBarrel"; p.orientation=1.57079633f;}
+            else {name="ABPwrPlant_d07"; p.orientation=1.57079633f; p.scale=2.1f;}
+            break;
+        case 1:
+            if(variant<2) name="CVGeneric_X03";
+            else {name=variant<5?"ABPwrPlant_d03":"ABPwrPlant_d05"; p.orientation=1.57079633f;}
+            break;
+        case 2: name=variant<4?"CVGeneric_X01":"CVGeneric_X02"; break;
+        case 3:
+            if((Fragment{fragment.source,0}.seed()>>29)>=6) name="PMLumber";
+            else {name="ABPwrPlant_d07"; p.orientation=1.57079633f; p.scale=1.8f;}
+            break;
+        default: return;
+    }
+    p.type=name;
+    auto *copy=W3DDisplay::m_assetManager->Create_Render_Obj(name,p.scale,0);
+    if(!copy) return;
+    p.copy.reset(copy);
+    AABoxClass bounds;
+    copy->Get_Obj_Space_Bounding_Box(bounds);
+    p.centre=bounds.Center;
+    copy->Set_Collision_Type(0);
+    copy->Set_User_Data(nullptr,true);
+    static_cast<SimpleSceneClass *>(W3DDisplay::m_3DScene)->Add_Render_Object(copy);
+    if(trace()) std::fprintf(stderr,"flood-debris: tick=%d source=%u slot=%u model=%s x=%.1f y=%.1f ocl=%u\n",
+        state.tick,fragment.source,fragment.slot,name,p.motion.at.x,p.motion.at.y,unsigned(p.fragmentModel));
+}
+
 void place(Piece &p,Field &field,const WaterGridMotion::MeshPoint *mesh) {
     const auto &now=p.motion,&prev=p.previous;
     const float a=TheSmoothMotionActive ? sat(TheSmoothMotionAlpha) : 1.f;
@@ -168,6 +214,11 @@ void place(Piece &p,Field &field,const WaterGridMotion::MeshPoint *mesh) {
         mat.Rotate_Y(fall*(.19f*pitch+.12f)+.72f*sink);
         mat.Rotate_X(fall*(.23f*roll+m.spin*.43f)+m.spin*sink);
         z+=fall*(.74f*roll-m.extent*(.21f+.12f*m.weight()))-sink*(m.extent*1.6f+4.f);
+    } else if(m.debris()) {
+        mat.Rotate_Y(.12f*pitch+sink*.62f);
+        mat.Rotate_X(.19f*roll+m.spin*(.3f+.77f*sink));
+        mat.Rotate_Y(p.orientation);
+        z+=.12f+.32f*roll-sink*(m.extent+2.f);
     } else if(p.prone) {
         mat.Rotate_Y(.14f*pitch);
         mat.Rotate_X(.24f*roll);
@@ -177,8 +228,10 @@ void place(Piece &p,Field &field,const WaterGridMotion::MeshPoint *mesh) {
         mat.Rotate_Z(fall*(roll*.63f+1.38f));
         z+=fall*(.36f*roll-.2f)-sink*(m.extent+2.f);
     }
-    mat.Set_Translation(Vector3(xy.x,xy.y,z));
-    p.visible=clearAt(xy);
+    Vector3 position(xy.x,xy.y,z);
+    if(m.debris()) position-=mat.Rotate_Vector(p.centre);
+    mat.Set_Translation(position);
+    p.visible=clearAt(xy) && (!m.debris() || field.current(xy,mesh).wet());
     if(p.visible && fall>0 && sink<.7f) {
         const float strength=fall*sat(1.f-1.42f*sink);
         if(m.tree()) {
@@ -188,6 +241,8 @@ void place(Piece &p,Field &field,const WaterGridMotion::MeshPoint *mesh) {
             field.contact(xy,m.velocity,(std::min)(8.f,m.extent*.5f),.32f*strength);
         } else if(m.kind==Cargo::Vehicle) {
             field.contact(xy,m.velocity,m.extent*1.52f,.85f*strength);
+        } else if(m.debris()) {
+            field.contact(xy,m.velocity,m.extent,.38f*strength);
         } else {
             field.contact(xy,m.velocity,7.f,.28f*strength);
         }
@@ -249,7 +304,7 @@ void capture(Drawable *draw,const Coord3D &at,float heading) {
 } // namespace
 
 void clear() { state={}; }
-bool empty() { return state.pieces.empty() && state.swept.empty(); }
+bool empty() { return state.pieces.empty() && state.swept.empty() && state.debris.empty(); }
 bool masksSource(unsigned id) {
     if(state.swept.count(id)) return true;
     const auto i=state.pieces.find(id);
@@ -287,6 +342,46 @@ TreeState tree(const Surface &water,unsigned id,float x,float y,float z,float ex
     return TreeState::Floating;
 }
 
+static void stepDebris(const Surface &water,float dt) {
+    const auto sample=[&](Vec p){return water.field->current(p,water.mesh);};
+    const auto &frame=WaterInteractions::published();
+    for(unsigned i=0;i<frame.foamCount && state.debris.size()<MaxDebris;++i) {
+        const auto &c=frame.foam[i];
+        if(!c.source) continue;
+        for(unsigned slot=0;slot<Fragment::count(c.radius) && state.debris.size()<MaxDebris;++slot) {
+            const auto key=std::make_pair(c.source,slot);
+            if(state.debris.count(key)) continue;
+            const Fragment fragment{c.source,slot};
+            const Vec at=fragment.site({c.base.x,c.base.y},c.radius);
+            Drift m;
+            if(!fragment.launch(m,at,c.base.z,sample(at)) || !clearAt(at)) continue;
+            auto &p=state.debris[key];
+            p.motion=p.previous=m;
+            p.created=state.tick;
+            p.fragmentModel=c.art.forSlot(slot);
+        }
+    }
+    for(auto i=state.debris.begin();i!=state.debris.end();) {
+        auto &p=i->second;
+        auto &m=p.motion;
+        if(dt>0 && p.created<state.tick) {
+            p.previous=m;
+            m.advance(dt,sample);
+        }
+        if(m.done()) {
+            i=state.debris.erase(i);
+            continue;
+        }
+        const auto [source,slot]=i->first;
+        if(p.type.isEmpty()) createFragment(p,{source,slot});
+        if(p.copy) place(p,*water.field,water.mesh);
+        if(trace() && dt>0 && state.tick%30==0)
+            std::fprintf(stderr,"flood-debris-pose: tick=%d source=%u slot=%u x=%.1f y=%.1f z=%.1f age=%.2f visible=%d\n",
+                state.tick,source,slot,m.at.x,m.at.y,m.z,m.age,int(p.visible));
+        ++i;
+    }
+}
+
 void step(const Surface &water,W3DTreeBuffer *trees) {
     if(!trees || !TheGameLogic) return;
     const bool active=enabled();
@@ -301,6 +396,7 @@ void step(const Surface &water,W3DTreeBuffer *trees) {
     }
     // A restored mesh may precede the dam and its first published flow.
     if(!water.field || !water.field->flowing()) {
+        if(!state.rebind || now-state.tick>rate*9.f) state.debris.clear();
         // A missing receiver must not leave captured models frozen on a mod
         // map that disables its grid. Allow a short gap while rebinding a save.
         if(!state.pieces.empty() && std::all_of(state.pieces.begin(),state.pieces.end(),
@@ -313,6 +409,7 @@ void step(const Surface &water,W3DTreeBuffer *trees) {
     const float dt=state.tick<0 ? 0.f : (now-state.tick)/rate;
     state.observer=viewer;
     state.tick=now;
+    stepDebris(water,dt);
     // Resolve pairs in stable drawable order, once per tick. No world
     // collision queries and no interaction with living units.
     if(dt>0) {
@@ -367,13 +464,25 @@ void step(const Surface &water,W3DTreeBuffer *trees) {
 }
 #endif
 
+static void xferMotion(Xfer *x,Drift &m) {
+    x->xferReal(&m.at.x);
+    x->xferReal(&m.at.y);
+    x->xferReal(&m.z);
+    x->xferReal(&m.velocity.x);
+    x->xferReal(&m.velocity.y);
+    x->xferReal(&m.heading);
+    x->xferReal(&m.extent);
+    x->xferReal(&m.spin);
+    x->xferReal(&m.age);
+}
+
 // Store only visual motion and the model identifiers needed to rebuild a
 // vanished unit. Batched tree geometry stays in the normal terrain snapshot.
 void xfer(Xfer *x) {
     const bool loading=x->getXferMode()==XFER_LOAD;
     if(loading) clear();
-    XferVersion version=1;
-    x->xferVersion(&version,1);
+    XferVersion version=state.debris.empty()?1:2;
+    x->xferVersion(&version,2);
     x->xferInt(&state.tick);
     x->xferInt(&state.observer);
     unsigned count=unsigned(state.pieces.size());
@@ -390,22 +499,14 @@ void xfer(Xfer *x) {
         x->xferUnsignedByte(&kind);
         m.kind=static_cast<Cargo>(kind);
         x->xferInt(&p.created);
-        x->xferReal(&m.at.x);
-        x->xferReal(&m.at.y);
-        x->xferReal(&m.z);
-        x->xferReal(&m.velocity.x);
-        x->xferReal(&m.velocity.y);
-        x->xferReal(&m.heading);
-        x->xferReal(&m.extent);
-        x->xferReal(&m.spin);
-        x->xferReal(&m.age);
+        xferMotion(x,m);
         x->xferAsciiString(&p.type);
         if(!p.type.isEmpty()) {
             x->xferReal(&p.scale);
             x->xferReal(&p.orientation);
             x->xferInt(&p.moduleIndex);
         }
-        if(!m.valid() || p.created<0 || (!m.tree() && p.type.isEmpty()) ||
+        if(!m.valid() || m.debris() || p.created<0 || (!m.tree() && p.type.isEmpty()) ||
            !(p.scale>0 && p.scale<=100 && std::abs(p.orientation)<=1000 && p.moduleIndex>=0 && p.moduleIndex<=4096))
             throw XFER_INVALID_PARAMETERS;
         if(loading) p.previous=m;
@@ -422,7 +523,29 @@ void xfer(Xfer *x) {
     } else {
         for(unsigned id:state.swept) x->xferUnsignedInt(&id);
     }
-    if(trace()) std::fprintf(stderr,"flood-%s: tick=%d active=%u swept=%u\n",loading?"load":"save",state.tick,count,swept);
+    if(version>=2) {
+        unsigned fragments=unsigned(state.debris.size());
+        x->xferUnsignedInt(&fragments);
+        if(fragments>MaxDebris) throw XFER_INVALID_PARAMETERS;
+        auto piece=state.debris.begin();
+        for(unsigned n=0;n<fragments;++n) {
+            unsigned source=loading?0:piece->first.first,slot=loading?0:piece->first.second;
+            x->xferUnsignedInt(&source);
+            x->xferUnsignedInt(&slot);
+            const auto key=std::make_pair(source,slot);
+            if(!source || slot>=Fragment::MaxSlots || (loading && state.debris.count(key))) throw XFER_INVALID_PARAMETERS;
+            auto &p=loading ? state.debris[key] : (piece++)->second;
+            if(loading) p.motion.kind=Fragment{source,slot}.kind();
+            x->xferUnsignedByte(&p.fragmentModel);
+            if(p.fragmentModel>=std::size(WaterInteractions::CollapseArt::models) ||
+               (p.fragmentModel && p.motion.kind!=Cargo::Rubble)) throw XFER_INVALID_PARAMETERS;
+            xferMotion(x,p.motion);
+            if(!p.motion.valid() || !p.motion.spin || p.motion.done()) throw XFER_INVALID_PARAMETERS;
+            if(loading) p.previous=p.motion;
+        }
+    }
+    if(trace()) std::fprintf(stderr,"flood-%s: tick=%d active=%u swept=%u debris=%zu\n",
+        loading?"load":"save",state.tick,count,swept,state.debris.size());
     if(loading) {
         if(enabled()) state.rebind=true;
         else clear();

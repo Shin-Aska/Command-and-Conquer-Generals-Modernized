@@ -604,7 +604,8 @@ void structureDeath(const Object &building,const DamageInfo &damage) {
     const auto &g=building.getGeometryInfo();
     const float a=std::clamp(g.getMajorRadius(),5.f,85.f);
     const float b=g.getGeomType()==GEOMETRY_BOX ? std::clamp(g.getMinorRadius(),5.f,85.f) : a;
-    const FloodCollapse collapse{{p.x,p.y,p.z},a,b,building.getOrientation(),int(TheGameLogic->getFrame())};
+    const FloodCollapse collapse{{p.x,p.y,p.z},a,b,building.getOrientation(),int(TheGameLogic->getFrame()),
+                                 unsigned(building.getID())};
     LogicThread::callAfterTick([collapse] {
         if(!enabled() || !TheGameLogic || !visible(collapse.base)) return;
         historyAt(int(TheGameLogic->getFrame()));
@@ -614,6 +615,20 @@ void structureDeath(const Object &building,const DamageInfo &damage) {
             if(distance2(s.collapses[i].base,collapse.base)<4.f) return;
         if(s.collapseCount<s.collapses.size()) s.collapses[s.collapseCount++]=collapse;
     });
+}
+
+void structureDebris(unsigned source,const AsciiString &model) {
+    for(unsigned char id=1;id<std::size(CollapseArt::models);++id) {
+        if(model.compareNoCase(CollapseArt::models[id].name)!=0) continue;
+        LogicThread::callAfterTick([source,id] {
+            auto &s=state();
+            for(unsigned i=0;i<s.collapseCount;++i) {
+                auto &c=s.collapses[i];
+                if(c.source==source) {c.art.add(id);break;}
+            }
+        });
+        break;
+    }
 }
 
 void flooded(const Object &object) {
@@ -960,7 +975,7 @@ static void updateCollapses(State &s,int now,float fps) {
         if(!c.step(now,fps,water,impact)) continue;
         const float strength=c.foam(now,fps);
         if(strength>0 && visible(c.foamAt))
-            s.next.foam[s.next.foamCount++]={c.foamAt,radius,strength};
+            s.next.foam[s.next.foamCount++]={c.foamAt,radius,strength,c.base,c.debrisSource(now,fps),c.art};
         s.collapses[n++]=c;
     }
     s.collapseCount=n;

@@ -498,16 +498,18 @@ TEST(flood_collapse_tracks_the_crest_across_each_face_once) {
 }
 
 TEST(flood_collapse_waits_for_delayed_water_and_expires_if_the_bank_stays_dry) {
-    FloodCollapse c{{0,0,10},20,10,0,0};
+    FloodCollapse c{{0,0,10},20,10,0,0,22};
     const auto bank=[](float x,float,float &z){z=16;return x>0;};
     const auto raised=[](float,float,float &z){z=24;return true;};
     int count=0;
     const auto spray=[&](Point,bool){++count;};
-    CHECK(c.step(1,30,bank,spray) && count==1);
+    CHECK(!c.debrisSource(0,30));
+    CHECK(c.step(1,30,bank,spray) && count==1 && c.debrisSource(1,30)==22);
     CHECK(c.step(90,30,bank,spray) && c.foam(90,30)==0 && count==1);
     auto dry=c;
     CHECK(!dry.step(151,30,raised,spray) && count==1);
     CHECK(c.step(103,30,raised,spray) && count==5 && c.foam(103,30)==1.f);
+    CHECK(!c.debrisSource(103,30));
     CHECK(!c.step(152,30,raised,spray) && count==5);
 }
 
@@ -618,6 +620,62 @@ TEST(flood_drift_follows_the_current_and_stays_in_the_flood_at_any_tick_rate) {
             }
             CHECK(d.done() && d.sink()==1.f);
         }
+    }
+}
+
+TEST(flood_collapse_keeps_two_distinct_authored_chunks_and_leaves_light_slots_free) {
+    CollapseArt art;
+    CHECK(!art.forSlot(1) && !art.forSlot(2));
+    art.add(2);
+    art.add(2);
+    CHECK(art.forSlot(1)==2 && !art.forSlot(2));
+    art.add(1);
+    art.add(3);
+    CHECK(art.forSlot(1)==2 && art.forSlot(2)==1);
+    CHECK(!art.forSlot(0) && !art.forSlot(3));
+}
+
+TEST(flood_fragments_require_moving_raised_water_at_each_release_site) {
+    using namespace WaterFlood;
+    CHECK(Fragment::count(5)==1 && Fragment::count(25)==2 && Fragment::count(40)==3);
+    CHECK(Fragment::count(85)==Fragment::MaxSlots);
+    for(unsigned slot=0;slot<Fragment::MaxSlots;++slot) {
+        const Fragment f{317,slot};
+        const Vec centre{100,200},at=f.site(centre,38.f);
+        CHECK((at-centre).norm2()<38.f*38.f && (at-f.site(centre,38.f)).norm2()==0);
+        for(unsigned j=0;j<slot;++j) {
+            const Fragment other{317,j};
+            CHECK((at-other.site(centre,38.f)).norm2()>25.f);
+        }
+        Drift d;
+        CHECK(!f.launch(d,at,10,{{40,0},24,0,12}));
+        CHECK(!f.launch(d,at,10,{{40,0},24,14,0}));
+        CHECK(!f.launch(d,at,10,{{0,4},24,14,12}));
+        CHECK(!f.launch(d,at,10,{{40,0},10,14,12}));
+        CHECK(f.launch(d,at,10,{{40,0},24,14,12}));
+        CHECK(d.debris() && d.valid() && d.z<24 && d.lifetime()>2.5f);
+    }
+}
+
+TEST(flood_timber_floats_farther_than_rubble_and_both_sink) {
+    using namespace WaterFlood;
+    const auto river=[](Vec p) {return p.y< -145 ? Field::Current{} : Field::Current{{0,-46},18,11,14};};
+    for(float fps:rates) {
+        const Fragment beam{93,0},wall{93,1};
+        Drift wood,stone;
+        CHECK(beam.launch(wood,{},5,river({})) && wall.launch(stone,{},5,river({})));
+        const float heading=wood.heading;
+        wood.advance(0,river);
+        CHECK(wood.age==0 && wood.at.norm2()==0 && wood.heading==heading);
+        for(int i=0;i<5*fps;++i) {
+            wood.advance(1.f/fps,river);
+            stone.advance(1.f/fps,river);
+            CHECK(river(wood.at).wet() && river(stone.at).wet());
+        }
+        CHECK(wood.heading!=heading && wood.at.y<stone.at.y && stone.at.y< -50);
+        CHECK(stone.done() && stone.sink()==1.f && !wood.done());
+        wood.advance(4.f,river);
+        CHECK(wood.done() && wood.sink()==1.f);
     }
 }
 

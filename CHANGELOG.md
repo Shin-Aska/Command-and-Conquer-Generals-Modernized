@@ -99,7 +99,10 @@
   motion and restore the map's shoreline surf.
 
 - With **Flood Physics** on, dam floods bend grass and sweep away shrubs.
-  Buildings destroyed by the wave collapse in a burst of foam.
+  Buildings destroyed by the wave collapse in a burst of foam. The current
+  carries debris downstream, with timber and crates floating longer than
+  heavy rubble. Debris keeps drifting when you reload a save. Older builds
+  may not load saves made while debris is afloat.
 
 - **Interactive Vegetation** reads mod weapons and timed hazards automatically.
   Blast waves flatten grass and topple trees. Saves preserve falling trees,

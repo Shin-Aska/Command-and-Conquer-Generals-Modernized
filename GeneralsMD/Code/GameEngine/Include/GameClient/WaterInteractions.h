@@ -2,6 +2,7 @@
 #include "Platform/VegetationEffects.h"
 #include "Platform/WaterInteractions.h"
 
+class AsciiString;
 class Snapshot;
 class DamageInfo;
 class Object;
@@ -29,6 +30,7 @@ void damBreak(const Object &dam,bool fromSave=false);
 void flooded(const Object &object);
 bool floodedStructure(const Object *building,const DamageInfo *damage=nullptr);
 void structureDeath(const Object &building,const DamageInfo &damage);
+void structureDebris(unsigned source,const AsciiString &model);
 void vesselDeath(const Object &ship);
 void vesselWreck(const Object &parent,const Object &wreck);
 

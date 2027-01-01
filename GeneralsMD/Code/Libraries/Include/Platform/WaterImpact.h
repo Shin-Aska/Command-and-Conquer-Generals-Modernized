@@ -10,9 +10,17 @@ struct FloodCollapse {
     Point base;
     float major,minor,heading;
     int start;
+    unsigned source=0;
     unsigned reached=0;
-    int contact=-1;
+    int firstContact=-1,contact=-1;
     Point foamAt{};
+    CollapseArt art{};
+
+    // Several faces can meet the crest seconds apart. End the release
+    // window before even the first heavy fragment could sink and respawn.
+    unsigned debrisSource(int now,float fps) const {
+        return firstContact>=0 && now-firstContact<2.5f*fps ? source : 0;
+    }
 
     float foam(int now,float fps) const {
         return contact<0 ? 0.f : std::clamp(1.f-(now-contact)/(1.6f*fps),0.f,1.f);
@@ -34,6 +42,7 @@ struct FloodCollapse {
             Point at=sites[i];
             if(!water(at.x,at.y,at.z) || !(at.z>base.z+.5f)) continue;
             reached|=1u<<i;
+            if(contact<0) firstContact=now;
             if(contact<0 || i==0) foamAt=at;
             contact=now;
             spray(at,i==0);

@@ -212,6 +212,22 @@ struct Event {
     }
 };
 
+// Keep up to two distinct pieces selected by a building's destruction list.
+// Only these short model indices cross the client barrier and enter saves.
+struct CollapseArt {
+    struct Model { const char *name; bool upright; };
+    inline static constexpr Model models[]={
+        {nullptr,false},{"ABPwrPlant_d03",true},{"ABPwrPlant_d05",true},{"ABPwrPlant_d01",false},
+        {"CVGeneric_X01",false},{"CVGeneric_X02",false},{"CVGeneric_X03",false},{"CVGeneric_X07",false}
+    };
+    unsigned char first=0,second=0;
+    void add(unsigned char id) {
+        if(!first) first=id;
+        else if(!second && first!=id) second=id;
+    }
+    unsigned char forSlot(unsigned slot) const { return slot==1 ? first : slot==2 ? second : 0; }
+};
+
 // Shared fixed-size packet, updated once at the read barrier. Keep the
 // aircraft entries already written by this draw, including on river passes.
 struct Frame {
@@ -220,7 +236,9 @@ struct Frame {
     Breach::Flow flow;
     // A collapse stirs the moving grid locally, separate from blast waves.
     static constexpr unsigned MaxCollapses=32;
-    struct Foam { Point at; float radius,strength; };
+    // The foam follows the first wet face, then the centre. Keep the
+    // foundation and source stable as the crest moves across the footprint.
+    struct Foam { Point at; float radius,strength; Point base; unsigned source; CollapseArt art; };
     std::array<Foam,MaxCollapses> foam{};
     unsigned foamCount=0;
     // These rotations are applied to the displayed model only. The object
