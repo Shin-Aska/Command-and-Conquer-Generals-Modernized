@@ -63,8 +63,10 @@ You can play one mod at a time, offline only. Each profile has its own settings,
 ### How to import a mod
 
 1. Open **Options → Mods** from the main menu.
-2. Choose **Import File** for a ZIP, a supported installer or a BIG archive (`.big`, `.gib`, `.pak`, `.tdr`). For unpacked files, choose **Import Folder**.
+2. Choose **Import File** for a ZIP, RAR or 7-Zip archive, a supported installer or a BIG archive (`.big`, `.gib`, `.pak`, `.tdr`). For unpacked files, choose **Import Folder**.
 3. Select the profile under **Installed mods**, press **Accept**, then choose **Restart Now**.
+
+For **Crash of War 0.73** and **Zero Hour Escalated 7.1.2**, select the ZIP. For **Project Raptor 9.1.28**, select the full folder or its `Command and Conquer Generals Zero Hour` subfolder.
 
 Select a profile, enter a new name and choose **Rename** or **Clone**. Cloning copies your settings and hotkeys. Existing saves and replays stay with the original.
 
@@ -72,7 +74,7 @@ To play without mods or update the active mod, select **Vanilla**, press **Accep
 
 ### Supported installers
 
-The importer reads some Clickteam and Inno Setup installers without running them or loading the mod's executables or DLLs. We tested installers for **Reborn Omega**, **Rise of the Reds**, **Tiberian Dawn Redux** and **Red Alert Redux**.
+The importer reads some Clickteam, Inno Setup and Smart Install Maker 5.04 installers without running them or loading the mod's executables or DLLs. We tested installers for **Reborn Omega**, **Rise of the Reds**, **Tiberian Dawn Redux** and **Red Alert Redux**.
 
 If the installer isn't supported, import the unpacked game files from a folder or ZIP.
 
@@ -108,6 +110,10 @@ To halve the cost of a USA Construction Dozer, create a `CheapDozers` folder out
 3. Import `CheapDozers` with **Import Folder**, press **Accept** and restart. In a USA skirmish, check that the Command Center offers a dozer for $500.
 
 The importer copies your files. After editing `CheapDozers`, restart in **Vanilla**, select the profile, check **Update this mod** and import the folder again.
+
+## [Generals 2: Revolution Project](https://www.moddb.com/mods/cc-generals-revolution)
+
+For version 3.00, choose **Options → Mods → Import File** and select `RevolutionSetup.exe`.
 
 ## Multiplayer
 

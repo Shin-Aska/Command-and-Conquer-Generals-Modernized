@@ -17,7 +17,7 @@ enum class WaterRendering { Automatic, Preserve, DisableReflections };
 enum class CloudRendering { Automatic, Preserve };
 enum class ModFamily {
     Other, Contra, RA3, Reborn, ShockWave, RiseOfTheReds, RedAlertRedux, TiberianDawnRedux,
-    OperationFirestorm, ColdWarCrisis, ZeroHourEnhanced
+    OperationFirestorm, ColdWarCrisis, ZeroHourEnhanced, Revolution
 };
 
 // One decorative water surface. Day/night and size variants of the same

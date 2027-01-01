@@ -2767,6 +2767,46 @@ bool realPatch(const fs::path &root)
     return true;
 }
 
+void revolutionLaunch(const fs::path &root, const Mod &mod, const Mount &imported)
+{
+    // Reopen an existing selection. There is no patch step or installer on the launch path.
+    Manager reopened(root/"library",root/"base");
+    const std::string damage = "data/ini/damagefx.ini", weapons = "data/ini/object/weaponobjects.ini";
+    const auto fx = get(imported.loose.at(damage)), objects = get(imported.loose.at(weapons));
+    std::string id;
+    const auto launched = reopened.launch(false,id);
+    reopened.ready();
+    expect(id == mod.id && launched.digest == mod.digest && imported.adapted.empty() &&
+           launched.family == ModFamily::Revolution && launched.adapted.size() == 2,
+           "Revolution launch changed the package identity or missed its runtime fixes.");
+    // Compare both full translations with the independently tested 3.00 patch.
+    const auto &fixedFx = launched.adapted.at(damage), &fixedObjects = launched.adapted.at(weapons);
+    expect(checksum(fixedFx) == 0xb487d937 && checksum(fixedObjects) == 0xd26ffe8e,
+           "Revolution damage effects or invisible drone differ from the tested fix.");
+    expect(get(imported.loose.at(damage)) == fx && get(imported.loose.at(weapons)) == objects,
+           "Revolution launch changed the installed INIs.");
+
+    // A user fix to one file must not disable the other fix or be overwritten.
+    const auto copy = root/"revolution-variants";
+    put(copy/damage,fx);
+    put(copy/weapons,objects);
+    expect(inspect(copy,nullptr,true).adapted.empty(),"Applied Revolution fixes to another mod.");
+    put(copy/"data/ini/object/RevolutionHulk.ini","; marker");
+    put(copy/damage,fixedFx);
+    const auto partial = inspect(copy,nullptr,true);
+    expect(partial.adapted.size() == 1 && partial.adapted.at(weapons) == fixedObjects,
+           "Revolution did not respect a corrected DamageFX.ini.");
+    put(copy/weapons,fixedObjects);
+    expect(inspect(copy,nullptr,true).adapted.empty(),"Reapplied a completed Revolution patch.");
+    auto edited = objects;
+    edited.back() = ' ';
+    put(copy/weapons,edited);
+    put(copy/damage,fx);
+    const auto custom = inspect(copy,nullptr,true);
+    expect(custom.adapted.size() == 1 && custom.adapted.at(damage) == fixedFx,
+           "Revolution replaced a same-size customization or missed the original damage effects.");
+}
+
 bool realPackages(const fs::path &root, const fs::path &source, const std::string &suite)
 {
     Manager manager(root/"library",root/"base");
@@ -2785,7 +2825,7 @@ bool realPackages(const fs::path &root, const fs::path &source, const std::strin
     };
     const std::vector<Fixture> smartInstall = {
         contra009,
-        Fixture{"RevolutionSetup.exe","eb912c099d26dd6ae300f37b47c3b034c7203c1211176443333406bb3223fa19",9,9146,2206,ModFamily::Other}
+        Fixture{"RevolutionSetup.exe","eb912c099d26dd6ae300f37b47c3b034c7203c1211176443333406bb3223fa19",9,9146,2206,ModFamily::Revolution}
     };
     const auto &fixtures = suite == "--sim-fixtures" ? smartInstall :
                            suite == "--direct-fixtures" ? contraAndRA3 : original;
@@ -2816,6 +2856,7 @@ bool realPackages(const fs::path &root, const fs::path &source, const std::strin
         }
         expect(mod.blocker.empty(), "Supported data was marked unavailable.");
         manager.select(mod.id);
+        if (f.family == ModFamily::Revolution) revolutionLaunch(root,mod,data);
         std::cout << f.file << " " << mod.digest << '\n';
         const auto patch = source/"ROTR_Patch_186.zip";
         if (data.family == ModFamily::RiseOfTheReds && fs::exists(patch)) {

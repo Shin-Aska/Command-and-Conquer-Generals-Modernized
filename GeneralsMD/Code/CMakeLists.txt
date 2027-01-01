@@ -1145,7 +1145,7 @@ list(REMOVE_ITEM GAMEENGINE_SOURCES ${ZH_ONLINE_SOURCES})
 
 # Data-only mod support is shared by both native launchers and the fixture tests.
 include(cmake/ArchiveReaders.cmake)
-add_library(zhmods STATIC Mods/ModManager.cpp Mods/Storage.cpp Mods/Import.cpp Mods/Water.cpp Mods/Reborn.cpp Mods/Redux.cpp
+add_library(zhmods STATIC Mods/ModManager.cpp Mods/Storage.cpp Mods/Import.cpp Mods/Water.cpp Mods/Reborn.cpp Mods/Redux.cpp Mods/Revolution.cpp
             Mods/ArchiveReader.cpp Mods/Bzip.cpp Mods/Deflate64.cpp Mods/LegacyInno.cpp Mods/Lzma.cpp
             Mods/Rar.cpp Mods/SmartInstall.cpp)
 set_target_properties(zhmods PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)

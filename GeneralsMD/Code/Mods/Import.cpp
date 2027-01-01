@@ -1348,6 +1348,7 @@ static Mount inspectFiles(const fs::path &root, Progress *progress, bool forLaun
         {"!!!!!!!!!hanpatch_v331_core.big", ModFamily::RiseOfTheReds, "Hanpatch 33.1"},
         {"!rotr_ini.gib", ModFamily::RiseOfTheReds, "Rise of the Reds"},
         {"rebornomega_data.pak", ModFamily::Reborn, "Reborn Omega"},
+        {"data/ini/object/revolutionhulk.ini", ModFamily::Revolution, "Generals Revolution Project"},
         {"!contraxbeta2_ini.big", ModFamily::Contra, "Contra X Beta 2"},
         {"!!!!contra009final_patch3.big", ModFamily::Contra, "Contra 009 Final Patch 3"},
         {"!00_ra3_datafile_z0.big", ModFamily::RA3, "RA3 v1.0 Full"},
@@ -1430,6 +1431,8 @@ static Mount inspectFiles(const fs::path &root, Progress *progress, bool forLaun
         result.members.erase("window/menus/skirmishgameoptionsmenu.wnd");
         adaptReborn(result.adapted);
     }
+    if (forLaunch && result.family == ModFamily::Revolution)
+        adaptRevolution(result);
     if (forLaunch && redux && result.contains("data/ini/campaign.ini"))
         result.campaignMenu = &reduxCampaignMenu;
     if (art.redux) {
