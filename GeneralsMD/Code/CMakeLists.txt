@@ -1171,9 +1171,10 @@ add_test(NAME test_modmanager COMMAND test_modmanager)
 add_test(NAME test_package_formats COMMAND test_modmanager --package-formats)
 add_test(NAME test_mod_fixtures COMMAND test_modmanager --fixtures)
 add_test(NAME test_direct_mod_fixtures COMMAND test_modmanager --direct-fixtures)
+add_test(NAME test_sim_mod_fixtures COMMAND test_modmanager --sim-fixtures)
 add_test(NAME test_profile_fixtures COMMAND test_modmanager --profile-fixtures)
 add_test(NAME test_patch_fixtures COMMAND test_modmanager --patch-fixtures)
-set_tests_properties(test_mod_fixtures test_direct_mod_fixtures test_profile_fixtures test_patch_fixtures
+set_tests_properties(test_mod_fixtures test_direct_mod_fixtures test_sim_mod_fixtures test_profile_fixtures test_patch_fixtures
   PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 900)
 
 add_library(gameengine STATIC ${ZH_NOT_YET_PORTABLE} ${GAMEENGINE_SOURCES})

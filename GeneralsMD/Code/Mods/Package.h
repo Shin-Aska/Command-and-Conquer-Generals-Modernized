@@ -69,7 +69,7 @@ struct Writer {
 
 struct Entry {
     std::string name;
-    uint64_t size = 0, packed = 0, offset = 0; // ZIP byte offset or libarchive entry ordinal
+    uint64_t size = 0, packed = 0, offset = 0; // ZIP byte offset or source entry ordinal
     unsigned method = 0;
     std::optional<unsigned> checksum = {};
     std::string sourceName = {}; // Original path before renaming, or raw ZIP filename bytes.
@@ -83,6 +83,7 @@ struct RarMember {
 std::string safe(std::string path);
 // Use validated paths to select one root and keep only mountable files.
 void selectDataFiles(std::vector<Entry> &files);
+void selectSmartInstallData(std::vector<Entry> &files);
 bool selectDownload(std::vector<Entry> &files, bool selfExtracting);
 void unpackInstaller(Writer &dest);
 bool readArchive(std::istream &input, uint64_t size, const Bytes &header, Writer &dest);

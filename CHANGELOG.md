@@ -161,8 +161,10 @@
 
 - Options → Mods can import RAR, RAR5, 7-Zip and Deflate64 ZIP archives.
   It also reads self-extracting RAR, 7-Zip and ZIP packages and single-volume
-  Inno Setup 5.1.2 installers using LZMA. The importer extracts game data
-  without running the installer. Use unencrypted, single-volume archives.
+  Inno Setup 5.1.2 installers using LZMA. It reads BIG archives and loose
+  files from Smart Install Maker 5.04 packages such as Revolution Project 3.00.
+  The importer extracts game data without running the installer. Use
+  unencrypted, single-volume archives.
 
 - Import Crash of War 0.73 and Zero Hour Escalated 7.1.2 from their ZIPs.
   For Project Raptor 9.1.28, select the full folder or its Zero Hour

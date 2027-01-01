@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Smart Install Maker 5.04 as used by Contra 009 Final Patch 3. Cabinet
-// offsets include the four-byte MSCF signature omitted from each volume.
+// Smart Install Maker 5.04. Cabinet offsets include the four-byte MSCF
+// signature omitted from each embedded volume.
 #include "ArchiveCodes.h"
 #include "Package.h"
-#include <iterator>
+#include <charconv>
 #include <string_view>
 
 namespace Mods::Package {
@@ -12,18 +12,6 @@ void check(bool ok)
 {
     if (!ok) throw std::runtime_error("Damaged or unsupported Smart Install Maker package.");
 }
-
-// Only the data archives enabled for the English, legacy-hotkey configuration.
-// generals.ctr is an executable. Other .ctr files include VPN configuration.
-constexpr std::string_view selected[] = {
-    "!contra009final.ctr", "!contra009final_en.ctr", "!contra009final_engvo.ctr",
-    "!contra009final_newmusic.ctr", "!!contra009final_patch1.ctr",
-    "!!contra009final_patch1_en.ctr", "!!contra009final_patch1_engvo.ctr",
-    "!!!contra009final_patch2.ctr", "!!!contra009final_patch2_en.ctr",
-    "!!!contra009final_patch2_engvo.ctr", "!!!contra009final_patch2_gamedata.ctr",
-    "!!!!contra009final_patch3.ctr", "!!!!contra009final_patch3_en_legacy.ctr",
-    "!!!!contra009final_patch3_engvo.ctr", "!!!!contra009final_patch3_gamedata.ctr"
-};
 
 std::string_view field(std::string_view &fields)
 {
@@ -37,31 +25,45 @@ std::string_view field(std::string_view &fields)
 std::vector<std::string> destinations(const Bytes &metadata)
 {
     std::string_view fields(reinterpret_cast<const char *>(metadata.data()), metadata.size());
-    // This layout has one shortcut and 70 numbered files. Never resolve
-    // installer variables or accept arbitrary destinations from the table.
-    for (unsigned i = 0; i < 129; ++i) {
-        auto value = field(fields);
-        if (i == 0) check(value == "Smart Install Maker v. 5.04");
-        if (i == 67) check(value == "70");
-    }
-    std::vector<std::string> names;
-    std::set<std::string> seen;
-    for (unsigned i = 0; i < 70; ++i) {
+    check(field(fields) == "Smart Install Maker v. 5.04");
+    for (unsigned i = 1; i < 67; ++i) field(fields);
+    auto value = field(fields);
+    unsigned count = 0;
+    auto end = value.data()+value.size();
+    auto parsed = std::from_chars(value.data(), end, count);
+    check(parsed.ec == std::errc{} && parsed.ptr == end && count && count <= MaxFiles);
+
+    // Shortcuts and uninstall settings also refer to the installation root.
+    // Require one contiguous table of exactly count (path, 2, flag) triples.
+    // Never expand variables or follow installer-supplied external paths.
+    constexpr std::string_view root = "@$&%04\\";
+    constexpr std::string_view type("2\0", 2);
+    std::vector<Entry> files;
+    while (!fields.empty()) {
         auto path = field(fields);
-        check(path.substr(0, 7) == "@$&%04\\" && field(fields) == "2" && field(fields) == "1");
-        std::string name(path.substr(7));
-        auto lower = key(name);
-        if (std::find(std::begin(selected), std::end(selected), lower) != std::end(selected)) {
-            check(seen.insert(lower).second);
-            names.push_back(name.substr(0, name.size()-4)+".big");
-        } else names.emplace_back();
+        if (path.substr(0,root.size()) != root || fields.substr(0,type.size()) != type) {
+            check(files.empty() || files.size() == count);
+            continue;
+        }
+        fields.remove_prefix(type.size());
+        auto flag = field(fields);
+        check(files.size() < count && (flag == "0" || flag == "1"));
+        path.remove_prefix(root.size());
+        check(path.find("@$&%") == path.npos);
+        files.push_back({safe(std::string(path)),0,0,files.size()});
     }
-    require(seen.size() == std::size(selected), "Incomplete Contra 009 installation data.");
+    check(files.size() == count);
+    // Cabinet IDs include skipped files. Keep their slots so filtering or
+    // renaming a destination cannot redirect a later file's payload.
+    selectSmartInstallData(files);
+    require(!files.empty(), "No game data in Smart Install Maker package.");
+    std::vector<std::string> names(count);
+    for (auto &file : files) names[file.offset] = std::move(file.name);
     return names;
 }
 
 struct Part { uint64_t offset; unsigned bytes, blocks; };
-struct File { std::string name; unsigned size; };
+struct File { std::string name; unsigned size, offset; };
 struct Folder {
     std::vector<Part> parts;
     std::vector<File> files;
@@ -76,6 +78,8 @@ std::vector<Folder> directory(std::istream &in, uint64_t pos, uint64_t end,
     std::vector<Folder> folders;
     uint64_t total = 0;
     size_t next = 0;
+    unsigned continued = 0;
+    const auto maxRecord = 16 + std::to_string(names.size()-1).size() + 1;
     for (unsigned volume = 0; pos < end; ++volume) {
         poll(&progress);
         check(volume < 1024 && end-pos >= 40);
@@ -96,8 +100,13 @@ std::vector<Folder> directory(std::istream &in, uint64_t pos, uint64_t end,
             if (!volume || j) folders.emplace_back();
             folders.back().parts.push_back({pos+start-4, stop-start, le16(p+4)});
         }
-        check(first <= h.size()+4);
+        // A CFFILE is a 16-byte header and a NUL-terminated decimal ID.
+        // Bound large directories by their record count before reading more.
+        check(entries >= continued && entries <= names.size() &&
+              first-files >= entries*18 && first-files <= entries*maxRecord);
+        if (first > h.size()+4) h = read(in, pos, first-4);
         std::string_view table(reinterpret_cast<const char *>(h.data()+(files-4)), first-files);
+        unsigned following = 0;
         for (unsigned j = 0; j < entries; ++j) {
             check(table.size() >= 17);
             auto p = reinterpret_cast<const unsigned char *>(table.data());
@@ -106,23 +115,29 @@ std::vector<Folder> directory(std::istream &in, uint64_t pos, uint64_t end,
             auto id = field(table);
             bool before = folder == 0xfffd || folder == 0xffff;
             bool after = folder == 0xfffe || folder == 0xffff;
-            check(before == (volume != 0 && j == 0) && after == (pos+size-4 < end && j+1 == entries));
+            // A split frame may contain several files. The continued suffix
+            // must be repeated as the next volume's prefix in the same order.
+            check(before == (j < continued) && (!following || after));
+            if (after) ++following;
             if (before) folder = 0;
             else if (after) folder = count-1;
-            check(folder < count && length);
+            check(folder < count && (!after || folder == count-1));
+            check(length || (!before && !after));
             Folder &group = folders[base+folder];
             if (before) {
-                check(next && id == std::to_string(next-1) && !group.files.empty() &&
-                      group.files.back().size == length && uint64_t(offset)+length == group.bytes);
+                check(continued <= group.files.size() && id == std::to_string(next-continued+j));
+                const auto &previous = group.files[group.files.size()-continued+j];
+                check(previous.size == length && previous.offset == offset);
             } else {
                 check(next < names.size() && id == std::to_string(next) && offset == group.bytes);
-                group.files.push_back({names[next++], length});
+                group.files.push_back({names[next++], length, offset});
                 group.bytes += length;
                 total = checkedPackageSize(total,length);
                 check(group.bytes <= GiB);
             }
         }
-        check(table.empty());
+        check(table.empty() && (following != 0) == (pos+size-4 < end));
+        continued = following;
         pos += size-4;
     }
     check(next == names.size());

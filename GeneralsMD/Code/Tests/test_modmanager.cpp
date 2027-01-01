@@ -609,54 +609,78 @@ void packageFormats(const fs::path &root)
     reject("MZunknown");
 }
 
-// A stored LZX frame split between two Smart Install Maker cabinets.
-std::string smartInstaller(const std::string &data)
+struct SmartFile {
+    std::string name, data;
+    char flag = '1';
+};
+
+std::vector<SmartFile> contra009Files(const std::string &data)
 {
-    std::vector<std::string> names;
+    std::vector<SmartFile> items;
     for (unsigned i = 0; i < 4; ++i) {
         auto prefix = std::string(i+1,'!')+"Contra009Final"+(i ? "_Patch"+std::to_string(i) : "");
-        names.push_back(prefix+".ctr");
-        names.push_back(prefix+(i == 3 ? "_EN_Legacy.ctr" : "_EN.ctr"));
-        names.push_back(prefix+"_EngVO.ctr");
-        if (i >= 2) names.push_back(prefix+"_GameData.ctr");
+        items.push_back({prefix+".ctr",data});
+        items.push_back({prefix+(i == 3 ? "_EN_Legacy.ctr" : "_EN.ctr"),data});
+        items.push_back({prefix+"_EngVO.ctr",data});
+        if (i >= 2) items.push_back({prefix+"_GameData.ctr",data});
     }
-    names.push_back("!Contra009Final_NewMusic.ctr");
-    names.resize(70,"generals.ctr");
-    std::vector<std::string> fields(129);
+    items.push_back({"!Contra009Final_NewMusic.ctr",data});
+    items.push_back({"!!!!Contra009Final_Patch3_EN_Leikeze.ctr",data});
+    items.push_back({"Data\\INI\\Disabled.ini","disabled"});
+    items.push_back({"generals.ctr","MZ"});
+    return items;
+}
+
+// A stored LZX frame in one cabinet or split across two cabinets.
+std::string smartInstaller(const std::vector<SmartFile> &items, unsigned continued = 1, unsigned shortcuts = 0)
+{
+    std::vector<std::string> fields(122+7*shortcuts);
     fields[0] = "Smart Install Maker v. 5.04";
-    fields[67] = "70";
+    fields[28] = "Example mod";
+    fields[67] = std::to_string(items.size());
+    fields[91] = "@$&%04\\Uninstall.exe";
+    fields[92] = "@$&%04\\Uninstall.ini";
+    fields[121] = std::to_string(shortcuts);
+    for (unsigned i = 0; i < shortcuts; ++i) {
+        fields[122+7*i] = "Shortcut.lnk";
+        fields[123+7*i] = "@$&%04\\Data\\INI\\Shortcut.ini";
+    }
     std::string metadata, contents, files[2];
     for (auto &f : fields) metadata += f+'\0';
-    for (unsigned i = 0; i < names.size(); ++i) {
-        metadata += "@$&%04\\"+names[i]+std::string("\0" "2\0" "1\0", 5);
-        auto payload = i < 15 ? data : std::string("MZ");
+    for (unsigned i = 0; i < items.size(); ++i) {
+        const auto &payload = items[i].data;
+        metadata += "@$&%04\\"+items[i].name+std::string("\0" "2\0",3)+items[i].flag+'\0';
         auto entry = little(unsigned(payload.size()))+little(unsigned(contents.size()));
         auto tail = std::string(6,'\0')+std::to_string(i)+'\0';
-        files[0] += entry+little(i == 69 ? 0xfffe : 0, 2)+tail;
-        if (i == 69) files[1] = entry+little(0xfffd, 2)+tail;
+        bool split = i >= items.size()-continued;
+        files[0] += entry+little(split ? 0xfffe : 0, 2)+tail;
+        if (split) files[1] += entry+little(0xfffd, 2)+tail;
         contents += payload;
     }
+    metadata += std::string("English\0",8);
     unsigned length = unsigned(contents.size());
     unsigned header = 0x30000000 | (length<<4);
     auto frame = little(header>>16, 2)+little(header, 2)+little(1)+little(1)+little(1)+contents;
     if (length&1) frame.push_back(0);
     auto cabinet = [&](unsigned i, const std::string &part) {
-        auto sizes = little(unsigned(part.size()), 2)+little(i ? length : 0, 2);
+        auto sizes = little(unsigned(part.size()), 2)+little(i || !continued ? length : 0, 2);
         std::string sum = sizes;
         for (unsigned k = 0; k < part.size(); ++k) {
             auto j = k < part.size()/4*4 ? k%4 : part.size()-1-k;
             sum[j] ^= part[k];
         }
-        auto link = i ? std::string("0000.tmp\0Disk1\0", 15) : std::string("0001.tmp\0Disk2\0", 15);
+        std::string link;
+        if (continued) link = i ? std::string("0000.tmp\0Disk1\0", 15) : std::string("0001.tmp\0Disk2\0", 15);
         unsigned offset = 44+unsigned(link.size()), first = offset+unsigned(files[i].size());
         return little(0)+little(first+8+unsigned(part.size()))+little(0)+little(offset)+little(0)+
-               little(0x0103, 2)+little(1, 2)+little(i ? 1 : 70, 2)+little(i ? 1 : 2, 2)+little(0, 2)+
+               little(0x0103, 2)+little(1, 2)+little(i ? continued : unsigned(items.size()), 2)+
+               little(continued ? (i ? 1 : 2) : 0, 2)+little(0, 2)+
                little(i, 2)+link+little(first)+little(1, 2)+little(0x1503, 2)+files[i]+sum+sizes+part;
     };
     unsigned end = 2+unsigned(metadata.size());
     auto wide = [](unsigned v){return little(v)+little(0);};
-    return "MZ"+metadata+"stub"+cabinet(0, frame.substr(0, 10))+cabinet(1, frame.substr(10))+
-           wide(2)+wide(4)+wide(end)+wide(end+4)+little(0x0401);
+    auto payload = continued ? cabinet(0, frame.substr(0, 10))+cabinet(1, frame.substr(10)) : cabinet(0, frame);
+    return "MZ"+metadata+"stub"+payload+wide(2)+wide(4)+wide(end)+wide(end+4)+little(0x0401);
 }
 
 // Clickteam's file table is compressed separately from the stored payloads.
@@ -1992,7 +2016,8 @@ void directImports(const fs::path &root)
     rar[rar.size()-12] ^= 1;
     reject(installer, rar);
 
-    auto smart = smartInstaller(data);
+    auto contra = contra009Files(data);
+    auto smart = smartInstaller(contra,1,1);
     put(installer, smart);
     mod = manager.importMod(installer, progress);
     mount = inspect(manager.content(mod.id));
@@ -2001,7 +2026,55 @@ void directImports(const fs::path &root)
            get(manager.content(mod.id)/"!Contra009Final.big") == data,"Split cabinet import failed.");
     smart[smart.size()-40] ^= 1;
     reject(installer, smart);
+    contra.push_back(contra.front());
+    reject(installer,smartInstaller(contra));
+    contra.pop_back();
+    contra.erase(contra.begin());
+    reject(installer,smartInstaller(contra)); // The loose INI must not enable a partial Contra set.
     reject(installer,"MZSmart Install Maker v. 5.04"+std::string(36,'\xff'));
+
+    // A large directory, an empty INI and two continued records. Filtered
+    // files must still consume their own bytes in the solid LZX stream.
+    std::vector<SmartFile> generic = {
+        {"Mod\\Art.big",data}, {"Mod\\Data\\INI\\Empty.ini",""},
+        {"Mod\\Window\\Menus\\OptionsMenu.wnd","protected"}, {"Mod\\Data\\Patch.str","protected"},
+        {"Launcher.exe","MZ",'0'}, {"Mod\\Data\\helper.dll","MZ"}, {"Unknown.ctr",data}
+    };
+    generic.resize(254,{"unused.tmp","skip"});
+    generic.push_back({"Mod\\Data\\INI\\Rules.ini","rules",'0'});
+    generic.push_back({"Mod\\Maps\\Sample\\Sample.map","map"});
+    auto mixed = smartInstaller(generic,2,2);
+    put(installer,mixed);
+    mod = manager.importMod(installer,progress);
+    const auto content = manager.content(mod.id);
+    mount = inspect(content);
+    expect(mount.archives.size() == 1 && mount.loose.size() == 3 &&
+           get(content/"Art.big") == data && fs::file_size(content/"Data/INI/Empty.ini") == 0 &&
+           get(content/"Data/INI/Rules.ini") == "rules" && get(content/"Maps/Sample/Sample.map") == "map",
+           "Smart Install game files or cabinet IDs changed during filtering.");
+    put(installer,smartInstaller({{"Data\\INI\\Only.ini","loose"}}));
+    mod = manager.importMod(installer,progress);
+    expect(get(manager.content(mod.id)/"Data/INI/Only.ini") == "loose","Loose-only Smart Install import failed.");
+    put(installer,smartInstaller({{"Content.BIG",data}},0));
+    mod = manager.importMod(installer,progress);
+    expect(get(manager.content(mod.id)/"Content.BIG") == data,"Single cabinet BIG import failed.");
+
+    // The first repeated file must match even when the final record is intact.
+    auto repeated = mixed.rfind(std::string("254\0",4))-16;
+    for (unsigned offset : {0u,4u,8u,16u}) {
+        auto bad = mixed;
+        bad.at(repeated+offset) ^= 1;
+        reject(installer,bad);
+    }
+    auto badCount = mixed;
+    badCount.at(badCount.find("256")+2) = 'x';
+    reject(installer,badCount);
+    reject(installer,smartInstaller({{"Data\\..\\Bad.ini","bad"}}));
+    reject(installer,smartInstaller({{"@$&%01\\Bad.big",data}}));
+    reject(installer,smartInstaller({{"Data\\Test.ini","bad",'9'}}));
+    reject(installer,smartInstaller({{"A.big",data},{"a.big",data}}));
+    reject(installer,smartInstaller({{"A\\one.big",data},{"B\\Data\\Two.ini","two"}}));
+    reject(installer,smartInstaller({{"Launcher.exe","MZ"},{"generals.ctr","MZ"}}));
 }
 
 void zeroHourEnhanced(const fs::path &root)
@@ -2694,42 +2767,49 @@ bool realPatch(const fs::path &root)
     return true;
 }
 
-bool realPackages(const fs::path &root, const fs::path &source, bool direct)
+bool realPackages(const fs::path &root, const fs::path &source, const std::string &suite)
 {
     Manager manager(root/"library",root/"base");
-    struct Fixture { const char *file, *digest; size_t archives, entries, loose; };
+    struct Fixture { const char *file, *digest; size_t archives, entries, loose; ModFamily family; };
     const std::vector<Fixture> original = {
-        Fixture{"ShockWaveV1201.zip","c0149e5c366f620d74af3cd6a8e73a7539d2a42668e52cbfb795c707ac33442b",13,6642,10},
-        Fixture{"ROTRBeta_185.zip","f67f0982f6427441bb0401f67f20f346bd36db18336a15748bea1268cfae2994",14,11807,1},
-        Fixture{"Zero_Hour_Reborn_Omega_1.08_Setup.exe","16ae47f2b96bc769fe115a552cc303ca3c4808c708bdc516a63c33b53b115ceb",4,7535,88}
+        Fixture{"ShockWaveV1201.zip","c0149e5c366f620d74af3cd6a8e73a7539d2a42668e52cbfb795c707ac33442b",13,6642,10,ModFamily::ShockWave},
+        Fixture{"ROTRBeta_185.zip","f67f0982f6427441bb0401f67f20f346bd36db18336a15748bea1268cfae2994",14,11807,1,ModFamily::RiseOfTheReds},
+        Fixture{"Zero_Hour_Reborn_Omega_1.08_Setup.exe","16ae47f2b96bc769fe115a552cc303ca3c4808c708bdc516a63c33b53b115ceb",4,7535,88,ModFamily::Reborn}
     };
     // Expected digests come from independently extracted, data-only packages.
+    const Fixture contra009{"Contra009Setup.exe","2552b0125e99dd685a78e8768907a0076f1226fe3b4173572faeb7048d4ec611",15,12196,0,ModFamily::Contra};
     const std::vector<Fixture> contraAndRA3 = {
-        Fixture{"ContraXBeta2.zip","3a0ddadd6d086ee1fe55de4cdfd2437c20cb3f50403ce73fc20b0ffd5dc23262",13,14399,0},
-        Fixture{"Contra009Setup.exe","2552b0125e99dd685a78e8768907a0076f1226fe3b4173572faeb7048d4ec611",15,12196,0},
-        Fixture{"ra3_Installer_v10Full.exe","988f8ad9dbe6f689b4b6b1c7abed3269f7434cb88a8b430c37512b572f801b9d",1,2328,0}
+        Fixture{"ContraXBeta2.zip","3a0ddadd6d086ee1fe55de4cdfd2437c20cb3f50403ce73fc20b0ffd5dc23262",13,14399,0,ModFamily::Contra},
+        contra009,
+        Fixture{"ra3_Installer_v10Full.exe","988f8ad9dbe6f689b4b6b1c7abed3269f7434cb88a8b430c37512b572f801b9d",1,2328,0,ModFamily::RA3}
     };
-    for (const auto &f : direct ? contraAndRA3 : original) {
+    const std::vector<Fixture> smartInstall = {
+        contra009,
+        Fixture{"RevolutionSetup.exe","eb912c099d26dd6ae300f37b47c3b034c7203c1211176443333406bb3223fa19",9,9146,2206,ModFamily::Other}
+    };
+    const auto &fixtures = suite == "--sim-fixtures" ? smartInstall :
+                           suite == "--direct-fixtures" ? contraAndRA3 : original;
+    for (const auto &f : fixtures) {
         if (!fs::exists(source/f.file)) {
             std::cout<<"SKIP fixture unavailable: "<<f.file<<'\n';
             return false;
         }
     }
-    for (const auto &f : direct ? contraAndRA3 : original) {
+    for (const auto &f : fixtures) {
         Progress p;
         auto mod = manager.importMod(source/f.file,p);
         auto data = inspect(manager.content(mod.id));
         expect(mod.digest==f.digest && data.entries==f.entries && data.archives.size()==f.archives &&
-               data.loose.size()==f.loose, "Private fixture inventory mismatch.");
-        if (direct && f.archives > 1) {
+               data.loose.size()==f.loose && data.family==f.family, "Private fixture inventory mismatch.");
+        if (f.family == ModFamily::Contra) {
             expect(data.modelAlias("abppatriot_ds") == "abppatriot_sd" &&
                    data.modelAlias("ubsalvf_sn") == "ubsalvf_ns" &&
                    data.modelAlias("ubsalvf_snd.ubsalvf_snd") == "ubsalvf_nsd.ubsalvf_nsd" &&
                    data.modelAlias("ubsalvf_sne.ubsalvf_sne") == "ubsalvf_nse.ubsalvf_nse",
                    "Contra snow variants not resolved from the original package.");
         }
-        if (!direct && (f.archives == 13 || f.archives == 14)) {
-            const bool shock = f.archives == 13;
+        if (f.family == ModFamily::ShockWave || f.family == ModFamily::RiseOfTheReds) {
+            const bool shock = f.family == ModFamily::ShockWave;
             auto member = shock ? "art/textures/snsuserinterface512_001.tga" : "data/audio/tracks/rotr_shell.mp3";
             auto provider = key(fs::path(data.archives.at(data.members.at(member))).filename().string());
             expect(provider == (shock ? "!!0shwptchicon.gib" : "!rotr_audio.gib"),"Wrong override winner.");
@@ -2774,12 +2854,13 @@ int main(int argc, char **argv)
 #else
             noSpace(temp.path);
 #endif
-        } else if (argc == 2 && (std::string(argv[1]) == "--fixtures" || std::string(argv[1])=="--direct-fixtures" || std::string(argv[1])=="--profile-fixtures")) {
+        } else if (argc == 2 && (std::string(argv[1]) == "--fixtures" || std::string(argv[1])=="--direct-fixtures" ||
+                                 std::string(argv[1])=="--sim-fixtures" || std::string(argv[1])=="--profile-fixtures")) {
             auto directory = std::getenv("ZH_MOD_FIXTURES");
             if (!directory || !*directory) return 77;
             if (std::string(argv[1])=="--profile-fixtures") {
                 if (!realProfileChain(temp.path,directory)) return 77;
-            } else if (!realPackages(temp.path,directory,std::string(argv[1])=="--direct-fixtures")) return 77;
+            } else if (!realPackages(temp.path,directory,argv[1])) return 77;
         } else if ((argc==4 || argc==5) && std::string(argv[1])=="--prepare-game-test") {
             // Only accept an empty, newly allocated test profile.
             fs::path user = argv[2];

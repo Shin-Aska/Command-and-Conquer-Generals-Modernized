@@ -732,6 +732,34 @@ void Package::selectDataFiles(std::vector<Entry> &files)
     }
 }
 
+void Package::selectSmartInstallData(std::vector<Entry> &files)
+{
+    // Contra 009 Final Patch 3 activates only these archives for English
+    // with legacy hotkeys. Other .ctr files include an executable and VPN
+    // configuration. Never fall back to a partial set or enable .ctr globally.
+    static const std::set<std::string> enabled = {
+        "!contra009final.ctr", "!contra009final_en.ctr", "!contra009final_engvo.ctr",
+        "!contra009final_newmusic.ctr", "!!contra009final_patch1.ctr",
+        "!!contra009final_patch1_en.ctr", "!!contra009final_patch1_engvo.ctr",
+        "!!!contra009final_patch2.ctr", "!!!contra009final_patch2_en.ctr",
+        "!!!contra009final_patch2_engvo.ctr", "!!!contra009final_patch2_gamedata.ctr",
+        "!!!!contra009final_patch3.ctr", "!!!!contra009final_patch3_en_legacy.ctr",
+        "!!!!contra009final_patch3_engvo.ctr", "!!!!contra009final_patch3_gamedata.ctr"
+    };
+    std::set<std::string> found;
+    std::vector<Entry> contra;
+    for (auto &file : files) {
+        auto name = key(file.name);
+        if (!enabled.count(name)) continue;
+        require(found.insert(name).second, "Duplicate Contra 009 archive.");
+        useBigExtension(file);
+        contra.push_back(std::move(file));
+    }
+    if (contra.empty()) return selectDataFiles(files);
+    require(found.size() == enabled.size(), "Incomplete Contra 009 installation data.");
+    files = std::move(contra);
+}
+
 // A download may wrap a single installer. Never recurse through an SFX
 // or treat a launcher alongside game data as a second package.
 bool Package::selectDownload(std::vector<Entry> &files, bool selfExtracting)
