@@ -50,6 +50,9 @@ public:
 	InactiveBody( Thing *thing, const ModuleData* moduleData );
 	// virtual destructor prototype provided by memory pool declaration
 
+	/// Inactive bodies start effectively dead, but can still receive an explicit kill.
+	Bool hasDied() const { return m_dieCalled; }
+
 	virtual void attemptDamage( DamageInfo *damageInfo );		///< try to damage this object
 	virtual void attemptHealing( DamageInfo *damageInfo );		///< try to heal this object
 	virtual Real estimateDamage( DamageInfoInput& damageInfo ) const;

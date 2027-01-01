@@ -186,16 +186,6 @@ Bool CrateCollide::isValidToExecute( const Object *other ) const
 	if( !md->m_allowMultiplePickup && getObject()->isDestroyed() )
 		return FALSE;
 
-	// A unit that works as a crate (hijacker, saboteur, pilot) and was killed earlier in the same frame
-	// still touched its target before it was gone: a Paladin's laser shot the hijacker, and he left a
-	// corpse and took the Paladin as well.  A real crate has no health at all: its InactiveBody marks it
-	// effectively dead from birth, so the test is for units only, or no crate in the game pays out.
-	// SalvageCrate is the one crate that is not KINDOF_CRATE.  It is selectable on purpose, and that
-	// kindof is what keeps a dead thing from being clicked, so the kindof test alone left every wreck
-	// pile sitting under the wheels that drove over it.
-	if( !getObject()->isKindOf( KINDOF_CRATE ) && !isSalvageCrateCollide() && getObject()->isEffectivelyDead() )
-		return FALSE;
-
 	if( md->m_isForbidOwnerPlayer  &&  (getObject()->getControllingPlayer() == other->getControllingPlayer()) )
 		return FALSE; // Design has decreed this to not be picked up by the dead guy's team.
 
@@ -207,6 +197,16 @@ Bool CrateCollide::isValidToExecute( const Object *other ) const
 
 	if( other->isKindOf( KINDOF_PARACHUTE ) )
 		return FALSE;
+
+	// Crates and selectable salvage start effectively dead. A killed hijacker, pilot or
+	// saboteur must never act on a collision left over from earlier in the frame.
+	if( getObject()->isEffectivelyDead() && !getObject()->isKindOf( KINDOF_CRATE ) && !isSalvageCrateCollide() )
+	{
+		// Some mods use a recurring, untagged pickup to give a building's owner a
+		// prerequisite. Check the science first and never reuse a consumed helper.
+		return validBuildingAttempt && md->m_pickupScience != SCIENCE_INVALID && !getObject()->isDestroyed()
+			&& canGrantInactivePickup( other->getControllingPlayer() );
+	}
 
 	return TRUE;
 }

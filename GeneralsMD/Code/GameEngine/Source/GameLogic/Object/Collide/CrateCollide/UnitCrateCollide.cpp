@@ -33,9 +33,11 @@
 #include "Common/MiscAudio.h"
 #include "Common/Player.h"
 #include "Common/ThingFactory.h"
+#include "Common/ThingTemplate.h"
 #include "Common/Xfer.h"
 #include "GameLogic/Object.h"
 #include "GameLogic/PartitionManager.h"
+#include "GameLogic/Module/InactiveBody.h"
 #include "GameLogic/Module/UnitCrateCollide.h"
 
 //-------------------------------------------------------------------------------------------------
@@ -51,6 +53,35 @@ UnitCrateCollide::~UnitCrateCollide( void )
 {
 
 }  
+
+//-------------------------------------------------------------------------------------------------
+Bool UnitCrateCollideModuleData::canGrantInactiveReward( const ThingTemplate *reward, UnsignedInt owned ) const
+{
+	if( !reward || !reward->isKindOf( KINDOF_INERT ) || !m_unitCount )
+		return FALSE;
+
+	// A grant is a single pickup, even when it gives several objects.
+	const UnsignedInt limit = reward->getMaxSimultaneousOfType();
+	return !limit || (owned < limit && m_unitCount <= limit - owned);
+}
+
+//-------------------------------------------------------------------------------------------------
+Bool UnitCrateCollide::canGrantInactivePickup( const Player *player ) const
+{
+	const InactiveBody *body = dynamic_cast<const InactiveBody *>( getObject()->getBodyModule() );
+	if( !body || body->hasDied() || !player )
+		return FALSE;
+
+	const UnitCrateCollideModuleData *md = getUnitCrateCollideModuleData();
+	const ThingTemplate *reward = TheThingFactory->findTemplate( md->m_unitType, FALSE );
+
+	// Count what production prerequisites see. At the limit, leave the pickup
+	// unconsumed so another module on it can grant a different prerequisite.
+	Int owned = 0;
+	if( reward && reward->getMaxSimultaneousOfType() )
+		player->countObjectsByThingTemplate( 1, &reward, FALSE, &owned );
+	return md->canGrantInactiveReward( reward, owned );
+}
 
 //-------------------------------------------------------------------------------------------------
 Bool UnitCrateCollide::executeCrateBehavior( Object *other )
