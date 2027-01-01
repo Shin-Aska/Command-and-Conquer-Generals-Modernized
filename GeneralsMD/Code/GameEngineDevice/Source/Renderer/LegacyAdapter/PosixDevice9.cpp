@@ -562,7 +562,17 @@ void PosixDevice9::Release_Surfaces()
 
 RenderResult PosixDevice9::TestCooperativeLevel()
 {
-	return D3D_OK;		// never lost: there is no exclusive mode to lose
+	// The Vulkan backend latches the first terminal failure per device.
+	// Minimize, resize and swapchain replacement remain recoverable.
+	if (Gpu && Gpu->Device()) {
+		const auto props = SDL_GetGPUDeviceProperties(Gpu->Device());
+		auto *failed = static_cast<SDL_AtomicInt *>(SDL_GetPointerProperty(props, "gm.vulkan.failed", nullptr));
+		if (failed && SDL_GetAtomicInt(failed)) {
+			SDL_SetError("%s", SDL_GetStringProperty(props, "gm.vulkan.error", "GPU device failure"));
+			return D3DERR_DRIVERINTERNALERROR;
+		}
+	}
+	return D3D_OK;
 }
 
 unsigned int PosixDevice9::GetAvailableTextureMem()
@@ -739,7 +749,9 @@ RenderResult PosixDevice9::Present(const RenderRect *, const RenderRect *, Rende
 		static bool said = false;
 		if (!said) {
 			said = true;
-			fprintf(stderr, "PosixDevice9::Present: the GPU refused the frame\n");
+			const auto props = SDL_GetGPUDeviceProperties(Gpu->Device());
+			fprintf(stderr, "PosixDevice9::Present: the GPU refused the frame: %s\n",
+				SDL_GetStringProperty(props, "gm.vulkan.error", SDL_GetError()));
 		}
 		return D3DERR_DRIVERINTERNALERROR;
 	}

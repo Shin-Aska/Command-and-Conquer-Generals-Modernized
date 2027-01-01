@@ -149,7 +149,10 @@ static void GM_ClosePipelineCache(VulkanRenderer *r)
                 SDL_GetAtomicInt(&g->hits), SDL_GetAtomicInt(&g->valid), SDL_GetAtomicInt(&g->created),
                 SDL_GetAtomicInt(&c->hits), SDL_GetAtomicInt(&c->valid), SDL_GetAtomicInt(&c->created));
     }
-    GM_SavePipelineCache(r, cache);
+#ifdef GM_VULKAN_TERMINAL_FAILURE
+    if (!SDL_GetAtomicInt(&r->gmFailed))
+#endif
+        GM_SavePipelineCache(r, cache);
     r->vkDestroyPipelineCache(r->logicalDevice, cache->handle, NULL);
     SDL_free(cache->path);
     SDL_free(cache);

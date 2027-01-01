@@ -111,6 +111,7 @@ static void resetSmoothMotionLiveRate(void);
 #endif
 #if defined(ZH_RENDERER_SDL_GPU)
 #include "Platform/RendererName.h"
+#include <SDL3/SDL_error.h>
 #endif
 #include "GameClient/GameText.h"
 #include "GameClient/GameConsole.h"
@@ -2866,6 +2867,18 @@ void W3DDisplay::drawLoadScreen()
 
 void W3DDisplay::draw( void )
 {
+#if defined(ZH_RENDERER_SDL_GPU)
+	// SDL owns swapchain recovery. Once the device itself has failed the
+	// game loop must stop, including while paused or loading the next map.
+	if (DX8Wrapper::_Get_D3D_Device() && !DX8Wrapper::Device_Is_Ready()) {
+		if (TheGameEngine && !TheGameEngine->getQuitting()) {
+			DEBUG_LOG(("Fatal GPU error at frame %d: %s. Stopping the game.\n",
+				TheGameLogic ? TheGameLogic->getFrame() : 0, SDL_GetError()));
+			TheGameEngine->setQuitting(TRUE);
+		}
+		return;
+	}
+#endif
 	if (TheGlobalData && !TheGlobalData->m_noRenderDevice)
 		AutoMeshLOD::configure(TheGlobalData->getPath_UserData().str(), TheGlobalData->m_modelDetail,
 			TheGameLogic && TheGameLogic->isInGame() && !TheGameLogic->isInShellGame() && !TheGameLogic->isGamePaused());
@@ -3599,8 +3612,12 @@ AGAIN:
 					if (lost != s_wasDeviceLost)
 					{
 						s_wasDeviceLost = lost;
+#if defined(ZH_RENDERER_SDL_GPU)
+						DEBUG_LOG(("SDL GPU frame %s at frame %d\n", lost ? "failed" : "recovered", TheGameLogic->getFrame()));
+#else
 						DEBUG_LOG(("Direct3D device %s\n",
 							lost ? "LOST - End_Render will try to reset it" : "recovered"));
+#endif
 					}
 				}
 			}

@@ -2696,6 +2696,7 @@ bool SdlGpuFrame::Present(const uint16_t (*ramp)[256])
 	SDL_GPUCommandBuffer * commands = SDL_AcquireGPUCommandBuffer(GpuDevice);
 	if (commands == NULL) {
 		Finish_Ramp_Upload(false);
+		End_Batch();
 		return false;
 	}
 	bool ok = Record_Batch(commands) && Copy_To_Front(commands);
@@ -2715,6 +2716,8 @@ bool SdlGpuFrame::Present(const uint16_t (*ramp)[256])
 		const Uint64 acquire_start = SDL_GetTicksNS();
 		const bool acquired = SDL_WaitAndAcquireGPUSwapchainTexture(commands, Window, &swapchain, &width, &height);
 		AcquireMs += (double)(SDL_GetTicksNS() - acquire_start) / 1.0e6;
+		// A successful acquisition can return no texture while minimized.
+		if (!acquired) ok = false;
 		if (acquired && swapchain != NULL) {
 			visibleSwapchain = visible;
 			if (width != ShownWidth || height != ShownHeight) {
@@ -2770,6 +2773,7 @@ bool SdlGpuFrame::Present_To(SDL_GPUTexture * target, unsigned int width, unsign
 	SDL_GPUCommandBuffer * commands = SDL_AcquireGPUCommandBuffer(GpuDevice);
 	if (commands == NULL) {
 		Finish_Ramp_Upload(false);
+		End_Batch();
 		return false;
 	}
 	bool ok = Record_Batch(commands) && Copy_To_Front(commands);

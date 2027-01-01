@@ -3186,6 +3186,21 @@ if(TARGET sdl3shadercompile)
   if(_zh_sidecar)
     file(STRINGS ${LIBSRC}/SDL3/src/gpu/vulkan/SDL_gpu_vulkan.c _zh_pipeline_cache
       REGEX "include.*SDL_gpu_vulkan_pipeline_cache.inc")
+    # Compile the private driver into a separate process. The test overrides
+    # only that device's function table to exercise errors with a live driver.
+    file(STRINGS ${LIBSRC}/SDL3/src/gpu/vulkan/SDL_gpu_vulkan.c _zh_failure_guard
+      REGEX "define GM_VULKAN_TERMINAL_FAILURE")
+    if(_zh_failure_guard)
+      add_executable(test_sdl_vulkan_failure ${TESTS}/test_sdl_vulkan_failure.c)
+      set_target_properties(test_sdl_vulkan_failure PROPERTIES C_STANDARD 17)
+      target_link_libraries(test_sdl_vulkan_failure PRIVATE SDL3::SDL3-static)
+      target_compile_definitions(test_sdl_vulkan_failure PRIVATE $<TARGET_PROPERTY:SDL3-static,COMPILE_DEFINITIONS>)
+      target_include_directories(test_sdl_vulkan_failure PRIVATE $<TARGET_PROPERTY:SDL3-static,INCLUDE_DIRECTORIES>)
+      add_test(NAME test_sdl_vulkan_failure COMMAND test_sdl_vulkan_failure)
+      set_tests_properties(test_sdl_vulkan_failure PROPERTIES SKIP_RETURN_CODE 77 RUN_SERIAL TRUE TIMEOUT 90)
+    else()
+      message(WARNING "SDL3 lacks Vulkan failure handling. Refresh the renderer sources with Tools/vendor.sh --sdl-gpu-only.")
+    endif()
     if(_zh_pipeline_cache)
       add_lib_test(test_vulkan_pipeline_cache sdl3shadercompile)
       target_include_directories(test_vulkan_pipeline_cache PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/sdlgpu-sidecar)
