@@ -85,6 +85,9 @@
 - In Modern graphics, shadows no longer leave dark stripes across runways,
   Supply Drop Zones, rooftops and ship decks when the sun is low.
 
+- Fixed a crash in Classic graphics when drawing 3D shadows for detailed
+  unit models. It could happen in the animated main menu with Zero Hour HD.
+
 - Switching to Classic graphics preserves your Modern settings. Ultra
   is unavailable until you turn off **Original Graphics**.
 

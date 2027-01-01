@@ -96,6 +96,36 @@ TEST(shadow_extrusion_rejects_invalid_edges_without_retaining_partial_geometry)
     CHECK(!volume.build({0, 1}, 32769));
 }
 
+TEST(shadow_extrusion_sizes_animated_hd_casters_from_the_current_silhouette)
+{
+    // The 1.2.1 estimate of five entries per welded vertex overflowed a
+    // signed short at 6554. Include both failures from Zero Hour HD's menu.
+    const int cases[][2] = {
+        {6553, 4}, {6554, 4},
+        {7875, 3183}, // UITRST_SKN, skinned infantry
+        {9701, 1990}, // NVMIG, rotating aircraft
+    };
+    ShadowVolumeAdjacency::Extrusion volume;
+    for (const auto &[welded, edgeCount] : cases) {
+        // A synthetic loop touching the highest vertex ID, then a smaller pose.
+        std::vector<short> edges;
+        const int first = welded - edgeCount;
+        for (int i = first; i < welded; ++i) {
+            edges.push_back(short(i));
+            edges.push_back(short(i + 1 == welded ? first : i + 1));
+        }
+        CHECK(volume.build(edges, welded));
+        CHECK_EQ(volume.origins.size(), size_t(edgeCount));
+        CHECK_EQ(volume.indices.size(), 6u * edgeCount);
+        CHECK_EQ(volume.origins.at(edgeCount - 1), welded - 1);
+
+        const short last = short(welded - 1);
+        CHECK(volume.build({0, 1, 1, last, last, 0}, welded));
+        CHECK_EQ(volume.origins.size(), 3u);
+        CHECK_EQ(volume.indices.size(), 18u);
+    }
+}
+
 TEST(shadow_extrusion_large_volume_can_address_last_extruded_vertex)
 {
     std::vector<short> edges;
