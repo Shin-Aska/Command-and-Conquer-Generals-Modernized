@@ -66,8 +66,6 @@ You can play one mod at a time, offline only. Each profile has its own settings,
 2. Choose **Import File** for a ZIP, RAR or 7-Zip archive, a supported installer or a BIG archive (`.big`, `.gib`, `.pak`, `.tdr`). For unpacked files, choose **Import Folder**.
 3. Select the profile under **Installed mods**, press **Accept**, then choose **Restart Now**.
 
-For **Crash of War 0.73** and **Zero Hour Escalated 7.1.2**, select the ZIP. For **Project Raptor 9.1.28**, select the full folder or its `Command and Conquer Generals Zero Hour` subfolder.
-
 Select a profile, enter a new name and choose **Rename** or **Clone**. Cloning copies your settings and hotkeys. Existing saves and replays stay with the original.
 
 To play without mods or update the active mod, select **Vanilla**, press **Accept** and restart. **Apply Patch** adds or replaces individual files. **Update this mod** replaces all the mod's files.
@@ -80,24 +78,30 @@ If the installer isn't supported, import the unpacked game files from a folder o
 
 ### Tested mods
 
-| Mod | Import and compatibility notes |
-| --- | --- |
-| **Rise of the Reds 1.85** | Import `ROTRBeta_185.zip`. Clone the profile if you want to keep 1.85. For 1.86, check **Apply Patch** and use **Patch from File** to open `ROTR_Patch_186.zip`. |
-| **ShockWave 1.201** | Use `ShockWaveV1201.zip` or the 1.201 folder from GenLauncher. |
-| **Reborn Omega 1.08** | Custom INI files and up to 27 command slots work. Some commands and effects require Reborn's own executable. |
-| **Zero Hour Enhanced 1.0.0** | Import the full `Build` folder or a ZIP containing it. Keep the `.zhe` filenames unchanged. |
-| **Generals Continue 3.02** | Use the full ZIP or the folder containing `!Continue30Ini.big` and `Data`. Look for the ZIP or folder name under **Installed mods**. |
-| **Contra X Beta 2** | Use `ContraXBeta2.zip` or a folder with the base mod and supported add-ons. |
-| **Contra 009 Final Patch 3** | Import `Contra009Setup.exe`. |
-| **Operation Firestorm** | **Centered** and **Split** work without Control Bar Pro. |
+**Generally compatible** mods load without a dedicated adapter. Generals Modernized automatically applies its built-in adapters. If a mod update changes the files an adapter relies on, the new version may not work until Generals Modernized is updated.
+
+| Mod | Compatibility | Import and gameplay notes |
+| --- | --- | --- |
+| **Rise of the Reds 1.85** | Generally compatible | Import `ROTRBeta_185.zip`. Clone the profile if you want to keep 1.85. For 1.86, check **Apply Patch** and use **Patch from File** to open `ROTR_Patch_186.zip`. |
+| **ShockWave 1.201** | Generally compatible | Use `ShockWaveV1201.zip` or the 1.201 folder from GenLauncher. |
+| **Reborn Omega 1.08** | Adapter required for custom INI files | Up to 27 command slots work. Some commands and effects require Reborn's own executable. |
+| **Zero Hour Enhanced 1.0.0** | Adapter required for archive selection | Import the full `Build` folder or a ZIP containing it. Keep the `.zhe` filenames unchanged. |
+| **Generals Continue 3.02** | Generally compatible | Use the full ZIP or the folder containing `!Continue30Ini.big` and `Data`. Look for the ZIP or folder name under **Installed mods**. |
+| **Contra X Beta 2** | Adapter required for archive selection | Use `ContraXBeta2.zip` or a folder with the base mod and supported add-ons. |
+| **Contra 009 Final Patch 3** | Adapter required for archive selection | Import `Contra009Setup.exe`. |
+| **Operation Firestorm** | Adapter required for missing models and animations | **Centered** and **Split** work without Control Bar Pro. |
+| **Crash of War 0.73** | Adapter required to skip backup files | Select the ZIP. |
+| **Zero Hour Escalated 7.1.2** | Adapter required for paths inside BIG archives | Select the ZIP. |
+| **Project Raptor 9.1.28** | Adapter required to read `PatchZH.big` | Select the full folder or its `Command and Conquer Generals Zero Hour` subfolder. |
+| **Generals 2: Revolution Project 3.00** | Adapter required for INI files | Choose **Options → Mods → Import File** and select `RevolutionSetup.exe`. |
 
 ### Tested total conversions
 
-For **Tiberian Dawn Redux** and **Red Alert Redux**, set **Options → Water → Surface → Water Style** to **Modern**. If you see streaks with **Original** water, select the mod under **Options → Mods** and set **Water rendering** to **Disable custom reflections**.
+**Tiberian Dawn Redux** and **Red Alert Redux** require an adapter for campaign menus and models. Set **Options → Water → Surface → Water Style** to **Modern**. If you see streaks with **Original** water, select the mod under **Options → Mods** and set **Water rendering** to **Disable custom reflections**.
 
-**Cold War Crisis** uses the Generals Modernized main menu. Select **Prefer the mod** and keep the bundled maps. They provide the skirmish AI for the USA and Russia. The campaign has known issues.
+**Cold War Crisis** uses the Generals Modernized main menu. Select **Prefer the mod** and keep the bundled maps. The skirmish AI adapter reads the USA and Russia scripts from those maps. The campaign has known issues.
 
-For **Red Alert 3 v1.0 Full**, import `ra3_Installer_v10Full.exe`. Set **HUD Placement** to **Split** to keep the radar and commands together in the right sidebar.
+**Red Alert 3 v1.0 Full** requires an adapter to import `ra3_Installer_v10Full.exe`. Set **HUD Placement** to **Split** to keep the radar and commands together in the right sidebar.
 
 ### Make your own mod
 
@@ -110,10 +114,6 @@ To halve the cost of a USA Construction Dozer, create a `CheapDozers` folder out
 3. Import `CheapDozers` with **Import Folder**, press **Accept** and restart. In a USA skirmish, check that the Command Center offers a dozer for $500.
 
 The importer copies your files. After editing `CheapDozers`, restart in **Vanilla**, select the profile, check **Update this mod** and import the folder again.
-
-## [Generals 2: Revolution Project](https://www.moddb.com/mods/cc-generals-revolution)
-
-For version 3.00, choose **Options → Mods → Import File** and select `RevolutionSetup.exe`.
 
 ## Multiplayer
 
