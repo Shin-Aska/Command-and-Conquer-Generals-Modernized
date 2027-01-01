@@ -306,37 +306,23 @@ Anim2D::Anim2D( Anim2DTemplate *animTemplate, Anim2DCollection *collectionSystem
 	// sanity
 	DEBUG_ASSERTCRASH( animTemplate != NULL, ("Anim2D::Anim2D - NULL template\n") );
 
-	//Added By Sadullah Nader
-	//Initialization 
-
-	m_currentFrame = 0; 
-	
-	//
-
-	// set the template
 	m_template = animTemplate;
-	
-	// initialize members
 	m_status = ANIM_2D_STATUS_NONE;
 	m_alpha = 1.0f;
+	m_currentFrame = 0;
+	m_lastUpdateFrame = 0;
+	m_minFrame = 0;
+	m_maxFrame = m_template->getNumFrames() - 1;
+	m_framesBetweenUpdates = m_template->getNumFramesBetweenUpdates();
 
-	// set the initial frame for the animation based on the type of animation mode or randomize
+	// reset() reads the frame bounds. Both paths stamp the tick the first frame starts on.
 	if( m_template->isRandomizedStartFrame() )
 		randomizeCurrentFrame();
 	else
 		reset();
 
-	m_minFrame = 0;
-	m_maxFrame = m_template->getNumFrames() - 1;
-	m_framesBetweenUpdates = m_template->getNumFramesBetweenUpdates();
-	
-	//added by Sadullah Nader
-	// initializing pointers to NULL, and clearing Frame counters before
-	// we register ourselves to the System
 	m_collectionSystemNext = NULL;
 	m_collectionSystemPrev = NULL;
-	
-	m_lastUpdateFrame = 0;
 	
 	// if a system is present, register ourselves with that system
 	m_collectionSystem = collectionSystem;

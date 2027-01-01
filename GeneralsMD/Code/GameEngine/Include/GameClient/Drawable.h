@@ -556,10 +556,12 @@ public:
 		* lifted onto a bridge.  The render reads these and calls no getObject. */
 	struct ObjectForDraw
 	{
+		enum DisabledLook { ONLINE, OUTAGE, EMP };
 		Bool					hasObject;
 		Bool					awaitingBuilder;		///< Object_isAwaitingBuilder, for getEffectiveOpacity
-		Bool					empDisabled;				///< DISABLED_EMP
-		Bool					outage;							///< a structure underpowered, script underpowered or hacked
+		DisabledLook	disabledLook;
+		Real					disabledStrength;		///< retain the last look through its fade back to normal
+		void updateDisabledLook( const KindOfMaskType &kinds, const DisabledMaskType &flags, Real seconds );
 		Int						playerIndex;				///< the controlling player's
 		Int						skinPlayerIndex;		///< whose skins this machine sees on it, TankSkin_seenPlayerIndex
 		Color					playerColor;				///< clientPlayerColor of the controlling player
@@ -1063,7 +1065,7 @@ private:
 	void drawVeterancy( const IRegion2D *healthBarRegion );					///< draw veterency information
 
 	void drawEmoticon( const IRegion2D* healthBarRegion );
-	void drawHealthBar( const IRegion2D* healthBarRegion );					///< draw heath bar
+	Int drawHealthBar( const IRegion2D* healthBarRegion );					///< return the top of the stack of bars
 	Bool wearsHealthBar( void ) const;															///< whether drawHealthBar puts a bar up this frame
 	void drawCaptureProgress( void );																///< the clock under the health bar of the building this one is taking
 	void drawAltitudeLine( void );																	///< the line from an aircraft in the air down to the ground under it
@@ -1073,7 +1075,7 @@ private:
 	void drawDemoralized( const IRegion2D* healthBarRegion );				///< draw icons
 #endif
 	void drawBombed( const IRegion2D* healthBarRegion );						///< draw icons
-	void drawDisabled( const IRegion2D* healthBarRegion );					///< draw icons
+	void drawDisabled( const IRegion2D* healthBarRegion, Int barTop );
 	void drawBattlePlans( const IRegion2D* healthBarRegion );				///< Icons rendering for active battle plan statii
 
 	Bool drawsAnyUIText( void );

@@ -228,6 +228,7 @@ static int GetSystemMetrics( int which )
 #include "WWMath/matrix3d.h"
 #include "Common/JobSystem.h"
 #include "Common/CriticalSection.h"
+#include "GameClient/Anim2D.h"
 #include "GameClient/Drawable.h"
 #include "Common/BuildAssistant.h"
 #include "GameLogic/Object.h"
@@ -12722,6 +12723,54 @@ TEST(a_held_and_disabled_object_still_shows_a_blue_health_bar)
 	// the case the old condition got wrong
 	CHECK( Drawable_disabledShowsBlueHealthBar( MAKE_DISABLED_MASK2( DISABLED_HELD, DISABLED_EMP ) ) == TRUE );
 	CHECK( Drawable_disabledShowsBlueHealthBar( MAKE_DISABLED_MASK2( DISABLED_HELD, DISABLED_SUBDUED ) ) == TRUE );
+}
+
+TEST(disabled_model_shading_follows_powered_machinery)
+{
+	typedef Drawable::ObjectForDraw State;
+	for( KindOfType kind : { KINDOF_STRUCTURE, KINDOF_VEHICLE, KINDOF_FS_BASE_DEFENSE } )
+	{
+		for( DisabledType cause : { DISABLED_UNDERPOWERED, DISABLED_SCRIPT_UNDERPOWERED,
+				DISABLED_HACKED, DISABLED_SUBDUED, DISABLED_PARALYZED } )
+		{
+			State state = {};
+			state.updateDisabledLook( MAKE_KINDOF_MASK( kind ), MAKE_DISABLED_MASK( cause ), 0.5f );
+			CHECK_EQ( state.disabledLook, State::OUTAGE );
+			CHECK_EQ( state.disabledStrength, 1.0f );
+		}
+	}
+
+	State state = {};
+	state.updateDisabledLook( MAKE_KINDOF_MASK( KINDOF_INFANTRY ), MAKE_DISABLED_MASK( DISABLED_PARALYZED ), 1.0f );
+	CHECK_EQ( state.disabledLook, State::ONLINE );
+	state.updateDisabledLook( MAKE_KINDOF_MASK( KINDOF_VEHICLE ), MAKE_DISABLED_MASK( DISABLED_HELD ), 1.0f );
+	CHECK_EQ( state.disabledLook, State::ONLINE );
+	state.updateDisabledLook( MAKE_KINDOF_MASK( KINDOF_VEHICLE ), MAKE_DISABLED_MASK( DISABLED_UNMANNED ), 1.0f );
+	CHECK_EQ( state.disabledLook, State::ONLINE );
+}
+
+TEST(disabled_model_recovers_from_emp_into_an_outage_then_fades_back_to_normal)
+{
+	typedef Drawable::ObjectForDraw State;
+	State state = {};
+	const KindOfMaskType tank = healthBarKinds( KINDOF_VEHICLE, KINDOF_POWERED );
+	const DisabledMaskType outage = MAKE_DISABLED_MASK( DISABLED_UNDERPOWERED );
+	state.updateDisabledLook( tank, outage, 0.125f );
+	CHECK_EQ( state.disabledStrength, 0.5f );
+	state.updateDisabledLook( tank, MAKE_DISABLED_MASK2( DISABLED_UNDERPOWERED, DISABLED_EMP ), 0.125f );
+	CHECK_EQ( state.disabledLook, State::EMP );
+	CHECK_EQ( state.disabledStrength, 1.0f );
+	state.updateDisabledLook( tank, outage, 0.125f );
+	CHECK_EQ( state.disabledLook, State::OUTAGE );
+	CHECK_EQ( state.disabledStrength, 1.0f );
+	state.updateDisabledLook( tank, DISABLEDMASK_NONE, 0.5f );
+	CHECK_EQ( state.disabledLook, State::OUTAGE );
+	CHECK_EQ( state.disabledStrength, 0.5f );
+	state.updateDisabledLook( tank, outage, 0.0625f );
+	CHECK_EQ( state.disabledStrength, 0.75f );
+	state.updateDisabledLook( tank, DISABLEDMASK_NONE, 1.0f );
+	CHECK_EQ( state.disabledLook, State::ONLINE );
+	CHECK_EQ( state.disabledStrength, 0.0f );
 }
 
 /** Always and never are the two ends and answer without looking at the object at all. */
@@ -31065,6 +31114,33 @@ TEST(game_speed_set_to_200_and_back_reads_what_it_read)
 #include "test_options_menu.inc"
 #include "test_single_player.inc"
 #include "test_online_self.inc"
+
+TEST(disabled_model_lightning_holds_each_frame_for_the_full_delay_when_started_mid_match)
+{
+	CHECK(bootOnce());
+	CountdownTestContext context;
+	const UnsignedInt previous = context.world->getFrame();
+	const UnsignedInt start = 1234;
+	context.world->setFrame( start );
+	Anim2DCollection animations;
+	Anim2DTemplate *bolt = animations.newTemplate( AsciiString( "Disabled" ) );
+	DurationIniBlock( "NumberImages = 16\r\nAnimationDelay = 66\r\nAnimationMode = LOOP\r\nEnd\r\n" )
+		.initFromINI( bolt, bolt->getFieldParse() );
+	Anim2D *icon = newInstance(Anim2D)( bolt, &animations );
+	const UnsignedInt delay = bolt->getNumFramesBetweenUpdates();
+	CHECK( delay > 0 );
+	for( UnsignedInt frame = 0; frame <= 16; ++frame )
+	{
+		for( UnsignedInt tick = 0; tick < delay; ++tick )
+		{
+			context.world->setFrame( start + frame * delay + tick );
+			animations.update();
+			CHECK_EQ( icon->getCurrentFrame(), frame % 16 );
+		}
+	}
+	icon->deleteInstance();
+	context.world->setFrame( previous );
+}
 
 TEST(control_server_saves_wait_for_the_new_match_frame)
 {

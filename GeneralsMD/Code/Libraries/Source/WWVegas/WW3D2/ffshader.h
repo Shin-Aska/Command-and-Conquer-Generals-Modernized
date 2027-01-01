@@ -179,7 +179,7 @@ enum
 enum
 {
 	DRAW_EFFECT_NONE = 0,
-	DRAW_EFFECT_OUTAGE = 1,		///< a building out of power: drained, cold, lights out, sparks
+	DRAW_EFFECT_OUTAGE = 1,		///< disabled machinery, with its lights out
 	DRAW_EFFECT_EMP = 2,		///< anything an EMP disabled: arcs crawling over it
 	DRAW_EFFECT_CLOAK = 3,		///< own stealthed unit: what is behind it, gently bent, through its muted paint
 	DRAW_EFFECT_REVEALED = 4,	///< enemy stealthed unit a detector found: seen as heat
@@ -877,10 +877,11 @@ const unsigned NORMAL_MAPPED_LIGHTS = 4;
 	"    float4 BlastLightAmbient[" BLAST_LIGHT_SLOTS_TEXT "];\n" \
 	"    float4 SoftParticleDepth;\n"
 
-// The per-object looks (CombinerDescription::DrawEffect), Direct3D 11 only, declared after the
+// The per-object looks (CombinerDescription::DrawEffect) for D3D11 and SDL GPU, declared after the
 // whole block above: DrawEffectParameters is its last field.  x is seconds on the wall clock, y a
 // strength (the detector's pulse for the two stealth looks), z a seed from the object's id so two
-// buildings do not flicker in step.  The two stealth looks take z as the object's foot in world z
+// objects pulse independently. For an outage w is 1 on the body and 0 on additive lights.
+// The two stealth looks take z as the object's foot in world z
 // and w packed, stealth_unpack's fade + 2 * over paint + 4 * front + 16 * height in whole
 // world units (chooseDrawEffect in W3DScene.cpp packs it).  The surface is taken
 // back to the world through WorldFromClip the way the headlights take it, and faces the eye.  The
@@ -963,39 +964,42 @@ inline float CombinerShader_Pack_Stealth(int height, int front, bool paint, floa
 	"    facing = saturate(dot(surface, to_eye));\n" \
 	"}\n" \
 	"\n" \
-	"/* Out of power.  The colour drains to a cold grey and sags, the brightest texels, which on\n" \
-	"   this art are the windows, lamps and beacons, go out, and now and then the whole building\n" \
-	"   blinks dark or the lights catch for a moment.  A few points on the walls short out in\n" \
-	"   blue-white for a sixth of a second each, past white so the bloom finds them. */\n" \
+	"/* Warp a single contour with finer noise. Measure its width in pixels so the current\n" \
+	"   stays thin even where the noise is nearly flat. The second field breaks it into strands. */\n" \
+	"float effect_arc(float3 world, float t, float seed, float threshold)\n" \
+	"{\n" \
+	"    float wide = effect_noise(world * 0.105 + float3(seed * 17.0, 0.0, t * 0.72));\n" \
+	"    float fine = effect_noise(world * 0.37 + float3(0.0, -t * 1.35, seed * 9.0));\n" \
+	"    float field = wide - 0.5 + (fine - 0.5) * 0.32;\n" \
+	"    float d = abs(field) / clamp(fwidth(field), 0.012, 0.085);\n" \
+	"    float core = exp2(-3.5 * d * d);\n" \
+	"    float halo = 0.25 * exp2(-1.15 * d);\n" \
+	"    return (core + halo) * smoothstep(threshold, threshold + 0.22, fine);\n" \
+	"}\n" \
+	"\n" \
 	"float4 effect_outage(float4 current, float4 position)\n" \
 	"{\n" \
+	"    float strength = smoothstep(0.0, 1.0, DrawEffectParameters.y);\n" \
+	"    if (DrawEffectParameters.w == 0.0) {\n" \
+	"        current.rgb *= 1.0 - strength;\n" \
+	"        return current;\n" \
+	"    }\n" \
 	"    float3 world; float3 surface; float facing;\n" \
 	"    effect_surface(position, world, surface, facing);\n" \
 	"    float t = DrawEffectParameters.x;\n" \
 	"    float seed = DrawEffectParameters.z;\n" \
+	"    float pulse = smoothstep(0.55, 1.0, sin(t * 2.6 + seed * 6.2832));\n" \
 	"    float grey = dot(current.rgb, float3(0.299, 0.587, 0.114));\n" \
-	"    float3 cold = grey * float3(0.80, 0.88, 1.0);\n" \
-	"    float stutter = effect_hash(float3(floor(t * 7.0 + seed * 31.0), seed * 97.0, 1.0));\n" \
-	"    float sag = 0.45 + 0.08 * sin(t * 1.7 + seed * 6.2832);\n" \
-	"    float dip = (stutter > 0.82) ? 0.3 : 1.0;\n" \
-	"    float relit = (stutter > 0.95) ? 1.0 : 0.0;\n" \
-	"    float lamp = smoothstep(0.42, 0.8, max(current.r, max(current.g, current.b)));\n" \
-	"    float3 dark = cold * sag * dip * (1.0 - 0.95 * lamp * (1.0 - relit)) + relit * lamp * current.rgb * 0.8;\n" \
-	"    float3 cell = floor(world * 0.125);\n" \
-	"    float3 inside = frac(world * 0.125) - 0.5;\n" \
-	"    float slot = floor(t * 8.0 + seed * 7.0);\n" \
-	"    float live = step(0.985, effect_hash(cell + float3(slot * 1.31, seed * 13.0, 0.0)));\n" \
-	"    float3 point_at = float3(effect_hash(cell + 3.1), effect_hash(cell + 5.7), effect_hash(cell + 7.3)) - 0.5;\n" \
-	"    float3 off = inside - point_at * 0.6;\n" \
-	"    float spark = live * saturate(1.0 - length(off - surface * dot(off, surface)) * 2.5);\n" \
-	"    float crackle = 0.6 + 0.4 * effect_hash(float3(floor(t * 40.0), cell.x, cell.y));\n" \
-	"    current.rgb = lerp(current.rgb, dark, DrawEffectParameters.y)\n" \
-	"        + spark * spark * crackle * saturate(grey * 8.0) * float3(4.0, 5.0, 6.5);\n" \
+	"    float3 paint = lerp(grey * float3(0.78, 0.89, 1.0), current.rgb, 0.18);\n" \
+	"    float3 dim = paint * (0.78 + 0.08 * pulse) / (1.0 + 0.50 * grey);\n" \
+	"    float rim = (1.0 - facing) * (1.0 - facing);\n" \
+	"    float spark = 0.0;\n" \
+	"    if (pulse > 0.0) spark = effect_arc(world, t, seed, 0.56) * pulse;\n" \
+	"    dim += (0.022 + 0.09 * rim + 1.1 * spark) * float3(0.45, 0.74, 1.0);\n" \
+	"    current.rgb = lerp(current.rgb, dim, strength);\n" \
 	"    return current;\n" \
 	"}\n" \
 	"\n" \
-	"/* Caught by an EMP.  The surface dims a little towards blue and thin lines of current crawl\n" \
-	"   over it: two bands of moving noise at two sizes, strobing, with a cold rim on top. */\n" \
 	"float4 effect_emp(float4 current, float4 position)\n" \
 	"{\n" \
 	"    float3 world; float3 surface; float facing;\n" \
@@ -1004,15 +1008,11 @@ inline float CombinerShader_Pack_Stealth(int height, int front, bool paint, floa
 	"    float seed = DrawEffectParameters.z;\n" \
 	"    float grey = dot(current.rgb, float3(0.299, 0.587, 0.114));\n" \
 	"    float3 base = lerp(current.rgb, grey * float3(0.70, 0.80, 1.0), 0.65) * 0.6;\n" \
-	"    float wide = effect_noise(world * 0.11 + float3(seed * 17.0, 0.0, t * 1.6));\n" \
-	"    float fine = effect_noise(world * 0.29 - float3(0.0, t * 2.3, seed * 9.0));\n" \
-	"    float line_wide = saturate(1.0 - abs(wide - 0.5) * 16.0);\n" \
-	"    float line_fine = saturate(1.0 - abs(fine - 0.5) * 24.0);\n" \
-	"    float strobe = 0.35 + 0.65 * step(0.25, effect_hash(float3(floor(t * 24.0), seed * 41.0, 2.0)));\n" \
-	"    float arc = (line_wide * line_wide + 0.8 * line_fine * line_fine) * strobe;\n" \
-	"    float rim = pow(1.0 - facing, 2.0) * (0.6 + 0.4 * sin(t * 37.0 + seed * 6.2832));\n" \
-	"    float hum = 0.08 + 0.05 * sin(t * 11.0 + seed * 6.2832);\n" \
-	"    current.rgb = base + (arc * 4.0 + rim * 0.9 + hum) * float3(0.45, 0.72, 1.0) * DrawEffectParameters.y;\n" \
+	"    float arc = effect_arc(world, t * 1.6, seed, 0.22);\n" \
+	"    float pulse = 0.82 + 0.18 * sin(t * 8.0 + seed * 6.2832);\n" \
+	"    float rim = (1.0 - facing) * (1.0 - facing);\n" \
+	"    float3 glow = (2.1 * arc + 0.38 * rim + 0.07) * pulse * float3(0.32, 0.67, 1.0);\n" \
+	"    current.rgb = lerp(current.rgb, base + glow, smoothstep(0.0, 1.0, DrawEffectParameters.y));\n" \
 	"    return current;\n" \
 	"}\n" \
 	"\n" \

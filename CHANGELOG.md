@@ -63,6 +63,12 @@
   between game updates. The glow stays attached at higher frame rates,
   and fast rockets leave fewer gaps between smoke puffs.
 
+- In Modern graphics, buildings, vehicles and defenses dim smoothly when
+  disabled or low on power and brighten gradually when they recover. EMP
+  arcs are thinner and no longer strobe. In both graphics modes, the
+  lightning icon plays its full animation without covering superweapon
+  countdowns.
+
 - In new offline skirmishes with **Unit Limit** enabled, Sentry Drones use
   one unit slot from the moment they are queued. A Stinger Site's three
   built-in defenders and vehicle add-on drones use no unit slots.

@@ -1062,10 +1062,12 @@ static unsigned chooseDrawEffect( const Drawable *draw, Bool translucentPass, fl
 	}
 	else if ( draw->getObjectForDraw().hasObject && !draw->isObjectDeadForDraw() )
 	{
-		if ( draw->getObjectForDraw().empDisabled )
-			effect = DRAW_EFFECT_EMP;
-		else if ( draw->getObjectForDraw().outage )
-			effect = DRAW_EFFECT_OUTAGE;
+		const Drawable::ObjectForDraw &state = draw->getObjectForDraw();
+		if ( state.disabledLook != Drawable::ObjectForDraw::ONLINE )
+		{
+			effect = state.disabledLook == Drawable::ObjectForDraw::EMP ? DRAW_EFFECT_EMP : DRAW_EFFECT_OUTAGE;
+			strength = state.disabledStrength;
+		}
 	}
 
 	// A frame the backend would draw the look in nowhere (a screen filter or a mirror holds the

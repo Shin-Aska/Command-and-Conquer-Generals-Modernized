@@ -690,6 +690,37 @@ Bool Drawable_disabledShowsBlueHealthBar( DisabledMaskType disabledFlags )
 	return DISABLEDMASK_ANY_SET( disabledFlags );
 }
 
+static Bool showsDisabledIcon( const DisabledMaskType &flags )
+{
+	return flags.test( DISABLED_UNDERPOWERED ) || flags.test( DISABLED_HACKED ) || flags.test( DISABLED_EMP )
+		|| flags.test( DISABLED_SUBDUED ) || flags.test( DISABLED_PARALYZED );
+}
+
+// A Laser Tank can lose power just like a turret. Scripted outages dim the model
+// without a bolt, and an EMP keeps its own arcs even during an outage.
+void Drawable::ObjectForDraw::updateDisabledLook( const KindOfMaskType &kinds, const DisabledMaskType &flags, Real seconds )
+{
+	DisabledLook target = ONLINE;
+	if( flags.test( DISABLED_EMP ) )
+		target = EMP;
+	else if( ( showsDisabledIcon( flags ) || flags.test( DISABLED_SCRIPT_UNDERPOWERED ) )
+			&& ( kinds.test( KINDOF_STRUCTURE ) || kinds.test( KINDOF_VEHICLE ) || kinds.test( KINDOF_FS_BASE_DEFENSE ) ) )
+		target = OUTAGE;
+
+	if( target != ONLINE )
+	{
+		disabledLook = target;
+		disabledStrength = MIN( 1.0f, disabledStrength + seconds * 4.0f );
+	}
+	else if( disabledLook != ONLINE )
+	{
+		// Cover the one-second release of TINT_STATUS_DISABLED to avoid a second dip.
+		disabledStrength = MAX( 0.0f, disabledStrength - seconds );
+		if( disabledStrength == 0.0f )
+			disabledLook = ONLINE;
+	}
+}
+
 //-------------------------------------------------------------------------------------------------
 /** The silhouette is the finished building, not a foundation: the construction model conditions are
 	* left alone until the builder arrives, so what stands on the map is the shape that was under the
@@ -1027,8 +1058,8 @@ Drawable::Drawable( const ThingTemplate *thingTemplate, DrawableStatus statusBit
 	m_aircraftCrashEffect = isAircraftCrashTemplate(thingTemplate);
 	m_objectForDraw.hasObject = FALSE;
 	m_objectForDraw.awaitingBuilder = FALSE;
-	m_objectForDraw.empDisabled = FALSE;
-	m_objectForDraw.outage = FALSE;
+	m_objectForDraw.disabledLook = ObjectForDraw::ONLINE;
+	m_objectForDraw.disabledStrength = 0.0f;
 	m_objectForDraw.playerIndex = 0;
 	m_objectForDraw.skinPlayerIndex = -1;
 	m_objectForDraw.playerColor = 0;
@@ -4629,7 +4660,7 @@ void Drawable::drawIconUI( void )
 			return;
 
 		//Icons that can be drawn on dead things
-		drawHealthBar( healthBarRegion );
+		const Int barTop = drawHealthBar( healthBarRegion );
 		if( barOnly )
 			return;
 		drawEmoticon( healthBarRegion );                                       
@@ -4665,7 +4696,7 @@ void Drawable::drawIconUI( void )
 #ifdef ALLOW_DEMORALIZE
 		drawDemoralized( healthBarRegion );
 #endif
-		drawDisabled( healthBarRegion );
+		drawDisabled( healthBarRegion, barTop );
 
 		drawLoadPips( healthBarRegion );
 
@@ -5675,38 +5706,22 @@ void Drawable::drawBombed(const IRegion2D* healthBarRegion)
 }
 
 // ------------------------------------------------------------------------------------------------
-/** Draw any icon information that needs to be drawn */
+/** Draw the lightning bolt above disabled objects. */
 // ------------------------------------------------------------------------------------------------
-void Drawable::drawDisabled(const IRegion2D* healthBarRegion)
+void Drawable::drawDisabled( const IRegion2D* healthBarRegion, Int barTop )
 {
-
-	const Object *obj = getObject();			
-
-
-	//
-	// Disabled Emoticon /Lightning
-	//                   7/
-	if( obj->isDisabledByType( DISABLED_HACKED ) 
-		|| obj->isDisabledByType( DISABLED_PARALYZED ) 
-		|| obj->isDisabledByType( DISABLED_EMP ) 
-		|| obj->isDisabledByType( DISABLED_SUBDUED ) 
-		|| obj->isDisabledByType( DISABLED_UNDERPOWERED ) 
-		)
+	if( showsDisabledIcon( getObject()->getDisabledFlags() ) )
 	{
 		// create icon if necessary
-		if( getIconInfo()->m_icon[ ICON_DISABLED ] == NULL )
-		{
-			getIconInfo()->m_icon[ ICON_DISABLED ] = newInstance(Anim2D)
-			( s_animationTemplates[ ICON_DISABLED ], TheAnim2DCollection );
-		}
+		Anim2D *&icon = getIconInfo()->m_icon[ ICON_DISABLED ];
+		if( !icon )
+			icon = newInstance(Anim2D)( s_animationTemplates[ ICON_DISABLED ], TheAnim2DCollection );
 
 		// draw the icon
 		if( healthBarRegion )
 		{
-			Int barHeight = healthBarRegion->hi.y - healthBarRegion->lo.y;
-
-			Int frameWidth = getIconInfo()->m_icon[ ICON_DISABLED ]->getCurrentFrameWidth();
-			Int frameHeight = getIconInfo()->m_icon[ ICON_DISABLED ]->getCurrentFrameHeight();
+			Int frameWidth = icon->getCurrentFrameWidth();
+			Int frameHeight = icon->getCurrentFrameHeight();
 
 #ifdef SCALE_ICONS_WITH_ZOOM_ML
 			// adjust the width to be a % of the health bar region size
@@ -5715,11 +5730,11 @@ void Drawable::drawDisabled(const IRegion2D* healthBarRegion)
 			frameHeight = REAL_TO_INT((INT_TO_REAL(size) / INT_TO_REAL(frameWidth)) * frameHeight);
 			frameWidth = size;
 #endif
-			// given our scaled width and height we need to find the top left point to draw the image at
-			ICoord2D screen;
-			screen.x = healthBarRegion->lo.x;
-			screen.y = healthBarRegion->hi.y - (frameHeight + barHeight);
-			getIconInfo()->m_icon[ ICON_DISABLED ]->draw( screen.x, screen.y, frameWidth, frameHeight );
+			// Keep the bolt above the bars and clear of a superweapon's countdown on the left.
+			Int x = healthBarRegion->lo.x;
+			if( barTop < healthBarRegion->lo.y && m_chargeTimeDisplayString )
+				x = max( x + m_chargeTimeDisplayString->getWidth() + 2, (x + healthBarRegion->hi.x - frameWidth) / 2 );
+			icon->draw( x, barTop - frameHeight, frameWidth, frameHeight );
 
 		}  // end if
 	}  // end if
@@ -6330,10 +6345,10 @@ Bool Drawable::wearsHealthBar( void ) const
 }
 
 //-------------------------------------------------------------------------------------------------
-void Drawable::drawHealthBar(const IRegion2D* healthBarRegion)
+Int Drawable::drawHealthBar(const IRegion2D* healthBarRegion)
 {
 	if (!healthBarRegion)
-		return;
+		return 0;
 
 	if( wearsHealthBar() )
 	{
@@ -6523,6 +6538,7 @@ void Drawable::drawHealthBar(const IRegion2D* healthBarRegion)
 				drawOwnCountdown( m_chargeTimeDisplayString,
 													ControlBar_secondsFromFrames( INT_TO_REAL( chargeFramesLeft ) ),
 													healthBarRegion->lo.x, chargeY );
+				stackY = chargeY - 3;
 			}
 			else
 				freeOwnCountdown( m_chargeTimeDisplayString );
@@ -6530,8 +6546,10 @@ void Drawable::drawHealthBar(const IRegion2D* healthBarRegion)
 		else
 			freeOwnCountdown( m_chargeTimeDisplayString );
 
+		return stackY + 3;
 	}  // end if
 
+	return healthBarRegion->lo.y;
 }  // end drawHealthBar
 
 //-------------------------------------------------------------------------------------------------

@@ -2571,6 +2571,10 @@ RenderResult PosixDevice9::Gpu_Draw(const DrawCall &call, bool allowTerrainRelie
             else {
                 Build_Main_View_Constants(engine_constants, combiner.ShadowReceiving);
                 std::memcpy(engine_constants.DrawEffectParameters, ModelEffectParameters, sizeof(ModelEffectParameters));
+                // Fade additive lights to black without drawing sparks on their transparent quads.
+                if (combiner.DrawEffect == DRAW_EFFECT_OUTAGE && RenderStates[D3DRS_ALPHABLENDENABLE]
+                    && destination_blend == D3DBLEND_ONE)
+                    engine_constants.DrawEffectParameters[3] = 0.0f;
             }
         }
 		draw.PixelConstants = Gpu->Constants(1, &engine_constants, sizeof(engine_constants));

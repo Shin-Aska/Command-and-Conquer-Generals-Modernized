@@ -1099,10 +1099,8 @@ void GameClient::update( void )
 			// and the rest of what the scene asks of it
 			forDraw.awaitingBuilder = Object_isAwaitingBuilder( object->testStatus( OBJECT_STATUS_UNDER_CONSTRUCTION ),
 																													object->getConstructionPercent() );
-			forDraw.empDisabled = object->isDisabledByType( DISABLED_EMP );
-			forDraw.outage = object->isKindOf( KINDOF_STRUCTURE )
-				&& ( object->isDisabledByType( DISABLED_UNDERPOWERED ) || object->isDisabledByType( DISABLED_SCRIPT_UNDERPOWERED )
-					|| object->isDisabledByType( DISABLED_HACKED ) );
+			if( !freezeTime && ( object->isDisabled() || forDraw.disabledLook != Drawable::ObjectForDraw::ONLINE ) )
+				forDraw.updateDisabledLook( object->getTemplate()->getKindOfMask(), object->getDisabledFlags(), GAME_SECONDS_PER_LOGICFRAME_REAL );
 			const Player *player = object->getControllingPlayer();
 			forDraw.playerIndex = player->getPlayerIndex();
 			forDraw.skinPlayerIndex = TankSkin_seenPlayerIndex( object );
