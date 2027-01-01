@@ -99,6 +99,7 @@ struct Mount {
     std::map<std::string, WaterOverlay, std::less<>> waterModels;
 
     bool contains(const std::string &path) const;
+    bool deferGarrisonStations(const char *objectTemplate) const;
     std::string modelAlias(const char *lowerName) const;
     bool hasTexture(const std::string &filename, const std::string &language) const;
     void indexWaterModel(const std::string &name, const std::vector<unsigned char> &bytes);
