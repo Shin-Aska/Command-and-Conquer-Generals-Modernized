@@ -329,6 +329,10 @@ def write_campaigns(path, scenario):
                         ("" if scenario == "redux" else campaign("CHALLENGE_2", "CAMPAIGN:USA")))
         if scenario.startswith("redux"):
             archive = "00_CCRARDXART.gib" if scenario == "redux" else "00_CCTDRDXART.tdr"
+            faction = "Allied/AlliedBuilding.ini" if scenario == "redux" else "GDI/GDIBuilding.ini"
+            marker = path.parent / "Object" / faction
+            marker.parent.mkdir(parents=True, exist_ok=True)
+            marker.write_text("; faction buildings\n")
             write_archive(path.parents[2] / archive, [(r"Data\INI\Campaign.ini", path)], report=False)
             path.unlink()
         return

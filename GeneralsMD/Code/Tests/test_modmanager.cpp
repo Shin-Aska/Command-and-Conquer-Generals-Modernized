@@ -1828,7 +1828,7 @@ void rotrPatch(const fs::path &root)
                        {"!!Rotr_Patch.gib",big("Data\\INI\\Rules.ini","override"),{}}}));
     rejected([&]{library.importMod(patch,p);});
     rejected([&]{library.importMod(patch,p,base.id);});
-    put(root/"!Shw_INI.gib",big("Data\\INI\\Other.ini","other"));
+    put(root/"!Shw_INI.gib",big("Data\\INI\\Object\\ArmorGeneral.ini","other"));
     auto other = library.importMod(root/"!Shw_INI.gib",p);
     rejected([&]{library.applyPatch(other.id,patch,p);});
     const auto beta=root/"PB2";
@@ -1941,7 +1941,7 @@ void directImports(const fs::path &root)
     raw.deflated.resize(7);
     reject(package, makeZip({raw}));
 
-    auto data = big("Data\\INI\\test.ini","fixture");
+    auto data = big("Data\\INI\\Object\\CyberneticGeneral.ini","fixture");
     std::vector<ZipFile> files{
         {"Wrapper/Contra_Launcher.exe","MZ",{}}, {"Wrapper/WorldBuilder.exe","MZ",{}},
         {"Wrapper/generals.ctr","MZ",{}}, {"Wrapper/!!ContraXBeta2_ControlBarPro.ctr","unused",{}},
@@ -2006,11 +2006,12 @@ void directImports(const fs::path &root)
     reject(package, zip("generals.ctr"));
 
     const std::string ra3 = "!00_RA3_DataFile_Z0.big";
-    auto rar = rarInstaller(ra3, data);
+    const auto ra3Data = big("Data\\INI\\Object\\GC_Soviet_Barracks.ini","fixture");
+    auto rar = rarInstaller(ra3, ra3Data);
     put(installer, rar);
     mod = manager.importMod(installer, progress);
     expect(mod.name == "RA3 v1.0 Full" && inspect(manager.content(mod.id)).family == ModFamily::RA3 &&
-           get(manager.content(mod.id)/ra3) == data,"RA3 extraction failed.");
+           get(manager.content(mod.id)/ra3) == ra3Data,"RA3 extraction failed.");
     reject(installer, rarInstaller("../"+ra3, data));
     reject(installer, rar.substr(0, rar.size()-1));
     rar[rar.size()-12] ^= 1;
@@ -2048,7 +2049,7 @@ void directImports(const fs::path &root)
     mod = manager.importMod(installer,progress);
     const auto content = manager.content(mod.id);
     mount = inspect(content);
-    expect(mount.archives.size() == 1 && mount.loose.size() == 3 &&
+    expect(mount.family == ModFamily::Other && mount.archives.size() == 1 && mount.loose.size() == 3 &&
            get(content/"Art.big") == data && fs::file_size(content/"Data/INI/Empty.ini") == 0 &&
            get(content/"Data/INI/Rules.ini") == "rules" && get(content/"Maps/Sample/Sample.map") == "map",
            "Smart Install game files or cabinet IDs changed during filtering.");
@@ -2089,7 +2090,9 @@ void zeroHourEnhanced(const fs::path &root)
         converted.push_back({target,data,{}});
     };
     auto archive = [&](const std::string &stem) {
-        add(stem+".ZhE",stem+".big",big("Data\\INI\\"+stem+".ini",stem));
+        const auto member = stem == "!ZHE8INI_99" ? "Data/INI/Object/America/Vehicles/StrykerICV.ini" :
+                                                   "Data/INI/"+stem+".ini";
+        add(stem+".ZhE",stem+".big",big(member,stem));
     };
     for (auto part : {"Audio_98","Audio_99","CameoHD_99","INI_99","IUI_99","Language_99","Maps_99",
                       "Music_99","Terrain_99","UIFHD_99","VM_99","Windows_99","WTR_97"})
@@ -2109,7 +2112,7 @@ void zeroHourEnhanced(const fs::path &root)
     const auto data = inspect(manager.content(mod.id));
     expect(mod.name=="Zero Hour Enhanced 1.0.0" && data.family==ModFamily::ZeroHourEnhanced &&
            data.archives.size()==37 && data.loose.size()==1 &&
-           data.contains("Data/INI/!ZHE8INI_99.ini") && data.contains("Data/Scripts/SkirmishScripts.scb"),
+           data.contains("Data/INI/Object/America/Vehicles/StrykerICV.ini") && data.contains("Data/Scripts/SkirmishScripts.scb"),
            "Incomplete Zero Hour Enhanced folder import.");
     expect(get(build/"!ZHE8INI_99.ZhE")==get(manager.content(mod.id)/"!ZHE8INI_99.big") &&
            !fs::exists(build/"!ZHE8INI_99.big"),"Changed a Zero Hour Enhanced source archive.");
@@ -2158,6 +2161,83 @@ void modArtwork(const fs::path &root)
     manager.ready();
 }
 
+void familyDetection(const fs::path &root)
+{
+    const struct {
+        ModFamily family;
+        const char *archive, *first, *second;
+    } cases[] = {
+        {ModFamily::Contra,"!!Contra010Final_Patch8.big","CyberneticGeneral.ini","AssaultGeneral.ini"},
+        {ModFamily::RA3,"Red Alert 3-v2.big","GC_Alied_Airport.ini","GC_Soviet_Barracks.ini"},
+        {ModFamily::Reborn,"Reborn_Omega_v2_Data.pak","Reborn.ini","USAVanilla.ini"},
+        {ModFamily::ShockWave,"!!!Shock-Wave_1.30.gib","ArmorGeneral.ini","SalvageGeneral.ini"},
+        {ModFamily::RiseOfTheReds,"Rise_of_the_Reds_2.0.big","Europe/Buildings/Barracks.ini","CountryFlags.ini"},
+        {ModFamily::RedAlertRedux,"01_CCRARDXINI.gib","Allied/AlliedBuilding.ini","Soviet/SovietBuilding.ini"},
+        {ModFamily::TiberianDawnRedux,"Tiberian Dawn Redux 2.tdr","GDI/GDIBuilding.ini","Nod/NodBuilding.ini"},
+        {ModFamily::OperationFirestorm,"OFS_Beta_INI.big","SocomGeneral.ini","SecretWeaponGeneral.ini"},
+        {ModFamily::ColdWarCrisis,"_470_cWc.big","Cold War Crisis/USA/Buildings/CWCusFortM2.ini",
+         "Cold War Crisis/Russia/Infantry/CWCruInfAssault.ini"},
+        {ModFamily::ZeroHourEnhanced,"!ZHE10INI_42.big","0Generic/105mmAntiTankMissile.ini","China/Vehicles/Macaque.ini"},
+        {ModFamily::Revolution,"Generals-Revolution_4.big","RevolutionHulk.ini","RevolutionProp.ini"}
+    };
+    for (const auto &test : cases) {
+        const auto input = root/"Detection"/test.archive;
+        const auto archive = input/test.archive;
+        const std::string objects = "Data/INI/Object/";
+        put(archive,big("Data/INI/Weapon.ini","shared"));
+        expect(inspect(input,nullptr,true).family == ModFamily::Other,"A filename alone enabled an adapter.");
+        put(archive,big(objects+test.first,"first"));
+        const auto named = inspect(input);
+        expect(named.family == test.family && !named.title.empty() && inspect(input,nullptr,true).family == test.family,
+               "Import and launch should recognize a renamed release with its object table.");
+        fs::rename(archive,input/"unknown.big");
+        expect(inspect(input).family == ModFamily::Other,"One borrowed file identified a whole conversion.");
+        put(input/objects/test.second,"second");
+        expect(inspect(input,nullptr,true).family == test.family,"Missed mixed loose and archived definitions.");
+        expect(inspect(input,nullptr,true,{"unknown.big"}).family == ModFamily::Other,
+               "Excluded archive contributed to compatibility detection.");
+        fs::remove(input/"unknown.big");
+        put(input/objects/test.first,"loose");
+        expect(inspect(input).family == test.family,"Missed a loose-only conversion.");
+    }
+
+    const auto mixed = root/"MixedFamilies";
+    put(mixed/"!ContraBand.big",big("Data/INI/Object/FlameGeneral.ini","borrowed"));
+    put(mixed/"_469_CWC.big",big("Data/INI/CommandSet.ini","; unrelated"));
+    expect(inspect(mixed).family == ModFamily::Other,"Matched a partial word or trusted an exact filename.");
+    put(mixed/"_469_CWC.big",big("Data/INI/Object/Cold War Crisis/USA/Buildings/CWCusFortM2.ini","fort"));
+    put(mixed/"!!ContraXBeta3_INI.big",big("Data/INI/Object/CyberneticGeneral.ini","general"));
+    const auto conflict = inspect(mixed,nullptr,true);
+    expect(conflict.family == ModFamily::Other && conflict.title.empty() && conflict.adapted.empty(),
+           "A conflicting package selected an adapter by archive order.");
+
+    // A partial patch may carry its identity only in the winning string table.
+    const auto patch = root/"VersionOverride";
+    put(patch/"!SHW_v2.gib",big("Data/Generals.str","Version:Format2\n\"ShockWave V2.0, test\"\nEND\n"));
+    put(patch/"strings.big",big("Data/Generals.str","Version:Format2\n\"ShockWave V1.2, test\"\nEND\n"));
+    expect(inspect(patch).title == "ShockWave 2.0","Read the lower-priority release label.");
+    put(patch/"Data/Generals.str","Version:Format2\n\"Custom\"\nEND\n");
+    expect(inspect(patch,nullptr,true).family == ModFamily::Other,"A hidden version label enabled an adapter.");
+
+    // A pre-existing selection has no saved family, and its display name can
+    // be unrelated to its content. No installer or import runs on this path.
+    const auto user = root/"DetectedProfile", library = user/"generals-modernized";
+    const std::string id = "1234567890abcdef12345678";
+    const auto content = library/"mods"/id;
+    put(content/"Cold-War_Crisis Remastered.big",big("Data/INI/Object/Cold War Crisis/USA/Buildings/CWCusFortTOW.ini","fort"));
+    const auto digest = inspect(content).digest;
+    put(library/"Mods.ini","[Mods]\nActiveMod="+id+"\nRemove=\nMod="+id+" "+digest+" 1 \"My copy\" \"\" mod\n"
+        "DisplayName="+id+" \"Contra X\"\n");
+    Manager manager(library,user);
+    put(manager.profile(id)/"Save/Keep.sav","kept");
+    std::string active;
+    const auto mounted = manager.launch(false,active);
+    manager.ready();
+    expect(active == id && mounted.digest == digest && mounted.family == ModFamily::ColdWarCrisis &&
+           manager.read().find(id)->label() == "Contra X" && get(manager.profile(id)/"Save/Keep.sav") == "kept",
+           "Launch did not recognize an existing profile in place.");
+}
+
 void modelCompatibility(const fs::path &root)
 {
     Mount retail;
@@ -2170,7 +2250,7 @@ void modelCompatibility(const fs::path &root)
     expect(retail.modelAlias("cbhigh01_s").empty(), "Overrode a supplied snow model.");
 
     const auto ofs = root/"Firestorm";
-    put(ofs/"!OFS_ALPHA_ini.big",big("Data/INI/Object/dozer.ini","test"));
+    put(ofs/"!OFS_ALPHA_ini.big",big("Data/INI/Object/SocomGeneral.ini","test"));
     put(ofs/"Art/W3D/NVHellhound.w3d","normal");
     put(ofs/"Art/W3D/UVSu24.w3d","complete aircraft");
     put(ofs/"Art/W3D/UVSu24_D.w3d","damaged aircraft");
@@ -2200,6 +2280,7 @@ void modelCompatibility(const fs::path &root)
     const auto source = "Art/W3D/SOVRADARJMR_W01D.w3d";
     const auto raw = wheel("SOVRADARJMR_W01");
     put(redux/"00_CCRARDXART.gib",big(source,raw));
+    put(redux/"Data/INI/Object/Allied/AlliedBuilding.ini","; Allied buildings");
     const auto imported = inspect(redux);
     const auto launched = inspect(redux,nullptr,true);
     expect(imported.adapted.empty() && imported.digest == launched.digest &&
@@ -2294,7 +2375,8 @@ void reduxCampaigns(const fs::path &root)
     const std::string ini = "Campaign GLA\n CampaignNameLabel = CAMPAIGN:GLA\nEnd\n";
     const auto redAlert = root/"Allied", dawn = root/"GDI", other = root/"OtherStories";
     put(redAlert/"00_CCRARDXART.gib",big("Data/INI/Campaign.ini",ini));
-    put(dawn/"00_CCTDRDXART.tdr",big("Data/INI/Other.ini","; art package"));
+    put(redAlert/"Data/INI/Object/Allied/AlliedBuilding.ini","; Allied buildings");
+    put(dawn/"00_CCTDRDXART.tdr",big("Data/INI/Object/GDI/GDIBuilding.ini","; GDI buildings"));
     expect(!inspect(dawn,nullptr,true).campaignMenu,"Artwork alone changed the campaign menu.");
     put(dawn/"Data/INI/Campaign.ini",ini);
     put(other/"Data/INI/Campaign.ini",ini);
@@ -2361,6 +2443,8 @@ void reduxEffects(const fs::path &root)
     Progress p;
     put(root/"RA/00_CCRARDXART.gib",big("Art\\W3D\\OCNWATRREF_H.w3d","ocean"));
     put(root/"TD/00_CCTDRDXART.tdr",big("Art\\W3D\\WATERREFLECT.w3d","lake"));
+    put(root/"RA/Data/INI/Object/Allied/AlliedBuilding.ini","; Allied buildings");
+    put(root/"TD/Data/INI/Object/GDI/GDIBuilding.ini","; GDI buildings");
     put(root/"Other/Art.big",big("Art\\W3D\\OCNWATRREF_H.w3d","ocean"));
     const auto ra = library.importMod(root/"RA",p);
     const auto td = library.importMod(root/"TD",p,{},FilePriority::Mod,WaterRendering::Preserve);
@@ -2436,6 +2520,7 @@ void filePriority(const fs::path &root)
     put(input/"Data/INI/Mouse.ini","loose");
     put(input/"Data/Cursors/Extra.ani","extra");
     put(input/"RebornOmega_Data.pak",big("Data\\INI\\Mouse.ini","archived"));
+    put(input/"Data/INI/Object/Reborn.ini","; Reborn");
     put(input/"Art.big",big("Art\\Textures\\Logo.dds","logo"));
     put(input/"Extra.big",big("Data\\INI\\Object\\Extra.ini","Object Extra\nEnd\n"));
     put(input/"Data/INI/Locomotor.ini","Locomotor ExtraLoco\nEnd\n");
@@ -2521,6 +2606,7 @@ void extendedCommands(const fs::path &root)
     };
     Progress progress;
     put(archive,commands(28));
+    put(input/"Data/INI/Object/Reborn.ini","; Reborn");
     auto layout = "Window/Menus/SkirmishGameOptionsMenu.wnd";
     put(input/"interface.big",big(layout,"custom"));
     auto blocked = manager.importMod(input,progress);
@@ -2939,6 +3025,7 @@ int main(int argc, char **argv)
             directImports(temp.path);
             zeroHourEnhanced(temp.path);
             modArtwork(temp.path);
+            familyDetection(temp.path);
             modelCompatibility(temp.path);
             extendedCommands(temp.path);
             reflectionEffects(temp.path);

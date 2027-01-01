@@ -1015,59 +1015,18 @@ void copyEntry(Writer &dest, const fs::path &source, const Entry &file, const st
     });
 }
 
-// Both releases use the same archive names. Read the mod's own version
-// label from the winning Generals.str ("Version 1.85" or "V1.86").
-void rotrTitle(std::ifstream &file, uint64_t offset, uint64_t size, Mount &result)
+// The version label in the winning Generals.str distinguishes releases
+// that use identical archive names. Keep the original case for display.
+std::string versionLabel(std::ifstream &file, uint64_t offset, uint64_t size)
 {
-    result.title = "Rise of the Reds";
-    if (size > 4*1024*1024) return;
-    auto bytes = read(file,offset,size);
-    auto text = key(std::string(bytes.begin(),bytes.end()));
+    if (size > 4*1024*1024) return {};
+    const auto bytes = read(file,offset,size);
+    const std::string text(bytes.begin(),bytes.end());
     constexpr std::string_view field = "version:format2";
-    const auto at = text.find(field);
-    if (at == text.npos) return;
-    auto start = text.find_first_not_of(" \t\r\n",at + field.size());
-    if (start == text.npos) return;
-    std::string_view value(text.data()+start,text.size()-start);
-    if (value.find("\"rotr 1.87 pb 2.0,")==0) {
-        result.title += " 1.87 PB 2.0";
-        return;
-    }
-    if (value.find("\"zh v%d.%02d, rotr 1.87 pb 2.0, hanpatch v33.1\"")==0) {
-        result.title += " 1.87 PB 2.0 + Hanpatch 33.1";
-        return;
-    }
-    for (std::string_view prefix : {"\"rise of the reds version ", "\"rise of the reds v"}) {
-        if (value.substr(0,prefix.size()) != prefix) continue;
-        value.remove_prefix(prefix.size());
-        const auto version = value.substr(0,value.find_first_of(" ,\""));
-        if (version.size() >= 3 && version.size() <= 16 && version.find('.') != version.npos &&
-            version.front() != '.' && version.back() != '.' && version.find("..") == version.npos &&
-            version.find_first_not_of("0123456789.") == version.npos)
-            result.title += " " + std::string(version);
-        break;
-    }
-}
-
-void shockWaveTitle(std::ifstream &file, uint64_t offset, uint64_t size, Mount &result)
-{
-    if (size>4*1024*1024) return;
-    const auto bytes=read(file,offset,size);
-    const std::string text(bytes.begin(),bytes.end()), lower=key(text);
-    constexpr std::string_view field="version:format2", prefix="\"shockwave v";
-    const auto at=lower.find(field);
-    if (at==lower.npos) return;
-    auto start=lower.find_first_not_of(" \t\r\n",at+field.size());
-    if (start==lower.npos || lower.compare(start,prefix.size(),prefix)!=0) return;
-    start+=prefix.size();
-    const auto end=lower.find_first_of(",\"\r\n",start);
-    if (end==lower.npos || end-start>48 || end==start) return;
-    const auto version=text.substr(start,end-start);
-    if (version.front()<'0' || version.front()>'9' || version.find('.')==version.npos) return;
-    if (!std::all_of(version.begin(),version.end(),[](unsigned char c) {
-        return (c>='0' && c<='9') || (c>='A' && c<='Z') || (c>='a' && c<='z') || c=='.' || c==' ' || c=='-';
-    })) return;
-    result.title="ShockWave "+version;
+    const auto at = key(text).find(field);
+    if (at == text.npos) return {};
+    const auto start = text.find_first_not_of(" \t\r\n",at+field.size());
+    return start == text.npos ? std::string{} : text.substr(start,128);
 }
 
 void checkCommandSlots(std::ifstream &file, uint64_t offset, uint64_t size, Mount &result)
@@ -1121,12 +1080,12 @@ bool modelFile(const std::string &path)
 // Bound optional artwork inspection, including for a catalog preview. A
 // decorative two-triangle surface is normally about 2 KiB.
 struct ArtScan {
-    bool preview, redux;
+    bool preview;
     unsigned remaining = 4096;
     static constexpr unsigned maxBytes = 8192;
 
-    const char *wheel(const std::string &path) const {
-        if (!redux || path.size() != 28 || path.compare(0,8,"art/w3d/") || path.compare(24,4,".w3d"))
+    static const char *wheel(const std::string &path) {
+        if (path.size() != 28 || path.compare(0,8,"art/w3d/") || path.compare(24,4,".w3d"))
             return nullptr;
         return reduxWheel(std::string_view(path).substr(8,16));
     }
@@ -1136,7 +1095,7 @@ struct ArtScan {
         const auto model = name.substr(8,name.size()-12);
         if (const auto *alias = wheel(name)) {
             const auto path = std::string("art/w3d/")+alias+".w3d";
-            result.adapted.erase(path); // a loose override may have replaced the archive model
+            if (result.contains(path)) return; // a supplied short model wins
             if (size && size <= 64*1024) {
                 auto bytes = read(file,offset,size);
                 std::string data(bytes.begin(),bytes.end());
@@ -1152,7 +1111,58 @@ struct ArtScan {
     }
 };
 
-void indexArchive(std::ifstream &file, uint64_t size, Mount &result, uint64_t *iniBytes, ArtScan &art, const std::string &origin)
+// A later archive or loose file can establish the family. Remember just
+// the candidate ranges while indexing, then read only the selected adapter's
+// winning files. No second archive scan or translation during import.
+struct AdapterInputs {
+    struct Part { std::string name; uint64_t offset, length; bool loose; };
+    std::vector<Part> definitions, wheels;
+    std::string version;
+    bool forLaunch;
+
+    explicit AdapterInputs(bool launch) : forLaunch(launch) {}
+
+    void record(const std::string &name, uint64_t offset, uint64_t length, bool loose)
+    {
+        if (!forLaunch) return;
+        if (ArtScan::wheel(name)) wheels.push_back({name,offset,length,loose});
+        else if (rebornIni(name)) definitions.push_back({name,offset,length,loose});
+    }
+
+    void apply(Mount &result, ArtScan &art) const
+    {
+        identifyMod(result,version);
+        if (!forLaunch) return;
+        if (result.family == ModFamily::Revolution) adaptRevolution(result);
+        const bool reborn = result.family == ModFamily::Reborn;
+        if (!reborn && !result.reduxArt) return;
+
+        std::ifstream input;
+        std::string source;
+        uint64_t bytes = 0;
+        for (const auto &part : reborn ? definitions : wheels) {
+            const auto loose = result.loose.find(part.name);
+            if (!part.loose && loose != result.loose.end()) continue;
+            const auto &path = part.loose ? loose->second : result.archives.at(result.members.at(part.name));
+            if (source != path) {
+                input = std::ifstream(fs::path(path),std::ios::binary);
+                require(bool(input),"Cannot read mod content.");
+                source = path;
+            }
+            if (reborn) collectIni(result,part.name,input,part.offset,part.length,bytes);
+            else art.add(result,part.name,input,part.offset,part.length);
+        }
+        if (reborn) {
+            // Reborn's executable populates these controls. Use the native menu.
+            result.members.erase("window/menus/skirmishgameoptionsmenu.wnd");
+            adaptReborn(result.adapted);
+        } else if (result.contains("data/ini/campaign.ini")) {
+            result.campaignMenu = &reduxCampaignMenu;
+        }
+    }
+};
+
+void indexArchive(std::ifstream &file, uint64_t size, Mount &result, AdapterInputs &adapters, ArtScan &art, const std::string &origin)
 {
     auto h = read(file,0,16);
     bool reborn = !std::memcmp(h.data(),"BIGR",4);
@@ -1177,7 +1187,7 @@ void indexArchive(std::ifstream &file, uint64_t size, Mount &result, uint64_t *i
     uint64_t first = size;
     std::set<std::string> paths;
     struct Member { std::string name; uint64_t offset, length; };
-    std::vector<Member> definitions, models;
+    std::vector<Member> models;
     uint64_t commandOffset = 0, commandSize = 0, stringsOffset = 0, stringsSize = 0;
     for (unsigned i=0; i<entries; ++i) {
         unsigned char record[8];
@@ -1199,30 +1209,26 @@ void indexArchive(std::ifstream &file, uint64_t size, Mount &result, uint64_t *i
             commandOffset = start;
             commandSize = length;
         }
-        if (!art.preview && (result.family == ModFamily::RiseOfTheReds || result.family == ModFamily::ShockWave) && name == "data/generals.str" &&
-            !result.members.count(name)) {
+        if (!art.preview && name == "data/generals.str" && !result.members.count(name)) {
             stringsOffset = start;
             stringsSize = length;
         }
-        if (iniBytes && rebornIni(name) && !result.members.count(name) && !result.loose.count(name))
-            definitions.push_back({name,start,length});
-        if (!protectedAsset(name)) result.fileOrigins[name].push_back(origin);
-        if (!protectedAsset(name) && result.members.emplace(name,result.archives.size()).second &&
-            !result.loose.count(name) && ((modelFile(name) && length <= ArtScan::maxBytes) || art.wheel(name)))
-            models.push_back({name,start,length});
+        if (!protectedAsset(name)) {
+            result.fileOrigins[name].push_back(origin);
+            if (result.members.emplace(name,result.archives.size()).second && !result.loose.count(name)) {
+                adapters.record(name,start,length,false);
+                if (modelFile(name) && length <= ArtScan::maxBytes) models.push_back({name,start,length});
+            }
+        }
         require(paths.insert(name).second, "Duplicate path within a BIG archive.");
     }
     require(uint64_t(file.tellg()) <= first, "Archive directory overlaps data.");
     for (const auto &model : models)
         art.add(result,model.name,file,model.offset,model.length);
-    for (const auto &ini : definitions)
-        collectIni(result,ini.name,file,ini.offset,ini.length,*iniBytes);
     if (commandSize && !result.loose.count("data/ini/commandset.ini"))
         checkCommandSlots(file,commandOffset,commandSize,result);
-    if (stringsSize && !result.loose.count("data/generals.str")) {
-        if (result.family==ModFamily::ShockWave) shockWaveTitle(file,stringsOffset,stringsSize,result);
-        else rotrTitle(file,stringsOffset,stringsSize,result);
-    }
+    if (stringsSize && !result.loose.count("data/generals.str"))
+        adapters.version = versionLabel(file,stringsOffset,stringsSize);
 }
 
 std::string hash(Sha256 &sha)
@@ -1340,37 +1346,9 @@ static Mount inspectFiles(const fs::path &root, Progress *progress, bool forLaun
         });
     }),files.end());
     Sha256 digest;
-    static const struct { const char *file; ModFamily family; const char *title; } known[] = {
-        {"!!!shw_intrnl_main.gib", ModFamily::ShockWave, "ShockWave"},
-        {"!shw_ini.gib", ModFamily::ShockWave, "ShockWave 1.201"},
-        {"!!!!!!!!!!rotrjapan3bpack3.big", ModFamily::RiseOfTheReds, "Rise of the Reds + EPA"},
-        {"!!rotr_intrnl_main.gib", ModFamily::RiseOfTheReds, "Rise of the Reds"},
-        {"!!!!!!!!!hanpatch_v331_core.big", ModFamily::RiseOfTheReds, "Hanpatch 33.1"},
-        {"!rotr_ini.gib", ModFamily::RiseOfTheReds, "Rise of the Reds"},
-        {"rebornomega_data.pak", ModFamily::Reborn, "Reborn Omega"},
-        {"data/ini/object/revolutionhulk.ini", ModFamily::Revolution, "Generals Revolution Project"},
-        {"!contraxbeta2_ini.big", ModFamily::Contra, "Contra X Beta 2"},
-        {"!!!!contra009final_patch3.big", ModFamily::Contra, "Contra 009 Final Patch 3"},
-        {"!00_ra3_datafile_z0.big", ModFamily::RA3, "RA3 v1.0 Full"},
-        {"!zhe8ini_99.big", ModFamily::ZeroHourEnhanced, "Zero Hour Enhanced 1.0.0"},
-        {"00_ccrardxart.gib", ModFamily::RedAlertRedux, ""},
-        {"00_cctdrdxart.tdr", ModFamily::TiberianDawnRedux, ""},
-        {"!ofs_alpha_ini.big", ModFamily::OperationFirestorm, ""},
-        {"_469_cwc.big", ModFamily::ColdWarCrisis, ""}
-    };
-    for (const auto &entry : files) {
-        const auto name = key(entry.name);
-        for (const auto &mod : known) {
-            if (name != mod.file) continue;
-            result.title = mod.title;
-            result.family = mod.family;
-        }
-    }
-    const bool reborn = forLaunch && result.family == ModFamily::Reborn;
-    const bool redux = result.family == ModFamily::RedAlertRedux || result.family == ModFamily::TiberianDawnRedux;
-    result.reduxArt = redux;
-    ArtScan art{preview,forLaunch && redux};
-    uint64_t iniBytes = 0, total = 0;
+    AdapterInputs adapters(forLaunch);
+    ArtScan art{preview};
+    uint64_t total = 0;
     for (const auto &item : files) {
         std::string name = key(item.name);
         require(dataFile(name), "Invalid mod content.");
@@ -1380,18 +1358,15 @@ static Mount inspectFiles(const fs::path &root, Progress *progress, bool forLaun
         std::ifstream input(path,std::ios::binary);
         require(bool(input), "Cannot read mod content.");
         if (archive(name)) {
-            indexArchive(input,item.size,result,reborn ? &iniBytes : nullptr,art,path.string());
+            indexArchive(input,item.size,result,adapters,art,path.string());
             input.seekg(0);
             result.archives.push_back(path.string());
         } else {
             require(result.loose.emplace(name,path.string()).second, "Ambiguous loose files.");
             result.fileOrigins[name].insert(result.fileOrigins[name].begin(),path.string());
-            if (modelFile(name) || art.wheel(name)) {
+            adapters.record(name,0,item.size,true);
+            if (modelFile(name)) {
                 art.add(result,name,input,0,item.size);
-                input.seekg(0);
-            }
-            if (reborn && rebornIni(name)) {
-                collectIni(result,name,input,0,item.size,iniBytes);
                 input.seekg(0);
             }
             if (name == "data/ini/commandset.ini") {
@@ -1400,9 +1375,8 @@ static Mount inspectFiles(const fs::path &root, Progress *progress, bool forLaun
                 checkCommandSlots(input,0,item.size,result);
                 input.seekg(0);
             }
-            if ((result.family == ModFamily::RiseOfTheReds || result.family == ModFamily::ShockWave) && name == "data/generals.str") {
-                if (result.family==ModFamily::ShockWave) shockWaveTitle(input,0,item.size,result);
-                else rotrTitle(input,0,item.size,result);
+            if (name == "data/generals.str") {
+                adapters.version = versionLabel(input,0,item.size);
                 input.seekg(0);
             }
         }
@@ -1420,28 +1394,7 @@ static Mount inspectFiles(const fs::path &root, Progress *progress, bool forLaun
     require(!files.empty() || !exclusions.empty(), "No game files found. Choose a mod data folder or supported installer.");
     require(result.entries || !result.loose.empty() || !exclusions.empty(),
             "No game files found. Empty BIG placeholders need a complete mod or patch.");
-    // EPA 1.0 ships the unchanged PB2 version line. Its package names
-    // distinguish the variants when the player has not assigned a label.
-    if (result.title == "Rise of the Reds 1.87 PB 2.0" &&
-        std::any_of(files.begin(),files.end(),[](const Entry &e){ return key(e.name)=="!!!!!!!!!!rotrjapan3bpack3.big"; }))
-        result.title += " + EPA";
-    if (reborn) {
-        // Reborn's cash multiplier and power-limit lists are populated by its
-        // executable. They overlap the native Advanced button and show "Entry".
-        result.members.erase("window/menus/skirmishgameoptionsmenu.wnd");
-        adaptReborn(result.adapted);
-    }
-    if (forLaunch && result.family == ModFamily::Revolution)
-        adaptRevolution(result);
-    if (forLaunch && redux && result.contains("data/ini/campaign.ini"))
-        result.campaignMenu = &reduxCampaignMenu;
-    if (art.redux) {
-        // A supplied model with the shorter name always wins.
-        for (auto it = result.adapted.begin(); it != result.adapted.end();) {
-            if (result.contains(it->first)) it = result.adapted.erase(it);
-            else ++it;
-        }
-    }
+    if (!preview) adapters.apply(result,art);
     if (!preview && fingerprint) result.digest = hash(digest);
     return result;
 }
