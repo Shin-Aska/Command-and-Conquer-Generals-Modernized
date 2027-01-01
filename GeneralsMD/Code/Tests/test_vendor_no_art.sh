@@ -64,7 +64,7 @@ awk '/^@@ / { hunk=1; print ""; next }
 mkdir -p "$sources/SDL3/src/gpu/vulkan"
 printf '// synthetic patched Vulkan dependency sentinel\n' \
   > "$sources/SDL3/src/gpu/vulkan/SDL_gpu_vulkan.c"
-cp "$code"/Libraries/Source/SDL_gpu_vulkan_{rayquery,water_ray_filter}.{h,inc} "$sources/"
+cp "$code"/Libraries/Source/SDL_gpu_vulkan_{rayquery,particles,water_ray_filter}.{h,inc} "$sources/"
 cp "$code/Libraries/Source/SDL_gpu_vulkan_pipeline_cache.inc" "$sources/"
 VENDOR_TEST_SDL_HASH=$(sed -nE "s/^  if \[ .* != '([0-9a-f]{64})' \]; then$/\1/p" "$fixture/Tools/vendor.sh")
 [ "${#VENDOR_TEST_SDL_HASH}" -eq 64 ] || fail 'cannot find current private SDL Vulkan source hash'
