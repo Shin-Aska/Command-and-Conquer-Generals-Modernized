@@ -87,18 +87,9 @@ void setFPMode( void )
 #else
 	_fpreset();
 
-	/* Rounding to nearest.  EA also asked for 24-bit precision here, which was the x87's way of
-		 computing a float at a float's width; SSE does that by itself and the field is gone.
-
-		 EA read the current word with _statusfp(), which returns the *status* word - the sticky
-		 exception flags - not the control word.  It happened to be harmless, because the mask below
-		 keeps everything except the rounding field and no status flag lands in it.
-		 _controlfp(0, 0) is what they meant: it reads the control word without writing. */
-	UnsignedInt curVal = _controlfp( 0, 0 );
-	UnsignedInt newVal = curVal;
-	newVal = (newVal & ~_MCW_RC) | (_RC_NEAR & _MCW_RC);
-
-	_controlfp( newVal & FP_MODE_FIELDS, FP_MODE_FIELDS );
+	// MinGW's _fpreset can leave the SSE exception mask changed by a driver.
+	// Restore it along with rounding before returning to simulation code.
+	_controlfp( _MCW_EM | _RC_NEAR, _MCW_EM | FP_MODE_FIELDS );
 #endif
 }
 
