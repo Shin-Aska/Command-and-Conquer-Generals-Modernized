@@ -3,6 +3,7 @@
 #include "Platform/WaterInteractions.h"
 
 class Snapshot;
+class DamageInfo;
 class Object;
 class ParticleSystem;
 class WeaponTemplate;
@@ -26,6 +27,8 @@ void waterEntry(const Object &body,const Coord3D &from,const Coord3D &to,float d
 void beforeGroundImpact(const Object &body,float ground);
 void damBreak(const Object &dam,bool fromSave=false);
 void flooded(const Object &object);
+bool floodedStructure(const Object *building,const DamageInfo *damage=nullptr);
+void structureDeath(const Object &building,const DamageInfo &damage);
 void vesselDeath(const Object &ship);
 void vesselWreck(const Object &parent,const Object &wreck);
 

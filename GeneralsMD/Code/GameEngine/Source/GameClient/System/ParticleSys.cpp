@@ -2749,6 +2749,11 @@ void ParticleSystem::takeAttachForUpdate( Int localPlayerIndex )
 		{
 			m_attachFound = TRUE;
 			m_attachShrouded = objectAttachedTo->getShroudedStatus(localPlayerIndex) >= OBJECTSHROUD_FOGGED;
+			// A rubble model may add its own bone fires and smoke outside
+			// the death FX list. Stop new puffs at the same emission gate.
+			if (WaterInteractions::floodedStructure(objectAttachedTo) &&
+				(m_template->isFireLook() || FireSmokePolicy::knownSource(m_template->getName().str())))
+				m_attachShrouded = TRUE;
 			const Drawable *draw = objectAttachedTo->getDrawable();
 			m_attachedObjectDrawableForDraw = draw ? draw->getID() : INVALID_DRAWABLE_ID;
 			m_attachTransform = draw ? *draw->getTransformMatrix() : *objectAttachedTo->getTransformMatrix();

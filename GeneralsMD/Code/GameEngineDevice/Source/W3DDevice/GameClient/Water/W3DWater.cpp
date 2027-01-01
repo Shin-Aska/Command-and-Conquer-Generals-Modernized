@@ -7139,6 +7139,13 @@ void WaterRenderObjClass::prepareFloodForRender()
 		m_mappedFlood=m_damField->update(grid,flow,preferred,fineFlood,
 			[&](int x,int y){return m_drawnMesh[(y+1)*(mx+2)+1+x].height;},
 			[&](WaterFlood::Vec p){return -WaterTerrainDepth(map,p.x,p.y,0.f);},raised);
+		const auto &picture=WaterInteractions::published();
+		if(m_mappedFlood && TheGlobalData->m_floodPhysics) for(unsigned i=0;i<picture.foamCount;++i) {
+			const auto &patch=picture.foam[i];
+			const WaterFlood::Vec at{patch.at.x,patch.at.y};
+			const auto current=m_damField->current(at,m_drawnMesh.data());
+			if(current.wet()) m_damField->contact(at,current.velocity,patch.radius,patch.strength);
+		}
 	}
 	if(TheTerrainRenderObject) {
 		const FloodPhysics::Surface water{m_mappedFlood?m_damField.get():nullptr,m_drawnMesh.data()};

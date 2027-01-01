@@ -44,6 +44,7 @@ class Drawable;
 class FXNugget;
 class FXList;
 class FXListStore;
+struct FXDeathContext;
 class INI;
 class Object;
 
@@ -260,8 +261,8 @@ protected:
 private:
 
 	/// what the two above do, at once outside a tick and after it for one a tick asked for
-	void doFXPosNow(const Coord3D *primary, const Matrix3D* primaryMtx, const Real primarySpeed, const Coord3D *secondary, FXRadii radii, Bool aircraftCrash, ObjectID source) const;
-	void doFXObjNow(const FXObjectView* primary, const FXObjectView* secondary, const Object* primaryObject, Bool aircraftImpact, Bool emitSplash, Bool aircraftCrash) const;
+	void doFXPosNow(const Coord3D *primary, const Matrix3D* primaryMtx, const Real primarySpeed, const Coord3D *secondary, FXRadii radii, FXDeathContext death, ObjectID source) const;
+	void doFXObjNow(const FXObjectView* primary, const FXObjectView* secondary, const Object* primaryObject, Bool aircraftImpact, Bool emitSplash, FXDeathContext death) const;
 	void leaveBlastMark(const Coord3D *at) const;
 
 	typedef std::list< FXNugget* > FXNuggetList;

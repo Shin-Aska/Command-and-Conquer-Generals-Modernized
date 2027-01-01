@@ -5416,6 +5416,8 @@ void Object::onDie( DamageInfo *damageInfo )
 	else
 	{
 		WaterInteractions::vesselDeath(*this);
+		if (isKindOf(KINDOF_STRUCTURE))
+			WaterInteractions::structureDeath(*this, *damageInfo);
 		for (BehaviorModule** d = m_behaviors; *d; ++d)
 		{
 			DieModuleInterface* die = (*d)->getDie();

@@ -218,6 +218,11 @@ struct Frame {
     std::array<Event,2*WaterAircraftRipple::MaxEvents> events{};
     unsigned count=0;
     Breach::Flow flow;
+    // A collapse stirs the moving grid locally, separate from blast waves.
+    static constexpr unsigned MaxCollapses=32;
+    struct Foam { Point at; float radius,strength; };
+    std::array<Foam,MaxCollapses> foam{};
+    unsigned foamCount=0;
     // These rotations are applied to the displayed model only. The object
     // and its collision, pathfinding and saved transform remain untouched.
     struct List { unsigned id; float roll,pitch,drop; };

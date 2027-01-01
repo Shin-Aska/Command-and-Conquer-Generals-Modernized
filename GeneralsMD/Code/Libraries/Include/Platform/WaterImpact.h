@@ -3,6 +3,45 @@
 
 namespace WaterInteractions {
 
+// A wave guide can kill a building before the moving surface reaches it.
+// The centre and the four faces meet the crest independently. Remember each
+// crossing so pausing, receding water and a second crest cannot replay it.
+struct FloodCollapse {
+    Point base;
+    float major,minor,heading;
+    int start;
+    unsigned reached=0;
+    int contact=-1;
+    Point foamAt{};
+
+    float foam(int now,float fps) const {
+        return contact<0 ? 0.f : std::clamp(1.f-(now-contact)/(1.6f*fps),0.f,1.f);
+    }
+
+    template<class Water,class Spray>
+    bool step(int now,float fps,Water water,Spray spray) {
+        // A script can raise a whole river before the local crest arrives.
+        // Keep the remaining dry faces eligible after the first foam fades.
+        constexpr unsigned sitesCount=5;
+        if(now<start || !(fps>0)) return false;
+        if(reached==(1u<<sitesCount)-1 || now-start>=5.f*fps) return foam(now,fps)>0;
+        const float x=std::cos(heading),y=std::sin(heading);
+        const float a=.8f*major,b=.8f*minor;
+        const Point sites[sitesCount]={base,{base.x+x*a,base.y+y*a},{base.x-x*a,base.y-y*a},
+                                            {base.x-y*b,base.y+x*b},{base.x+y*b,base.y-x*b}};
+        for(unsigned i=0;i<sitesCount;++i) {
+            if(reached&(1u<<i)) continue;
+            Point at=sites[i];
+            if(!water(at.x,at.y,at.z) || !(at.z>base.z+.5f)) continue;
+            reached|=1u<<i;
+            if(contact<0 || i==0) foamAt=at;
+            contact=now;
+            spray(at,i==0);
+        }
+        return true;
+    }
+};
+
 // Test the flown segment, before any death effect moves its origin to the bed.
 // A fast shot can enter and leave a narrow river in one step. Check the actual
 // intersection again so a wet endpoint cannot turn a bank hit into a splash.

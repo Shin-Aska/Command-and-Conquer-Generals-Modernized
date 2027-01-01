@@ -37,6 +37,7 @@
 #include "Common/Xfer.h"
 #include "GameClient/Drawable.h"
 #include "GameClient/FXList.h"
+#include "GameClient/WaterInteractions.h"
 #include "GameLogic/GameLogic.h"
 #include "GameLogic/Object.h"
 #include "GameLogic/ObjectCreationList.h"
@@ -350,6 +351,9 @@ void TransitionDamageFX::onBodyDamageStateChange( const DamageInfo* damageInfo,
 
 		// if we are restricted by the damage type executing effect, bail out of here
 		const DamageInfo *lastDamageInfo = getObject()->getBodyModule()->getLastDamageInfo();
+		// Civilian buildings author their rubble explosion directly on
+		// the transition. Keep the OCL and its synchronized bone picks.
+		const bool flooded = newState == BODY_RUBBLE && WaterInteractions::floodedStructure(getObject(), damageInfo);
 
 		for( i = 0; i < DAMAGE_MODULE_MAX_FX; i++ )
 		{
@@ -366,7 +370,8 @@ void TransitionDamageFX::onBodyDamageStateChange( const DamageInfo* damageInfo,
 					// how many draws the bone pick takes depends on the model art this install loaded.
 					pos = getLocalEffectPos( &modData->m_fxList[ newState ][ i ].locInfo, draw, TRUE );
 					getObject()->convertBonePosToWorldPos( &pos, NULL, &pos, NULL );
-					FXList::doFXPos( modData->m_fxList[ newState ][ i ].fx, &pos );
+					FXList::doFXPos( modData->m_fxList[ newState ][ i ].fx, &pos, NULL, 0.f, NULL, {},
+						getObject()->isKindOf(KINDOF_STRUCTURE) ? getObject()->getID() : INVALID_ID );
 
 				}  // end if
 
@@ -391,7 +396,7 @@ void TransitionDamageFX::onBodyDamageStateChange( const DamageInfo* damageInfo,
 
 			// get the template of the system to create
 			pSystemT = modData->m_particleSystem[ newState ][ i ].particleSysTemplate;
-			if( pSystemT )
+			if( pSystemT && !flooded )
 			{
 
 				if( lastDamageInfo == NULL || 

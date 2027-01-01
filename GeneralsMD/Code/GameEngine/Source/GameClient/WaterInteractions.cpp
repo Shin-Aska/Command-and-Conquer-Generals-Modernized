@@ -71,6 +71,8 @@ struct State final : Snapshot {
     // briefly so a scripted step and a physics step share one impact.
     std::array<Entry,64> entries{};
     unsigned entryCount=0;
+    std::array<FloodCollapse,Frame::MaxCollapses> collapses{};
+    unsigned collapseCount=0;
     std::array<Snap,16> snaps{};
     unsigned nextSnap=0;
     // Reuse a stationary field's crossing or its short-lived bank search.
@@ -485,7 +487,7 @@ bool advanceWater(State &s,int now,float rate,Frame *picture) {
     if(s.history.observer!=viewer || now<s.history.tick) reset();
     s.history.advance(now,viewer,rate);
     if(picture) {
-        picture->count=picture->steamCount=picture->listCount=0;
+        picture->count=picture->steamCount=picture->listCount=picture->foamCount=0;
         picture->flow=s.breach.start<0 && s.outletTick==now ? s.outlet : s.breach.sample(now,rate,[](float x,float y,float &z) {
             return TheTerrainLogic->isUnderwater(x,y,&z);
         });
@@ -510,6 +512,7 @@ void reset() {
     s.sprayTick=-1;
     s.fields={};
     s.entryCount=s.nextSnap=0;
+    s.collapseCount=0;
     s.snaps={};
 }
 Snapshot *snapshot() { return &state(); }
@@ -580,6 +583,37 @@ static bool isVessel(const Object &object) {
     const auto *ai=object.getAI();
     return ai && (ai->getLocomotorSet().getValidSurfaces()==LOCOMOTORSURFACE_WATER ||
         (transport && vesselRole(object)==WaterFoamParticlePolicy::Vessel::LandingCraft));
+}
+
+bool floodedStructure(const Object *object,const DamageInfo *damage) {
+    if(!object || !object->isEffectivelyDead() || !object->isKindOf(KINDOF_STRUCTURE) ||
+       !enabled() || !TheGlobalData->m_floodPhysics || object->isContained() ||
+       object->isKindOf(KINDOF_BRIDGE) || object->isKindOf(KINDOF_LANDMARK_BRIDGE) ||
+       object->isKindOf(KINDOF_BRIDGE_TOWER)) return false;
+    // The water table deals WATER/NORMAL, the guide deals WATER/FLOODED.
+    // WET alone is also set on survivors, which can die in combat later.
+    if(!damage && object->getBodyModule()) damage=object->getBodyModule()->getLastDamageInfo();
+    return damage && damage->in.m_damageType==DAMAGE_WATER;
+}
+
+void structureDeath(const Object &building,const DamageInfo &damage) {
+    if(!floodedStructure(&building,&damage) || !TheGameLogic) return;
+    const auto *draw=building.getDrawable();
+    if(!draw || draw->isDrawableEffectivelyHidden() || draw->getStealthLook()==STEALTHLOOK_INVISIBLE) return;
+    const auto &p=*building.getPosition();
+    const auto &g=building.getGeometryInfo();
+    const float a=std::clamp(g.getMajorRadius(),5.f,85.f);
+    const float b=g.getGeomType()==GEOMETRY_BOX ? std::clamp(g.getMinorRadius(),5.f,85.f) : a;
+    const FloodCollapse collapse{{p.x,p.y,p.z},a,b,building.getOrientation(),int(TheGameLogic->getFrame())};
+    LogicThread::callAfterTick([collapse] {
+        if(!enabled() || !TheGameLogic || !visible(collapse.base)) return;
+        historyAt(int(TheGameLogic->getFrame()));
+        auto &s=state();
+        // A GLA building and the hole it leaves can die one tick apart.
+        for(unsigned i=0;i<s.collapseCount;++i)
+            if(distance2(s.collapses[i].base,collapse.base)<4.f) return;
+        if(s.collapseCount<s.collapses.size()) s.collapses[s.collapseCount++]=collapse;
+    });
 }
 
 void flooded(const Object &object) {
@@ -904,6 +938,34 @@ void advanceUndrawnTick() {
     advanceWater(s,int(TheGameLogic->getFrame()),LOGICFRAMES_PER_GAME_SECOND_REAL,nullptr);
 }
 
+static void updateCollapses(State &s,int now,float fps) {
+    unsigned n=0;
+    const auto water=[](float x,float y,float &z){return TheTerrainLogic->isUnderwater(x,y,&z);};
+    for(unsigned i=0;i<s.collapseCount;++i) {
+        auto &c=s.collapses[i];
+        if(!visible(c.base)) continue;
+        const float radius=.5f*(c.major+c.minor);
+        const auto impact=[&](Point p,bool center) {
+            if(!visible(p)) return;
+            if(trace()) std::fprintf(stderr,"flood-structure: tick=%d x=%.1f y=%.1f z=%.1f center=%d\n",
+                now,p.x,p.y,p.z,int(center));
+            // On a rising water table without a dam grid use a surface ripple.
+            if(center && !s.next.flow.strength)
+                s.history.add({p,radius,now,Debris,false,true},fps);
+            if(TheGlobalData->m_waterSplashes) {
+                const float size=std::clamp(.65f+.023f*radius,.8f,2.f)*(center ? 1.f : .68f);
+                emit(p,size,.8f+.6f*size,false);
+            }
+        };
+        if(!c.step(now,fps,water,impact)) continue;
+        const float strength=c.foam(now,fps);
+        if(strength>0 && visible(c.foamAt))
+            s.next.foam[s.next.foamCount++]={c.foamAt,radius,strength};
+        s.collapses[n++]=c;
+    }
+    s.collapseCount=n;
+}
+
 void beginFields(int now) {
     auto &s=state();
     const float fps=LOGICFRAMES_PER_GAME_SECOND_REAL;
@@ -926,6 +988,8 @@ void beginFields(int now) {
         s.entries[n++]=e;
     }
     s.entryCount=n;
+    if(!TheGlobalData->m_floodPhysics) s.collapseCount=0;
+    if(s.collapseCount) updateCollapses(s,now,fps);
     for(unsigned i=0;i<s.history.count;++i) {
         auto &p=s.history.pulses[i];
         if(p.kind==Disabled || !visible(p.at)) continue;

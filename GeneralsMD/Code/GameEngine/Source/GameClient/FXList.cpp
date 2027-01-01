@@ -71,15 +71,22 @@
 FXListStore *TheFXListStore = NULL;					///< the FXList store definition
 
 //-------------------------------------------------------------------------------------------------
-// Nested bone FX execute in their parent's client-only crash context. Deferred calls capture it,
-// so changing the preference before the queue drains is handled at execution, nugget by nugget.
-static thread_local Bool theAircraftCrashFX = FALSE;
-class AircraftCrashFXScope
+// Capture the cause before a dying source can be removed at tick end.
+// Nested lists at bones inherit it, including lists deferred to the client.
+struct FXDeathContext
 {
-	Bool m_previous;
+	Bool aircraftCrash, flooded;
+	bool hideVisuals() const {
+		return flooded || (aircraftCrash && !AircraftEffects_surfaceEffectsEnabled());
+	}
+};
+static thread_local FXDeathContext theDeathFX = {};
+class DeathFXScope
+{
+	FXDeathContext m_previous;
 public:
-	explicit AircraftCrashFXScope(Bool crash) : m_previous(theAircraftCrashFX) { theAircraftCrashFX = crash; }
-	~AircraftCrashFXScope() { theAircraftCrashFX = m_previous; }
+	explicit DeathFXScope(FXDeathContext death) : m_previous(theDeathFX) { theDeathFX = death; }
+	~DeathFXScope() { theDeathFX = m_previous; }
 };
 
 static void adjustVector(Coord3D *vec, const Matrix3D* mtx)
@@ -747,10 +754,10 @@ protected:
 	{
 		// Prefer a travelling wave at each splash bone. Keep the vertical
 		// spray and fall back to the authored decals away from water.
-		if (m_wreckWave && !theAircraftCrashFX && WaterInteractions::debrisSplash(*primary)) return;
+		if (m_wreckWave && !theDeathFX.aircraftCrash && WaterInteractions::debrisSplash(*primary)) return;
 		// Only replace dirt at the point of contact. The light, sound,
 		// projectile and any effects on a bridge deck still play.
-		if (m_landParticle && !theAircraftCrashFX && WaterInteractions::enabled() && TheTerrainLogic) {
+		if (m_landParticle && !theDeathFX.aircraftCrash && WaterInteractions::enabled() && TheTerrainLogic) {
 			Real level=0;
 			if (TheTerrainLogic->isUnderwater(primary->x,primary->y,&level) &&
 				primary->z<=level+2.f && !(primary->z>level && TheTerrainLogic->findBridgeAt(primary)))
@@ -771,7 +778,7 @@ protected:
 				ParticleSystem *sys = TheParticleSystemManager->createParticleSystem(tmp);
 				if (sys)
 				{
-					if (theAircraftCrashFX) sys->setAircraftSurfaceEffect();
+					if (theDeathFX.aircraftCrash) sys->setAircraftSurfaceEffect();
 					Coord3D newPos;
 					Real radius = m_radius.getValue();
 					Real angle = GameClientRandomValueReal( 0.0f, 2.0f * PI );
@@ -1078,10 +1085,11 @@ void FXList::leaveBlastMark(const Coord3D *at) const
 //-------------------------------------------------------------------------------------------------
 void FXList::doFXPos(const Coord3D *primary, const Matrix3D* primaryMtx, const Real primarySpeed, const Coord3D *secondary, FXRadii radii, Bool aircraftCrash, ObjectID source ) const
 {
-	aircraftCrash = aircraftCrash || theAircraftCrashFX;
+	const FXDeathContext death = {aircraftCrash || theDeathFX.aircraftCrash, theDeathFX.flooded ||
+		(source != INVALID_ID && TheGameLogic && WaterInteractions::floodedStructure(TheGameLogic->findObjectByID(source)))};
 	if (!LogicThread::defersEffects())
 	{
-		doFXPosNow(primary, primaryMtx, primarySpeed, secondary, radii, aircraftCrash, source);
+		doFXPosNow(primary, primaryMtx, primarySpeed, secondary, radii, death, source);
 		return;
 	}
 
@@ -1092,8 +1100,8 @@ void FXList::doFXPos(const Coord3D *primary, const Matrix3D* primaryMtx, const R
 	const Matrix3D mtx = hasMtx ? *primaryMtx : Matrix3D(1);
 	const Bool hasSecondary = secondary != NULL;
 	const Coord3D s = hasSecondary ? *secondary : p;
-	LogicThread::callAfterTick( [this, p, hasMtx, mtx, primarySpeed, hasSecondary, s, radii, aircraftCrash, source]() {
-		doFXPosNow(&p, hasMtx ? &mtx : NULL, primarySpeed, hasSecondary ? &s : NULL, radii, aircraftCrash, source);
+	LogicThread::callAfterTick( [this, p, hasMtx, mtx, primarySpeed, hasSecondary, s, radii, death, source]() {
+		doFXPosNow(&p, hasMtx ? &mtx : NULL, primarySpeed, hasSecondary ? &s : NULL, radii, death, source);
 	} );
 }
 
@@ -1109,9 +1117,9 @@ static Matrix3D waterBlastTransform(const Matrix3D &shot, const Coord3D &surface
 	return result;
 }
 
-void FXList::doFXPosNow(const Coord3D *primary, const Matrix3D* primaryMtx, const Real primarySpeed, const Coord3D *secondary, FXRadii radii, Bool aircraftCrash, ObjectID source ) const
+void FXList::doFXPosNow(const Coord3D *primary, const Matrix3D* primaryMtx, const Real primarySpeed, const Coord3D *secondary, FXRadii radii, FXDeathContext death, ObjectID source ) const
 {
-	AircraftCrashFXScope crashScope(aircraftCrash);
+	DeathFXScope scope(death);
 	LOGIC_CENSUS( CENSUS_FXLIST );
 	if (ThePartitionManager->getShroudStatusForPlayer(TheObserverCamera.getShroudPlayerIndex(), primary) != CELLSHROUD_CLEAR)
 		return;
@@ -1119,7 +1127,7 @@ void FXList::doFXPosNow(const Coord3D *primary, const Matrix3D* primaryMtx, cons
 	// Keep sound, camera shake, marks and the physical disturbance at the
 	// actual blast. Only its visible components share the water entry.
 	Coord3D surface;
-	const bool wet = !aircraftCrash && source != INVALID_ID &&
+	const bool wet = !death.aircraftCrash && !death.flooded && source != INVALID_ID &&
 		WaterInteractions::blastOrigin(source, *primary, surface) && TheGlobalData->m_waterSplashes;
 	Matrix3D surfaceMtx;
 	if (wet && primaryMtx) surfaceMtx = waterBlastTransform(*primaryMtx, surface);
@@ -1127,7 +1135,7 @@ void FXList::doFXPosNow(const Coord3D *primary, const Matrix3D* primaryMtx, cons
 		secondary->y == primary->y && secondary->z == primary->z;
 	for (FXNuggetList::const_iterator it = m_nuggets.begin(); it != m_nuggets.end(); ++it)
 	{
-		if (aircraftCrash && !AircraftEffects_surfaceEffectsEnabled() && (*it)->isVisual()) continue;
+		if (death.hideVisuals() && (*it)->isVisual()) continue;
 		if (wet && (*it)->isVisual() && !(*it)->isDryGroundVisual())
 		{
 			// AtTarget systems may use the same detonation as their secondary.
@@ -1136,7 +1144,7 @@ void FXList::doFXPosNow(const Coord3D *primary, const Matrix3D* primaryMtx, cons
 		else
 			(*it)->doFXPos(primary, primaryMtx, primarySpeed, secondary, radii);
 	}
-	if (aircraftCrash && !AircraftEffects_surfaceEffectsEnabled()) return;
+	if (death.hideVisuals()) return;
 	leaveBlastMark(primary);
 	if (m_splashRadius > 0.0f)
 		TheGameClient->splashInWater(primary, m_splashRadius);
@@ -1160,7 +1168,8 @@ Bool FXList::doFXAircraftCrashBlast(const FXList *fx, const Object *helper)
 //-------------------------------------------------------------------------------------------------
 void FXList::doFXObj(const Object* primary, const Object* secondary, Bool aircraftImpact, Bool emitSplash, Bool aircraftCrash) const
 {
-	aircraftCrash = aircraftCrash || theAircraftCrashFX;
+	const FXDeathContext death = {aircraftCrash || theDeathFX.aircraftCrash,
+		theDeathFX.flooded || WaterInteractions::floodedStructure(primary)};
 	FXObjectView p = {}, s = {};
 	if (primary)
 		p.take(primary);
@@ -1175,20 +1184,20 @@ void FXList::doFXObj(const Object* primary, const Object* secondary, Bool aircra
 	// LOGIC-THREAD.md phase 2, M5: inside a tick the FX plays after it, as the objects stood here
 	if (!LogicThread::defersEffects())
 	{
-		doFXObjNow(primary ? &p : NULL, secondary ? &s : NULL, primary, aircraftImpact, emitSplash, aircraftCrash);
+		doFXObjNow(primary ? &p : NULL, secondary ? &s : NULL, primary, aircraftImpact, emitSplash, death);
 		return;
 	}
 	const Bool hasPrimary = primary != NULL;
 	const Bool hasSecondary = secondary != NULL;
-	LogicThread::callAfterTick( [this, p, s, hasPrimary, hasSecondary, aircraftImpact, emitSplash, aircraftCrash]() {
-		doFXObjNow(hasPrimary ? &p : NULL, hasSecondary ? &s : NULL, hasPrimary ? TheGameLogic->findObjectByID(p.id) : NULL, aircraftImpact, emitSplash, aircraftCrash);
+	LogicThread::callAfterTick( [this, p, s, hasPrimary, hasSecondary, aircraftImpact, emitSplash, death]() {
+		doFXObjNow(hasPrimary ? &p : NULL, hasSecondary ? &s : NULL, hasPrimary ? TheGameLogic->findObjectByID(p.id) : NULL, aircraftImpact, emitSplash, death);
 	} );
 }
 
 //-------------------------------------------------------------------------------------------------
-void FXList::doFXObjNow(const FXObjectView* primary, const FXObjectView* secondary, const Object* primaryObject, Bool aircraftImpact, Bool emitSplash, Bool aircraftCrash) const
+void FXList::doFXObjNow(const FXObjectView* primary, const FXObjectView* secondary, const Object* primaryObject, Bool aircraftImpact, Bool emitSplash, FXDeathContext death) const
 {
-	AircraftCrashFXScope crashScope(aircraftCrash);
+	DeathFXScope scope(death);
 	LOGIC_CENSUS( CENSUS_FXLIST );
 	if (primary)
 	{
@@ -1245,7 +1254,7 @@ void FXList::doFXObjNow(const FXObjectView* primary, const FXObjectView* seconda
 
 	// Some projectiles put their blast in a death FX list instead of the weapon.
 	Coord3D surface;
-	const bool hitWater = primary && !aircraftCrash && !aircraftImpact &&
+	const bool hitWater = primary && !death.aircraftCrash && !death.flooded && !aircraftImpact &&
 		WaterInteractions::blastOrigin(primary->id, primary->position, surface);
 	const bool wetProjectile = hitWater && TheGlobalData->m_waterSplashes;
 	// A neighbouring shell can destroy a round after it enters the water.
@@ -1262,7 +1271,7 @@ void FXList::doFXObjNow(const FXObjectView* primary, const FXObjectView* seconda
 
 	for (FXNuggetList::const_iterator it = m_nuggets.begin(); it != m_nuggets.end(); ++it)
 	{
-		if (aircraftCrash && !AircraftEffects_surfaceEffectsEnabled() && (*it)->isVisual()) continue;
+		if (death.hideVisuals() && (*it)->isVisual()) continue;
 		if (wetImpact && (*it)->isDryGroundVisual(!emitSplash)) continue;
 		if (submergedMissileDeath && (*it)->isVisual()) continue;
 
@@ -1270,7 +1279,7 @@ void FXList::doFXObjNow(const FXObjectView* primary, const FXObjectView* seconda
 		const bool atSurface = wetProjectile && (*it)->isVisual() && !(*it)->isDryGroundVisual();
 		(*it)->doFXObj(atSurface ? &visual : primary, secondary);
 	}
-	if (primary && !wetImpact && (!aircraftCrash || AircraftEffects_surfaceEffectsEnabled()))
+	if (primary && !wetImpact && !death.hideVisuals())
 	{
 		leaveBlastMark(&primary->position);
 		if (m_splashRadius > 0.0f)

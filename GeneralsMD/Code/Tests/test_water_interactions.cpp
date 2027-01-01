@@ -469,6 +469,48 @@ TEST(flood_render_copy_tapers_exposed_banks_and_reconstructs_a_settled_pool) {
     CHECK(!field.update(g,flow,37,true,wet,bed));
 }
 
+TEST(flood_collapse_tracks_the_crest_across_each_face_once) {
+    for(float fps:rates) {
+        FloodCollapse c{{100,200,10},40,20,1.57079633f,13};
+        int count=0,centers=0;
+        float front=160,level=22;
+        const auto water=[&](float,float y,float &z){z=level;return y<=front;};
+        const auto spray=[&](Point p,bool center) {
+            CHECK(p.y<=front && p.z==level);
+            ++count;
+            if(center) ++centers;
+        };
+        CHECK(c.step(13,fps,water,spray) && !count && c.contact<0);
+        front=170;
+        level=10;
+        CHECK(c.step(14,fps,water,spray) && !count);
+        level=15;
+        CHECK(c.step(15,fps,water,spray) && count==1 && !centers && c.contact==15);
+        CHECK(c.foamAt.y==168.f && c.foam(15,fps)==1.f);
+        CHECK(c.step(15,fps,water,spray) && count==1);
+        front=201;
+        CHECK(c.step(16,fps,water,spray) && count==4 && centers==1);
+        CHECK(c.foamAt.y==200.f);
+        front=240;
+        CHECK(c.step(17,fps,water,spray) && count==5 && centers==1);
+        CHECK(!c.step(16+int(2*fps),fps,water,spray) && count==5);
+    }
+}
+
+TEST(flood_collapse_waits_for_delayed_water_and_expires_if_the_bank_stays_dry) {
+    FloodCollapse c{{0,0,10},20,10,0,0};
+    const auto bank=[](float x,float,float &z){z=16;return x>0;};
+    const auto raised=[](float,float,float &z){z=24;return true;};
+    int count=0;
+    const auto spray=[&](Point,bool){++count;};
+    CHECK(c.step(1,30,bank,spray) && count==1);
+    CHECK(c.step(90,30,bank,spray) && c.foam(90,30)==0 && count==1);
+    auto dry=c;
+    CHECK(!dry.step(151,30,raised,spray) && count==1);
+    CHECK(c.step(103,30,raised,spray) && count==5 && c.foam(103,30)==1.f);
+    CHECK(!c.step(152,30,raised,spray) && count==5);
+}
+
 TEST(flood_foliage_follows_rotated_currents_and_respects_dry_ground_and_shroud) {
     using namespace WaterFlood;
     const Grid grid{49,241,{100,0},{0,1},10,3};
