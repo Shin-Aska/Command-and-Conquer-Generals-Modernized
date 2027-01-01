@@ -258,7 +258,7 @@ static void write_trees(std::string & hlsl, bool grass = false, bool flood = fal
             // The expanded field already draws opaque cutouts at full size.
             swayed.xy += amount*(height*f.bend+.14*f.clump*side);
             swayed.z += amount*.26*f.clump*height;
-            float3 tint = f.colour + tip*f.bloom*float3(.72,.54,.23);
+            float3 tint = lerp(f.colour,float3(1.,.95,.8),.5*tip*f.bloom);
             input.Diffuse.rgb *= lerp(float3(1.,1.,1.),tint,amount);
         }
 )"

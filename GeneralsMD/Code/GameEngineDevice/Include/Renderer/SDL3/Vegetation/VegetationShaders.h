@@ -727,13 +727,11 @@ float4 main([[vk::location(0)]] float2 uv:TEXCOORD0,[[vk::location(1)]] float4 c
 #endif
     float3 tint=c.w<0?float3(.95,.98,1.)*(.57+.59*dot(a.rgb,float3(.28,.59,.13))):a.rgb;
 #ifdef FIELD_DISTANT
-    // Retain the flower heads lost to mip filtering, only on the blooming
-    // half of the flower row and inside the silhouette of the tuft.
+    // Restore petal colour only where the filtered tuft still covers the ground.
     float2 offset=(local-float2(.5,.68))*float2(4.,5.);
     float petal=phase.w*saturate(1.-dot(offset,offset));
     float3 flower=frac(uv.x*4.)<.5 ? float3(1.,.77,.24) : float3(1.,.89,.68);
-    tint=lerp(tint,flower,petal);
-    alpha=max(alpha,petal*.78);
+    tint=lerp(tint,flower,.50*petal);
 #endif
     return float4(c.rgb*tint,alpha);
 #endif

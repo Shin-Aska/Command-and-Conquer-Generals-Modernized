@@ -47,12 +47,12 @@ GrassField grassField(float2 root, uint row, uint variant, float variation, floa
     float3 straw=lerp(float3(1.,.96,.98),float3(1.16,1.06,.93),variation);
     float3 pigment=grain || dry ? straw : row==0 ? float3(1.,1.04,.98) : green;
 
-    // Light the windward tips and attenuate the roots under taller neighbours.
-    // sun.xy points towards the light, sun.z is the live daylight strength.
+    // The atlas already has sunlit tips. Vary their shade as the blades
+    // lean, keeping the roots steady and the brightest tips at atlas level.
     float facing=dot(axis,sun.xy);
-    float sheen=gust*(.22+.14*facing)+.07*max(0.,gust)*abs(facing);
-    float shade=lerp(.70-.13*f.clump,1.02+.15*sun.z,tip);
-    f.colour=pigment*shade*(1.+sun.z*sheen);
+    float shelter=saturate(.5-gust*(.32+.20*facing));
+    float shade=lerp(.70-.13*f.clump,1.,tip);
+    f.colour=min(1.,pigment*shade)*(1.-.30*sun.z*tip*shelter);
     return f;
 }
 )";
