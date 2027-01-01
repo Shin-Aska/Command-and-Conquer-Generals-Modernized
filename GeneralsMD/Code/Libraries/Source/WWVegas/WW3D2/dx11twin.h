@@ -44,7 +44,7 @@ class DX11BufferTwinClass
 public:
 	// Takes the mirror block and the buffer; the context is borrowed and outlives the twin.
 	DX11BufferTwinClass(unsigned char * mirror, unsigned byte_count, ID3D11Buffer * buffer,
-		ID3D11DeviceContext * context, bool dynamic);
+		ID3D11DeviceContext * context, bool dynamic, bool wide_indices = false);
 	~DX11BufferTwinClass();
 
 	// The block a lock hands out.  Offsets into it are byte offsets into the buffer.
@@ -52,6 +52,7 @@ public:
 	unsigned Byte_Count() const { return Byte_Total; }
 	ID3D11Buffer * Buffer() const { return D3D11Buffer; }
 	bool Is_Dynamic() const { return Dynamic; }
+	bool Has_Wide_Indices() const { return WideIndices; }
 
 	// A dynamic buffer mapped for writing with D3D9's own DISCARD or NOOVERWRITE, the way Upload
 	// maps it; null when the device refuses.  The caller writes straight into it, then calls Unmap.
@@ -77,6 +78,7 @@ private:
 	ID3D11Buffer * D3D11Buffer;
 	ID3D11DeviceContext * Context;
 	bool Dynamic;
+	bool WideIndices;
 };
 
 // Null when the device refused the buffer.  The caller owns what comes back.  dynamic is the
@@ -84,7 +86,7 @@ private:
 DX11BufferTwinClass * DX11Twin_Create_Vertex_Buffer(ID3D11Device * device,
 	ID3D11DeviceContext * context, unsigned byte_count, bool dynamic);
 DX11BufferTwinClass * DX11Twin_Create_Index_Buffer(ID3D11Device * device,
-	ID3D11DeviceContext * context, unsigned byte_count, bool dynamic);
+	ID3D11DeviceContext * context, unsigned byte_count, bool dynamic, bool wide_indices = false);
 
 /*
 ** One redirected lock, held for as long as the buffer's own lock object is.

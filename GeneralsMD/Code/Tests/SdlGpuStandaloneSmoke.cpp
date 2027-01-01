@@ -16,6 +16,7 @@
 **	along with this program.  If not, see <http://www.gnu.org/licenses/>.
 */
 // Standalone renderer linkage guard: this TU sees only the public native API and SDL.
+#include "Renderer/SDL3/SdlGpuBackend.h"
 #include "Renderer/SDL3/SdlGpuFrame.h"
 #include "Renderer/SDL3/SdlPipelineCache.h"
 #include "Renderer/SDL3/SdlHardwareRayTracing.h"
@@ -42,6 +43,19 @@ int main(int argc, char **argv)
     if (!SdlPipelineKeyEqual()(key, copy) || SdlPipelineKeyHash()(key) != SdlPipelineKeyHash()(copy)) return 4;
     HardwareRayTracing::SetRequested(false);
     if (HardwareRayTracing::Requested()) return 5;
+    if (argc == 3 && !std::strcmp(argv[1], "--check-extensions")) {
+        // CTest requests sun and water path tracing even in a fallback build.
+        // A path-tracing request also implies the water reflection request.
+        const bool enabled = !std::strcmp(argv[2], "1");
+        if (SdlGpuBackend::Features.RayQueries != enabled ||
+            SdlGpuBackend::HardwareSunRequested() != enabled ||
+            SdlGpuBackend::HardwareWaterRequested() != enabled ||
+            SdlGpuBackend::HardwareWaterPathRequested() != enabled) {
+            std::fprintf(stderr, "Unexpected SDL GPU feature selection (extensions=%d)\n", enabled);
+            return 9;
+        }
+        return 0;
+    }
     if (argc < 2 || std::strcmp(argv[1], "--gpu")) {
         std::puts("SDL GPU standalone API and link smoke passed");
         return 0;

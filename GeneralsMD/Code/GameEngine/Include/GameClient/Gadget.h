@@ -341,6 +341,7 @@ typedef struct _ListEntryRow
 	Int							listHeight;		// calculated total Height at the bottom of this entry
 	Int							height;				// Maintain the height of the row; a Byte wrapped a 4K medal row negative
 	ListEntryCell		*cell;				// Holds the array of ListEntry Cells
+	Bool disabled;                         // Visible, but unavailable in a single-selection list.
 	
 } ListEntryRow;
 
@@ -389,6 +390,15 @@ typedef struct _ListboxData
 	// pixels - a few thousand chat lines or replays - used to wrap these to a negative number and
 	// the scrollbar jumped to the wrong end of the list.
 	Int					displayPos;				// Position of current display entry in pixels
+
+	// Either arrow starts at the first available row when there is no selection.
+	Int nextSelectableRow( Bool down ) const
+	{
+		const Int step = down || selectPos < 0 ? 1 : -1;
+		for( Int row = selectPos < 0 ? 0 : selectPos + step; row >= 0 && row < endPos; row += step )
+			if( !listData[row].disabled ) return row;
+		return -1;
+	}
 
 } ListboxData;
 

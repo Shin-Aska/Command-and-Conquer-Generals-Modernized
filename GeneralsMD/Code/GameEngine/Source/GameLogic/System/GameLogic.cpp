@@ -51,6 +51,7 @@
 #include "Common/LatchRestore.h"
 #include "Common/MapObject.h"
 #include "Common/MatchHistory.h"
+#include "Common/ModManager.h"
 #include "Common/MultiplayerSettings.h"
 #include "Common/PerfTimer.h"
 #include "Common/Player.h"
@@ -89,7 +90,7 @@
 #include "GameClient/ParticleSys.h"
 #include "GameClient/TerrainVisual.h"
 #include "Platform/RenderWarmup.h"
-#if defined(__linux__)
+#if defined(__linux__) || defined(ZH_RENDERER_SDL_VULKAN)
 #include "Platform/RenderTiming.h"
 #endif
 #include "GameClient/View.h"
@@ -375,7 +376,7 @@ GameLogic::GameLogic( void )
 	m_dayNight = FALSE;
 	m_supplyRegrow = FALSE;
 	m_automaticTunnelRouting = FALSE;
-	m_matchRulesVersion = 1;
+	m_matchRulesVersion = MATCH_RULES_VERSION_CURRENT;
 	m_enhancedRulesMask = 0;
 	m_loadedRandomPending = FALSE;
 	m_loadedSleepyPending = FALSE;
@@ -424,7 +425,7 @@ void GameLogic::setDefaults( Bool loadingSaveGame )
 
 //-------------------------------------------------------------------------------------------------
 //-------------------------------------------------------------------------------------------------
-Bool GameLogic::isInSinglePlayerGame( void )
+Bool GameLogic::isInSinglePlayerGame( void ) const
 {
 	return (m_gameMode == GAME_SINGLE_PLAYER ||
 		(TheRecorder && TheRecorder->getMode() == RECORDERMODETYPE_PLAYBACK && TheRecorder->getGameMode() == GAME_SINGLE_PLAYER));
@@ -580,7 +581,7 @@ void GameLogic::reset( void )
 	m_dayNight = FALSE;	// a load sets it from the save before its objects, a new game from its options
 	m_supplyRegrow = FALSE;
 	m_automaticTunnelRouting = FALSE;
-	m_matchRulesVersion = 1;
+	m_matchRulesVersion = MATCH_RULES_VERSION_CURRENT;
 	m_enhancedRulesMask = 0;	// the same
 	DayNight_resetPicture();	// the shadow's darkness back; the next map keeps its own light
 
@@ -1409,7 +1410,7 @@ static void preloadRestoredShortcutImages()
 		if (!image || BitTest(image->getStatus(), IMAGE_STATUS_RAW_TEXTURE)) continue;
 		const AsciiString filename = image->getFilename();
 		if (filename.isNotEmpty() && loaded.insert(filename).second)
-			TheDisplay->preloadImageTexture(filename);
+			TheDisplay->preloadImageTexture(filename, TRUE);
 	}
 }
 
@@ -1421,11 +1422,24 @@ void GameLogic::finishSaveLoadScreen()
 		preloadRestoredShortcutImages();
 		TheDisplay->preloadRenderPipelines(RenderWarmupPhase::FinishMapLoad);
 	}
-	if (!m_loadScreen) return;
-	finishLoadProgress();
-	TheMouse->setVisibility(TRUE);
-	deleteLoadScreen();
-	TheWritableGlobalData->m_loadScreenRender = FALSE;
+	if (m_loadScreen)
+	{
+		finishLoadProgress();
+		TheMouse->setVisibility(TRUE);
+		deleteLoadScreen();
+		TheWritableGlobalData->m_loadScreenRender = FALSE;
+	}
+
+	// The UI resets on load. A saved DISABLE_INPUT still owns campaign input
+	// until the matching ENABLE_INPUT runs, even when loading without a bar.
+#if defined(_DEBUG) || defined(_INTERNAL)
+	if (TheGlobalData->m_disableScriptedInputDisabling) return;
+#endif
+	if (GameEngine_isPacingCinematic())
+	{
+		if (TheInGameUI) TheInGameUI->setInputEnabled(FALSE);
+		if (TheMouse) TheMouse->setVisibility(FALSE);
+	}
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -1638,7 +1652,7 @@ void GameLogic::startNewGame( Bool loadingSaveGame )
 	}  // end if
 
 	m_rankLevelLimit = 1000;	// this is reset every game.
-#if defined(__linux__)
+#if defined(__linux__) || defined(ZH_RENDERER_SDL_VULKAN)
 	if (!loadingSaveGame && !isInShellGame())
 		PosixGpuTimingLoadMarker("load-begin", m_frame);
 #endif
@@ -1782,14 +1796,15 @@ void GameLogic::startNewGame( Bool loadingSaveGame )
   // game, we save the superweapon restrictions in GameLogic::xfer()
   if ( !loadingSaveGame )
   {
+    const Int framesPerMinute = ConvertRetailFrames( 60 * RETAIL_LOGICFRAMES_PER_SECOND );
     if ( TheGameInfo )
     {
       m_superweaponRestriction = TheGameInfo->getSuperweaponRestriction();
-      m_peaceTimeEndFrame = TheGameInfo->getPeaceTime() * 60 * LOGICFRAMES_PER_GAME_SECOND;
+      m_peaceTimeEndFrame = TheGameInfo->getPeaceTime() * framesPerMinute;
       m_unitCap = TheGameInfo->getUnitLimit()
                   ? (UnsignedInt)UnitLimitPerPlayer( TheGameInfo->getNumNonObserverPlayers() ) : 0;
       m_incomeSharing = TheGameInfo->getIncomeSharing();
-      m_techRespawnDelay = TheGameInfo->getTechRespawn() * 60 * LOGICFRAMES_PER_GAME_SECOND;
+      m_techRespawnDelay = TheGameInfo->getTechRespawn() * framesPerMinute;
       m_supplyPileLimit = TheGameInfo->getSupplyPileLimit();
       /* Only the game's own options decide it: the lobby box, or a network game's and a replay's DN
          from the host's string.  -daynight reaches it as TheSkirmishGameInfo's box for an
@@ -1818,8 +1833,13 @@ void GameLogic::startNewGame( Bool loadingSaveGame )
        it is deliberate: an unattended run is nothing but bots, so without this there would be no
        way to watch what the truce does to a match or to prove a change to it still replays. No
        player can reach it - a network game reads the host's options string, not this. */
-    if ( TheGlobalData->m_peaceTime > 0 )
-      m_peaceTimeEndFrame = TheGlobalData->m_peaceTime * 60 * LOGICFRAMES_PER_GAME_SECOND;
+    // New local recordings carry the effective truce, including zero. Legacy replays without
+    // this metadata keep their old behavior; network playback never exposes a local override.
+    const Int replayPeaceTime = TheRecorder ? TheRecorder->getReplayPeaceTime() : -1;
+    if ( replayPeaceTime >= 0 )
+      m_peaceTimeEndFrame = replayPeaceTime * framesPerMinute;
+    else if ( TheGlobalData->m_peaceTime > 0 )
+      m_peaceTimeEndFrame = TheGlobalData->m_peaceTime * framesPerMinute;
   }
 
 	checkForDuplicateColors( game );
@@ -1909,8 +1929,11 @@ void GameLogic::startNewGame( Bool loadingSaveGame )
 	ScenarioDrill_validateContent();
 	// The authored surfaces and map.ini are known. Driver workers can compile while
 	// the loader creates players, objects, pathfinding data and the final water masks.
-	const Bool warmingMap = !isInShellGame() && !m_loadingWithoutScreen && TheGlobalData->m_assetPreloading &&
-		TheDisplay->preloadRenderPipelines(RenderWarmupPhase::BeginMapLoad);
+	// Only the first animated menu has a title interval to spend. Leave
+	// later returns to the shell and the static menu alone.
+	const Bool showingTitle = m_loadScreen && m_loadScreen->isShowingTitle();
+	const Bool preloadMap = (!isInShellGame() || showingTitle) && !m_loadingWithoutScreen && TheGlobalData->m_assetPreloading;
+	const Bool warmingMap = preloadMap && TheDisplay->preloadRenderPipelines(RenderWarmupPhase::BeginMapLoad);
 	// anytime the world's size changes, must reset the partition mgr
 	//ThePartitionManager->init();
 
@@ -2574,7 +2597,7 @@ void GameLogic::startNewGame( Bool loadingSaveGame )
 				team = ThePlayerList->validateTeam(originalOwner);
 
 			// create new object in the world
-			Object *obj = TheThingFactory->newObject( thingTemplate, team ); //, OBJECT_STATUS_LOADING_FROM_MAP );
+			Object *obj = TheThingFactory->newMapObject( thingTemplate, team, pos, angle );
 			if( obj )
 			{
 				if(pMapObj->getFlag(FLAG_DRAWS_IN_MIRROR) || obj->isKindOf(KINDOF_CAN_CAST_REFLECTIONS)) 
@@ -2583,9 +2606,6 @@ void GameLogic::startNewGame( Bool loadingSaveGame )
 					if(draw)
 						draw->setDrawableStatus( DRAWABLE_STATUS_DRAWS_IN_MIRROR );
 				}
-				obj->setOrientation(angle);
-				obj->setPosition( &pos );
-
 				// Do this after positioning the object, because we may place objects in response to keys
 				// in the map object properties.
 				// update this object instance with properties from the map object
@@ -2891,10 +2911,10 @@ void GameLogic::startNewGame( Bool loadingSaveGame )
 	if (!loadingSaveGame) {
 		if (TheTerrainVisual)
 			TheTerrainVisual->prewarmMapRenderData();
-		if (!isInShellGame() && !m_loadingWithoutScreen && TheGlobalData->m_assetPreloading)
+		if (preloadMap)
 			TheDisplay->preloadRenderPipelines(RenderWarmupPhase::FinishMapLoad);
 	}
-#if defined(__linux__)
+#if defined(__linux__) || defined(ZH_RENDERER_SDL_VULKAN)
 	if (!loadingSaveGame && !isInShellGame())
 		PosixGpuTimingLoadMarker("load-ready", m_frame);
 #endif
@@ -2906,7 +2926,7 @@ void GameLogic::startNewGame( Bool loadingSaveGame )
 	// if we're in a load game, don't fade yet; a seat coming back keeps the board up and fades nothing
 	if( loadingSaveGame == FALSE && !( TheNetwork && TheNetwork->isRejoining() ) )
 	{
-		if (m_loadScreen && isInSinglePlayerGame())
+		if (m_loadScreen && (isInSinglePlayerGame() || showingTitle))
 			m_loadScreen->finishLoading();
 		TheTransitionHandler->setGroup("FadeWholeScreen");
 		const UnsignedInt fadeTick = MSEC_PER_SECOND / RETAIL_LOGICFRAMES_PER_SECOND;
@@ -3111,6 +3131,10 @@ void GameLogic::startNewGame( Bool loadingSaveGame )
   }
 
 
+	// Direct map, campaign and replay launches can skip the main menu entirely.
+	// A save still has the rest of its snapshot to restore at this point.
+	if (m_gameMode != GAME_SHELL && !loadingSaveGame)
+		Mods::menuReady();
 }  // end startNewGame
 
 //-----------------------------------------------------------------------------------------
@@ -5274,12 +5298,15 @@ static void peaceTimeTick( void )
 	{
 		const UnsignedInt left = endFrame - now;
 		if( now == 1 )
-			TheInGameUI->message( "GUI:PeaceTimeStarted", (Int)(endFrame / (60 * LOGICFRAMES_PER_GAME_SECOND)) );
+			TheInGameUI->message( "GUI:PeaceTimeStarted", (Int)(endFrame / ConvertRetailFrames( 60 * RETAIL_LOGICFRAMES_PER_SECOND )) );
 		else if( now == endFrame )
 			TheInGameUI->message( "GUI:PeaceTimeOver" );
-		else if( left == 60 * LOGICFRAMES_PER_GAME_SECOND || left == 30 * LOGICFRAMES_PER_GAME_SECOND
-						 || left == 10 * LOGICFRAMES_PER_GAME_SECOND )
-			TheInGameUI->message( "GUI:PeaceTimeRemaining", (Int)(left / LOGICFRAMES_PER_GAME_SECOND) );
+		else
+		{
+			for( Int seconds : { 60, 30, 10 } )
+				if( left == ConvertRetailFrames( seconds * RETAIL_LOGICFRAMES_PER_SECOND ) )
+					TheInGameUI->message( "GUI:PeaceTimeRemaining", seconds );
+		}
 	}
 
 	if( now % LOGICFRAMES_PER_GAME_SECOND != 0 )
@@ -5451,6 +5478,11 @@ static void salvageCrateCall( Object *crate )
 	const Real SALVAGE_CALL_RADIUS = 150.0f;
 
 	if( !crate->isSalvageCrate() || crate->isDestroyed() )
+		return;
+
+	// No owner can pass isForkMapComputer on these maps. Avoid a sorted
+	// radius query for every drop, especially at a busy salvage factory.
+	if( !TheSidesList || !TheSidesList->forkAIMap() )
 		return;
 
 	PartitionFilterAlive alive;
@@ -6513,13 +6545,20 @@ void GameLogic::destroyObject( Object *obj )
 Bool inCRCGen = FALSE;
 void GameLogic::initializeMatchRules(const GameInfo *game, Int recordedGameMode)
 {
-  m_matchRulesVersion = game ? game->getMatchRulesVersion() : 1;
+  m_matchRulesVersion = game ? game->getMatchRulesVersion() : MATCH_RULES_VERSION_CURRENT;
   m_enhancedRulesMask = game ? game->getEnhancedRulesMask() : 0;
   m_automaticTunnelRouting = game && game->getAutomaticTunnelRouting();
   m_supplyRegrow = game && game->getSupplyRegrow();
   m_proRules = game && game->getProRules()
     && (recordedGameMode == GAME_LAN || recordedGameMode == GAME_INTERNET
         || (recordedGameMode == GAME_SKIRMISH && m_matchRulesVersion >= 1));
+}
+
+Bool GameLogic::isRepeatProductionAllowed( void ) const
+{
+  // Repeat orders were unconditional before version 2. Leave the recorded mask
+  // untouched, since historical checksums include its exact value.
+  return m_matchRulesVersion < 2 || isInSinglePlayerGame() || isMatchRuleEnabled(MATCH_RULE_REPEAT_PRODUCTION);
 }
 
 UnsignedInt GameLogic::getCRC( Int mode, AsciiString deepCRCFileName )
@@ -7262,8 +7301,9 @@ void GameLogic::prepareLogicForObjectLoad( void )
 		// get next
 		next = obj->getNextObject();
 
-		// is this a bridge object?
-		if( obj->isKindOf( KINDOF_BRIDGE ) )
+		// Map loading also creates landmark bridges from IsBridge alone. Remove those
+		// temporary objects before restoring the saved bridges and their IDs.
+		if( obj->isKindOf( KINDOF_BRIDGE ) || obj->getTemplate()->isBridge() )
 		{
 			Bridge *bridge = TheTerrainLogic->findBridgeAt( obj->getPosition() );
 
@@ -7876,7 +7916,8 @@ void GameLogic::xfer( Xfer *xfer )
     xfer->xferBool( &m_automaticTunnelRouting );
     xfer->xferInt( &m_matchRulesVersion );
     xfer->xferUnsignedInt( &m_enhancedRulesMask );
-    if (m_matchRulesVersion < 0 || m_matchRulesVersion > 1 || (m_enhancedRulesMask & ~MATCH_RULE_SUPPORTED_MASK) != 0)
+    const UnsignedInt supported = m_matchRulesVersion < 2 ? MATCH_RULE_LEGACY_MASK : MATCH_RULE_SUPPORTED_MASK;
+    if (m_matchRulesVersion < 0 || m_matchRulesVersion > MATCH_RULES_VERSION_CURRENT || (m_enhancedRulesMask & ~supported) != 0)
       throw XFER_INVALID_VERSION;
   }
   else if ( xfer->getXferMode() == XFER_LOAD )

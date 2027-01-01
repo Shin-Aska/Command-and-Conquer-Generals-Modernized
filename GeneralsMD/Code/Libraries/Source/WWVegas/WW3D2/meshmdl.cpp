@@ -137,6 +137,7 @@ MeshModelClass & MeshModelClass::operator = (const MeshModelClass & that)
 		// The mesh will be initialized to rendering system the next time it is rendered.
 		TheDX8MeshRenderer.Unregister_Mesh_Type(this);
 
+		Discard_Detail();
 		MeshGeometryClass::operator = (that);
 
 		*DefMatDesc = *(that.DefMatDesc);
@@ -166,6 +167,7 @@ MeshModelClass & MeshModelClass::operator = (const MeshModelClass & that)
 
 void MeshModelClass::Reset(int polycount,int vertcount,int passcount)
 {
+	Discard_Detail();
 	//DMS - We must delete the gapfiller object BEFORE the geometry is reset.  Otherwise,
 	// the number of stages and passes gets reset and the gapfiller cannot deallocate properly.
 	delete GapFiller;
@@ -217,6 +219,7 @@ void MeshModelClass::Register_For_Rendering()
 
 void MeshModelClass::Replace_Texture(TextureClass* texture,TextureClass* new_texture)
 {
+	Discard_Detail();
 	WWASSERT(texture);
 	WWASSERT(new_texture);
 	for (int stage=0;stage<MeshMatDescClass::MAX_TEX_STAGES;++stage) {
@@ -245,6 +248,7 @@ void MeshModelClass::Replace_Texture(TextureClass* texture,TextureClass* new_tex
 
 void MeshModelClass::Replace_VertexMaterial(VertexMaterialClass* vmat,VertexMaterialClass* new_vmat)
 {
+	Discard_Detail();
 	WWASSERT(vmat);
 	WWASSERT(new_vmat);
 	
@@ -302,6 +306,7 @@ void MeshModelClass::Shadow_Render(SpecialRenderInfoClass & rinfo,const Matrix3D
 
 void MeshModelClass::Make_Geometry_Unique()
 {
+	Discard_Detail();
 	WWASSERT(Vertex);
 
 	ShareBufferClass<Vector3> * unique_verts = NEW_REF(ShareBufferClass<Vector3>,(*Vertex));
@@ -321,11 +326,13 @@ void MeshModelClass::Make_Geometry_Unique()
 
 void MeshModelClass::Make_UV_Array_Unique(int pass,int stage)
 {
+	Discard_Detail();
 	CurMatDesc->Make_UV_Array_Unique(pass,stage);
 }
 
 void MeshModelClass::Make_Color_Array_Unique(int array_index)
 {
+	Discard_Detail();
 	CurMatDesc->Make_Color_Array_Unique(array_index);
 }
 
@@ -333,6 +340,7 @@ void MeshModelClass::Enable_Alternate_Material_Description(bool onoff)
 {
 	if ((onoff == true) && (AlternateMatDesc != NULL)) {
 		if (CurMatDesc != AlternateMatDesc) {
+			Discard_Detail();
 			CurMatDesc = AlternateMatDesc;
 			
 			if (Get_Flag(SORT) && WW3D::Is_Munge_Sort_On_Load_Enabled())
@@ -346,6 +354,7 @@ void MeshModelClass::Enable_Alternate_Material_Description(bool onoff)
 		}
 	} else {
 		if (CurMatDesc != DefMatDesc) {
+			Discard_Detail();
 			CurMatDesc = DefMatDesc;
 
 			if (Get_Flag(SORT) && WW3D::Is_Munge_Sort_On_Load_Enabled())
@@ -439,8 +448,8 @@ template <> inline unsigned int HashTemplateKeyClass<TriangleSide>::Get_Hash_Val
 
 struct SideIndexInfo
 {
-	unsigned short vidx1;
-	unsigned short vidx2;
+	unsigned vidx1;
+	unsigned vidx2;
 	unsigned polygon_index;
 	SideIndexInfo() {}
 	SideIndexInfo(int i) { WWASSERT(0); }

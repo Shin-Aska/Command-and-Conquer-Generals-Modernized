@@ -26,6 +26,7 @@
 #include "SdlCreationLog.h"
 #include "Platform/EngineShaderName.h"
 #include "Platform/RendererName.h"
+#include "Platform/GraphicsAdapters.h"
 #include "PosixImageOps.h"
 #include "PosixResources9.h"
 #include "SdlGpuFrame.h"
@@ -180,6 +181,8 @@ PosixDevice9::~PosixDevice9()
 	// cache is alive; if command acquisition fails, explicitly discard CPU packets before freeing them.
 	if (Gpu && Gpu->Has_Pending_Work() && !Gpu->Flush() && Gpu->Has_Pending_Work())
 		Gpu->Discard_Pending_Work_For_Teardown();
+	Vegetation.reset();
+	Skins.reset();
 	if (Gpu) Gpu->Release_Owner_Hooks_For_Teardown();
 	Release_Post();
 	// The retained source must die while its resource mirror/lifetime callback is alive.
@@ -227,9 +230,7 @@ PosixDevice9::~PosixDevice9()
 	delete Samplers;
 	delete Programs;
 	delete Mirrors;
-#if defined(ZH_SDL_GPU_VULKAN_SIDECAR)
 	WaterBank.reset();
-#endif
 	delete Gpu;
 	Adapter->Release();
 }
@@ -248,11 +249,8 @@ RenderResult PosixDevice9::Create_Gpu_Frame(bool offscreen)
 		return D3D_OK;		// -headless: no GPU device at all
 	}
 	Clear_Staged_Vertex();
-#if defined(ZH_SDL_GPU_VULKAN_SIDECAR)
-    const bool optionalRayQuery = true; // make live UI capability available without changing adapter choice
-#else
-    const bool optionalRayQuery = false;
-#endif
+	// Let the backend expose ray support to the UI without changing the adapter choice.
+	constexpr bool optionalRayQuery = true;
 #if defined(_WIN32)
 	SDL_Window *presentationWindow = nullptr;
 	if (Window) {
@@ -274,18 +272,31 @@ RenderResult PosixDevice9::Create_Gpu_Frame(bool offscreen)
 #else
 	SDL_Window *presentationWindow = reinterpret_cast<SDL_Window *>(Window);
 #endif
-	Gpu = SdlGpuFrame::Create_With_Diagnostics(presentationWindow, Parameters.BackBufferWidth, Parameters.BackBufferHeight,
-		error.Message, optionalRayQuery, error.DriverFailed);
-	if (Gpu == NULL) {
+	auto &adapters = GraphicsAdapters::current();
+	const auto createFrame = [&]() {
+		Gpu = SdlGpuFrame::Create_With_Diagnostics(presentationWindow, Parameters.BackBufferWidth, Parameters.BackBufferHeight,
+			error.Message, optionalRayQuery, error.DriverFailed, &adapters);
+		if (!Gpu) return false;
+		if (Gpu->Configure_Presentation(Parameters.PresentationInterval != D3DPRESENT_INTERVAL_IMMEDIATE)) return true;
+		error.Message = std::string("cannot configure window presentation: ") + SDL_GetError();
+		delete Gpu;
+		Gpu = NULL;
+		return false;
+	};
+	if (!createFrame() && !adapters.preferred.empty()) {
+		// A card can pass enumeration but fail to create a device or claim this window.
+		fprintf(stderr, "Selected GPU failed: %s. Retrying automatic selection.\n", error.Message.c_str());
+		adapters = {};
+		error = {};
+		createFrame();
+	}
+	if (!Gpu) {
 		fprintf(stderr, "PosixDevice9: SDL GPU frame creation failed: %s\n", error.Message.c_str());
 		return D3DERR_NOTAVAILABLE;
 	}
-	if (!Gpu->Configure_Presentation(Parameters.PresentationInterval != D3DPRESENT_INTERVAL_IMMEDIATE)) {
-		error.Message = std::string("cannot configure window presentation: ") + SDL_GetError();
-		fprintf(stderr, "PosixDevice9: %s\n", error.Message.c_str());
-		delete Gpu;
-		Gpu = NULL;
-		return D3DERR_NOTAVAILABLE;
+	if (adapters.indexOf(adapters.preferred) < 0) {
+		fprintf(stderr, "Selected GPU unavailable. Using automatic selection.\n");
+		adapters.preferred.clear();
 	}
 	Set_Renderer_Name(SDL_GetGPUDeviceDriver(Gpu->Device()));
 	GpuDeviceGeneration = Gpu->Device_Generation();
@@ -551,7 +562,17 @@ void PosixDevice9::Release_Surfaces()
 
 RenderResult PosixDevice9::TestCooperativeLevel()
 {
-	return D3D_OK;		// never lost: there is no exclusive mode to lose
+	// The Vulkan backend latches the first terminal failure per device.
+	// Minimize, resize and swapchain replacement remain recoverable.
+	if (Gpu && Gpu->Device()) {
+		const auto props = SDL_GetGPUDeviceProperties(Gpu->Device());
+		auto *failed = static_cast<SDL_AtomicInt *>(SDL_GetPointerProperty(props, "gm.vulkan.failed", nullptr));
+		if (failed && SDL_GetAtomicInt(failed)) {
+			SDL_SetError("%s", SDL_GetStringProperty(props, "gm.vulkan.error", "GPU device failure"));
+			return D3DERR_DRIVERINTERNALERROR;
+		}
+	}
+	return D3D_OK;
 }
 
 unsigned int PosixDevice9::GetAvailableTextureMem()
@@ -662,6 +683,9 @@ RenderResult PosixDevice9::Reset(D3DPRESENT_PARAMETERS *parameters)
 	Shore_End();
 	Clear_Sun_Shadow();
 	Sun.reset();
+	Vegetation.reset();
+	// The storage belongs to the device, independent of render target size.
+	SkinBinding = {};
 	// A failed flush must never drop these bindings: a standalone target can have no other owner,
 	// while the retained batch still references its mirror. Resize has now submitted that batch.
 	Release_Surfaces();
@@ -708,15 +732,14 @@ RenderResult PosixDevice9::Present(const RenderRect *, const RenderRect *, Rende
 			Sdl_Creation_Log_Line(line);
 		}
 		last_present = now;
-		// The frame's lines, written here outside the draws and the present that are timed.
-		Sdl_Creation_Log_Flush();
+		// The frame interval includes the time between draws and presentation.
+		if (!Timing_Defers_Log()) Sdl_Creation_Log_Flush();
 	}
 	const bool timing = Timing_Is_Asked();
 	const Uint64 present_start = timing ? SDL_GetTicksNS() : 0;
 	const bool presented = Gpu->Present(reinterpret_cast<const uint16_t (*)[256]>(&GammaRamp));
-#if defined(ZH_SDL_GPU_VULKAN_SIDECAR)
+	if (presented && Skins && !Gpu->Has_Pending_Work()) Skinning::Presented(Skins.get());
 	if (Water_Bank_Is_Asked()) Water_Bank_Present(presented);
-#endif
 	if (timing) {
 		Timing_Present((double)(SDL_GetTicksNS() - present_start) / 1.0e6, DrawsRecorded - TimingDrawsAtPresent);
 		TimingDrawsAtPresent = DrawsRecorded;
@@ -726,7 +749,9 @@ RenderResult PosixDevice9::Present(const RenderRect *, const RenderRect *, Rende
 		static bool said = false;
 		if (!said) {
 			said = true;
-			fprintf(stderr, "PosixDevice9::Present: the GPU refused the frame\n");
+			const auto props = SDL_GetGPUDeviceProperties(Gpu->Device());
+			fprintf(stderr, "PosixDevice9::Present: the GPU refused the frame: %s\n",
+				SDL_GetStringProperty(props, "gm.vulkan.error", SDL_GetError()));
 		}
 		return D3DERR_DRIVERINTERNALERROR;
 	}

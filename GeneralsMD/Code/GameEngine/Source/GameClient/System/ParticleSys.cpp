@@ -55,6 +55,8 @@
 #include "GameClient/View.h"
 #include "GameClient/ParticleSys.h"
 #include "GameClient/AircraftWaterImpact.h"
+#include "GameClient/WaterInteractions.h"
+#include "GameClient/VegetationEffects.h"
 #include "GameClient/AircraftEffects.h"
 #include "GameClient/ParticleClosedForm.h"
 #include "GameClient/Shadow.h"
@@ -88,6 +90,13 @@ static UnsignedInt particleTimerFrames( Real value )
 	if( !(value > -1.0f) || !(value < (Real)never) )
 		return never;
 	return (UnsignedInt)value;
+}
+
+UnsignedInt ParticleInfo::lifetimeFrames( Real value )
+{
+	// Zero is an explicit infinite lifetime. A positive flash must expire even
+	// when its sampled duration is shorter than a single simulation frame.
+	return value > 0.0f && value < 1.0f ? 1u : particleTimerFrames( value );
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -1058,6 +1067,14 @@ void Particle::xfer( Xfer *xfer )
 
 }  // end xfer
 
+// Old saves can contain a permanent flash from a strictly positive range.
+// Preserve explicit zero lifetimes and the remaining time of finite particles.
+void Particle::restoreSubframeLifetime( Real minimum )
+{
+	if (m_lifetime == 0 && m_lifetimeLeft == 0 && minimum > 0.0f && minimum < 1.0f)
+		m_lifetime = m_lifetimeLeft = 1;
+}
+
 // ------------------------------------------------------------------------------------------------
 /** Load post process */
 // ------------------------------------------------------------------------------------------------
@@ -1667,6 +1684,27 @@ void ParticleSystem::buildClientPart( Bool createSlaves )
 	if (!m_initialDelaySet)
 		m_delayLeft = delay;
 
+	// A fast tick moves a jet farther and leaves fewer shots along the sweep.
+	// Let the existing trail spread its burst over that travel, starting at the muzzle.
+	const Real step = GAME_SPEED_READ.perFrameRate;
+	if (step > 1.f && sysTemplate->isFireLook() && TheGlobalData && !TheGlobalData->m_classicGraphics &&
+		FireSmokePolicy::flameJet(sysTemplate->getName().str()))
+	{
+		if (!m_initialDelaySet && m_delayLeft == 1)
+			m_delayLeft = 0;
+		// Cover the distance per tick, with at most 50% extra for the wider shot spacing.
+		const Real density = min(6.f, step * min(step, 1.5f));
+		m_burstCount.setRange(m_burstCount.getMinimumValue() * density, m_burstCount.getMaximumValue() * density,
+		                      m_burstCount.getDistributionType());
+		// Birth consumes a tick and the final tick fades to zero. When a
+		// step spans more than one two-frame firing cycle, keep a third
+		// visible tick so the back of a jet survives until its tip arrives.
+		const Real minLife = ceilf((step > 2.f ? 5.f : 4.f) * step);
+		auto &life = m_lifetime.raw();
+		life.setRange(max(minLife, life.getMinimumValue()), max(minLife, life.getMaximumValue()),
+		              life.getDistributionType());
+	}
+
 	m_startTimestamp = TheGameClient->getFrame();
 
 	m_windMotionStartAngle = GameClientRandomValueReal( m_windMotionStartAngleMin, m_windMotionStartAngleMax );
@@ -1785,6 +1823,17 @@ void ParticleSystem::setAircraftSurfaceEffect()
 {
 	m_aircraftSurfaceEffect = TRUE;
 	if (m_slaveSystem) m_slaveSystem->setAircraftSurfaceEffect();
+}
+
+void ParticleSystem::applyWaterLighting(Real brightness, Bool steam)
+{
+	m_waterSplashLit = !steam;
+	for (auto &key : m_colorKey)
+	{
+		key.color.red *= brightness;
+		key.color.green *= brightness;
+		key.color.blue *= brightness;
+	}
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -2301,11 +2350,14 @@ Particle *ParticleSystem::createParticle( const ParticleInfo *info,
 		// Refuse fresh combustion smoke before either the CPU allocation or the GPU pool.
 		// Keep the forced save-load path above intact: existing puffs still age and disperse.
 		// Slave particles carry their master's world emitter position in ParticleInfo too.
+		// A missile can travel several more ticks to the lake bed. End its
+		// exhaust at entry and let the part already in the air dissipate.
+		const bool trail = priority == WEAPON_TRAIL && isUsingStreak() && hasRiddenObject() && WaterInteractions::enabled();
 		if (!TheGlobalData->m_classicGraphics && TheTerrainLogic && m_shaderType == ALPHA
-				&& FireSmokePolicy::knownSource(m_template->getName().str()))
+				&& (trail || FireSmokePolicy::knownSource(m_template->getName().str())))
 		{
 			Real waterZ = 0.0f;
-			const Coord3D &emitter = info->m_emitterPos;
+			const Coord3D &emitter = trail ? info->m_pos : info->m_emitterPos;
 			const Bool hasWater = TheTerrainLogic->isUnderwater(emitter.x, emitter.y, &waterZ);
 			if (FireSmokePolicy::submerged(hasWater, emitter.z, waterZ))
 				return NULL;
@@ -2545,7 +2597,7 @@ const ParticleInfo *ParticleSystem::generateParticleInfo( Int particleNum, Int p
 	info.m_angleZ = m_angleZ.getValue();
 	info.m_angularRateZ = m_angularRateZ.getValue();
 
-	info.m_lifetime = particleTimerFrames( m_lifetime.getValue() );
+	info.m_lifetime = ParticleInfo::lifetimeFrames( m_lifetime.getValue() );
 
 	info.m_size = m_startSize.getValue()*m_sizeCoeff*TheGlobalData->m_particleScale;
 	info.m_sizeRate = m_sizeRate.getValue()*m_sizeCoeff*TheGlobalData->m_particleScale;
@@ -2623,14 +2675,15 @@ const ParticleInfo *ParticleSystem::generateParticleInfo( Int particleNum, Int p
 }
 
 // ------------------------------------------------------------------------------------------------
-/** Admit a due crash foam burst against the live scene at the sync point. */
+/** Admit delayed impact foam and return rings against the live scene at the sync point. */
 // ------------------------------------------------------------------------------------------------
 void ParticleSystem::takeAircraftWaterFoamForUpdate()
 {
 	if (m_aircraftWaterFoamRadius <= 0 || m_delayLeft || m_burstDelayLeft || m_isDestroyed || m_isStopped) return;
 	m_aircraftWaterFoamFrame = TheGameLogic->getFrame();
 	m_aircraftWaterFoamAdmitted = FALSE;
-	if (!TheGlobalData->m_aircraftSurfaceEffects || !TheGlobalData->m_waterSplashes || TheGlobalData->m_classicGraphics || TheGlobalData->m_headless
+	if ((m_aircraftSurfaceEffect && !TheGlobalData->m_aircraftSurfaceEffects) || !TheGlobalData->m_waterSplashes
+		|| TheGlobalData->m_classicGraphics || TheGlobalData->m_headless
 		|| (TheGlobalData->m_waterStyle != 0 && TheGlobalData->m_waterStyle != 1)
 		|| !TheTerrainLogic || !TheGameClient) return;
 	// Crash foam has a fixed world transform and no object attachment. Read visibility and the
@@ -2651,6 +2704,7 @@ void ParticleSystem::takeAircraftWaterFoamForUpdate()
 void ParticleSystem::takeAttachForUpdate( Int localPlayerIndex )
 {
 	if (m_aircraftSurfaceEffect && !TheGlobalData->m_aircraftSurfaceEffects) return;
+	const Bool firstAttachment = !m_attachFound;
 	m_attachTakenFrame = TheGameLogic->getFrame();
 	m_attachFound = FALSE;
 	m_attachShrouded = FALSE;
@@ -2695,11 +2749,62 @@ void ParticleSystem::takeAttachForUpdate( Int localPlayerIndex )
 		{
 			m_attachFound = TRUE;
 			m_attachShrouded = objectAttachedTo->getShroudedStatus(localPlayerIndex) >= OBJECTSHROUD_FOGGED;
+			// A rubble model may add its own bone fires and smoke outside
+			// the death FX list. Stop new puffs at the same emission gate.
+			if (WaterInteractions::floodedStructure(objectAttachedTo) &&
+				(m_template->isFireLook() || FireSmokePolicy::knownSource(m_template->getName().str())))
+				m_attachShrouded = TRUE;
 			const Drawable *draw = objectAttachedTo->getDrawable();
 			m_attachedObjectDrawableForDraw = draw ? draw->getID() : INVALID_DRAWABLE_ID;
 			m_attachTransform = draw ? *draw->getTransformMatrix() : *objectAttachedTo->getTransformMatrix();
 			m_attachPos = *objectAttachedTo->getPosition();
 		}
+	}
+
+	// A projectile can leave a stationary field whose own attached flash,
+	// ring and flames spawn separately from the weapon FX. Move only their
+	// local emission point. Area fields keep the original centre for binding.
+	if (firstAttachment && m_attachFound && !m_skipParentXfrm && !(m_priority == AREA_EFFECT && m_isGroundAligned))
+	{
+		const ObjectID owner = m_attachedToDrawableID ? m_attachedDrawableObjectForDraw : m_attachedToObjectID;
+		Coord3D at;
+		float depth;
+		if (WaterInteractions::fieldOrigin(owner, m_attachPos, at, depth))
+		{
+			// Quench the fire and its companion glare together. An untagged
+			// additive emitter can still belong to a mod's timed flame field.
+			if (m_template->isFireLook() || m_shaderType == ADDITIVE || m_template->isEmissive() || m_template->isHeatHaze())
+			{
+				const Object *field = TheGameLogic->findObjectByID(owner);
+				if (m_template->isFireLook() || (field && VegetationEffects::fieldHasEffect(*field, VegetationEffects::Effect::Flame)))
+					m_waterFireDepth = depth;
+			}
+			const Vector3 shift(at.x - m_attachPos.x, at.y - m_attachPos.y, at.z - m_attachPos.z);
+			m_localTransform.Adjust_Translation(m_attachTransform.Inverse_Rotate_Vector(shift));
+			m_isLocalIdentity = FALSE;
+			// A submerged field's additive ground cards would stack into a
+			// solid disk. Keep a softer flash at depth and full glare in shallows.
+			if (m_shaderType == ADDITIVE && m_isGroundAligned)
+			{
+				const Real light = 1.f / (1.f + .11f * (std::max)(0.f, shift.Z));
+				for (auto &key : m_colorKey)
+				{
+					key.color.red *= light;
+					key.color.green *= light;
+					key.color.blue *= light;
+				}
+			}
+		}
+	}
+
+	// A Fire Wall segment is made by a projectile that can disappear on the
+	// very next tick. Remember its tank here, even when a draw is skipped.
+	if (firstAttachment && m_attachFound && m_template->isFireLook() && FireSmokePolicy::wallFlame(m_template->getName().str()))
+	{
+		const ObjectID owner = m_attachedToDrawableID ? m_attachedDrawableObjectForDraw : m_attachedToObjectID;
+		const Object *segment = TheGameLogic->findObjectByID(owner);
+		const Object *projectile = segment ? TheGameLogic->findObjectByID(segment->getProducerID()) : NULL;
+		m_fireWallLauncher = projectile ? projectile->getProducerID() : INVALID_ID;
 	}
 }
 
@@ -3900,6 +4005,9 @@ void ParticleSystem::xfer( Xfer *xfer )
 
 			// read in the particle data
 			xfer->xferSnapshot( particle );
+			// Slave particles can inherit a different lifetime from their master.
+			if (xfer->getXferMode() == XFER_LOAD && m_masterSystemID == INVALID_PARTICLE_SYSTEM_ID)
+				particle->restoreSubframeLifetime( m_lifetime.getMinimumValue() );
 
 		}  // end for i
 

@@ -163,7 +163,11 @@ static void gpu_storage(SDL_GPUDevice *device)
     const auto usage=SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_READ|SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_WRITE|SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_READ;
     SdlGpuStorage::Buffer buffer;
     if(!require(storage.Create(320,usage,buffer,error),error)) return;
-    std::vector<uint32_t> expected(80,0x5a1234ef); write_all(storage,buffer,expected.data(),error);
+    std::vector<uint32_t> expected(80,0x5a1234ef);
+    const SdlStorageUpdate initial={0,buffer.Size,expected.data()};
+    stagingFailure=true;CHECK(!storage.Write(buffer,&initial,1,error));stagingFailure=false;
+    write_all(storage,buffer,expected.data(),error);
+    CHECK(equal_words(storage,buffer,expected,error));
     uint32_t one[]={11,12},two[]={71,72};
     SdlStorageUpdate separated[]={{16,8,one},{280,8,two}};
     require(storage.Write(buffer,separated,2,error),error); expected[4]=11;expected[5]=12;expected[70]=71;expected[71]=72;
@@ -177,7 +181,11 @@ static void gpu_storage(SDL_GPUDevice *device)
     require(storage.Write(buffer,overlaps,2,error),error);expected[20]=1;expected[21]=8;expected[22]=9;expected[23]=4;CHECK(equal_words(storage,buffer,expected,error));
     const unsigned beforeInvalid=flushes; SdlStorageUpdate invalid[]={{0,4,one},{316,8,two}};
     CHECK(!storage.Write(buffer,invalid,2,error));CHECK(flushes==beforeInvalid);CHECK(equal_words(storage,buffer,expected,error));
-    stagingFailure=true;CHECK(!storage.Write(buffer,separated,2,error));stagingFailure=false;CHECK(equal_words(storage,buffer,expected,error));
+    // Read waited for all prior copies. A completed upload must now serve
+    // another write even when no new transfer memory can be allocated.
+    stagingFailure=true;CHECK(storage.Write(buffer,separated,2,error));stagingFailure=false;
+    expected[4]=11;expected[5]=12;expected[70]=71;expected[71]=72;
+    CHECK(equal_words(storage,buffer,expected,error));
     mapFailure=true;CHECK(!storage.Write(buffer,separated,2,error));mapFailure=false;CHECK(equal_words(storage,buffer,expected,error));
     const auto generation=buffer.Generation;SDL_GPUBuffer *old=storage.Native(buffer);
     allocationFailure=true;CHECK(!storage.Replace(buffer,640,usage,error));allocationFailure=false;

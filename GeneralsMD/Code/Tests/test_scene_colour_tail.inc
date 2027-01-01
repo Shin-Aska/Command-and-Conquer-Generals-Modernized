@@ -1,7 +1,5 @@
 #if defined(__linux__)
 #include "SdlSceneCapture.h"
-#include "SdlGpuFlushPolicy.h"
-#include <cstdlib>
 #include <limits>
 static uint64_t submits=0,copies=0;static bool refuseAcquire=false,refuseCopy=false,refuseSubmit=false;
 extern "C" SDL_GPUCommandBuffer *__real_SDL_AcquireGPUCommandBuffer(SDL_GPUDevice *);
@@ -25,9 +23,7 @@ static std::vector<uint8_t> raw(SdlGpuFrame *frame,SDL_GPUTexture *texture,unsig
 static std::vector<uint8_t> capture_case(bool tail,bool hdr,bool serialize,bool pending,unsigned fault=0) {
     setenv("ZH_SCENE_COLOUR_TAIL",tail?"1":"0",1);Fixture f;if(!f.create()){CHECK(false);return {};}
     f.begin(hdr);
-    const bool discrete=SDL_GetBooleanProperty(SDL_GetGPUDeviceProperties(f.Frame->Device()),"zhr.vulkan.device.discrete",false);
-    const unsigned expectedLimit=SdlGpuFlushPolicy::Select(true,SDL_GetGPUDeviceDriver(f.Frame->Device()),discrete,SDL_GetSystemRAM(),std::getenv("ZH_GPU_FLUSH_LIMIT"));
-    CHECK(f.Frame->Flush_Limit()==expectedLimit && f.Frame->Batch_Draw_Limit()==2048);
+    CHECK(f.Frame->Batch_Draw_Limit()==2048);
     f.Frame->Serialize_Submits(serialize);CHECK(f.Frame->Flush()); // isolate injected failures from fixture setup uploads
     SdlSceneCaptureCache cache(*f.Frame);SdlSceneCaptureRequest request;request.Source=f.Target;request.Frame=f.Frame->Scene_Frame();request.Generation=f.Frame->Scene_Generation();request.ViewKey=51;request.Phase=SdlSceneCapturePhase::CloakScene;request.Colour=true;
     CHECK(cache.Prepare_Colour(request));

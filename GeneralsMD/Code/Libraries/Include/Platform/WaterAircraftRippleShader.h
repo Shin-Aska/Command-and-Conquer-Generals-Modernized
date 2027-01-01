@@ -5,13 +5,14 @@ namespace WaterAircraftRipple {
 // Mode 2 explicitly carries the final supported physical height in that lane.
 // Mode 3 additionally carries local foam coverage in diffuse green. Fixed
 // meshes use mode -1 to keep both material UVs and carry height in diffuse blue.
+// The flood grid (-2) also carries this height when a wake crosses it (-3).
 // Both stages use these markers even when no live aircraft packet remains.
 inline const char *PhysicalSource()
 {
     return R"HLSL(
 bool waterAircraftMeshSurface()
 {
-    return OpticalParameters.w==-1.0;
+    return OpticalParameters.w==-1.0 || OpticalParameters.w==-3.0;
 }
 bool waterRotorPhysicalSurface()
 {

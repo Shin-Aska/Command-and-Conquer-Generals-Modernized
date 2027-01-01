@@ -38,8 +38,8 @@
 #include "Common/Overridable.h"
 
 // DEFINES ////////////////////////////////////////////////////////////////////////////////////////
-//static const Int NUM_GENERALS = 12;  // ChallengeMenu.wnd dependent
-#define NUM_GENERALS (12)
+// Bound INI indices independently of how many buttons a layout supplies.
+constexpr Int MAX_CHALLENGE_PERSONAS = 32;
 
 // FORWARD REFERENCES /////////////////////////////////////////////////////////////////////////////
 
@@ -80,8 +80,11 @@ private:
 
 public:
 	GeneralPersona( void ) :
+		m_bStartsEnabled(FALSE),
 		m_imageBioPortraitSmall(NULL),
-		m_imageBioPortraitLarge(NULL)
+		m_imageBioPortraitLarge(NULL),
+		m_imageDefeated(NULL),
+		m_imageVictorious(NULL)
 	{
 	}
 //	~GeneralPersona( void );
@@ -124,12 +127,12 @@ class ChallengeGenerals
 {
 
 private:
-	/*const*/ GeneralPersona m_position[ NUM_GENERALS ];
+	GeneralPersona m_position[MAX_CHALLENGE_PERSONAS];
 	Int m_PlayerTemplateNum;		// the template number as ThePlayerTemplateStore has it
 	GameDifficulty m_currentDifficulty; // the last selected game difficulty for the challenge generals
 
 	static void parseGeneralPersona( INI* ini, void *instance, void *store, const void *userData );
-	static void parseMisnamedPersona( INI* ini, void *instance, void *store, const void *userData );
+	static void parsePersonaBlock( INI* ini, void *instance, void *store, const void *userData );
 
 public:
 	ChallengeGenerals( void );
@@ -138,7 +141,7 @@ public:
 	void init( void );
 	const GeneralPersona* getChallengeGenerals() const { return m_position; }
 	const FieldParse* getFieldParse( void ) const { return s_fieldParseTable; }	// for INI file parsing
-	const GeneralPersona* getPlayerGeneralByCampaignName( AsciiString name ) const;
+	const GeneralPersona* getPlayerGeneralByCampaignName( AsciiString name, AsciiString player = AsciiString::TheEmptyString ) const;
 	const GeneralPersona* getGeneralByGeneralName( AsciiString name ) const;
 	const GeneralPersona* getGeneralByTemplateName( AsciiString name ) const;
 	

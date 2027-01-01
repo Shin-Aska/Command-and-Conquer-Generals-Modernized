@@ -48,6 +48,7 @@
 #include "GameClient/InGameUI.h"
 #include "GameClient/ObserverCamera.h"
 #include "GameClient/ParticleSys.h"
+#include "GameClient/WaterInteractions.h"
 
 static const Real STRAIGHT_DOWN_SLOW_FACTOR = 0.5f;
 
@@ -522,6 +523,10 @@ UpdateSleepTime NeutronMissileUpdate::update( void )
 			// do nothing
 			break;
 	}
+	// HeightDie can start the blast while the missile's flight update keeps
+	// running for the duration of the slow death. Only live flight hits water.
+	if (oldPosValid && !getObject()->isEffectivelyDead())
+		WaterInteractions::waterEntry(*getObject(), oldPos, *getObject()->getPosition(), -m_vel.z);
 	if (m_noTurnDistLeft > 0.0f && oldPosValid)
 	{
 		Coord3D newPos = *getObject()->getPosition();

@@ -123,6 +123,7 @@ public:
 		this frame. (lateral and z-friction will still be applied.)
 	*/
 	void applyMotiveForce( const Coord3D *force );
+	void startRetailBallisticFlight(Real acceleration);
 
 	/** This is a force clear for when objects are going out of bounds, so the locomotor
 		can push them back into legal space. */
@@ -302,6 +303,7 @@ private:
 		MOTIVE_STEERS_SIDEWAYS					= 0x1000,
 		NO_STRUCTURE_CRASH							= 0x2000,
 		IS_DORMANT											= 0x4000,	///< asleep though calcSleepTime said run: its last run changed nothing
+		RETAIL_BALLISTIC_FLIGHT				= 0x8000,	///< one retail frame of thrust, then gravity in retail steps
 	};
 
 	/*

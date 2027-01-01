@@ -41,6 +41,7 @@
 //-----------------------------------------------------------------------------
 #include "Common/GameSpyMiscPreferences.h"
 #include "Common/UserPreferences.h"
+#include "Common/MatchRules.h"
 #include "Common/LadderPreferences.h"
 #include "Common/Player.h"
 #include "Common/PlayerTemplate.h"
@@ -237,6 +238,25 @@ void UserPreferences::setReal(AsciiString key, Real val)
 void UserPreferences::setInt(AsciiString key, Int val)
 {
 	(*this)[key] = intAsStr(val);
+}
+
+// Early 1.3 lobbies labelled repeat production "Auto-building". Keep both the
+// checked option and its old effect on first load. Never translate a replay,
+// network message, save or command-line mask.
+UnsignedInt UserPreferences::getEnhancedRules(AsciiString key) const
+{
+	UnsignedInt mask = getInt(key, 0);
+	key.concat("Version");
+	if (getInt(key, 0) == 0 && (mask & MATCH_RULE_REPEAT_PRODUCTION))
+		mask |= MATCH_RULE_AUTO_BUILDING;
+	return mask;
+}
+
+void UserPreferences::setEnhancedRules(UnsignedInt mask, AsciiString key)
+{
+	setInt(key, mask);
+	key.concat("Version");
+	setInt(key, 1);
 }
 
 void UserPreferences::setAsciiString(AsciiString key, AsciiString val)

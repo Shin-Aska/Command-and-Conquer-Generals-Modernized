@@ -121,6 +121,24 @@ static void check_combiner(PosixDevice9 *device)
 	CHECK(description.Stages[0].ColourArgument1 == D3DTA_TEXTURE && description.Stages[0].ColourArgument2 == D3DTA_CURRENT);
 	CHECK(description.Stages[0].TextureBound);
 
+	// GLA01 restores a texture factor before the first shadowed models.
+	// MODULATE and SELECTARG1 must hit the same programs as map preload.
+	const auto defaultKey = CombinerShader_Key(description);
+	const RenderUInt32 factor = D3DTA_TFACTOR | D3DTA_ALPHAREPLICATE;
+	device->SetTextureStageState(0, D3DTSS_COLORARG0, factor);
+	device->SetTextureStageState(0, D3DTSS_ALPHAARG0, D3DTA_TFACTOR);
+	device->Build_Combiner_Description(description);
+	CHECK(CombinerShader_Key(description) == defaultKey);
+	device->SetTextureStageState(0, D3DTSS_COLOROP, D3DTOP_MULTIPLYADD);
+	device->SetTextureStageState(0, D3DTSS_ALPHAOP, D3DTOP_LERP);
+	device->Build_Combiner_Description(description);
+	CHECK(description.Stages[0].ColourArgument0 == factor);
+	CHECK(description.Stages[0].AlphaArgument0 == D3DTA_TFACTOR);
+	device->SetTextureStageState(0, D3DTSS_COLOROP, D3DTOP_MODULATE);
+	device->SetTextureStageState(0, D3DTSS_ALPHAOP, D3DTOP_SELECTARG1);
+	device->SetTextureStageState(0, D3DTSS_COLORARG0, D3DTA_CURRENT);
+	device->SetTextureStageState(0, D3DTSS_ALPHAARG0, D3DTA_CURRENT);
+
 	device->SetTextureStageState(1, D3DTSS_COLOROP, D3DTOP_ADD);
 	device->SetTextureStageState(1, D3DTSS_COLORARG1, D3DTA_TFACTOR | D3DTA_COMPLEMENT);
 	device->SetTextureStageState(1, D3DTSS_TEXCOORDINDEX, 0);
@@ -461,8 +479,10 @@ static void check_constants(PosixDevice9 *device)
 	CHECK(device->SetPixelShaderConstantF(176,visualMeta[0],8)==D3D_OK);
 	// Sparse unsupported layouts cannot read bindings left behind by a different draw.
 	for(unsigned vs=0;vs<5;++vs)for(unsigned ps=0;ps<6;++ps)for(unsigned wv=0;wv<2;++wv)for(unsigned wp=0;wp<2;++wp) {
-		const bool expected=(vs<=1 || (wv && vs==2)) && (ps<=1 || (wp && ps==4));
-		CHECK(Sdl_Draw_Uniform_Buffers_Supported(wv,wp,vs,ps)==expected);
+		for (bool ripples : {false,true}) {
+			const bool expected=(vs<=1 || (wv && vs==2)) && (ps<=1 || (wp && (ps==4 || (ripples && ps==2))));
+			CHECK(Sdl_Draw_Uniform_Buffers_Supported(wv,wp,vs,ps,ripples)==expected);
+		}
 	}
 
 	// Missing/failed contact geometry is uploaded as a complete zero block. A reused uniform
@@ -691,13 +711,13 @@ int main()
 	setenv("ZH_SUN_SHADOW_MODE", "mapped", 1);
 	CHECK(SunShadow::RequestedMode() == Mode::Mapped);
 	setenv("ZH_SUN_SHADOW_MODE", "capture-only", 1);
-#if defined(__linux__)
+#if defined(__linux__) || defined(ZH_RENDERER_SDL_VULKAN)
 	CHECK(SunShadow::RequestedMode() == Mode::CaptureOnly);
 #else
 	CHECK(SunShadow::RequestedMode() == Mode::Mapped);
 #endif
 	setenv("ZH_SUN_SHADOW_MODE", "legacy", 1);
-#if defined(__linux__)
+#if defined(__linux__) || defined(ZH_RENDERER_SDL_VULKAN)
 	CHECK(SunShadow::RequestedMode() == Mode::Legacy);
 #else
 	CHECK(SunShadow::RequestedMode() == Mode::Mapped);

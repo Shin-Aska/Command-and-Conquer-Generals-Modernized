@@ -49,6 +49,21 @@ void BitmapHandlerClass::Create_Mipmap_B8G8R8A8(
 	}
 }
 
+// At the narrow end of a rectangular chain a 2 x 2 filter has only
+// one row or column to sample. Duplicate that axis, with the same rounding
+// as the regular filter. The output may reuse the start of the input.
+static void reduceMipLine(unsigned count, const unsigned char *src, unsigned srcStep,
+	WW3DFormat srcFormat, unsigned char *dst, unsigned dstStep, WW3DFormat dstFormat)
+{
+	for (unsigned i = 0; i < count / 2; ++i) {
+		unsigned a, b;
+		BitmapHandlerClass::Read_B8G8R8A8(a, src + 2 * i * srcStep, srcFormat, NULL, 0);
+		BitmapHandlerClass::Read_B8G8R8A8(b, src + (2 * i + 1) * srcStep, srcFormat, NULL, 0);
+		BitmapHandlerClass::Write_B8G8R8A8(dst + i * dstStep, dstFormat,
+			BitmapHandlerClass::Combine_A8R8G8B8(a, b, a, b));
+	}
+}
+
 void BitmapHandlerClass::Copy_Image_Generate_Mipmap(
 	unsigned width,
 	unsigned height,
@@ -62,6 +77,15 @@ void BitmapHandlerClass::Copy_Image_Generate_Mipmap(
 	unsigned mip_pitch,
 	const Vector3& hsv_shift)
 {
+	if (width == 1 || height == 1) {
+		Copy_Image(dest_surface, width, height, dest_pitch, dest_format,
+			src_surface, width, height, src_pitch, src_format, NULL, 0, false, hsv_shift);
+		const unsigned bpp = Get_Bytes_Per_Pixel(dest_format);
+		reduceMipLine(width == 1 ? height : width, dest_surface, width == 1 ? dest_pitch : bpp,
+			dest_format, mip_surface, width == 1 ? mip_pitch : bpp, dest_format);
+		return;
+	}
+
 	// Optimized loop if source and destination are 32 bit
 	bool has_hsv_shift = hsv_shift[0]!=0.0f || hsv_shift[1]!=0.0f || hsv_shift[2]!=0.0f;
 	if (src_format==dest_format && src_format==WW3D_FORMAT_A8R8G8B8) {
@@ -252,6 +276,18 @@ void BitmapHandlerClass::Copy_Image(
 				src_ptr_next_line+=src_bpp;
 			}
 		}
+		return;
+	}
+
+	if (generate_mip_level && (dest_surface_width == 1 || dest_surface_height == 1) &&
+		src_surface_width == dest_surface_width && src_surface_height == dest_surface_height) {
+		Copy_Image(dest_surface, dest_surface_width, dest_surface_height, dest_surface_pitch, dest_surface_format,
+			src_surface, src_surface_width, src_surface_height, src_surface_pitch, src_surface_format,
+			src_palette, src_palette_bpp, false, hsv_shift);
+		const bool column = dest_surface_width == 1;
+		reduceMipLine(column ? dest_surface_height : dest_surface_width, dest_surface,
+			column ? dest_surface_pitch : Get_Bytes_Per_Pixel(dest_surface_format), dest_surface_format,
+			src_surface, column ? src_surface_pitch : Get_Bytes_Per_Pixel(src_surface_format), src_surface_format);
 		return;
 	}
 

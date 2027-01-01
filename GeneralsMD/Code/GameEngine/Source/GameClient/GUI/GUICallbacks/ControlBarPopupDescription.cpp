@@ -377,7 +377,7 @@ static WeaponFigures weaponFigures( const ThingTemplate *thing, const WeaponTemp
 	figure.weapon = weapon;
 	figure.damage = damage;
 	figure.range = weapon->getAttackRange( bonus );
-	figure.attacksPerSecond = weapon->getAffectsMask() & WEAPON_KILLS_SELF ? 0.0f : ( clip > 0 ? clip : 1 ) * LOGICFRAMES_PER_SECOND / cycle;
+	figure.attacksPerSecond = weapon->getAffectsMask() & WEAPON_KILLS_SELF ? 0.0f : ( clip > 0 ? clip : 1 ) * SIMULATION_TICK_RATE / cycle;
 	return figure;
 }
 
@@ -653,7 +653,7 @@ static Int topSpeed( const ThingTemplate *thing )
 		for( size_t each = 0; set && each < set->size(); ++each )
 			fastest = max( fastest, ( *set )[ each ]->getMaxSpeed() );
 	}
-	return REAL_TO_INT( fastest * thing->getSpeedScale() * LOGICFRAMES_PER_SECOND );
+	return REAL_TO_INT( fastest * thing->getSpeedScale() * SIMULATION_TICK_RATE );
 }
 
 //-------------------------------------------------------------------------------------------------

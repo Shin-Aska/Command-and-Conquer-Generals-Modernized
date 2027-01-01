@@ -11,9 +11,9 @@ so they keep EA's images and colours instead of looking like something a tool ma
     python bigfile.py extract ../../Run/WindowZH.big "*iplomacy*" -o wnd
     python diplomacy_layout.py wnd/Window ../Data/Window
 
-The output is a tracked master under Code/Data; the build copies it to Run/Window, where a loose
-file beats WindowZH.big.  Layouts are not in the multiplayer INI checksum, so a stale copy costs a
-screen without the column, which is why Diplomacy.cpp null checks every one of these windows.
+The developer master is Diplomacy.wnd; the same layout is shipped as DiplomacyTransfer.wnd.
+When transfers are enabled and a native or mod Tab screen lacks the controls, Diplomacy.cpp loads
+that fallback. Matches with transfers off retain their original layout.
 
     python diplomacy_layout.py selfcheck
 
@@ -164,6 +164,9 @@ def selfcheck():
     if not os.path.exists(path):
         problems.append("Diplomacy.wnd is not tracked under Data/Window")
     else:
+        fallback = os.path.join(WINDOW, "DiplomacyTransfer.wnd")
+        if not os.path.isfile(fallback) or open(fallback, "rb").read().replace(b"\r\n", b"\n") != open(path, "rb").read().replace(b"\r\n", b"\n"):
+            problems.append("DiplomacyTransfer.wnd must match the transfer master")
         layout = wndlayout.load(path)
         names = ["StaticTextMoneyTitle", "StaticTextPingTitle", "StaticTextFpsTitle"]
         names += ["%s%d" % (c, r) for r in range(ROWS) for c in CONTROLS + NET_CONTROLS]
@@ -193,6 +196,7 @@ def main(argv):
     layout = build(wndlayout.load(os.path.join(indir, "Diplomacy.wnd")))
     out = os.path.join(outdir, "Diplomacy.wnd")
     wndlayout.save(layout, out)
+    wndlayout.save(layout, os.path.join(outdir, "DiplomacyTransfer.wnd"))
     print("%s: %d windows" % (out, sum(1 for _ in layout.root.walk())))
     return 0
 

@@ -62,6 +62,27 @@ function Get-TopLevel($folder, [string[]] $extensions) {
   Get-ChildItem $folder -File | Where-Object { $extensions -contains $_.Extension }
 }
 
+# RAR and 7z readers. The source pins are shared with vendor.sh.
+function Install-ArchiveReaders {
+  foreach ($line in Get-Content -LiteralPath (Join-Path $PSScriptRoot 'archive-sources.txt')) {
+    $name, $sha, $url = $line.Split(' ')
+    $destination = Join-Path $libraries "Source\Archive\$name"
+    $stamp = Join-Path $destination '.source-sha256'
+    if (-not $Force -and (Test-Path -LiteralPath $stamp) -and
+        (Get-Content -LiteralPath $stamp -TotalCount 1) -eq $sha) { continue }
+    $archive = Get-File $url (Join-Path $work $url.Split('/')[-1])
+    if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $sha) {
+      Remove-Item -LiteralPath $archive
+      throw "$name source checksum mismatch"
+    }
+    New-Item -ItemType Directory -Force -Path $destination | Out-Null
+    tar -xf $archive --strip-components=1 -C $destination
+    if ($LASTEXITCODE -ne 0) { throw "Unpacking $name failed" }
+    Set-Content -LiteralPath $stamp -Value $sha -Encoding Ascii
+    Step "$name -> Libraries\Source\Archive"
+  }
+}
+
 # --- zlib 1.1.4, flat. maketree.c is a generator with its own main() and does not belong in the lib.
 function Install-Zlib {
   $destination = Join-Path $libraries 'Source\Compression\ZLib'
@@ -304,6 +325,7 @@ function Install-Art {
 
 New-Item -ItemType Directory -Force -Path $work | Out-Null
 Install-Zlib
+Install-ArchiveReaders
 Install-Lzhl
 Install-LzhlPatch
 Install-DirectX

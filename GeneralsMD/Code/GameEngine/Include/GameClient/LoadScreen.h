@@ -50,6 +50,7 @@ class VideoBuffer;
 class VideoStreamInterface;
 class WindowVideoManager;
 class LoadScreenBoard;
+class DisplayString;
 class AudioManager;
 class LoadingSpeechQueue;
 
@@ -67,8 +68,46 @@ struct LoadScreenTransition
 
 	Bool refreshDuringFade(Bool singlePlayer, Bool classicGraphics) const
 	{
-		return warmingMap && hasScreen && singlePlayer && !classicGraphics;
+		return warmingMap && hasScreen && (singlePlayer || shellGame) && !classicGraphics;
 	}
+};
+
+/// Only a continuous press during the movie counts. Time is independent of the video's frame rate.
+class MovieSkipHold
+{
+public:
+	enum { DURATION_MS = 1000 };
+	void setDown(Bool down, UnsignedInt now)
+	{
+		if (down && !m_down)
+			m_startedAt = now;
+		m_down = down;
+	}
+	Bool isDown() const { return m_down; }
+	UnsignedInt elapsed(UnsignedInt now) const { return m_down ? now - m_startedAt : 0; }
+	Bool complete(UnsignedInt now) const { return elapsed(now) >= DURATION_MS; }
+private:
+	Bool m_down = FALSE;
+	UnsignedInt m_startedAt = 0;
+};
+
+/// Blocking campaign movies pump events outside the normal input and rendering loop.
+class CampaignMovie
+{
+public:
+	CampaignMovie(GameWindow *parent, VideoStreamInterface *stream, LoadingSpeechQueue *speech = NULL);
+	~CampaignMovie();
+	Bool waitForFrame();
+	Bool interrupted() const { return m_interrupted; }
+private:
+	static void drawHint(GameWindow *window, WinInstanceData *data);
+	VideoStreamInterface *m_stream;
+	LoadingSpeechQueue *m_speech;
+	GameWindow *m_hint;
+	DisplayString *m_text;
+	MovieSkipHold m_hold;
+	UnsignedInt m_focusLosses;
+	Bool m_interrupted;
 };
 
 /// UI-only narration timing. A movie may end before its separately configured briefing voice.
@@ -146,7 +185,8 @@ public:
 	virtual void processProgress(Int playerId, Int percentage) = 0;
 	virtual void setProgressRange( Int min, Int max ) = 0;
 	virtual void showRejoin( Int percent, Bool waitingForLog ) { }	///< a returning seat catches up behind the board
-	virtual void finishLoading();	///< Join ready assets with queued dialogue before fading this screen out.
+	virtual Bool isShowingTitle() const { return FALSE; }
+	virtual void finishLoading();	///< Finish any remaining title time or dialogue before fading out.
 protected:
 	void setLoadScreen( GameWindow *g ) { m_loadScreen = g; }
 	GameWindow *m_loadScreen;		///< The GameWindow that is our loadscreen
@@ -302,8 +342,13 @@ public:
 		DEBUG_CRASH(("We Got to a single player load screen throw the Network..."));
 	}
 	virtual void setProgressRange( Int min, Int max ) { }
+	Bool isShowingTitle() const override { return m_showingTitle; }
+	void finishLoading() override;
 
 private:
+	void waitForTitle();
+	UnsignedInt m_titleStart = 0;
+	Bool m_showingTitle = FALSE;
 	GameWindow *m_progressBar	;				///< Pointer to the Progress Bar on the window
 	LoadScreenBoard *m_board;					///< a replay's players, map and tip, or a saved campaign game's mission; NULL for a boot
 

@@ -65,6 +65,20 @@ public:
 	
 	virtual Bool load( AsciiString filename );
 	virtual void prewarmMapRenderData( void );
+#if defined(ZH_RENDERER_SDL_GPU)
+	struct MotionSnapshot : VisualSnapshot {
+		bool empty() const override;
+		void xfer(Xfer *xfer) override;
+	} m_motion;
+	VisualSnapshot *vegetationSnapshot() override { return &m_motion; }
+#endif
+#if ZH_VULKAN_WATER
+	struct FloodSnapshot : VisualSnapshot {
+		bool empty() const override;
+		void xfer(Xfer *xfer) override;
+	} m_flood;
+	VisualSnapshot *floodSnapshot() override { return &m_flood; }
+#endif
 
 	void getTerrainColorAt( Real x, Real y, RGBColor *pColor );
 

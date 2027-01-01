@@ -18,11 +18,10 @@
 #include "Platform/WaterLegacyHooks.h"
 #include "LegacyRenderDispatch.h"
 #include "SdlGpuFrame.h"
+#include "SdlGpuBackend.h"
 #include "PosixDevice9.h"
 #include "Platform/WaterPathTracing.h"
 #include "Platform/HardwareRaySun.h"
-#include <cstdlib>
-#include <cstring>
 
 namespace WaterPathTracing {
 bool Prepare(IDirect3DDevice9 *device, const std::vector<Triangle> &triangles, const View &view, uint64_t revision, const PrimaryMaterialPacket *materials)
@@ -30,24 +29,8 @@ bool Prepare(IDirect3DDevice9 *device, const std::vector<Triangle> &triangles, c
     auto *posix = dynamic_cast<PosixDevice9 *>(device);
     return posix && posix->Get_Gpu() && posix->Get_Gpu()->Prepare_Water_Path(triangles,view,revision,materials);
 }
-bool HardwareRequested()
-{
-#if defined(ZH_SDL_GPU_VULKAN_SIDECAR)
-    const char *value = std::getenv("ZH_HARDWARE_WATER_REFLECTIONS");
-    return (value && std::strcmp(value, "1") == 0) || HardwarePathRequested();
-#else
-    return false;
-#endif
-}
-bool HardwarePathRequested()
-{
-#if defined(ZH_SDL_GPU_VULKAN_SIDECAR)
-    const char *value = std::getenv("ZH_HARDWARE_WATER_PATH_TRACING");
-    return value && std::strcmp(value, "1") == 0;
-#else
-    return false;
-#endif
-}
+bool HardwareRequested() { return SdlGpuBackend::HardwareWaterRequested(); }
+bool HardwarePathRequested() { return SdlGpuBackend::HardwareWaterPathRequested(); }
 bool HardwareAvailable(IDirect3DDevice9 *device, bool pathTracing)
 {
     auto *posix = dynamic_cast<PosixDevice9 *>(device);

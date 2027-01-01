@@ -225,10 +225,11 @@ public:
 	// that the specified array is unique to this instance.  (I.e. if the specified
 	// data is being shared, break the link!)
 	/////////////////////////////////////////////////////////////////////////////////////
+	unsigned long long Skin_Source_Id();
 	void							Make_Geometry_Unique();
 	// MeshGeometryClass::Scale moves the vertices, so a skin's bind pose in the shadow skin source is
 	// the old size: upload it again on the next depth pass
-	void							Scale(const Vector3 &sc) { MeshGeometryClass::Scale(sc); ShadowSkinSourceOffset = -1; }
+	void							Scale(const Vector3 &sc) { Discard_Detail(); MeshGeometryClass::Scale(sc); ShadowSkinSourceOffset = -1; }
 	void							Make_UV_Array_Unique(int pass=0,int stage=0);
 	void							Make_Color_Array_Unique(int array_index=0);
 
@@ -352,6 +353,15 @@ protected:
 	// it goes the old way.  Worked out again every pass, so nothing about the model can go stale.
 	unsigned													ShadowCasterPass;
 	int														ShadowCasterGroup;
+
+	MeshModelClass *CanopyModel = nullptr;
+	bool CanopyChecked = false;
+	struct DetailData;
+	DetailData *Detail = nullptr;
+	unsigned long long SkinSourceId = 0;
+	void Discard_Detail();
+	MeshModelClass *New_Draw_Copy(int triangles, int vertices);
+	MeshModelClass *Build_Detail(unsigned level, bool dynamic);
 
 	friend class MeshClass;
 	friend class MeshDeformSetClass;

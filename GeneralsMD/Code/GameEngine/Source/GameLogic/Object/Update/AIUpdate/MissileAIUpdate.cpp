@@ -50,6 +50,7 @@
 #include "GameClient/Drawable.h"
 #include "GameClient/FXList.h"
 #include "GameClient/ParticleSys.h"
+#include "GameClient/WaterInteractions.h"
 
 const Real BIGNUM = 99999.0f;
 
@@ -580,6 +581,16 @@ void MissileAIUpdate::doIgnitionState()
 	{
 		curLoco->setMaxAcceleration(m_maxAccel);
 		curLoco->setMaxTurnRate(0);
+
+		// Contaminate's 1 ms of fuel buys one thrust tick at every rate.
+		// Keep that impulse and the subsequent fall on the original 30 Hz arc.
+		Object *obj = getObject();
+		if (GAME_SPEED_READ.retailStep != GAME_SPEED_READ.retailPeriod && d->m_fuelLifetime.raw() == 1
+			&& obj->getPhysics() && obj->getTemplate()->getName().compareNoCase("ToxinTruckSprayProjectile") == 0)
+		{
+			obj->getPhysics()->startRetailBallisticFlight(curLoco->getMaxAcceleration(obj->getBodyModule()->getDamageState()));
+			curLoco->setMaxAcceleration(0);
+		}
 	}
 
 	FXList::doFXObj(d->m_ignitionFX, getObject());
@@ -590,8 +601,7 @@ void MissileAIUpdate::doIgnitionState()
 
 	// arm the missile's "warhead"
 	m_isArmed = true;
-	UnsignedInt now = TheGameLogic->getFrame();
-	m_fuelExpirationDate = d->m_fuelLifetime ? (now + d->m_fuelLifetime) : 0x7fffffff;
+	m_fuelExpirationDate = d->getFuelExpirationFrame( TheGameLogic->getFrame() );
 
 	switchToState(ATTACK_NOTURN);
 }
@@ -1101,6 +1111,12 @@ UpdateSleepTime MissileAIUpdate::update()
 
 	updateChaseOffset();
 	/*UpdateSleepTime ret =*/ AIUpdateInterface::update();
+
+	// On final approach the locomotor moves a locked projectile directly.
+	// Physics skips that step, so it cannot see the shell cross the surface.
+	const Coord3D &at = *getObject()->getPosition();
+	if (at.z < newPos.z && m_state != DEAD && m_state != KILL_SELF && !getObject()->isContained())
+		WaterInteractions::waterEntry(*getObject(), newPos, at, newPos.z - at.z, m_detonationWeaponTmpl);
 
 #if 1
 	// srj sez: doh, why was this never in place? I guess 'cuz so few "smart" missiles ever go in

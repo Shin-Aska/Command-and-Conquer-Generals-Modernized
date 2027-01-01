@@ -4,7 +4,7 @@
 // Run interactively, or use --capture view.bmp and/or --bench for an offscreen test.
 //
 // Reads installed W3D, Textures and Terrain BIGs. Pass --data <steamapps/common or game folder>
-// for a non-default library. With no archives the generated firs are still available.
+// for a non-default library. With no archives the generated snow shrubs are still available.
 // --trees <family or model> selects a group or individual tree. The meadow is a synthetic fixture.
 // --time <seconds> fixes the pose for captures. --no-foliage and --no-units isolate the layers.
 // Click a grass style or use 4 through 0. P pins a style on the left. Example:
@@ -91,7 +91,7 @@ float pathDistance(float x, float y) { return fabsf(x-trail(y)) + 3*noise(x/6,y/
 float dryness(float x, float y) { return smooth((noise(x/32,y/32,43)-.37f)*2.7f); }
 float clump(float x, float y) { return noise(x/14,y/14,92); }
 
-// Standard tufts and the fallback firs use the project's unmodified BGRA texture.
+// Standard tufts and the fallback shrubs use the project's unmodified BGRA texture.
 using Pixel = unsigned;
 namespace Shrubs {
 using fp::ShrubArt::leafTile;
@@ -951,16 +951,16 @@ struct Grove {
             groups.push_back(std::move(mixed));
             for (auto& group:families) groups.push_back({group.first,std::move(group.second)});
         }
-        Group fallback{"Generated firs",{}};
-        for (int i=0;i<fp::FIR_VARIANTS;++i) {
-            fp::TreeMesh fir;
-            fp::firMesh(i,fir);
-            TreeModel t{"fir "+std::to_string(i+1),fallback.name,{},49,{}};
-            for (const auto& v:fir.vertices) {
-                t.mesh.point(Vec{v.x,v.y,v.z}*49,v.cell,v.u,v.v,{v.nx,v.ny,v.nz});
-                t.leaves.push_back(v.cell==fp::ATLAS_FIR_WHORL || v.cell==fp::ATLAS_FIR_SPIRE);
+        Group fallback{"Snow shrubs",{}};
+        for (int i=0;i<fp::SNOW_SHRUB_VARIANTS;++i) {
+            fp::TreeMesh shrub;
+            fp::snowShrubMesh(i,shrub);
+            TreeModel t{"juniper "+std::to_string(i+1),fallback.name,{},fp::SNOW_SHRUB_HEIGHT,{}};
+            for (const auto& v:shrub.vertices) {
+                t.mesh.point(Vec{v.x,v.y,v.z}*t.height,v.cell,v.u,v.v,{v.nx,v.ny,v.nz});
+                t.leaves.push_back(true);
             }
-            t.mesh.indices.assign(fir.indices.begin(),fir.indices.end());
+            t.mesh.indices.assign(shrub.indices.begin(),shrub.indices.end());
             fallback.ids.push_back(unsigned(trees.size()));
             trees.push_back(std::move(t));
         }
@@ -993,7 +993,7 @@ struct Grove {
         const Vec origin=activeMap ? Vec{10.f*activeMap->focusX,10.f*activeMap->focusY,0} : Vec{};
         auto place=[&](unsigned pick, float x, float y, float scale, float angle) {
             const auto& model=trees[activeMap ? pick : ids[variant<0 ? pick%ids.size() : size_t(variant)]];
-            const bool tree=model.name.find("ptbush")!=0;
+            const bool tree=model.name.find("ptbush")!=0 && model.family!="Snow shrubs";
             const bool needle=fp::coniferName(model.name.c_str());
             if (cover && tree) cover->addTree(x,y,needle);
             const unsigned first=unsigned(forest.vertices.size());
@@ -1229,7 +1229,18 @@ void GroundCover::buildArea(CoverPass pass,int x0,int y0,int x1,int y1) {
                 else groundMesh(standing,x,y,t,fp::ATLAS_BUSH_GREEN,4.5f*size,tint);
                 break;
             case fp::PIECE_FERN: addCards(standing,t,x,y,fp::ATLAS_FERN,8*t.scale,.6f,2,.6f,tint); break;
-            case fp::PIECE_SAPLING: addCards(standing,t,x,y,fp::ATLAS_SAPLING,13*t.scale,.4f,2,.6f,tint); break;
+            case fp::PIECE_WINTERGREEN: {
+                fp::TreeMesh clump;
+                fp::clumpMesh(kind,(t.rank>>24)%fp::CLUMP_VARIANTS,clump);
+                const float h=fp::WINTERGREEN_HEIGHT*t.scale, z=ground(x,y)-fp::PLANT_SINK;
+                const float phase=Tau*fp::swayType(x,y,.94f,.342f,220)/fp::SWAY_TYPES;
+                const unsigned base=unsigned(standing.vertices.size());
+                for (const auto& v:clump.vertices)
+                    standing.point({x+h*(v.x*cosf(yaw)-v.y*sinf(yaw)),y+h*(v.y*cosf(yaw)+v.x*sinf(yaw)),z+h*v.z},
+                                   v.cell,v.u,v.v,tint,h*v.z,phase);
+                for (unsigned index:clump.indices) standing.indices.push_back(base+index);
+                break;
+            }
             case fp::PIECE_STUMP: addCards(standing,t,x,y,fp::ATLAS_STUMP,3.5f*t.scale,.6f); break;
             case fp::PIECE_STONE: groundMesh(standing,x,y,t,fp::ATLAS_GRANITE,2.2f*t.scale,{1,.95f,.87f}); break;
             case fp::PIECE_TWIGS: groundPatch(flat,x,y,yaw,3.5f*t.scale,fp::ATLAS_TWIGS); break;

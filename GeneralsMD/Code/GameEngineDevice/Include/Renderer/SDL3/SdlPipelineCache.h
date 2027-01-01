@@ -101,8 +101,11 @@ public:
 	/// Null when the device refuses it; logged once per key.
     bool Rigid_Input_Supported(unsigned ordinaryAttributes) const;
 	SDL_GPUGraphicsPipeline *Pipeline(const SdlPipelineKey &key, bool sunReceiver = false);
-	/// Queue immutable shader handles and render state for driver compilation. False if already cached or unavailable.
-	bool Queue(const SdlPipelineKey &key);
+	/// A manual batch also tracks pending keys from an earlier run. In this
+	/// mode a cached key is a success, with no further work to poll.
+	bool Queue(const SdlPipelineKey &key, bool manual = false);
+	unsigned Map_Request_Count() const;
+	unsigned Poll_Maps(bool cancel, unsigned &failed);
 	bool Supports_Background_Compilation() const { return BackgroundSupported; }
 	/// Poll without waiting or creating a pipeline on the caller's thread.
 	SDL_GPUGraphicsPipeline *Ready(const SdlPipelineKey &key);
@@ -110,6 +113,8 @@ public:
 	/// Adopt every submitted job on the owner thread. Returns the number the device refused.
 	unsigned Finish_Queued(void (*refresh)() = nullptr);
 	unsigned int Pipelines_Built() const { return Built; }
+	/// Count a new key at submission, including a background request that finishes on a later frame.
+	unsigned int Pipelines_Requested() const { return static_cast<unsigned>(Pipelines.size()) + Pending_Count(); }
 	/// Names a program for a refusal's log line (the device points it at SdlProgramCache::Key_Of).
 	std::function<std::string(const SDL_GPUShader *)> Describe_Shader;
 

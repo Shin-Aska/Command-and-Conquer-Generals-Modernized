@@ -151,18 +151,21 @@ inline std::string UniformSource(const char *name,unsigned slot,bool visual_hull
     if(live_tuning && WaterTuning::Enabled())source+="    float4 WaterTuningDepth;\n    float4 WaterTuningChop;\n    float4 WaterTuningLook;\n    float4 WaterTuningRms;\n    float4 WaterTuningVariance[9];\n    float4 WaterTuningShore;\n    float4 WaterTuningHeading;\n";
     if(visual_hull) source+="    float4 VisualHullMeta[8];\n";
     if(heldProjection) source+="    float4 HeldPathProjection[3];\n";
+    if (waterRayFilter) source+="    uint4 SsrRayAddresses;\n";
+    source+="};\n";
+    // SDL Vulkan exposes 256 float4s per uniform slot. The event packet
+    // fits after the last hull block, or by itself with hull meshes off.
+    if(visual_hull) source+=R"HLSL(
+cbuffer WaterVisualBlock0 : register(b1) { float4 VisualHullBlock0[256]; };
+cbuffer WaterVisualBlock1 : register(b2) { float4 VisualHullBlock1[256]; };
+cbuffer WaterVisualBlock2 : register(b3) { float4 VisualHullBlock2[192];)HLSL";
     if(aircraftRipples) {
+        source+=visual_hull ? "\n" : "cbuffer WaterRippleBlock : register(b1) {\n";
         source += "    float4 AircraftRippleHeader[" + std::to_string(WaterAircraftRipple::HeaderRegisters) + "];\n";
         source += "    float4 AircraftRippleEvents["
             + std::to_string(WaterAircraftRipple::MaxEvents * WaterAircraftRipple::EventRegisters) + "];\n";
     }
-    if (waterRayFilter) source+="    uint4 SsrRayAddresses;\n";
-    source+="};\n";
-    if(visual_hull) source+=R"HLSL(
-cbuffer WaterVisualBlock0 : register(b1) { float4 VisualHullBlock0[256]; };
-cbuffer WaterVisualBlock1 : register(b2) { float4 VisualHullBlock1[256]; };
-cbuffer WaterVisualBlock2 : register(b3) { float4 VisualHullBlock2[192]; };
-)HLSL";
+    if(visual_hull || aircraftRipples) source+=" };\n";
     return source;
 }
 inline std::string CommonSource()

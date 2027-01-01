@@ -1141,6 +1141,7 @@ HLodClass::HLodClass(const HLodDefClass & def) :
 
 	// Add a reference to the proxy array
 	REF_PTR_SET(ProxyArray,def.ProxyArray);
+	Prepare_Detail();
 
 	// So that the object is ready for use after construction, we will
 	// complete its initialization by initializing its cost and value arrays
@@ -1253,6 +1254,7 @@ HLodClass & HLodClass::operator = (const HLodClass & that)
 		BoundingBoxIndex = that.BoundingBoxIndex;
 
 		LodCount = that.LodCount;
+		DenseGeometry = that.DenseGeometry;
 		WWASSERT(LodCount >= 1);
 
 		Lod = W3DNEWARRAY ModelArrayClass[LodCount];
@@ -1352,6 +1354,9 @@ HLodClass::~HLodClass(void)
  *=============================================================================================*/
 void HLodClass::Free(void)
 {
+	PreviousLOD = -1;
+	LODFrame = ~0u;
+	DenseGeometry = false;
 	int lod,model;
 
 	for (lod = 0; lod < LodCount; lod++) {
@@ -2178,10 +2183,7 @@ void HLodClass::Render(RenderInfoClass & rinfo)
 
 	Animatable3DObjClass::Render(rinfo);
 
-	for (i = 0; i < Lod[CurLod].Count(); i++) {
-		if (Lod[CurLod][i].Model->Class_ID() != CLASSID_OBBOX)	///We have no use for these - MW
-			Lod[CurLod][i].Model->Render(rinfo);
-	}
+	Render_Levels(rinfo);
 
 	/*
 	** A part of the full model on a bone no coarser level dresses draws at every level.  That is a
@@ -2198,13 +2200,7 @@ void HLodClass::Render(RenderInfoClass & rinfo)
 			if (model->Is_Not_Hidden_At_All() == false || model->Class_ID() == CLASSID_OBBOX) {
 				continue;
 			}
-			bool dressed = false;
-			for (int lod = 0; lod < LodCount - 1 && !dressed; lod++) {
-				for (int j = 0; j < Lod[lod].Count() && !dressed; j++) {
-					dressed = (Lod[lod][j].BoneIndex == top[i].BoneIndex);
-				}
-			}
-			if (!dressed) {
+			if (Full_Level_Only(top[i].BoneIndex)) {
 				model->Render(rinfo);
 			}
 		}
@@ -3165,6 +3161,7 @@ void HLodClass::Set_LOD_Level(int lod)
 	lod = MAX(0, lod);
 	lod = MIN(lod, (LodCount - 1));
 
+	PreviousLOD = -1;
 	if (lod == CurLod) return;
 
 

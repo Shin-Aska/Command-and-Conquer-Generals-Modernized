@@ -246,7 +246,7 @@ GUI:GraphicsQuality
 END
 
 TOOLTIP:GraphicsQuality
-"Drag right for higher quality. Ultra selects Modern graphics and enables supported effects across Graphics, More, Effects and Water. Press Accept to apply. Some changes need a restart."
+"Drag right for higher quality. Presets adjust render scale and water shading. Turn off Original Graphics to use Ultra and Modern water. Press Accept to apply."
 END
 
 GUI:OptionsRestartTitle
@@ -261,20 +261,24 @@ GUI:OptionsRestartSmoke
 "Smoke Thickness"
 END
 
+GUI:UltraRequiresModern
+"Ultra (turn off Original Graphics)"
+END
+
 GUI:DetailNote0
-"Enables Modern graphics and all supported effects, including Hardware RT where available. Press Accept to apply. Some changes need a restart."
+"100% render scale, Hybrid reflections and hardware ray tracing where supported."
 END
 
 GUI:DetailNote1
-"All the shadows and full-size textures, with the original smoke. Picking it only fills in the boxes; Accept applies it."
+"100% render scale, cast shadows and full-size textures. Modern water uses Hybrid reflections."
 END
 
 GUI:DetailNote2
-"Flat shadows in place of cast ones and fewer particles, for a modest graphics card. Picking it only fills in the boxes; Accept applies it."
+"75% render scale and flat shadows. Modern water uses Quarter shading with reflections off."
 END
 
 GUI:DetailNote3
-"No shadows, half-size textures and the fewest particles, for an old machine. Picking it only fills in the boxes; Accept applies it."
+"65% render scale, half-size textures and no shadows. Modern water uses Quarter shading with reflections off."
 END
 
 GUI:DetailNote4
@@ -547,6 +551,30 @@ TOOLTIP:FullscreenScaling
 "How fullscreen fills a monitor whose shape your resolution does not have, such as 1920x1080 on a 1920x1200 screen or 1024x768 on a widescreen. Stretch fills every pixel; the other keeps the picture's proportions with black bars."
 END
 
+GUI:OptionsGroupHardware
+"Hardware"
+END
+
+GUI:GraphicsAdapter
+"Preferred GPU"
+END
+
+GUI:GraphicsAdapterAuto
+"Automatic"
+END
+
+GUI:GraphicsAdapterUnavailable
+"Unavailable"
+END
+
+GUI:GraphicsAdapterNote0
+"Active GPU\n%ls"
+END
+
+TOOLTIP:GraphicsAdapter
+"Choose the GPU to use after restarting. Automatic prefers a compatible dedicated GPU. You can change this setting from the main menu."
+END
+
 GUI:Monitor
 "Monitor"
 END
@@ -655,6 +683,30 @@ TOOLTIP:FrameRateLimit
 "The most pictures a second the game draws, in a match and in the menus. A lower limit keeps the graphics card cooler and quieter and does not slow the game down. Off runs a match as fast as the machine draws and holds the menus at 60."
 END
 
+GUI:BackgroundFrameRateLimit
+"Background FPS"
+END
+
+GUI:BackgroundFrameRateLimit0
+"Off"
+END
+
+GUI:BackgroundFrameRateLimit1
+"60 FPS"
+END
+
+GUI:BackgroundFrameRateLimit2
+"45 FPS"
+END
+
+GUI:BackgroundFrameRateLimit3
+"30 FPS"
+END
+
+TOOLTIP:BackgroundFrameRateLimit
+"Limits drawing while another window has focus. Off keeps your usual FPS limit. Faster matches can use a higher rate to keep up."
+END
+
 GUI:ClassicGraphics
 "Original Graphics"
 END
@@ -663,12 +715,32 @@ TOOLTIP:ClassicGraphics
 "Use the original shadows and lighting. Modern effects are disabled until you switch back. Your Modern settings and HD artwork choices are kept. Some particle changes require a restart."
 END
 
-GUI:FullDetailAtDistance
-"Distant Detail"
+GUI:ModelDetail
+"Model Detail"
 END
 
-TOOLTIP:FullDetailAtDistance
-"The rebuilt units and buildings swap to lighter versions as they get small on the screen. Tick it to draw every one at full detail however far the camera is, at some cost to the frame rate in big battles. Applies when you press Accept."
+GUI:ModelDetail0
+"Performance"
+END
+
+GUI:ModelDetail1
+"Balanced"
+END
+
+GUI:ModelDetail2
+"High"
+END
+
+GUI:ModelDetail3
+"Ultra"
+END
+
+GUI:ModelDetail4
+"Full Geometry"
+END
+
+TOOLTIP:ModelDetail
+"Use simpler models as units and buildings get smaller on screen. Higher settings keep more detail. Full Geometry always draws the finest model and skips automatic generation."
 END
 
 GUI:OptionsGroupModels
@@ -1132,6 +1204,34 @@ TOOLTIP:ChromaLighting
 "During a match, a Razer keyboard, mouse and mousepad show the command bar, power, superweapons and money. In the menus Synapse keeps its own lighting."
 END
 
+GUI:RallyPointStyle
+"Rally Points"
+END
+
+GUI:RallyPointStyle0
+"Automatic"
+END
+
+GUI:RallyPointStyle1
+"High Visibility"
+END
+
+GUI:RallyPointStyle2
+"Thin Dashes"
+END
+
+GUI:RallyPointStyle3
+"Classic"
+END
+
+TOOLTIP:RallyPointStyle
+"Automatic uses bold arrows and a larger flag with Modern graphics, or the original flag and line with Classic graphics. Thin Dashes restores the previous Modern style."
+END
+
+OPTIONTIP:RallyPointStyle
+"Automatic follows the graphics mode. High Visibility draws arrows above grass. Thin Dashes restores the previous Modern style."
+END
+
 GUI:OrderLines
 "Order Lines"
 END
@@ -1149,11 +1249,19 @@ TOOLTIP:AircraftAltitudeLine
 END
 
 GUI:SelectionOutlines
-"Sel. Outlines"
+"Selection Style"
+END
+
+GUI:SelectionOutlines0
+"Classic"
+END
+
+GUI:SelectionOutlines1
+"Modern"
 END
 
 TOOLTIP:SelectionOutlines
-"A glowing ring in its owner's color under each selected unit, and the same line around a selected building. Off, neither is drawn; order lines and the marks where you click stay."
+"Classic briefly highlights selected units and buildings. Modern also draws a ring under each unit and an outline around each building in the player's color. Health bars and order lines have separate settings."
 END
 
 GUI:GridKeys
@@ -2094,6 +2202,18 @@ TOOLTIP:WaterReflectionEnabled
 "Reflects the scene in Modern water. Turn off to improve performance while keeping sky colour and sun highlights. Your reflection mode is remembered. Applied when you Accept."
 END
 
+GUI:FloodPhysics
+"Flood Physics"
+END
+
+TOOLTIP:FloodPhysics
+"Dam floods sweep away trees and the remains of fallen units. Requires Modern water. This visual effect leaves gameplay unchanged."
+END
+
+OPTIONTIP:FloodPhysics
+"Dam floods carry trees and fallen units downstream. Visual only."
+END
+
 GUI:WaterShoreWaveTurning
 "Shore Turning"
 END
@@ -2411,7 +2531,7 @@ GUI:WaterSplashes
 END
 
 TOOLTIP:WaterSplashes
-"With Original Graphics off, shells and debris splash on Original water. With Air Wash/Crash enabled under Effects, aircraft impacts throw up spray and foam on either water style. Low jets also kick up spray on Modern water."
+"With Original Graphics off, shells and debris splash on both water styles. With Air Wash/Crash enabled under Effects, aircraft impacts throw up spray and foam on either water style. Low jets also kick up spray on Modern water."
 END
 
 GUI:Atmosphere
@@ -2471,27 +2591,55 @@ OPTIONTIP:LeafLightingMotion
 END
 
 GUI:EnhancedTrees
-"Tree Canopy Lighting"
+"Enhanced Trees"
 END
 
 TOOLTIP:EnhancedTrees
-"Shades lower branches and lights treetops facing the sun. MSAA smooths leaf edges. Requires Modern graphics."
+"Adds fuller crowns to compatible trees and lights branches according to sun exposure. Requires Modern graphics."
 END
 
 OPTIONTIP:EnhancedTrees
-"Varies colour between trees and darkens the lower canopy. Works independently of 3D Grass and Ground Foliage."
+"Builds fuller crowns from the map's tree models and textures. Varies tree colour and shades lower branches."
+END
+
+GUI:InteractiveVegetation
+"Interactive Vegetation"
+END
+
+TOOLTIP:InteractiveVegetation
+"Vehicles flatten grass, blasts knock down trees, and fire leaves scorch marks. Adds volumetric flames and smoke. Requires Modern graphics and full terrain detail."
+END
+
+OPTIONTIP:InteractiveVegetation
+"Vehicles leave tracks, blasts knock down trees, and fire scorches the ground."
 END
 
 GUI:EnhancedGrass
 "3D Grass"
 END
 
+GUI:EnhancedGrass0
+"Off"
+END
+
+GUI:EnhancedGrass1
+"Low"
+END
+
+GUI:EnhancedGrass2
+"Medium"
+END
+
+GUI:EnhancedGrass3
+"High"
+END
+
 TOOLTIP:EnhancedGrass
-"Adds swaying blades that match the terrain. Replaces grass tufts when Ground Foliage is on. Requires Modern graphics and full terrain detail."
+"Higher levels draw denser grass and keep individual blades visible farther out. Requires Modern graphics and full terrain detail."
 END
 
 OPTIONTIP:EnhancedGrass
-"Grass changes colour, height and shape with the ground texture. Units move through it freely."
+"Lower the grass quality to improve performance, especially when zoomed in."
 END
 
 GUI:GroundFoliage
@@ -2619,8 +2767,48 @@ GUI:HudPlacement1
 "Split"
 END
 
+GUI:HudPlacement2
+"Split (Unified)"
+END
+
 TOOLTIP:HudPlacement
-"Split puts the minimap on the left, the command buttons in the center, and the selection portrait on the right. Centered keeps them together."
+"Centered keeps the panels together. Split places the minimap on the left, commands in the center and the portrait on the right. Split (Unified) adds a shared steel frame. Unsupported mod layouts keep their own HUD."
+END
+
+GUI:HudScale
+"HUD Scale"
+END
+
+GUI:HudScaleAuto
+"Auto"
+END
+
+GUI:HudScaleFitted
+"HUD Scale (fits %d%%)"
+END
+
+TOOLTIP:HudScale
+"Auto uses the usual size. Choose 20% to 200% in 5% steps. If the bar would exceed the available width, the label shows what fits. Your chosen size is saved."
+END
+
+GUI:HudAccent
+"HUD Accent"
+END
+
+GUI:HudAccent0
+"Player"
+END
+
+GUI:HudAccent1
+"Faction"
+END
+
+GUI:HudAccent2
+"Neutral"
+END
+
+TOOLTIP:HudAccent
+"Set the trim color for Split (Unified). Faction uses your player color if no faction color is available."
 END
 
 GUI:HudWidth
@@ -2687,6 +2875,74 @@ GUI:OptionsGroupMenus
 "Menus"
 END
 
+GUI:ShaderCacheButton
+"Shader Cache..."
+END
+
+TOOLTIP:ButtonShaderCache
+"Compile common shaders ahead of time to reduce pauses during play. The game also saves shaders automatically as it uses them."
+END
+
+GUI:ShaderCacheTitle
+"Shader Cache"
+END
+
+GUI:ShaderCacheStatus
+"%d shaders on disk (%d KiB).\nThe renderer reused %d and compiled %d this session.\n\nCompile Missing prepares shaders and shared Vulkan pipelines for maps and missions. Rebuild Cache replaces existing shaders."
+END
+
+GUI:ShaderCachePreparing
+"Collecting shader variants..."
+END
+
+GUI:ShaderCacheCompile
+"Compile Missing"
+END
+
+GUI:ShaderCacheRebuild
+"Rebuild Cache"
+END
+
+GUI:ShaderCacheProgress
+"Preparing shaders... %d of %d"
+END
+
+GUI:ShaderCacheScan
+"Scanning maps and missions... %d of %d"
+END
+
+GUI:ShaderCacheQueue
+"Preparing map and mission pipelines..."
+END
+
+GUI:ShaderCachePipelines
+"Preparing Vulkan pipelines... %d of %d"
+END
+
+GUI:ShaderCacheMaps
+"\nScanned %d maps and missions. Skipped %d."
+END
+
+GUI:ShaderCachePipelineSaved
+"\nPrepared %d pipelines. Vulkan cache saved."
+END
+
+GUI:ShaderCachePipelineCurrent
+"\nVulkan pipeline cache is up to date."
+END
+
+GUI:ShaderCachePipelineError
+"\nSome pipelines could not be prepared or saved."
+END
+
+GUI:ShaderCacheResult
+"Shaders compiled %d. Reused %d. Failed %d.\n\n%d shaders on disk (%d KiB)."
+END
+
+GUI:ShaderCacheError
+"Could not prepare the shader cache. Check that the game can write to your user data folder."
+END
+
 GUI:AssetPreloading
 "Preload Assets"
 END
@@ -2743,6 +2999,34 @@ END
 
 GUI:ModsLibrary
 "Installed mods"
+END
+
+GUI:ModsMove
+"Move Mod"
+END
+
+GUI:ModsMoveFolder
+"Choose a destination folder for this mod and its profile."
+END
+
+GUI:ModsMovePrompt
+"Move %s with its saves, replays and settings? The game will verify the copies before deleting the originals. Other mods keep their shared files.\n\nCurrent folder\n"
+END
+
+GUI:ModsMoveTo
+"\n\nCreate a new folder in\n"
+END
+
+GUI:ModsMoving
+"Copying and verifying mod files"
+END
+
+GUI:ModsMoved
+"Mod and profile moved. Future updates will use the new location."
+END
+
+GUI:ModsMoveLeftovers
+"The mod now uses the new location. Some files remain in the original folder."
 END
 
 GUI:ModsPriority
@@ -2841,6 +3125,218 @@ GUI:ModsFolder
 "Import Folder"
 END
 
+GUI:ModsRename
+"Rename"
+END
+
+GUI:ModsClone
+"Clone"
+END
+
+GUI:ModsCloned
+"Profile cloned with its own settings. Existing saves and replays stay in the original profile."
+END
+
+GUI:ModsKeep
+"Keep Mod"
+END
+
+GUI:ModsRenamed
+"Profile renamed. Its files, settings and match history stay in the same locations."
+END
+
+GUI:ModsPackages
+"Packages"
+END
+
+GUI:ModsEffects
+"Effects"
+END
+
+GUI:ModsParentAdd
+"Add"
+END
+
+GUI:ModsParentRemove
+"Remove"
+END
+
+GUI:ModsParentUp
+"Earlier"
+END
+
+GUI:ModsParentDown
+"Later"
+END
+
+GUI:ModsExclude
+"Exclude archive"
+END
+
+GUI:ModsPreview
+"Preview files"
+END
+
+GUI:ModsApplyRules
+"Apply choices"
+END
+
+GUI:ModsImportRules
+"Import rules"
+END
+
+GUI:ModsExportRules
+"Export rules"
+END
+
+GUI:ModsRulesDraft
+"Later add-ons override earlier ones. This profile loads last. Preview, then Apply choices. Cancel discards edits."
+END
+
+GUI:ModsRulesApplied
+"Package choices saved for this profile. Restart to load them. Previous versions remain available for other profiles."
+END
+
+GUI:ModsAffected
+"Linked profiles"
+END
+
+GUI:ModsRetainedVersions
+"The mod stays on disk for recovery. Use Reclaim Space to delete unused files."
+END
+
+GUI:ModsRestoreDeleted
+"Restore Deleted Mod"
+END
+
+GUI:ModsDeletedHeading
+"Deleted mods"
+END
+
+GUI:ModsDeletedScan
+"Looking for deleted mods..."
+END
+
+GUI:ModsDeletedEmpty
+"No deleted mods are available to restore. If you reclaimed the files, import the mod again."
+END
+
+GUI:ModsDeletedChoose
+"Choose a mod from this list to see what you can restore."
+END
+
+GUI:ModsDeletedProfile
+"Restoring this mod will reuse its profile, including any saves, replays and settings you kept."
+END
+
+GUI:ModsDeletedFiles
+"Only the mod files remain. The game will create a new profile when you play."
+END
+
+GUI:ModsDeletedPending
+"Removal is scheduled for the next restart. Undoing it keeps the mod and its profile."
+END
+
+GUI:ModsDeletedUnavailable
+"Storage is unavailable. Reconnect the drive and open Restore Deleted Mod again."
+END
+
+GUI:ModsDeletedPrompt
+"Restoring a mod returns it to the installed list. Your current game stays unchanged."
+END
+
+GUI:ModsDeletedConfirm
+"Restore Mod"
+END
+
+GUI:ModsUndoRemoval
+"Undo Removal"
+END
+
+GUI:ModsRestoreBack
+"Back to Mods"
+END
+
+GUI:ModsRestoring
+"Restoring and verifying mod files"
+END
+
+GUI:ModsRestored
+"Mod restored. Press Accept to play it on the next launch."
+END
+
+GUI:ModsRemovalUndone
+"Removal cancelled. The mod and its profile are safe."
+END
+
+GUI:ModsRestoreCancelled
+"Restore cancelled. The stored files are unchanged."
+END
+
+GUI:ModsReclaim
+"Reclaim Space"
+END
+
+GUI:ModsReclaimScan
+"Checking stored versions of removed mods..."
+END
+
+GUI:ModsReclaimEmpty
+"No space to reclaim. Installed mods and their saved versions keep the files they need."
+END
+
+GUI:ModsReclaimHeading
+"Removed mods (about %s)"
+END
+
+GUI:ModsReclaimNote
+"To recover a mod first, choose Keep Files, then Restore Deleted Mod. Cleanup keeps your saves and replays."
+END
+
+GUI:ModsReclaimPrompt
+"Permanently delete unused files for all listed mods? Restoring them may require a new import."
+END
+
+GUI:ModsReclaimConfirm
+"Delete Files"
+END
+
+GUI:ModsReclaimKeep
+"Keep Files"
+END
+
+GUI:ModsReclaimBusy
+"Deleting unused mod files..."
+END
+
+GUI:ModsReclaimDone
+"Deleted unused mod files and freed about %s."
+END
+
+GUI:ModsHistory
+"Versions"
+END
+
+GUI:ModsSourcePrevious
+"Previous files"
+END
+
+GUI:ModsSourceNext
+"Next files"
+END
+
+GUI:ModsRestoreVersion
+"Restore"
+END
+
+GUI:ModsVersionRestored
+"Version restored. Your profile name, preferences, saves and replays are unchanged. Restart to load its files."
+END
+
+GUI:ModsHistoryHelp
+"Select a version and choose Restore to recover its files and package settings. Switch to Vanilla before restoring an active profile."
+END
+
 GUI:ModsRemove
 "Remove Mod"
 END
@@ -2854,7 +3350,7 @@ GUI:ModsCancel
 END
 
 GUI:ModsErase
-"Delete profile"
+"Also delete saves, replays and settings"
 END
 
 GUI:ModsUpdate
@@ -2898,7 +3394,7 @@ GUI:ModsUnchanged
 END
 
 GUI:ModsRunningNotice
-"Switch to Vanilla and restart before updating or patching the running mod."
+"Switch to Vanilla and restart before moving, updating or patching the running mod."
 END
 
 GUI:ModsReplace
@@ -2942,15 +3438,31 @@ GUI:ModsNotice
 END
 
 GUI:ModsRemoval
-"Remove the imported copy? Your original files will stay in place. Select 'Delete profile' to also remove this mod's saves, replays and settings."
+"Remove this mod from the installed list? You can restore it until you reclaim its files."
 END
 
 GUI:ModsRemovalActive
-"Remove this mod on restart and return to Vanilla? Your original files will stay in place. Select 'Delete profile' to also remove this mod's saves, replays and settings."
+"Remove this mod on restart and return to Vanilla? You can undo removal before restarting."
+END
+
+GUI:ModsEraseWarning
+"This permanently deletes the profile. Restoring the mod cannot recover deleted saves, replays or settings."
+END
+
+GUI:ModsRemoved
+"Mod removed. Choose Restore Deleted Mod to bring it back or Reclaim Space to free disk space."
+END
+
+GUI:ModsRemovalPending
+"Removal is scheduled for the next restart. Choose Restore Deleted Mod to undo it."
 END
 
 GUI:ModsBusy
 "Importing game data"
+END
+
+GUI:ModsVerifying
+"Checking..."
 END
 
 GUI:ModsPicking
@@ -3436,6 +3948,10 @@ END
 
 GUI:LoadModeReplay
 "Replay"
+END
+
+GUI:HoldEscapeToSkip
+"Hold Escape to skip"
 END
 
 GUI:LoadMission
@@ -9967,6 +10483,10 @@ OPTIONTIP:FrameRateLimit
 "The most pictures a second the game draws; the game itself never slows. Pick 60 or 144 to keep a hot graphics card cooler and quieter."
 END
 
+OPTIONTIP:BackgroundFrameRateLimit
+"A lower limit saves GPU power when you switch windows. Off keeps your usual limit. The game always draws fast enough to keep up with the match."
+END
+
 OPTIONTIP:VSync
 "Stops the picture tearing across the screen in fast pans. It holds the frame rate to your monitor and adds a little input delay."
 END
@@ -10051,8 +10571,8 @@ OPTIONTIP:KeepDetail
 "When a big fight slows the game, effects are normally thinned to keep up. Tick it to keep every effect and let the frame rate drop instead."
 END
 
-OPTIONTIP:FullDetailAtDistance
-"Units and buildings far from the camera keep their full detail instead of a lighter model. Seen mostly when zoomed out."
+OPTIONTIP:ModelDetail
+"How much detail distant models keep. Full Geometry can slow large battles."
 END
 
 OPTIONTIP:LightingStyle
@@ -10128,7 +10648,7 @@ OPTIONTIP:WaterFoam
 END
 
 OPTIONTIP:WaterSplashes
-"With Modern graphics, Air Wash/Crash under Effects adds impact spray and foam on either water style. Shells and debris also splash on Original water."
+"With Modern graphics, Air Wash/Crash under Effects adds impact spray and foam on either water style. Shells and debris also splash on both water styles."
 END
 
 OPTIONTIP:WaterShadingResolution
@@ -10384,7 +10904,7 @@ OPTIONTIP:PlayerColors
 END
 
 OPTIONTIP:SelectionOutlines
-"A ring in the owner's colour under each selected unit and a line round a selected building."
+"Modern adds unit rings and building outlines to the Classic selection flash."
 END
 
 OPTIONTIP:OrderLines
@@ -10881,6 +11401,26 @@ END
 
 GUI:SPWontLoad
 "Written by an older build. This one cannot read it."
+END
+
+GUI:SPMod
+"Mod"
+END
+
+GUI:SPNeedsVersion
+"Needs [%s]. Check Mods > Versions."
+END
+
+GUI:SPNeedsVanilla
+"Switch to Vanilla in Options > Mods."
+END
+
+GUI:SPNeedsGameData
+"Mod version matches. Game data differs."
+END
+
+GUI:SPBadModStamp
+"The saved mod version is invalid."
 END
 
 GUI:SPNoPreview
@@ -11417,7 +11957,47 @@ GUI:EnhancedStrategicAI
 END
 
 TOOLTIP:EnhancedStrategicAI
-"Use enhanced computer-player strategy. Off uses original skirmish strategy."
+"Use enhanced strategy and choose computer players' personalities. Some mods rely on their own strategy scripts. Map scripts take priority."
+END
+
+GUI:SkirmishMapScripts
+"This map supplies the AI scripts and takes priority over Strategic AI."
+END
+
+GUI:SkirmishGameScripts
+"Game AI uses %s"
+END
+
+GUI:SkirmishModScripts
+"Mod AI uses scripts from %s"
+END
+
+GUI:SkirmishScriptUnavailable
+"Could not read the map or its AI scripts. Check the map and active mod files."
+END
+
+GUI:SkirmishScriptBypassed
+"Strategic AI would replace the scripts from %s"
+END
+
+GUI:SkirmishBaseGame
+"The base game"
+END
+
+GUI:SkirmishProviderMismatch
+"%s overrides the AI script required from package %s."
+END
+
+GUI:SkirmishProviderError
+"%s overrides the AI script required from package %s. Check file priority, package order and exclusions in Options > Mods, then restart."
+END
+
+GUI:SkirmishRequiredScript
+"This mod needs the AI script from %s. Strategic AI would replace it and computer players may stop building. Choose OK to turn off Strategic AI for this match only."
+END
+
+GUI:SkirmishAlternateScript
+"Strategic AI replaces the AI script from %s. Computer players may stop building. Turn off Strategic AI for this match only? Choose No to keep it on, or Cancel to return to setup."
 END
 
 GUI:EnhancedAIEarnings
@@ -11434,6 +12014,30 @@ END
 
 TOOLTIP:WorkerReturnToSupply
 "Automatically return workers to supply gathering after completing eligible tasks."
+END
+
+GUI:AutoBuilding
+"Auto-building"
+END
+
+TOOLTIP:AutoBuilding
+"Idle dozers and workers pick up nearby unfinished buildings. A busy builder finishes its current building first."
+END
+
+GUI:RepeatProduction
+"Repeat production"
+END
+
+TOOLTIP:RepeatProduction
+"Hold Ctrl+Alt while pressing a unit button or hotkey to repeat production. Repeat orders wait when funds are low."
+END
+
+GUI:SimulationTickRate
+"Simulation ticks"
+END
+
+GUI:SimulationTickRateValue
+"Simulation ticks: %d"
 END
 
 GUI:CashTransfer

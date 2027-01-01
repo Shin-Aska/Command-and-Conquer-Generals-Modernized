@@ -1,0 +1,122 @@
+--- a/src/gpu/vulkan/SDL_gpu_vulkan.c
++++ b/src/gpu/vulkan/SDL_gpu_vulkan.c
+@@ -11960,7 +11960,7 @@
+     }
+ }
+
+-static Uint8 VULKAN_INTERNAL_CreateInstance(VulkanRenderer *renderer, VulkanFeatures *features)
++static Uint8 VULKAN_INTERNAL_CreateInstance(VulkanRenderer *renderer, VulkanFeatures *features, SDL_PropertiesID props)
+ {
+     VkResult vulkanResult;
+     VkApplicationInfo appInfo;
+@@ -11992,6 +11992,16 @@
+         if (enumerateVersion && enumerateVersion(&loaderVersion) == VK_SUCCESS &&
+             loaderVersion >= VK_API_VERSION_1_2 && appInfo.apiVersion < VK_API_VERSION_1_2) {
+             appInfo.apiVersion = VK_API_VERSION_1_2;
++        }
++    }
++    // Physical-device UUIDs are core in 1.1. Retain the existing instance
++    // fallback on older loaders and do not require ray query support.
++    if (appInfo.apiVersion < VK_API_VERSION_1_1 && SDL_GetNumberProperty(props, "gm.vulkan.adapters", 0)) {
++        PFN_vkEnumerateInstanceVersion version = (PFN_vkEnumerateInstanceVersion)
++            vkGetInstanceProcAddr(VK_NULL_HANDLE, "vkEnumerateInstanceVersion");
++        Uint32 supported = VK_API_VERSION_1_0;
++        if (version && version(&supported) == VK_SUCCESS && supported >= VK_API_VERSION_1_1) {
++            appInfo.apiVersion = VK_API_VERSION_1_1;
+         }
+     }
+     createFlags = 0;
+@@ -12100,8 +12110,7 @@
+     }
+
+     vulkanResult = vkCreateInstance(&createInfo, NULL, &renderer->instance);
+-    if (vulkanResult != VK_SUCCESS && renderer->zhrRayOptional && !renderer->zhrRayRequested &&
+-        appInfo.apiVersion != zhrOriginalInstanceApi) {
++    if (vulkanResult != VK_SUCCESS && appInfo.apiVersion != zhrOriginalInstanceApi) {
+         appInfo.apiVersion = zhrOriginalInstanceApi;
+         vulkanResult = vkCreateInstance(&createInfo, NULL, &renderer->instance);
+     }
+@@ -12119,7 +12128,8 @@
+     VulkanRenderer *renderer,
+     VkPhysicalDevice physicalDevice,
+     VulkanExtensions *physicalDeviceExtensions,
+-    Uint64 *deviceRank)
++    Uint64 *deviceRank,
++    SDL_PropertiesID props)
+ {
+     static const Uint8 DEVICE_PRIORITY_HIGHPERFORMANCE[] = {
+         0, // VK_PHYSICAL_DEVICE_TYPE_OTHER
+@@ -12220,6 +12230,27 @@
+      * We also rank by e.g. VRAM which should have less influence than the device type.
+      */
+     Uint64 devicePriorityValue = devicePriority[deviceType] * 1000000;
++
++    // Generals Modernized: collect only eligible hardware, before the early
++    // rank rejection hides integrated cards. A missing UUID keeps Auto intact.
++    SDL_PropertiesID adapters = (SDL_PropertiesID)SDL_GetNumberProperty(props, "gm.vulkan.adapters", 0);
++    char uuid[VK_UUID_SIZE * 2 + 1] = { 0 };
++    if (adapters && renderer->zhrInstanceApiVersion >= VK_API_VERSION_1_1 &&
++        renderer->vkGetPhysicalDeviceProperties2KHR &&
++        (deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU || deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU)) {
++        VkPhysicalDeviceIDProperties id = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES };
++        VkPhysicalDeviceProperties2 properties = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &id };
++        renderer->vkGetPhysicalDeviceProperties2KHR(physicalDevice, &properties);
++        for (int i = 0; i < VK_UUID_SIZE; ++i) {
++            SDL_snprintf(uuid + 2 * i, 3, "%02x", (unsigned)id.deviceUUID[i]);
++        }
++        if (SDL_strcmp(uuid, "00000000000000000000000000000000") != 0) {
++            SDL_SetStringProperty(adapters, uuid, properties.properties.deviceName);
++            if (SDL_strcmp(uuid, SDL_GetStringProperty(props, "gm.vulkan.preferred", "")) == 0) {
++                devicePriorityValue = (Uint64)1 << 63;
++            }
++        }
++    }
+
+     if (*deviceRank < devicePriorityValue) {
+         /* This device outranks the best device we've found so far!
+@@ -12261,6 +12292,9 @@
+         *deviceRank += videoMemoryRounded;
+     }
+
++    if (adapters) {
++        SDL_SetStringProperty(props, "gm.vulkan.active", uuid);
++    }
+     return true;
+ }
+
+@@ -12385,7 +12419,7 @@
+     return 1;
+ }
+
+-static Uint8 VULKAN_INTERNAL_DeterminePhysicalDevice(VulkanRenderer *renderer, VulkanFeatures *features)
++static Uint8 VULKAN_INTERNAL_DeterminePhysicalDevice(VulkanRenderer *renderer, VulkanFeatures *features, SDL_PropertiesID props)
+ {
+     VkResult vulkanResult;
+     VkPhysicalDevice *physicalDevices;
+@@ -12457,7 +12491,7 @@
+                 renderer,
+                 physicalDevices[i],
+                 &physicalDeviceExtensions[i],
+-                &deviceRank)) {
++                &deviceRank, props)) {
+             /* Use this for rendering.
+              * Note that this may override a previous device that
+              * supports rendering, but shares the same device rank.
+@@ -12834,7 +12868,7 @@
+
+     renderer->requireHardwareAcceleration = SDL_GetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_VULKAN_REQUIRE_HARDWARE_ACCELERATION_BOOLEAN, false);
+
+-    if (!VULKAN_INTERNAL_CreateInstance(renderer, features)) {
++    if (!VULKAN_INTERNAL_CreateInstance(renderer, features, props)) {
+         SDL_LogWarn(SDL_LOG_CATEGORY_GPU, "Vulkan: Could not create Vulkan instance");
+         return false;
+     }
+@@ -12843,7 +12877,7 @@
+     renderer->func = (PFN_##func)vkGetInstanceProcAddr(renderer->instance, #func);
+ #include "SDL_gpu_vulkan_vkfuncs.h"
+
+-    if (!VULKAN_INTERNAL_DeterminePhysicalDevice(renderer, features)) {
++    if (!VULKAN_INTERNAL_DeterminePhysicalDevice(renderer, features, props)) {
+         SDL_LogWarn(SDL_LOG_CATEGORY_GPU, "Vulkan: Failed to determine a suitable physical device");
+         return false;
+     }

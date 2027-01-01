@@ -1,6 +1,8 @@
 // Exercise the actual GUI hit testing/button callbacks and strip input translator.
+#include "Common/LatchRestore.h"
 #include "GameClient/PlaceEventTranslator.h"
 #include "GameClient/GadgetPushButton.h"
+#include "GameClient/GadgetListBox.h"
 #include "GameClient/WindowXlat.h"
 
 namespace
@@ -114,6 +116,68 @@ struct ProductionMessageFixture
 };
 }
 
+TEST(production_listbox_visible_range_stays_within_populated_rows)
+{
+	CHECK(bootOnce());
+	ProductionButtonFixture f;
+	GameWindow *window = f.windows.winCreate(f.parent, WIN_STATUS_ENABLED, 0, 0, 100, 100, NULL);
+	ListboxData list = {};
+	window->winSetUserData(&list);
+	list.displayHeight = 10;
+	CHECK(GadgetListBoxGetTopVisibleEntry(window) == 0);
+	CHECK(GadgetListBoxGetBottomVisibleEntry(window) == 0);
+	CHECK(!GadgetListBoxIsFull(window));
+
+	ListEntryRow rows[2] = {};
+	list.listData = rows;
+	list.listLength = 2;
+	CHECK(GadgetListBoxGetTopVisibleEntry(window) == 0);
+	CHECK(GadgetListBoxGetBottomVisibleEntry(window) == 0);
+	CHECK(!GadgetListBoxIsFull(window));
+
+	// One row taller than the viewport must not scan backwards past row zero.
+	list.endPos = 1;
+	rows[0].listHeight = 30;
+	CHECK(GadgetListBoxGetBottomVisibleEntry(window) == 0);
+	CHECK(GadgetListBoxIsFull(window));
+	list.endPos = 2;
+	rows[1].listHeight = 60;
+	CHECK(GadgetListBoxGetBottomVisibleEntry(window) == 0);
+	list.displayPos = 30;
+	CHECK(GadgetListBoxGetTopVisibleEntry(window) == 1);
+	CHECK(GadgetListBoxGetBottomVisibleEntry(window) == 1);
+	list.displayHeight = 30;
+	CHECK(GadgetListBoxGetBottomVisibleEntry(window) == 1);
+	// No unused row is available after this fully populated allocation.
+	list.displayPos = 60;
+	CHECK(GadgetListBoxGetTopVisibleEntry(window) == 0);
+	window->winSetUserData(NULL);
+}
+
+TEST(production_listbox_removing_selection_stays_within_allocation)
+{
+	CHECK(bootOnce());
+	ProductionButtonFixture f;
+	GameWindow *window = f.windows.winCreate(f.parent, WIN_STATUS_ENABLED, 0, 0, 100, 100, NULL);
+	ListboxData list = {};
+	ListEntryCell cells[2] = {};
+	ListEntryRow rows[3] = {};
+	Int selections[3] = {0, 1, -1};
+	rows[0].cell = &cells[0];
+	rows[1].cell = &cells[1];
+	list.listData = rows;
+	list.listLength = 3;
+	list.endPos = 2;
+	list.multiSelect = TRUE;
+	list.selections = selections;
+	window->winSetUserData(&list);
+	CHECK(GadgetListBoxSystem(window, GLM_TOGGLE_MULTI_SELECTION, 0, 0) == MSG_HANDLED);
+	CHECK(selections[0] == 1 && selections[1] == -1 && selections[2] == -1);
+	CHECK(GadgetListBoxSystem(window, GLM_TOGGLE_MULTI_SELECTION, 1, 0) == MSG_HANDLED);
+	CHECK(selections[0] == -1 && selections[1] == -1 && selections[2] == -1);
+	window->winSetUserData(NULL);
+}
+
 TEST(production_cancel_disabled_button_accepts_only_right_click_once)
 {
 	CHECK(bootOnce());
@@ -212,4 +276,30 @@ TEST(production_cancel_disabled_button_release_outside_does_not_create_world_cli
 	f.stream.propagateMessages();
 	CHECK(engine.count.right == 1 && engine.count.left == 0);
 	CHECK(f.commands.getFirstMessage() == NULL);
+}
+
+TEST(classic_radar_click_passes_through_its_visual_only_foreground_leaf)
+{
+	CHECK(bootOnce());
+	ProductionButtonFixture f;
+	TheWritableGlobalData->m_hudLayout = HUD_LAYOUT_RETAIL;
+	ControlBar bar;
+	LatchRestore<ControlBar *> barBinding(TheControlBar, &bar);
+	f.button->winEnable(TRUE);
+	f.button->winGetInstanceData()->m_decoratedNameString.set("ControlBar.wnd:LeftHUD");
+	GameWindow *paint = f.windows.winCreate(f.parent, WIN_STATUS_ENABLED | WIN_STATUS_NO_INPUT,
+		20, 20, 40, 40, NULL);
+	paint->winGetInstanceData()->m_decoratedNameString.set("ControlBar.wnd:OnTopDraw");
+	// This overlaps the same corner that the stock drawing leaf covers at
+	// 3440x1440 / 75% scale / 16:9 width. The actual button callback must run.
+	CHECK(f.parent->winPointInChild(30, 30) == f.button);
+	f.click(GWM_LEFT_DOWN); f.click(GWM_LEFT_UP);
+	CHECK_EQ(f.count.left, 1);
+	// An ordinary input blocker keeps its behavior.
+	paint->winGetInstanceData()->m_decoratedNameString.set("ControlBar.wnd:OrdinaryBlocker");
+	CHECK(f.parent->winPointInChild(30, 30) == paint);
+	// A mod may use the stock name for a container with interactive children.
+	paint->winGetInstanceData()->m_decoratedNameString.set("ControlBar.wnd:OnTopDraw");
+	GameWindow *control = f.windows.winCreate(paint, WIN_STATUS_ENABLED, 0, 0, 20, 20, NULL);
+	CHECK(f.parent->winPointInChild(30, 30) == control);
 }

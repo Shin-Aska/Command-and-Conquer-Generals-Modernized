@@ -221,7 +221,7 @@ public:
 	virtual Int getUpgradedSupplyBoost() const;
 	virtual Int getMaxBoxes() const { return getWorkerAIUpdateModuleData()->m_maxBoxesData; }
 
-	virtual void noteDockActionWindow( UnsignedInt frames );
+	void setDockActionEndFrame( UnsignedInt frame ) override { m_dockActionEndFrame = frame; }
 
 protected:
 

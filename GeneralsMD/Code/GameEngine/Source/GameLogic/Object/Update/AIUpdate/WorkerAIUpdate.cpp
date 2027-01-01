@@ -244,12 +244,6 @@ UnsignedInt WorkerAIUpdate::getActionDelayForDock( Object *dock )
 	return 0;
 }
 
-//----------------------------------------------------------------------------------------
-void WorkerAIUpdate::noteDockActionWindow( UnsignedInt frames )
-{
-	m_dockActionEndFrame = TheGameLogic->getFrame() + frames;
-}
-
 //-------------------------------------------------------------------------------------------------
 //-------------------------------------------------------------------------------------------------
 Real WorkerAIUpdate::getWarehouseScanDistance() const

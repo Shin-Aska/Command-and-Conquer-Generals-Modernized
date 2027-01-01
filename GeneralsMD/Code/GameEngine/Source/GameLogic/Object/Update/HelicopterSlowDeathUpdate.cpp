@@ -38,6 +38,7 @@
 #include "Common/ThingTemplate.h"
 #include "Common/Xfer.h"
 #include "GameClient/Drawable.h"
+#include "GameClient/WaterInteractions.h"
 #include "GameClient/FXList.h"
 #include "GameClient/AircraftEffects.h"
 #include "GameClient/InGameUI.h"
@@ -626,6 +627,8 @@ UpdateSleepTime HelicopterSlowDeathBehavior::update( void )
 		{
 
 			rubble->setTransformMatrix( copter->getTransformMatrix() );
+			// Some ships use this module for the fall to the ocean floor.
+			WaterInteractions::vesselWreck(*copter,*rubble);
 			if (rubble->getDrawable()) rubble->getDrawable()->setAircraftCrashEffect();
 
 			/* The hull is new, and new in the fog it would be hidden at once while the wreck it replaces

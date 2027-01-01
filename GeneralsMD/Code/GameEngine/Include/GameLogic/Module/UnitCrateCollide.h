@@ -38,6 +38,7 @@
 
 // FORWARD REFERENCES /////////////////////////////////////////////////////////////////////////////
 class Thing;
+class ThingTemplate;
 
 //-------------------------------------------------------------------------------------------------
 class UnitCrateCollideModuleData : public CrateCollideModuleData
@@ -51,6 +52,8 @@ public:
 		m_unitCount = 0;
 		m_unitType = "";
 	}
+
+	Bool canGrantInactiveReward( const ThingTemplate *reward, UnsignedInt owned ) const;
 
 	static void buildFieldParse(MultiIniFieldParse& p) 
 	{
@@ -82,7 +85,7 @@ public:
 	/// This is the game logic execution function that all real CrateCollides will implement
 	virtual Bool executeCrateBehavior( Object *other );
 protected:
-
+	Bool canGrantInactivePickup( const Player *player ) const override;
 };
 
 #endif

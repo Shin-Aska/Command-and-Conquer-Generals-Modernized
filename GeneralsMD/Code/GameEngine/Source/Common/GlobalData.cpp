@@ -50,6 +50,7 @@
 #include "Common/GameLOD.h"	// STATIC_GAME_LOD_HIGH, whose step on the quality slider is the slider's default
 #include "Common/INI.h"
 #include "Common/Monitors.h"
+#include "Common/ModProfile.h"
 #include "Common/OptionsCatalog.h"
 #include "Common/Registry.h"
 #include "Common/UserPreferences.h"
@@ -79,11 +80,13 @@ static void parseIgnoredField( INI *, void *, void *, const void * )
 {
 }
 
-// FramesPerSecondLimit paces the logic on the wall clock, so it takes the logic rate but not the
-// game speed (INI::parseRetailFramesInt carries both)
+// A mod can supply GameData in several archives and again in a map. Consume
+// every entry, but keep the player's simulation rate independent of the mod.
 static void parseRetailFramesIntWall( INI *ini, void *, void *store, const void * )
 {
-	*(Int *)store = ConvertRetailFramesWall( INI::scanInt( ini->getNextToken() ) );
+	const char *value = ini->getNextToken();
+	if (!Mods::active() && !(TheGlobalData && TheGlobalData->m_commandLineFPSLimit))
+		*(Int *)store = ConvertRetailFramesWall( INI::scanInt(value) );
 }
 
 // A map's map.ini can carry a GameData block.  Retail is 40; a tiny cell makes the partition grid
@@ -664,7 +667,8 @@ GlobalData::GlobalData()
 	m_useHeatEffects = TRUE;
 	m_useFpsLimit = FALSE;
 	m_dumpAssetUsage = FALSE;
-	m_framesPerSecondLimit = 0;
+	m_framesPerSecondLimit = LOGICFRAMES_PER_SECOND;
+	m_commandLineFPSLimit = FALSE;
 	m_chipSetType = 0;
 	m_windowMode = DEFAULT_WINDOW_MODE;
 	m_windowed = (m_windowMode != WINDOW_MODE_FULLSCREEN);
@@ -673,6 +677,7 @@ GlobalData::GlobalData()
 	m_msaaLevel = 0;
 	m_vsync = FALSE;
 	m_frameRateLimit = 0;
+	m_backgroundFrameRateLimit = 3;	// 30 FPS
 	m_noFrameRateCap = FALSE;
 	m_direct3D11 = TRUE;
 	m_direct3D11DumpPath.clear();
@@ -717,6 +722,7 @@ GlobalData::GlobalData()
 #endif
 	m_waterReflection = 2;		// Hybrid once Modern is explicitly selected
 	m_waterReflectionEnabled = TRUE;
+	m_floodPhysics = FALSE;
 	m_waterShoreWaveTurning = TRUE; // Preserve the existing Modern water appearance.
 	m_waterWaveFiltering = TRUE;
 	m_waterShadingResolution = 0;
@@ -860,14 +866,15 @@ GlobalData::GlobalData()
 	m_underwaterClarity = FALSE;
 	m_waterFoam = FALSE;
 	m_groundFoliage = FALSE;
-	m_enhancedGrass = FALSE;
+	m_grassQuality = GRASS_OFF;
+	m_interactiveVegetation = FALSE;
 	m_enhancedTrees = FALSE;
 	m_leafLightingMotion = FALSE;
 	m_terrainRelief = FALSE;
 	m_ragdoll = FALSE;
 	m_groundMarks = FALSE;
 	m_firelight = FALSE;
-	m_fullDetailAtDistance = FALSE;
+	m_modelDetail = 2;
 	m_hemiAmbient = FALSE;
 	m_ambientOcclusion = FALSE;
 	m_sunShafts = 0;
@@ -1072,6 +1079,8 @@ GlobalData::GlobalData()
 	// A new player starts with the centered Classic bar.
 	m_hudLayout = HUD_LAYOUT_RETAIL;
 	m_hudPlacement = HUD_PLACEMENT_CENTERED;
+	m_hudScale = 0;
+	m_hudAccent = HUD_ACCENT_PLAYER;
 	m_hudWidth = HUD_WIDTH_FULL;
 	m_hotkeyScheme = HOTKEY_SCHEME_CLASSIC;
 	m_gridKeys = FALSE;
@@ -1082,8 +1091,9 @@ GlobalData::GlobalData()
 	// the words the game shipped with until somebody picks a translation
 	m_textLanguage = TEXT_LANGUAGE_ENGLISH;
 	m_showOrderLines = FALSE;
+	m_rallyPointStyle = RALLY_POINT_CLASSIC;
 	m_aircraftAltitudeLine = TRUE;		// the owner's word: on until a player turns it off
-	m_selectionOutlines = TRUE;				// the same: the rings and building lines stay as they are until a player turns them off
+	m_selectionOutlines = FALSE;			// Classic unless Options.ini selects Modern.
 
 	m_particleEdit = FALSE;
 

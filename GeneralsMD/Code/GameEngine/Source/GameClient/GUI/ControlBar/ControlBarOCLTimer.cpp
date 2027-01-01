@@ -38,6 +38,7 @@
 #include "GameClient/Drawable.h"
 #include "GameClient/GameText.h"
 #include "GameClient/ControlBar.h"
+#include "GameClient/UnifiedCommandLayout.h"
 #include "GameClient/GameWindow.h"
 #include "GameClient/GameWindowManager.h"
 #include "GameClient/GadgetStaticText.h"
@@ -67,6 +68,7 @@ void ControlBar::updateOCLTimerTextDisplay( UnsignedInt totalSeconds, Real perce
 		text.format( TheGameText->fetch( "CONTROLBAR:OCLTimerDesc" ), minutes, seconds );
 
 	GadgetStaticTextSetText( descWindow, text );
+	UnifiedCommands::fitTimer( descWindow, minutes, seconds );
 	GadgetProgressBarSetProgress(barWindow, (percent * 100));  
 
 	// record this as the last time displayed
@@ -87,49 +89,45 @@ void ControlBar::populateOCLTimer( Object *creatorObject )
 	// get our parent window
 	GameWindow *parent = m_contextParent[ CP_OCL_TIMER ];
 
-	// set the sell button
-/// @todo srj -- remove hard-coding here, please
-	NameKeyType id;
-	id = TheNameKeyGenerator->nameToKey( "ControlBar.wnd:OCLTimerSellButton" );
+	// This slot is shared by timed buildings, including those with no action.
+	const NameKeyType id = TheNameKeyGenerator->nameToKey( "ControlBar.wnd:OCLTimerSellButton" );
 	GameWindow *win = TheWindowManager->winGetWindowFromId( parent, id );
-	
-	if( !creatorObject->isKindOf(KINDOF_TECH_BUILDING) )
+	const CommandButton *action = NULL;
+	if( !creatorObject->isKindOf( KINDOF_TECH_BUILDING ) )
 	{
-		// Surgical bug fix.  srj is right, this is stupid.
-		const CommandButton *commandButton = findCommandButton( "Command_Sell" );
-		setControlCommand( win, commandButton );
-		win->winSetStatus( WIN_STATUS_USE_OVERLAY_STATES );
-	}
-	// Another last minute hack due to time constraint and feature creep
-	else if( creatorObject->isKindOf(KINDOF_TECH_BUILDING) && creatorObject->isKindOf(KINDOF_AUTO_RALLYPOINT) )
-	{
-		// This time we want a rally point button to show up instead of a sell button
-		const CommandButton *commandButton = findCommandButton( "Command_SetRallyPoint" );
-		setControlCommand( win, commandButton );
-		win->winSetStatus( WIN_STATUS_USE_OVERLAY_STATES );
-
-		//
-		// for objects that have a production exit interface, we may have a rally point set.
-		// if we do, we want to show that rally point in the world
-		//
-		ExitInterface *exit = creatorObject->getObjectExitInterface();
-		if( exit )
+		// Redux construction yards use an OCL countdown on a temporary
+		// building. Use Cancel only when this building's own set offers it.
+		const AsciiString &name = creatorObject->getCommandSetString();
+		const CommandSet *set = name.isEmpty() ? NULL : findCommandSet( name );
+		for( Int i = 0; set && i < MAX_COMMANDS_PER_SET; ++i )
 		{
-			//
-			// if a rally point is set, show the rally point, if we don't have it set hide any rally
-			// point we might have visible 
-			//
-			showRallyPoint( exit->getRallyPoint() );
-
-		}  // end if
+			const CommandButton *button = set->getCommandButton( i );
+			if( button && button->getName().compareNoCase( "Command_ConstructionYardCancelConstruction" ) == 0 )
+			{
+				action = button;
+				break;
+			}
+		}
+		if( !action )
+			action = findCommandButton( "Command_Sell" );
 	}
-	else
+	else if( creatorObject->isKindOf( KINDOF_AUTO_RALLYPOINT ) )
 	{
-		win->winHide(TRUE);
+		action = findCommandButton( "Command_SetRallyPoint" );
+		if( ExitInterface *exit = creatorObject->getObjectExitInterface() )
+			showRallyPoint( exit->getRallyPoint() );
 	}
-	
-	// set the text percent and bar of our timer we are displaying
-	updateContextOCLTimer( );
+
+	win->winHide( !action );
+	if( action )
+	{
+		setControlCommand( win, action );
+		win->winSetStatus( WIN_STATUS_USE_OVERLAY_STATES );
+	}
+
+	// Equal seconds remaining on two buildings need not mean equal progress.
+	m_displayedOCLTimerSeconds = ~0u;
+	updateContextOCLTimer();
 
 	// set the portrait for the thing being constructed
 	setPortraitByObject( creatorObject );

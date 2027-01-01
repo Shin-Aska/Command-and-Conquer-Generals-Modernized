@@ -38,6 +38,9 @@ wwutil                game
 zhmods                game
 
 # vendored
+archive               archive
+lzma                  archive
+zhbz2                 archive
 avcodec               ffmpeg
 avformat              ffmpeg
 avutil                ffmpeg

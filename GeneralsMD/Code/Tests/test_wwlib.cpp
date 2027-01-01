@@ -44,6 +44,7 @@
 #include "multilist.h"
 #include "cpudetect.h"
 #include "ramfile.h"
+#include "TARGA.H"
 #include "chunkio.h"
 #include "wwfile.h"
 #include "rawfile.h"
@@ -1214,6 +1215,59 @@ TEST(multilist_object_unlinks_itself_on_destruction)
 //////////////////////////////////////////////////////////////////////////////
 // RAM files and chunk IO
 //////////////////////////////////////////////////////////////////////////////
+
+TEST(targa_reads_compressed_hud_packets_in_blocks)
+{
+	// Alternate runs and maximum-length raw packets across block boundaries.
+	TGAHeader header = {};
+	header.ImageType = TGA_TRUECOLOR_ENCODED;
+	header.Width = 131;
+	header.Height = 64;
+	header.PixelDepth = 32;
+	std::string encoded(reinterpret_cast<const char *>(&header), sizeof(header)), expected;
+	for (int y = 0; y < header.Height; ++y) {
+		encoded += char(0x81);
+		encoded += "abcd";
+		expected += "abcdabcd";
+		encoded += char(127);
+		for (int i = 0; i < 128 * 4; ++i) {
+			encoded += char(i + y);
+			expected += char(i + y);
+		}
+		encoded += char(0);
+		encoded += "tail";
+		expected += "tail";
+	}
+
+	struct ImageFile : RAMFileClass, FileFactoryClass {
+		int reads = 0;
+		explicit ImageFile(std::string &data) : RAMFileClass(&data[0], int(data.size())) {}
+		FileClass *Get_File(const char *) override { return this; }
+		void Return_File(FileClass *) override {}
+		int Read(void *data, int size) override {
+			++reads;
+			return RAMFileClass::Read(data, size);
+		}
+	};
+	auto load = [](std::string &data, Targa &image) {
+		ImageFile file(data);
+		FileFactoryClass *saved = _TheFileFactory;
+		_TheFileFactory = &file;
+		const long result = image.Load("hud.tga", TGAF_IMAGE, false);
+		_TheFileFactory = saved;
+		CHECK(file.reads < 16);
+		return result;
+	};
+	Targa image;
+	CHECK_EQ(load(encoded, image), 0);
+	CHECK(image.GetImage() && !memcmp(image.GetImage(), expected.data(), expected.size()));
+	// The last packet has just one pixel left in the output buffer.
+	encoded[encoded.size() - 5] = char(0x81);
+	CHECK_EQ(load(encoded, image), TGAERR_READ);
+	encoded[encoded.size() - 5] = char(0);
+	encoded.pop_back();
+	CHECK_EQ(load(encoded, image), TGAERR_READ);
+}
 
 TEST(ramfile_read_write_seek)
 {

@@ -109,7 +109,7 @@ void Direct3D11_Mirror_Light_Disabled(unsigned index);
 // The Direct3D 11 copy of a vertex or index buffer the engine is about to create, or null on an
 // ordinary run.  The buffer classes own what comes back and free it with themselves.
 DX11BufferTwinClass * Direct3D11_Twin_Vertex_Buffer(unsigned byte_count, bool dynamic);
-DX11BufferTwinClass * Direct3D11_Twin_Index_Buffer(unsigned byte_count, bool dynamic);
+DX11BufferTwinClass * Direct3D11_Twin_Index_Buffer(unsigned byte_count, bool dynamic, bool wide_indices = false);
 
 // The texture bound to a stage.  The Direct3D 11 copy is built from the Direct3D 9 texture on the
 // first bind and kept on it, so nothing in the loaders has to know this exists.
@@ -466,8 +466,7 @@ void Direct3D11_Unmap_Frame_Copy(unsigned slot);
 void Direct3D11_Release_Frame_Copies();
 
 // The buffers and the vertex format a draw is about to read, mirrored as DX8Wrapper binds them.
-// A null twin unbinds, which is what a stream with no buffer means.  Index buffers in this engine
-// are 16-bit without exception, so the format is not a parameter.
+// A null twin unbinds. Index twins carry the element width used by regular and shadow draws.
 void Direct3D11_Mirror_Stream_Source(DX11BufferTwinClass * twin, unsigned stride, unsigned offset);
 void Direct3D11_Mirror_Indices(DX11BufferTwinClass * twin);
 void Direct3D11_Mirror_Vertex_Format(unsigned fvf);

@@ -36,6 +36,8 @@
 #include "Common/Terrain.h"
 #include "Common/Snapshot.h"
 #include "Common/MapObject.h"
+#include "Platform/WeaponMark.h"
+#include <vector>
 
 // FORWARD REFERENCES /////////////////////////////////////////////////////////////////////////////
 class TerrainType;
@@ -215,6 +217,41 @@ class TerrainVisual : public Snapshot,
 public:
 
 	enum {NumSkyboxTextures = 5};
+
+	// A separate visual save block lets an older build skip these marks.
+	// The atlas and fire emitters never enter the snapshot.
+	struct NuclearScars : Snapshot {
+		struct Strike { Real x,y,radius; };
+		std::vector<Strike> strikes;
+		Int observer = -1;
+		void clear() { strikes.clear(); observer=-1; }
+		void xfer(Xfer *xfer) override;
+		void crc(Xfer *) override {}
+		void loadPostProcess() override {}
+	} nuclearScars;
+
+	// Keep the existing SCUD/beam layout. Earlier clients can skip the
+	// independent ownerless area marks without losing the other scars.
+	struct WeaponScars : Snapshot {
+		explicit WeaponScars(bool areaOnly=false) : areaOnly(areaOnly) {}
+		const bool areaOnly;
+		std::vector<WeaponMark> marks;
+		Int observer = -1;
+		void clear() { marks.clear(); observer=-1; }
+		void xfer(Xfer *xfer) override;
+		void crc(Xfer *) override {}
+		void loadPostProcess() override {}
+	} weaponScars, areaScars{true};
+
+	// Keep optional renderer state out of the simulation and the original
+	// terrain format. Older builds can skip each independent block.
+	struct VisualSnapshot : Snapshot {
+		virtual bool empty() const = 0;
+		void crc(Xfer *) override {}
+		void loadPostProcess() override {}
+	};
+	virtual VisualSnapshot *vegetationSnapshot() { return nullptr; }
+	virtual VisualSnapshot *floodSnapshot() { return nullptr; }
 
 	TerrainVisual();
 	virtual ~TerrainVisual();

@@ -141,8 +141,10 @@ void hidePartsOnBone(RenderObjClass *robj, Int bone)
 	}
 }
 
-// what the real draw module hides on a new model: the state's own list, the muzzle flashes, the headlight beams
-void hideLikeTheDrawModule(RenderObjClass *robj, const ModelConditionInfo *state)
+} // namespace
+
+// Both the preview and flooded remnants draw without a live weapon module.
+void applyStaticModelVisibility(RenderObjClass *robj, const ModelConditionInfo *state)
 {
 	for (std::vector<ModelConditionInfo::HideShowSubObjInfo>::const_iterator it = state->m_hideShowVec.begin(); it != state->m_hideShowVec.end(); ++it)
 		hideShowSubObject(robj, it->subObjName.str(), it->hide);
@@ -176,6 +178,8 @@ void hideLikeTheDrawModule(RenderObjClass *robj, const ModelConditionInfo *state
 	}
 }
 
+namespace {
+
 // one draw module's default state, made and dressed as W3DModelDraw makes it; NULL when it draws nothing
 RenderObjClass *makePart(const ThingTemplate *tmpl, const ModelConditionInfo *state, Int skin, Color house)
 {
@@ -183,7 +187,7 @@ RenderObjClass *makePart(const ThingTemplate *tmpl, const ModelConditionInfo *st
 	if (robj == NULL)
 		return NULL;
 
-	hideLikeTheDrawModule(robj, state);
+	applyStaticModelVisibility(robj, state);
 
 	// the state's first animation, looping: a soldier's stance, a Chinook's rotors
 	if (!state->m_animations.empty())

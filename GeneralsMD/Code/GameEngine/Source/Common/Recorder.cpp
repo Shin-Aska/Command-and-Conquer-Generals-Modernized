@@ -133,10 +133,18 @@ static void replayWriteWideString(const WideChar *s)
 static const Int REPLAY_LOGIC_RATE_WITHOUT_FIELD = 60;
 static const Int REPLAY_GAME_SPEED_WITHOUT_FIELD = 0;
 
-AsciiString RecorderClass::replayLogicRateField( Int gameSpeedPercent )
+AsciiString RecorderClass::replayLogicRateField( Int gameSpeedPercent, Int tickRate )
 {
 	AsciiString field;
 	field.format("HZ=%d;GS=%d;", (Int)LOGICFRAMES_PER_SECOND, gameSpeedPercent);
+	// HZ identifies the original engine format. A legacy replay's maxFPS was
+	// only wall pacing, even when it happened to be 60.
+	if (tickRate != LOGICFRAMES_PER_SECOND)
+	{
+		AsciiString timing;
+		timing.format("TICK=%d;", tickRate);
+		field.concat(timing);
+	}
 	return field;
 }
 
@@ -166,9 +174,56 @@ Int RecorderClass::takeReplayLogicRate(AsciiString& options)
 	return takeReplayHeaderField(options, "HZ=", REPLAY_LOGIC_RATE_WITHOUT_FIELD);
 }
 
+Int RecorderClass::takeReplayTickRate(AsciiString& options)
+{
+	return takeReplayHeaderField(options, "TICK=", LOGICFRAMES_PER_SECOND);
+}
+
 Int RecorderClass::takeReplayGameSpeed(AsciiString& options)
 {
 	return takeReplayHeaderField(options, "GS=", REPLAY_GAME_SPEED_WITHOUT_FIELD);
+}
+
+// A diagnostic local skirmish can deliberately override the lobby's no-AI truce rule.
+// Keep its effective value in replay metadata, without extending the network options grammar.
+AsciiString RecorderClass::replayPeaceTimeField(Int originalGameMode, Int peaceTime)
+{
+	AsciiString field;
+	if (originalGameMode == GAME_SKIRMISH && peaceTime >= 0 && peaceTime <= 60)
+		field.format("PTM=%d;", peaceTime);
+	return field;
+}
+
+Int RecorderClass::takeReplayPeaceTime(AsciiString& options)
+{
+	const char *start = options.str();
+	const char *field = NULL;
+	for (const char *at = strstr(start, "PTM="); at; at = strstr(at + 1, "PTM="))
+		if (at == start || at[-1] == ';')
+		{
+			if (field) return -2; // ambiguous metadata must not silently choose a value
+			field = at;
+		}
+	if (!field) return -1;
+	const char *end = strchr(field, ';');
+	if (!end || end == field + 4) return -2;
+	Int value = 0;
+	for (const char *at = field + 4; at != end; ++at)
+	{
+		if (*at < '0' || *at > '9') return -2;
+		value = value * 10 + (*at - '0');
+		if (value > 60) return -2;
+	}
+	std::string cut(start, field - start);
+	cut += end + 1;
+	options = cut.c_str();
+	return value;
+}
+
+Int RecorderClass::getReplayPeaceTime() const
+{
+	return m_mode == RECORDERMODETYPE_PLAYBACK && m_originalGameMode == GAME_SKIRMISH
+		? m_playbackPeaceTime : -1;
 }
 
 void RecorderClass::logGameStart(AsciiString options)
@@ -423,6 +478,7 @@ RecorderClass::RecorderClass()
 	m_originalGameMode = GAME_NONE;
 	m_playbackFrameDuration = 0;
 	m_playbackFramesPerSecond = 0;
+	m_playbackPeaceTime = -1;
 	m_mode = RECORDERMODETYPE_RECORD;
 	m_file = NULL;
 	m_fileName.clear();
@@ -467,6 +523,7 @@ void RecorderClass::init() {
 	m_originalGameMode = GAME_NONE;
 	m_playbackFrameDuration = 0;
 	m_playbackFramesPerSecond = 0;
+	m_playbackPeaceTime = -1;
 	m_mode = RECORDERMODETYPE_NONE;
 	m_file = NULL;
 	m_fileName.clear();
@@ -596,7 +653,8 @@ void RecorderClass::updateRecord()
 			if (msg->getArgumentCount() >= 5 && GameSpeed_isAllowed(msg->getArgument(4)->integer))
 				gameSpeedPercent = msg->getArgument(4)->integer;
 
-			startRecording(diff, m_originalGameMode, rankPoints, maxFPS, gameSpeedPercent);
+			const Int tickRate = msg->getArgumentCount() >= 6 ? msg->getArgument(5)->integer : LOGICFRAMES_PER_SECOND;
+			startRecording(diff, m_originalGameMode, rankPoints, maxFPS, gameSpeedPercent, tickRate);
 		} else if (msg->getType() == GameMessage::MSG_CLEAR_GAME_DATA) {
 			if (m_file != NULL) {
 				lastFrame = -1;
@@ -630,7 +688,7 @@ void RecorderClass::updateRecord()
  * Start a new file for recording. This will always overwrite the "LastReplay.rep" file with the new one.
  * So don't call this unless you really mean it.
  */
-void RecorderClass::startRecording(GameDifficulty diff, Int originalGameMode, Int rankPoints, Int maxFPS, Int gameSpeedPercent) {
+void RecorderClass::startRecording(GameDifficulty diff, Int originalGameMode, Int rankPoints, Int maxFPS, Int gameSpeedPercent, Int tickRate) {
 	DEBUG_ASSERTCRASH(m_file == NULL, ("Starting to record game while game is in progress."));
 
 	reset();
@@ -759,7 +817,15 @@ void RecorderClass::startRecording(GameDifficulty diff, Int originalGameMode, In
 	// the logic rate and game speed the game is recorded at, last in the slot list; readReplayHeader
 	// refuses another rate and plays the speed back
 	m_recordedOptions = theSlotList;
-	theSlotList.concat(replayLogicRateField(gameSpeedPercent));
+	theSlotList.concat(replayLogicRateField(gameSpeedPercent, tickRate));
+	// Older recordings tied infantry turns to the host's Group steering option.
+	theSlotList.concat("IFT=1;");
+	// Recording begins before GameLogic clears disallowed command-line overrides. Use the
+	// same local/rated boundary here; network recordings retain only their host's PT option.
+	Int peaceTime = TheSkirmishGameInfo ? TheSkirmishGameInfo->getPeaceTime() : m_gameInfo.getPeaceTime();
+	if (!TheNetwork && !OnlineIsAIMatchLive() && TheGlobalData->m_peaceTime > 0)
+		peaceTime = TheGlobalData->m_peaceTime;
+	theSlotList.concat(replayPeaceTimeField(originalGameMode, peaceTime));
 	if (Mods::active()) {
 		// Older mod recordings counted visual planes as obstacles. Changing where
 		// builders spawn changes the object IDs of every subsequent order.
@@ -1018,9 +1084,8 @@ Bool RecorderClass::readReplayHeader(ReplayHeader& header)
 	header.versionTimeString = readUnicodeString();
 	fread(&header.versionNumber, sizeof(UnsignedInt), 1, m_file);
 	fread(&header.exeCRC, sizeof(UnsignedInt), 1, m_file);
-	if (fread(&header.iniCRC, sizeof(UnsignedInt), 1, m_file) != 1 ||
-	    (Mods::active() && header.forPlayback && header.iniCRC != TheGlobalData->m_iniCRC)) {
-		DEBUG_LOG(("Recorder: incomplete header or incompatible mod content.\n"));
+	if (fread(&header.iniCRC, sizeof(UnsignedInt), 1, m_file) != 1) {
+		DEBUG_LOG(("Recorder: incomplete header.\n"));
 		fclose(m_file);
 		m_file = NULL;
 		return FALSE;
@@ -1038,8 +1103,12 @@ Bool RecorderClass::readReplayHeader(ReplayHeader& header)
 		if (!digest.empty() && digest.back() == ';') digest.pop_back();
 		header.gameOptions = options.substr(0, stamp + 1).c_str();
 	}
-	if (header.forPlayback && (Mods::active() != (stamp != std::string::npos) ||
-	    (Mods::active() && digest != Mods::current().digest))) {
+	// The list and the Play button must agree with the last check made when
+	// opening the file, including a different file priority or layer order.
+	header.recordedMod = Mods::RecordedMod::compare(
+		stamp == std::string::npos ? nullptr : &digest, Mods::active() ? &Mods::current().digest : nullptr,
+		!Mods::active() || header.iniCRC == TheGlobalData->m_iniCRC);
+	if (header.forPlayback && !header.recordedMod.matches()) {
 		DEBUG_LOG(("Recorder: replay requires different mod content.\n"));
 		fclose(m_file);
 		m_file = NULL;
@@ -1047,6 +1116,7 @@ Bool RecorderClass::readReplayHeader(ReplayHeader& header)
 	}
 	const Bool legacyEffectPlanePlacement = stamp != std::string::npos &&
 		takeReplayHeaderField(header.gameOptions, "FXP=", 0) == 0;
+	const Bool independentInfantryTurning = takeReplayHeaderField(header.gameOptions, "IFT=", 0) != 0;
 	if (takeReplayHeaderField(header.gameOptions, "AR=", 0) != 0)
 	{
 		DEBUG_LOG(("UNSUPPORTED CONTENT: Art of Defense reference-defence replays require their original Reforged build.\n"));
@@ -1056,11 +1126,20 @@ Bool RecorderClass::readReplayHeader(ReplayHeader& header)
 	}
 	const Int recordedSpeed = takeReplayGameSpeed(header.gameOptions);
 	const Int recordedRate = takeReplayLogicRate(header.gameOptions);
-	header.gameSpeedPercent = recordedSpeed;
-	if (recordedRate != LOGICFRAMES_PER_SECOND || !GameSpeed_isAllowed(recordedSpeed))
+	header.peaceTime = takeReplayPeaceTime(header.gameOptions);
+	if (header.peaceTime == -2)
 	{
-		DEBUG_LOG(("RecorderClass::readReplayHeader - replay was recorded at %d logic frames a second and game speed %d (0: none written), this build runs %d and plays 100, 125, 150 or 200.\n",
-			recordedRate, recordedSpeed, (Int)LOGICFRAMES_PER_SECOND));
+		DEBUG_LOG(("Recorder: invalid local skirmish peace-time metadata.\n"));
+		fclose(m_file);
+		m_file = NULL;
+		return FALSE;
+	}
+	header.gameSpeedPercent = recordedSpeed;
+	header.simulationTickRate = takeReplayTickRate(header.gameOptions);
+	if (recordedRate != LOGICFRAMES_PER_SECOND || !GameSpeed_isAllowed(recordedSpeed) || !GameSpeed_validTickRate(header.simulationTickRate))
+	{
+		DEBUG_LOG(("RecorderClass::readReplayHeader - unsupported replay format %d Hz, speed %d, tick rate %d.\n",
+			recordedRate, recordedSpeed, header.simulationTickRate));
 		fclose(m_file);
 		m_file = NULL;
 		return FALSE;
@@ -1097,6 +1176,8 @@ Bool RecorderClass::readReplayHeader(ReplayHeader& header)
 	if (header.forPlayback)
 	{
 		m_legacyEffectPlanePlacement = legacyEffectPlanePlacement;
+		m_legacyInfantryTurning = !independentInfantryTurning &&
+			!m_gameInfo.isMatchRuleEnabled(MATCH_RULE_ENHANCED_GROUP_STEERING);
 	}
 	else
 	{
@@ -1281,6 +1362,37 @@ void RecorderClass::handleCRCMessage(UnsignedInt newCRC, Int playerIndex, Bool f
 	//DEBUG_LOG(("RecorderClass::handleCRCMessage() - Skipping CRC of %8.8X from %d (our index is %d)\n", newCRC, playerIndex, localPlayerIndex));
 }
 
+Mods::RecordedMod Mods::RecordedMod::compare(const std::string *recorded, const std::string *loaded, bool sameData)
+{
+	if (!recorded)
+		return {loaded ? Requirement::Vanilla : Requirement::None, {}};
+	if (recorded->size() != 64 || recorded->find_first_not_of("0123456789abcdef") != std::string::npos)
+		return {Requirement::Invalid, {}};
+	// Only the display label is shortened. Matching all 64 characters is mandatory.
+	if (!loaded || *recorded != *loaded)
+		return {Requirement::Version, recorded->substr(0, 12)};
+	return {sameData ? Requirement::None : Requirement::GameData, {}};
+}
+
+UnicodeString Mods::RecordedMod::message() const
+{
+	switch (requirement)
+	{
+		case Requirement::Vanilla: return TheGameText->fetch("GUI:SPNeedsVanilla");
+		case Requirement::GameData: return TheGameText->fetch("GUI:SPNeedsGameData");
+		case Requirement::Invalid: return TheGameText->fetch("GUI:SPBadModStamp");
+		case Requirement::Version:
+		{
+			UnicodeString id, result;
+			id.translate(version.c_str());
+			result.format(TheGameText->fetch("GUI:SPNeedsVersion"), id.str());
+			return result;
+		}
+		case Requirement::None: break;
+	}
+	return UnicodeString();
+}
+
 Bool RecorderClass::ReplayHeader::needsCompatibilityWarning(UnsignedInt currentVersion, UnsignedInt currentIniCRC) const
 {
 	// The label and build time are display metadata. The EXE CRC covers the entire source tree for LAN and rejoin.
@@ -1298,12 +1410,18 @@ UnicodeString RecorderClass::ReplayHeader::getDisplayVersion(UnsignedInt current
 	return versionString;
 }
 
-RecorderClass::PlaybackCheck RecorderClass::checkPlayback(AsciiString filename)
+RecorderClass::PlaybackCheck RecorderClass::checkPlayback(AsciiString filename, UnicodeString &reason)
 {
+	reason.clear();
 	ReplayHeader header{};
 	header.filename = filename;
 	if (!readReplayHeader(header))
 		return PlaybackCheck::Unreadable;
+	if (!header.recordedMod.matches())
+	{
+		reason = header.recordedMod.message();
+		return PlaybackCheck::ModMismatch;
+	}
 	return header.needsCompatibilityWarning(TheVersion->getVersionNumber(), TheGlobalData->m_iniCRC)
 		? PlaybackCheck::CompatibilityWarning : PlaybackCheck::Compatible;
 }
@@ -1326,7 +1444,8 @@ Bool RecorderClass::playbackFile(AsciiString filename)
 	Int rankPoints = 0;
 	Int maxFPS = 0;
 	Int gameSpeedPercent = NATIVE_GAME_SPEED_PERCENT;
-	if (!openPlayback(filename, difficulty, rankPoints, maxFPS, gameSpeedPercent))
+	Int tickRate = LOGICFRAMES_PER_SECOND;
+	if (!openPlayback(filename, difficulty, rankPoints, maxFPS, gameSpeedPercent, tickRate))
 		return FALSE;
 
 	if (replayMayLackFirstCRC( m_originalGameMode ))
@@ -1345,7 +1464,8 @@ Bool RecorderClass::playbackFile(AsciiString filename)
 		msg->appendIntegerArgument(difficulty);
 		msg->appendIntegerArgument(rankPoints);
 		msg->appendIntegerArgument(maxFPS);					// 0, none recorded, leaves the pace alone
-		msg->appendIntegerArgument(gameSpeedPercent);	// the match's own game speed
+		msg->appendIntegerArgument(gameSpeedPercent);
+		msg->appendIntegerArgument(tickRate);
 		InitRandom( m_gameInfo.getSeed() );
 	}
 
@@ -1373,11 +1493,12 @@ Bool RecorderClass::resumePlayback(AsciiString filename, const PlaybackCursor &c
 	Int rankPoints = 0;
 	Int maxFPS = 0;
 	Int gameSpeedPercent = NATIVE_GAME_SPEED_PERCENT;
-	if (!openPlayback(filename, difficulty, rankPoints, maxFPS, gameSpeedPercent))
+	Int tickRate = LOGICFRAMES_PER_SECOND;
+	if (!openPlayback(filename, difficulty, rankPoints, maxFPS, gameSpeedPercent, tickRate))
 		return FALSE;
 	// no new game message comes: the speed is set here, between matches (the checkpoint's own header
 	// sets it again as its load starts)
-	GameSpeed_set(gameSpeedPercent);
+	GameSpeed_set(gameSpeedPercent, tickRate);
 	// the checkpoint names its own map, and no new game will come along to use this one up
 	TheWritableGlobalData->m_pendingFile.clear();
 	// the load starts a game, and a replay's random sides and start positions are drawn off this
@@ -1393,10 +1514,11 @@ Bool RecorderClass::resumePlayback(AsciiString filename, const PlaybackCursor &c
  * Open a replay and read everything in front of its first command: the header, the difficulty, the
  * original game mode, the rank points and the frame rate the game was played at.
  */
-Bool RecorderClass::openPlayback(AsciiString filename, Int &difficulty, Int &rankPoints, Int &maxFPS, Int &gameSpeedPercent)
+Bool RecorderClass::openPlayback(AsciiString filename, Int &difficulty, Int &rankPoints, Int &maxFPS, Int &gameSpeedPercent, Int &tickRate)
 {
 	const RecorderModeType modeBefore = m_mode;
 	m_mode = RECORDERMODETYPE_PLAYBACK;
+	m_playbackPeaceTime = -1;
 
 	ReplayHeader header{};
 	header.forPlayback = TRUE;
@@ -1411,6 +1533,7 @@ Bool RecorderClass::openPlayback(AsciiString filename, Int &difficulty, Int &ran
 	}
 	m_playbackFrameDuration = header.frameDuration;
 	gameSpeedPercent = header.gameSpeedPercent;
+	tickRate = header.simulationTickRate;
 #ifdef DEBUG_LOGGING
 	const UnsignedInt currentVersion = TheVersion->getVersionNumber();
 	const UnsignedInt currentIniCRC = TheGlobalData->m_iniCRC;
@@ -1441,6 +1564,7 @@ Bool RecorderClass::openPlayback(AsciiString filename, Int &difficulty, Int &ran
 	fread(&difficulty, sizeof(difficulty), 1, m_file);
 
 	fread(&m_originalGameMode, sizeof(m_originalGameMode), 1, m_file);
+	m_playbackPeaceTime = header.peaceTime;
 
 	fread(&rankPoints, sizeof(rankPoints), 1, m_file);
 
@@ -1561,6 +1685,7 @@ Bool RecorderClass::openRejoinFeed( AsciiString path, UnsignedInt &framesHeld, B
 
 	const Int speed = takeReplayGameSpeed( options );
 	const Int rate = takeReplayLogicRate( options );
+	takeReplayHeaderField(options, "IFT=", 0); // replay metadata, outside the lobby's match options
 	const char *refusal = NULL;
 	if (!ok)
 		refusal = "the header is cut short";
@@ -1570,7 +1695,7 @@ Bool RecorderClass::openRejoinFeed( AsciiString path, UnsignedInt &framesHeld, B
 		refusal = "another build recorded it";
 	else if (iniCRC != TheGlobalData->m_iniCRC)
 		refusal = "it was played on other data";
-	else if (rate != LOGICFRAMES_PER_SECOND || !GameSpeed_isAllowed( speed ))
+	else if (rate != LOGICFRAMES_PER_SECOND || !GameSpeed_isRoomSpeed( speed ))
 		refusal = "another logic rate or no game speed";
 	if (refusal != NULL)
 	{

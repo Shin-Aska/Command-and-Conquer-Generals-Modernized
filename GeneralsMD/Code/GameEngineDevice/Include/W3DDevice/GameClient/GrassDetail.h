@@ -22,6 +22,51 @@ inline float fade(float t)
 	return t < 0 ? 0 : t > 1 ? 1 : t*t*(3-2*t);
 }
 
+constexpr unsigned FADE_MS = 100;
+
+// Smooth only the grass view. Each wheel step finishes in 100 ms, even
+// when more steps arrive during the fade. A stationary view is exact.
+struct ZoomBlend
+{
+	struct Step { unsigned start; float change; };
+	std::vector<Step> steps;
+	unsigned last = 0, elapsed = FADE_MS;
+	float target = -1.f;
+
+	float advance(float span, unsigned now)
+	{
+		elapsed = target < 0 ? FADE_MS : now-last;
+		if (elapsed >= FADE_MS) {
+			steps.clear();
+		} else if (span != target) {
+			if (!steps.empty() && steps.back().start == last)
+				steps.back().change += span-target;
+			else
+				steps.push_back({last,span-target});
+		}
+		last = now;
+		target = span;
+		float view = span;
+		unsigned live = 0;
+		for (const Step step : steps) {
+			const unsigned age = now-step.start;
+			if (age >= FADE_MS) continue;
+			view -= step.change*(1.f-fade(float(age)/FADE_MS));
+			steps[live++] = step;
+		}
+		steps.resize(live);
+		return view;
+	}
+};
+
+// Span is measured at the ground, so window size and aspect ratio do
+// not shift the transition. Preserve the original cutout at gameplay zoom.
+constexpr float GROUND_START = 318.f, GROUND_END = 733.f;
+inline float groundBlend(float span)
+{
+	return fade((span-GROUND_START)/(GROUND_END-GROUND_START));
+}
+
 // Original paired-blade reference for side-by-side comparisons in the preview.
 struct Level
 {
@@ -72,6 +117,23 @@ struct Site
 		u = (k%side + unit(hash(x,y,31))) / side;
 		v = (k/side + unit(hash(x,y,32))) / side;
 	}
+
+	// CropsType1 paints ten ridges across eight cells. Terrain repeats from the
+	// heightmap origin (including the border), with a ridge every .8 cells.
+	// Give the mesh and distant tuft the same roots, in a stable thinning order.
+	static constexpr int CropRounds = 6;
+	bool crop(int cx, int cy, int pass)
+	{
+		const int first = (2 - cy) & 3; // fifths of a cell to the first ridge
+		const int plants = first == 0 ? CropRounds : 3;
+		if (pass >= plants) return false;
+		const int k = (hash(cx,cy,SALT_RANK) % plants + pass*5) % plants;
+		x = 3*cx + k%3;
+		y = (5*cy + first)/4 + k/3;
+		u = (k%3 + .5f + .34f*(unit(hash(x,y,31))-.5f)) / 3.f;
+		v = first*.2f + (k/3)*.8f + .005f + .04f*unit(hash(x,y,32));
+		return true;
+	}
 };
 
 // The dense pass visits the same jittered ten-by-ten plots as the reference.
@@ -83,18 +145,37 @@ constexpr int DENSE_TARGET = 36000; // curved blades cost more than the preview'
 // subpixel, the field keeps its full population of two-triangle tufts.
 struct DenseLevel
 {
-	float blades, rounds = ROUNDS;
-	explicit DenseLevel(float span) : blades(1.f-fade((span-110.f)/245.f)) {}
+	// Medium is the original budget. High shares the preview's Ultra profile.
+	struct Budget { float fadeSpan; int clumps, tufts; float fieldStrength; };
+	static constexpr Budget Low    { 245.f * .6f,  DENSE_TARGET / 2, FIELD_TARGET / 2, 0.f };
+	static constexpr Budget Medium { 245.f,        DENSE_TARGET,     FIELD_TARGET,     .45f };
+	static constexpr Budget High   { 245.f * 1.8f, DENSE_TARGET * 3, FIELD_TARGET,     1.f };
+	// Bring up the field during the final quarter of High's blade fade.
+	// Use camera span, not the density-limited blade count on busy maps.
+	static constexpr float bladeStart = 110.f;
+	static constexpr float fieldStart = bladeStart + .75f*High.fadeSpan;
+	static constexpr float fieldFull = bladeStart + High.fadeSpan;
+	static_assert(GROUND_START < fieldStart && fieldFull < GROUND_END);
+
+	float blades, rounds = ROUNDS, farField;
+	explicit DenseLevel(float span, Budget budget = Medium)
+		: blades(1.f-fade((span-bladeStart)/budget.fadeSpan)),
+		  farField(budget.fieldStrength*fade((span-fieldStart)/(fieldFull-fieldStart))),
+		  target(budget.clumps), fieldTarget(budget.tufts) {}
+	void limitDensity(int cells, float density = 1.f)
+	{
+		if (cells>0 && blades*DENSE_ROUNDS*cells>density*target)
+			blades = density*target/(DENSE_ROUNDS*cells);
+	}
 	void limitDetail(int cells, int chunks)
 	{
-		if (cells>0 && blades*DENSE_ROUNDS*cells>DENSE_TARGET)
-			blades = float(DENSE_TARGET)/(DENSE_ROUNDS*cells);
+		limitDensity(cells);
 		blades *= 1.f-fade((chunks-.70f*DETAIL_SLOTS)/(.30f*DETAIL_SLOTS));
 	}
 	void limitField(int cells)
 	{
-		if (cells>0 && rounds*cells>FIELD_TARGET)
-			rounds = cells>=FIELD_TARGET ? 1.f : float(FIELD_TARGET)/cells;
+		if (cells>0 && rounds*cells>fieldTarget)
+			rounds = cells>=fieldTarget ? 1.f : float(fieldTarget)/cells;
 	}
 	float tufts() const { return 1.f-fade((blades-.015f)/.60f); }
 	// Projected area per tuft grows as the field hits the submission limit.
@@ -104,6 +185,8 @@ struct DenseLevel
 		const float extra = sqrtf(ROUNDS/rounds)-1.f;
 		return extra < .85f ? extra : .85f;
 	}
+private:
+	int target, fieldTarget;
 };
 
 } // namespace GrassDetail

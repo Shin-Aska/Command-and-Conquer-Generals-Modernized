@@ -83,6 +83,8 @@
 #include "GameClient/GameWindowManager.h"
 #include "GameClient/Image.h"
 #include "GameClient/GameWindowTransitions.h"
+#include "GameClient/KeyDefs.h"
+#include "GameClient/Keyboard.h"
 #include "GameClient/LoadScreen.h"
 #include "GameClient/LoadScreenLayout.h"
 #include "GameClient/MapUtil.h"
@@ -318,7 +320,7 @@ static UnicodeString boardClock( Int seconds )
 /// wall seconds at the native speed, DirectStrike_gameFrames)
 static Int boardDirectStrikeSeconds( UnsignedInt frames )
 {
-	return (Int)( ( frames + LOGICFRAMES_PER_SECOND / 2 ) / LOGICFRAMES_PER_SECOND );
+	return (Int)( ( frames + SIMULATION_TICK_RATE / 2 ) / SIMULATION_TICK_RATE );
 }
 
 /// a key's words with a trailing colon taken off, for a head ("Observers:" is a label elsewhere)
@@ -649,20 +651,6 @@ static UnicodeString boardCash( const GameInfo *game )
 	return words;
 }
 
-/** The game speed as the lobby words it. */
-static UnicodeString boardSpeed( void )
-{
-	Int speed = 0;
-	for( Int each = 0; each < PLAYER_GAME_SPEED_COUNT; each++ )
-	{
-		if( PLAYER_GAME_SPEED_PERCENTS[ each ] == GAME_SPEED_PERCENT )
-			speed = each;
-	}
-	AsciiString label;
-	label.format( "GUI:GameSpeedMissions%d", speed );
-	return TheGameText->fetch( label );
-}
-
 GameWindow *LoadScreenBoard::create( GameInfo *game, const char *modeLabel, Bool cardBars )
 {
 	m_kind = BOARD_MATCH;
@@ -851,7 +839,7 @@ GameWindow *LoadScreenBoard::create( GameInfo *game, const char *modeLabel, Bool
 
 	// the rules: a mode's own, else the lobby's with the lobby's words
 	m_rulesHead = UIStyle::capitals( TheGameText->fetch( "GUI:LoadRules" ) );
-	addFact( m_facts, TheGameText->fetch( "GUI:GameSpeed" ), boardSpeed() );
+	addFact( m_facts, TheGameText->fetch( "GUI:GameSpeed" ), GameSpeedText( GAME_SPEED_PERCENT ) );
 	if( IsAodMap( game->getMap() ) )
 		addFact( m_facts, TheGameText->fetch( "GUI:AodLevelLabel" ), TheGameText->fetch( AodLevelNameKey( game->getAodLevel() ) ) );
 	if( directStrike )
@@ -2041,6 +2029,91 @@ static void boardMissionWords( UnicodeString &title, UnicodeString &subtitle, co
 
 // SinglePlayerLoadScreen Class ///////////////////////////////////////////////
 //-----------------------------------------------------------------------------
+CampaignMovie::CampaignMovie(GameWindow *parent, VideoStreamInterface *stream, LoadingSpeechQueue *speech)
+	: m_stream(stream), m_speech(speech), m_focusLosses(TheGameEngine->focusLosses()), m_interrupted(FALSE)
+{
+	TheWritableGlobalData->m_isBreakableMovie = TRUE;
+	m_text = TheDisplayStringManager->newDisplayString();
+	m_text->setFont(UIStyle::menuFont(BOARD_BODY, TRUE));
+	m_text->setText(TheGameText->fetch("GUI:HoldEscapeToSkip"));
+	m_hint = TheWindowManager->winCreate(parent, WIN_STATUS_ENABLED | WIN_STATUS_NO_INPUT | WIN_STATUS_NO_FOCUS,
+		0, 0, TheDisplay->getWidth(), TheDisplay->getHeight(), GameWinDefaultSystem);
+	m_hint->winSetUserData(this);
+	m_hint->winSetDrawFunc(drawHint);
+	m_hint->winBringToTop();
+}
+
+CampaignMovie::~CampaignMovie()
+{
+	TheWritableGlobalData->m_isBreakableMovie = FALSE;
+	m_hint->winSetUserData(NULL);
+	TheWindowManager->winDestroy(m_hint);
+	TheDisplayStringManager->freeDisplayString(m_text);
+}
+
+void CampaignMovie::drawHint(GameWindow *window, WinInstanceData *)
+{
+	CampaignMovie *movie = static_cast<CampaignMovie *>(window->winGetUserData());
+	if (!movie)
+		return;
+	const Int height = TheDisplay->getHeight();
+	const Int margin = max(12, height / 45);
+	const Int y = height - margin;
+	const Int width = boardStringWidth(movie->m_text);
+	movie->m_text->draw(margin, y - boardStringHeight(movie->m_text) - 4,
+		UIStyle::withAlpha(UIStyle::INK, 215), GameMakeColor(0, 0, 0, 225));
+	if (movie->m_hold.isDown())
+	{
+		const Int thickness = max(2, height / 360);
+		const Real fraction = min(1.0f, (Real)movie->m_hold.elapsed(Clock_Milliseconds()) / MovieSkipHold::DURATION_MS);
+		TheDisplay->drawFillRect(margin - 1, y - 1, width + 2, thickness + 2, GameMakeColor(0, 0, 0, 180));
+		TheDisplay->drawFillRect(margin, y, max(1, (Int)(width * fraction)), thickness, UIStyle::EDGE_LIT);
+	}
+}
+
+Bool CampaignMovie::waitForFrame()
+{
+	while (m_stream->frameIndex() < m_stream->frameCount() - 1)
+	{
+		TheGameEngine->serviceWindowsOS();
+		if (TheGameEngine->getQuitting())
+		{
+			m_interrupted = TRUE;
+			break;
+		}
+
+		// A loss and gain can both arrive in one pump. Discard that batch and require a new press.
+		const Bool acceptKeys = TheGameEngine->isActive() && m_focusLosses == TheGameEngine->focusLosses();
+		const UnsignedInt now = Clock_Milliseconds();
+		if (!acceptKeys)
+			m_hold.setDown(FALSE, now);
+		if (TheKeyboard && TheGameEngine->isActive())
+		{
+			m_focusLosses = TheGameEngine->focusLosses();
+			TheKeyboard->UPDATE();
+			for (KeyboardIO *key = TheKeyboard->getFirstKey(); key->key != KEY_NONE; ++key)
+				if (acceptKeys && key->key == KEY_ESC && !BitTest(key->state, KEY_STATE_AUTOREPEAT))
+					m_hold.setDown(BitTest(key->state, KEY_STATE_DOWN) != 0, now);
+		}
+		if (m_hold.complete(now))
+		{
+			m_interrupted = TRUE;
+			break;
+		}
+		if (m_stream->isFrameReady())
+			return TRUE;
+		sleepMilliseconds(1);
+	}
+	// Escape belongs to the movie even if it ends partway through the hold.
+	// The score screen treats an Escape release as a click on OK.
+	if (m_hold.isDown() && TheKeyboard)
+		TheKeyboard->consumeKeyUntilRelease(KEY_ESC);
+	if (m_interrupted && m_speech)
+		m_speech->cancel(*TheAudio);
+	m_hint->winHide(TRUE);
+	return FALSE;
+}
+
 CampaignBriefingPlayback::CampaignBriefingPlayback(Clock clock) : m_queue(NULL), m_clock(clock ? clock : Clock_Milliseconds)
 {
 	reset();
@@ -2062,7 +2135,7 @@ void CampaignBriefingPlayback::update(AudioManager &audio, const AudioEventRTS &
 		|| voice.getEventName().compareNoCase("NoSound") == 0 || (!skipMovie && movieFrame < 255))
 		return;
 	m_attempted = TRUE;
-	if (!audio.isOn(AudioAffect_Speech) || audio.getVolume(AudioAffect_Speech) <= 0.0f)
+	if (!audio.shouldPlayLoadingSpeech())
 		return;
 
 	// Retain the timing budget for callers without a queue. Loading screens join
@@ -2315,7 +2388,7 @@ void SinglePlayerLoadScreen::moveWindows( Int frame )
  
 void SinglePlayerLoadScreen::startBriefingAudio(const Mission &mission, Int movieFrame, Bool skipMovie)
 {
-	if (TheGameEngine->getQuitting() || !TheGameEngine->isActive())
+	if (TheGameEngine->getQuitting())
 		m_briefingPlayback.cancel();
 	else
 		m_briefingPlayback.update(*TheAudio, mission.m_briefingVoice, mission.m_voiceLength, movieFrame, skipMovie);
@@ -2472,23 +2545,11 @@ void SinglePlayerLoadScreen::init( GameInfo *game )
 
 	if(TheGameLODManager && TheGameLODManager->didMemPass())
 	{
-		Int progressUpdateCount = m_videoStream->frameCount() / FRAME_FUDGE_ADD;
+		Int progressUpdateCount = max(1, m_videoStream->frameCount() / FRAME_FUDGE_ADD);
 		Int shiftedPercent = -FRAME_FUDGE_ADD + 1;
-		while (m_videoStream->frameIndex() < m_videoStream->frameCount() - 1 )
+		CampaignMovie movie(m_loadScreen, m_videoStream, &m_loadingSpeech);
+		while (movie.waitForFrame())
 		{
-			TheGameEngine->serviceWindowsOS();
-			if (TheGameEngine->getQuitting() || !TheGameEngine->isActive())
-			{
-				m_briefingPlayback.cancel();
-				break;
-			}
-
-			if(!m_videoStream->isFrameReady())
-			{
-				sleepMilliseconds( 1 );	
-				continue;
-			}
-
 			m_videoStream->frameDecompress();
 			m_videoStream->frameRender(m_videoBuffer);
 			startBriefingAudio(*mission, m_videoStream->frameIndex());
@@ -2519,7 +2580,10 @@ void SinglePlayerLoadScreen::init( GameInfo *game )
 		}
 
 		// A short/failed movie may finish before its cue. The once guard prevents a replay.
-		startBriefingAudio(*mission, 0, TRUE);
+		if (movie.interrupted())
+			m_briefingPlayback.cancel();
+		else
+			startBriefingAudio(*mission, 0, TRUE);
 		// let the background image show through
 		m_videoStream->close();
 		m_videoStream = NULL;
@@ -2595,7 +2659,7 @@ void LoadingSpeechQueue::enqueue(const AudioEventRTS &voice, Real measuredLength
 
 void LoadingSpeechQueue::update(AudioManager &audio)
 {
-	const Bool audible = audio.isOn(AudioAffect_Speech) && audio.getVolume(AudioAffect_Speech) > 0.0f;
+	const Bool audible = audio.shouldPlayLoadingSpeech();
 	if (!audible)
 		m_pending.clear();
 	if (m_handle >= AHSV_FirstHandle)
@@ -2980,8 +3044,10 @@ void ChallengeLoadScreen::init( GameInfo *game )
 	const Campaign *campaign = TheCampaignManager->getCurrentCampaign();
 	const Mission *mission = TheCampaignManager->getCurrentMission();
 
-	// the player general is tied to the campaign
-	const GeneralPersona* generalPlayer = TheChallengeGenerals->getPlayerGeneralByCampaignName( campaign->m_name );
+	const Int selected = TheChallengeGenerals->getCurrentPlayerTemplateNum();
+	const PlayerTemplate *player = selected >= 0 ? ThePlayerTemplateStore->getNthPlayerTemplate(selected) : NULL;
+	const GeneralPersona *generalPlayer = TheChallengeGenerals->getPlayerGeneralByCampaignName(
+		campaign->m_name, player ? player->getName() : AsciiString::TheEmptyString);
 
 	// the opponent general is tied to the mission
 	DEBUG_ASSERTCRASH(mission->m_generalName.isNotEmpty(), ("No GeneralName associated with this mission, check Campaign.ini"));
@@ -3118,27 +3184,14 @@ void ChallengeLoadScreen::init( GameInfo *game )
 	m_wndVideoManager = NEW WindowVideoManager;
 	m_wndVideoManager->init();
 
+	Bool skipped = FALSE;
 	if(TheGameLODManager && TheGameLODManager->didMemPass())
 	{
-		Int progressUpdateCount = m_videoStream->frameCount() / FRAME_FUDGE_ADD;
+		Int progressUpdateCount = max(1, m_videoStream->frameCount() / FRAME_FUDGE_ADD);
 		Int shiftedPercent = -FRAME_FUDGE_ADD + 1;
-		while (m_videoStream->frameIndex() < m_videoStream->frameCount() - 1 )
+		CampaignMovie movie(m_loadScreen, m_videoStream, &m_loadingSpeech);
+		while (movie.waitForFrame())
 		{
-			TheGameEngine->serviceWindowsOS();
-
-			if(!m_videoStream->isFrameReady())
-			{
-				sleepMilliseconds( 1 );	
-				continue;
-			}
-
-			if (!TheGameEngine->isActive())
-			{	//we are alt-tabbed out, so just increment the frame
-				m_videoStream->frameNext();
-				m_videoStream->frameDecompress();
-				continue;
-			}
-			
 			m_videoStream->frameDecompress();
 			m_videoStream->frameRender(m_videoBuffer);
 			m_videoStream->frameNext();
@@ -3169,10 +3222,22 @@ void ChallengeLoadScreen::init( GameInfo *game )
 			TheAudio->update();
 			m_loadingSpeech.update(*TheAudio);
 		}
+		if (TheGameEngine->getQuitting())
+		{
+			setFPMode();
+			return;
+		}
+		skipped = movie.interrupted();
+		if (skipped)
+		{
+			m_wndVideoManager->reset();
+			m_portraitMovieLeft->winHide(TRUE);
+			m_portraitMovieRight->winHide(TRUE);
+		}
 	}
-	else
+	if (skipped || !TheGameLODManager || !TheGameLODManager->didMemPass())
 	{
-		// if we're min speced
+		// Go straight to the completed matchup when skipping the animated introduction.
 		m_videoStream->frameGoto(m_videoStream->frameCount()); // zero based
 		while(!m_videoStream->isFrameReady())
 			sleepMilliseconds( 1 );
@@ -3191,7 +3256,8 @@ void ChallengeLoadScreen::init( GameInfo *game )
 
 	
 	AudioEventRTS event( generalOpponent ? generalOpponent->getRandomTauntSound() : AsciiString::TheEmptyString );
-	m_loadingSpeech.enqueue(event);
+	if (!skipped)
+		m_loadingSpeech.enqueue(event);
 	m_loadingSpeech.seal();
 	m_loadingSpeech.update(*TheAudio);
 
@@ -3377,15 +3443,42 @@ void ShellGameLoadScreen::init( GameInfo *game )
 			win->winHide(FALSE);
 		firstLoad = FALSE;
 
-		UnsignedInt showTime = Clock_Milliseconds();
-		while(showTime + 3000 > Clock_Milliseconds())
-		{	
-			LoadScreen::update(0);
-			sleepMilliseconds( 100 );
+		refresh();
+		m_titleStart = Clock_Milliseconds();
+#if defined(ZH_RENDERER_SDL_VULKAN)
+		// Let the menu map load behind the title. Its water surfaces and
+		// starting camera are known by the time finishLoading runs.
+		if (TheGameLogic->isInShellGame() && TheGlobalData->m_assetPreloading)
+		{
+			m_showingTitle = TRUE;
+			return;
 		}
-
+#endif
+		waitForTitle();
 	}
 	m_progressBar->winHide(FALSE);	
+}
+
+void ShellGameLoadScreen::waitForTitle()
+{
+	const UnsignedInt duration = 3000;
+	while (!TheGameEngine->getQuitting())
+	{
+		const UnsignedInt elapsed = Clock_Milliseconds() - m_titleStart;
+		if (elapsed >= duration)
+			break;
+		sleepMilliseconds(min(100u, duration - elapsed));
+		refresh();
+	}
+}
+
+void ShellGameLoadScreen::finishLoading()
+{
+	if (!m_showingTitle)
+		return LoadScreen::finishLoading();
+	waitForTitle();
+	m_showingTitle = FALSE;
+	m_progressBar->winHide(FALSE);
 }
 
 void ShellGameLoadScreen::reset( void )

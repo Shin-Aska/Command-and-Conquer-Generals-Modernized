@@ -32,6 +32,41 @@ struct Contact
 	}
 };
 
+struct Surface
+{
+	float height;
+	bool wet;
+};
+
+struct ClipSample
+{
+	unsigned personality;
+	Surface surface;
+};
+
+// The sync point samples the list before the next particle update. Survivors
+// stay in creation order but expired particles can disappear anywhere. Match
+// the system's birth serial, even when a pool slot is reused for a new flame.
+struct ClipCursor
+{
+	const ClipSample *samples;
+	unsigned remaining;
+	Surface emitter;
+
+	Surface take(unsigned personality)
+	{
+		while (remaining)
+		{
+			--remaining;
+			const ClipSample &sample = *samples++;
+			if (sample.personality == personality) return sample.surface;
+		}
+		// New particles are appended after all survivors. Their first
+		// individual terrain observation will be at the next sync point.
+		return emitter;
+	}
+};
+
 // A convex billboard cut by one plane has at most five vertices. Keep the
 // existing quad sorting path: a pentagon is one quad and a degenerate quad
 // holding its final triangle. The caller supplies interpolation for its vertex
@@ -70,6 +105,18 @@ int clipQuad(Vertex *quad, const float plane[4], Blend blend)
 	quad[5] = polygon[3];
 	quad[6] = quad[7] = polygon[4];
 	return 2;
+}
+
+// Write_Billboard offsets the centre only along camera right and up.
+// Use the known world height of that centre, so camera translation, a
+// reflection and the view-space depth cannot displace the waterline.
+template<class Vertex, class Blend>
+int clipBillboard(Vertex *quad, float heightAboveWater, float rightZ, float upZ, Blend blend)
+{
+	const float cx = (quad[0].x + quad[2].x) * .5f;
+	const float cy = (quad[0].y + quad[2].y) * .5f;
+	const float plane[4] = {rightZ, upZ, 0.f, heightAboveWater - (cx * rightZ + cy * upZ)};
+	return clipQuad(quad, plane, blend);
 }
 
 } // namespace FireWaterEffects

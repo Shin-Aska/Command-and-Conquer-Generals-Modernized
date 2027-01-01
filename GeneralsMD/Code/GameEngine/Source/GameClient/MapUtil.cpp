@@ -39,6 +39,7 @@
 
 #include "Common/crc.h"
 #include "Common/ClassicContent.h"
+#include "Common/EarlyOptions.h"
 #include "Common/FileSystem.h"
 #include "Common/ArchiveFileSystem.h"
 #ifdef _WIN32
@@ -49,6 +50,7 @@
 #include "Common/GlobalData.h"
 #include "Common/GameState.h"
 #include "Common/GameEngine.h"
+#include "Common/ModManager.h"
 #include "Common/NameKeyGenerator.h"
 #include "Common/DataChunk.h"
 #include "Common/MapReaderWriterInfo.h"
@@ -694,7 +696,13 @@ Bool MapCache::loadUserMaps()
 		roots.push_back(WinSteam::zeroHourRoot());
 		roots.push_back(WinSteam::generalsRoot());
 #endif
-		steamMaps = TheFileSystem->steamMaps.refresh(mapDir.str(), roots);
+		// Alias whole shared folders into this profile's map namespace. The
+		// cache and all writes still go to the active profile.
+		std::string sharedMaps;
+		char vanilla[4096];
+		if (Mods::active() && findVanillaUserDataDirectory(vanilla, sizeof(vanilla)))
+			sharedMaps = std::string(vanilla) + getMapDir().str();
+		steamMaps = TheFileSystem->steamMaps.refresh(mapDir.str(), roots, sharedMaps);
 	}
 
 	FilenameList filenameList;
@@ -891,7 +899,7 @@ static Bool generatedMapDisplayName( const MapCache& cache, const AsciiString& f
 // download, so it is never written to the INI as a localization key.
 static void setMapDisplayName( const MapCache &cache, const AsciiString &fname, MapMetaData &md, const char *steamTitle )
 {
-	if (steamTitle)
+	if (steamTitle && *steamTitle)
 	{
 		WideChar title[256];
 		WideCharFromUtf8(steamTitle, title, ARRAY_SIZE(title));
@@ -911,12 +919,13 @@ static void setMapDisplayName( const MapCache &cache, const AsciiString &fname, 
 	generatedMapDisplayName(cache, md.m_fileName, md.m_numPlayers, md.m_displayName);
 }
 
-// The menu refreshes repeatedly. Recheck the content on first use or if
-// Steam changed the source file, its timestamp or either of the rules files.
-static std::string steamMapRevision(const AsciiString &fname, const FileInfo &level)
+// Local, shared and Workshop copies can have the same name and byte count.
+// Recheck the content once per session and when a source or its rules change.
+static std::string userMapRevision(const AsciiString &fname, const FileInfo &level)
 {
 	auto &steam = TheFileSystem->steamMaps;
 	std::string revision = steam.readPath(fname.str());
+	const bool local = revision.empty();
 	auto append = [&](const FileInfo &info) {
 		revision += "|" + std::to_string(info.timestampHigh) + ":" + std::to_string(info.timestampLow)
 			+ ":" + std::to_string(info.sizeLow);
@@ -924,10 +933,16 @@ static std::string steamMapRevision(const AsciiString &fname, const FileInfo &le
 	append(level);
 	for (Int i = 0; i < MAP_RULES_FILE_COUNT; ++i)
 	{
-		const auto path = steam.readPath(mapRulesPath(fname, i).str());
+		const AsciiString rules = mapRulesPath(fname, i);
 		FileInfo info = {};
-		if (!path.empty())
-			TheLocalFileSystem->getFileInfo(AsciiString(path.c_str()), &info);
+		if (local)
+			TheLocalFileSystem->getFileInfo(rules, &info);
+		else
+		{
+			const auto path = steam.readPath(rules.str());
+			if (!path.empty())
+				TheLocalFileSystem->getFileInfo(AsciiString(path.c_str()), &info);
+		}
 		append(info);
 	}
 	return revision;
@@ -946,17 +961,22 @@ Bool MapCache::addMap( AsciiString dirName, AsciiString fname, FileInfo *fileInf
 	MapCache::iterator it = find(lowerFname);
 
 	UnsignedInt filesize = fileInfo->sizeLow;
-	const std::string revision = steamTitle ? steamMapRevision(fname, *fileInfo) : std::string();
+	const bool layered = steamTitle || (Mods::active() && dirName == getUserMapDir());
+	const std::string revision = layered ? userMapRevision(fname, *fileInfo) : std::string();
 
 	if (it != end())
 	{
 		// Found the map in our cache.  Check to see if it has changed.
 		MapMetaData &md = it->second;
 
-		if (md.m_filesize == filesize && md.m_CRC != 0 &&
-			(md.m_steamRevision == revision || (steamTitle && md.m_CRC == calcCRC(dirName, fname))))
+		// An earlier Workshop or folder-only entry may have cached the same
+		// bytes without a name key. Read it once when map.str becomes available.
+		const bool needsName = steamTitle && !*steamTitle && md.m_nameLookupTag.isEmpty()
+			&& md.m_steamRevision.empty();
+		if (!needsName && md.m_filesize == filesize && md.m_CRC != 0 &&
+			(md.m_steamRevision == revision || (layered && md.m_CRC == calcCRC(dirName, fname))))
 		{
-			if (!steamTitle && hasMapRules(fname))
+			if (!layered && hasMapRules(fname))
 				md.m_CRC = calcCRC(dirName, fname);
 			md.m_steamRevision = revision;
 			setMapDisplayName(*this, fname, md, steamTitle);
@@ -1014,7 +1034,7 @@ Bool MapCache::addMap( AsciiString dirName, AsciiString fname, FileInfo *fileInf
 	md.m_techPositions = m_techPositions;
 	md.m_CRC = calcCRC(dirName, fname);
 
-	md.setNameLookupTag(fname, steamTitle ? AsciiString::TheEmptyString : worldDict.getAsciiString(TheKey_mapName));
+	md.setNameLookupTag(fname, worldDict.getAsciiString(TheKey_mapName));
 	setMapDisplayName(*this, fname, md, steamTitle);
 	TheGameText->reset();
 
@@ -1434,24 +1454,39 @@ static void copyFromBigToDir( const AsciiString& infile, const AsciiString& outf
 
 Image *getMapPreviewImage( AsciiString mapName )
 {
-	if(!TheGlobalData)
+	if(!TheGlobalData || mapName.getLength() <= 4 || !mapName.endsWithNoCase(".map"))
 		return NULL;
+	// Command-line, replay and virtual mod paths can use either separator.
+	// Keep the same portable preview name as the map-picker's Windows paths.
+	std::string normalized(mapName.str());
+	std::replace(normalized.begin(),normalized.end(),'/','\\');
+	mapName = normalized.c_str();
 	DEBUG_LOG(("%s Map Name \n", mapName.str()));
 	AsciiString tgaName = mapName;
 	AsciiString name;
 	AsciiString tempName;
-	AsciiString filename;
 	tgaName.removeLastChar(); // p
 	tgaName.removeLastChar(); // a
 	tgaName.removeLastChar(); // m
 	tgaName.removeLastChar(); // .
 	name = tgaName;//.reverseFind('\\') + 1;
-	filename = tgaName.reverseFind('\\') + 1;
 	//tgaName = name;
-	filename.concat(".tga");
 	tgaName.concat(".tga");
 
-	AsciiString portableName = TheGameState->realMapPathToPortableMapPath(name);
+	// GameState recognises an absolute user-map/save path by its native user
+	// directory prefix. Retain that prefix while giving its leaf helpers the
+	// normalised separators, so Linux paths keep their existing portable key.
+	AsciiString portableSource = name;
+	const AsciiString &userRoot = TheGlobalData->getPath_UserData();
+	std::string normalRoot(userRoot.str());
+	std::replace(normalRoot.begin(),normalRoot.end(),'/','\\');
+	if (!normalRoot.empty() && portableSource.startsWithNoCase(AsciiString(normalRoot.c_str())))
+	{
+		AsciiString relative(portableSource.str()+normalRoot.size());
+		portableSource = userRoot;
+		portableSource.concat(relative);
+	}
+	AsciiString portableName = TheGameState->realMapPathToPortableMapPath(portableSource);
 	tempName.set(AsciiString::TheEmptyString);
 	for(Int i = 0; i < portableName.getLength(); ++i)
 	{

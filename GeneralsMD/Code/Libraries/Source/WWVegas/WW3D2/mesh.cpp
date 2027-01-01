@@ -206,6 +206,7 @@ MeshClass::MeshClass(const MeshClass & that) :
 {
 	m_drawEffectParameters[0] = m_drawEffectParameters[1] = m_drawEffectParameters[2] = m_drawEffectParameters[3] = 0.0f;
 	REF_PTR_SET(Model,that.Model);					// mesh instances share models by default
+	CanopyPart=that.CanopyPart;
 }
 
 
@@ -230,6 +231,8 @@ MeshClass & MeshClass::operator = (const MeshClass & that)
 		REF_PTR_SET(Model,that.Model);				// mesh instances share models by default
 		BaseVertexOffset = that.BaseVertexOffset;
 		HiddenMaterialPasses = 0;
+		CanopyPart=that.CanopyPart;
+		DetailPosition=0; DetailTarget=0; DetailFrame=~0u;
 
 		// just dont copy the decals or light environment
 		REF_PTR_RELEASE(DecalMesh);
@@ -673,6 +676,7 @@ static DX8FVFCategoryContainer * Peek_FVF_Container(DX8PolygonRendererList & ren
 
 void MeshClass::Render(RenderInfoClass & rinfo)
 {
+	MeshModelClass *drawModel = Peek_Draw_Model();
 	WWPROFILE("Mesh::Render");
 	if (Is_Not_Hidden_At_All() == false) {
 		return;
@@ -685,14 +689,14 @@ void MeshClass::Render(RenderInfoClass & rinfo)
 		 tested meshes (leaves, fences, flags) are not IS_ALPHA and stay, where the volumes drop them,
 		 and every rotor disc in the game carries the flag. */
 	if ((rinfo.Current_Override_Flags() & RenderInfoClass::RINFO_OVERRIDE_SHADOW_RENDERING)
-			&& Is_Alpha() && !Model->Get_Flag(MeshGeometryClass::CAST_SHADOW)) {
+			&& Is_Alpha() && !drawModel->Get_Flag(MeshGeometryClass::CAST_SHADOW)) {
 		++Shadow_Pass_Light_Meshes;
 		return;
 	}
 
 	// If static sort lists are enabled and this mesh has a sort level, put it on the list instead
 	// of rendering it.
-	unsigned int sort_level = (unsigned int)Model->Get_Sort_Level();
+	unsigned int sort_level = (unsigned int)drawModel->Get_Sort_Level();
 
 	if (WW3D::Are_Static_Sort_Lists_Enabled() && sort_level != SORT_LEVEL_NONE) {
 
@@ -722,7 +726,7 @@ void MeshClass::Render(RenderInfoClass & rinfo)
 		** same depth the test would have left, without bringing its bounds up to date after every
 		** pose.
 		*/
-		if (	Model->Get_Flag(MeshGeometryClass::SKIN) || Shadow_Lean_Casters ||
+		if (	drawModel->Get_Flag(MeshGeometryClass::SKIN) || Shadow_Lean_Casters ||
 				CollisionMath::Overlap_Test(frustum,Get_Bounding_Box())!=CollisionMath::OUTSIDE )
 		{
 			bool rendered_something = false;
@@ -730,9 +734,9 @@ void MeshClass::Render(RenderInfoClass & rinfo)
 			/*
 			** If this mesh model has never been rendered, we need to generate the DX8 datastructures
 			*/
-			if (Model->PolygonRendererList.Is_Empty()) {
-				Model->Register_For_Rendering();
-				WWASSERT(!Model->PolygonRendererList.Is_Empty());
+			if (drawModel->PolygonRendererList.Is_Empty()) {
+				drawModel->Register_For_Rendering();
+				WWASSERT(!drawModel->PolygonRendererList.Is_Empty());
 			}
 
 			/*
@@ -751,7 +755,7 @@ void MeshClass::Render(RenderInfoClass & rinfo)
 			/*
 			** Process texture reductions:
 			*/
-//			Model->Process_Texture_Reduction();
+//			drawModel->Process_Texture_Reduction();
 
 			/*
 			** Check if we should render the base passes.  One special case here: if
@@ -760,8 +764,8 @@ void MeshClass::Render(RenderInfoClass & rinfo)
 			** to get our tree shadows and other alpha textured shadows to work.
 			*/
 			bool render_base_passes = ((rinfo.Current_Override_Flags() & RenderInfoClass::RINFO_OVERRIDE_ADDITIONAL_PASSES_ONLY) == 0);
-			bool is_alpha =	(Model->Get_Single_Shader().Get_Alpha_Test() == ShaderClass::ALPHATEST_ENABLE) || 
-									(Model->Get_Single_Shader().Get_Src_Blend_Func() == ShaderClass::SRCBLEND_SRC_ALPHA);
+			bool is_alpha =	(drawModel->Get_Single_Shader().Get_Alpha_Test() == ShaderClass::ALPHATEST_ENABLE) ||
+									(drawModel->Get_Single_Shader().Get_Src_Blend_Func() == ShaderClass::SRCBLEND_SRC_ALPHA);
 			
 			if (	(rinfo.Current_Override_Flags() & RenderInfoClass::RINFO_OVERRIDE_SHADOW_RENDERING) && 
 					(is_alpha == true))
@@ -769,9 +773,9 @@ void MeshClass::Render(RenderInfoClass & rinfo)
 				render_base_passes = true;
 			}
 			
-			const bool lean_caster = render_base_passes && Shadow_Lean_Casters
+			const bool lean_caster = render_base_passes && Shadow_Lean_Casters && !Is_Morphing()
 				&& TheDX8MeshRenderer.Add_Shadow_Caster(this, rinfo.Additional_Pass_Count() != 0);
-			if (Shadow_Lean_Casters && !lean_caster && !Model->Get_Flag(MeshGeometryClass::SKIN)
+			if (Shadow_Lean_Casters && !lean_caster && !drawModel->Get_Flag(MeshGeometryClass::SKIN)
 					&& CollisionMath::Overlap_Test(frustum,Get_Bounding_Box())==CollisionMath::OUTSIDE) {
 				return;
 			}
@@ -783,7 +787,7 @@ void MeshClass::Render(RenderInfoClass & rinfo)
 				** depth pass takes the mesh as an instanced caster.
 				*/
 				if (!lean_caster) {
-					DX8PolygonRendererListIterator it(&(Model->PolygonRendererList));
+					DX8PolygonRendererListIterator it(&(drawModel->PolygonRendererList));
 					while (!it.Is_Done()) {
 						DX8PolygonRendererClass* polygon_renderer=it.Peek_Obj();
 						DX8TextureCategoryClass::Queue_Render_Task(polygon_renderer,this);
@@ -802,7 +806,7 @@ void MeshClass::Render(RenderInfoClass & rinfo)
 			for (int i=0; i<rinfo.Additional_Pass_Count(); i++) {
 
 				MaterialPassClass * matpass = rinfo.Peek_Additional_Pass(i);
-				DX8FVFCategoryContainer * fvf_container = Peek_FVF_Container(Model->PolygonRendererList, this);
+				DX8FVFCategoryContainer * fvf_container = Peek_FVF_Container(drawModel->PolygonRendererList, this);
 
 				if (fvf_container != NULL && ((!Is_Translucent()) || (matpass->Is_Enabled_On_Translucent_Meshes()))) {
 					
@@ -824,9 +828,9 @@ void MeshClass::Render(RenderInfoClass & rinfo)
 			** to tell the mesh rendering system to process this skin.  A skin the sun's depth pass
 			** took is skinned on the GPU and has nothing in the container to fill.
 			*/
-			if (rendered_something && !lean_caster && Model->Get_Flag(MeshGeometryClass::SKIN)) {
+			if (rendered_something && !lean_caster && drawModel->Get_Flag(MeshGeometryClass::SKIN)) {
 				//WWASSERT(dynamic_cast<DX8SkinFVFCategoryContainer *>(fvf_container) != NULL);
-				DX8FVFCategoryContainer * skin_container = Peek_FVF_Container(Model->PolygonRendererList, this);
+				DX8FVFCategoryContainer * skin_container = Peek_FVF_Container(drawModel->PolygonRendererList, this);
 				if (skin_container != NULL) {
 					static_cast<DX8SkinFVFCategoryContainer*>(skin_container)->Add_Visible_Skin(this);
 				}
@@ -875,6 +879,7 @@ void MeshClass::Take_Draw_Effect(const RenderInfoClass & rinfo)
  *=============================================================================================*/
 void MeshClass::Render_Material_Pass(MaterialPassClass * pass,IndexBufferClass * ib)
 {
+	MeshModelClass *drawModel = Peek_Draw_Model();
 	//Added to allow dynamic opacity on additional render passed
 	//without having to create a new material pass per object instance. -MW
 	float oldOpacity=-1.0f;
@@ -884,7 +889,7 @@ void MeshClass::Render_Material_Pass(MaterialPassClass * pass,IndexBufferClass *
 		DX8Wrapper::Set_Light_Environment(LightEnvironment);
 	}
 
-	if (Model->Get_Flag(MeshModelClass::SKIN)) {
+	if (drawModel->Get_Flag(MeshModelClass::SKIN)) {
 
 		/*
 		** In the case of skin meshes, we need to render our polys with the identity transform
@@ -911,7 +916,7 @@ void MeshClass::Render_Material_Pass(MaterialPassClass * pass,IndexBufferClass *
 		SNAPSHOT_SAY(("Set_World_Identity\n"));
 		DX8Wrapper::Set_World_Identity();
 
-		DX8PolygonRendererListIterator it(&Model->PolygonRendererList);
+		DX8PolygonRendererListIterator it(&drawModel->PolygonRendererList);
 		while (!it.Is_Done()) {
 			if (it.Peek_Obj()->Get_Pass() == 0)
 				it.Peek_Obj()->Render(BaseVertexOffset);
@@ -931,7 +936,10 @@ void MeshClass::Render_Material_Pass(MaterialPassClass * pass,IndexBufferClass *
 		//MW: Need uninstall custom materials in case they leave D3D in unknown state
 		pass->UnInstall_Materials();
 
-	} else if ((pass->Get_Cull_Volume() != NULL) && (MaterialPassClass::Is_Per_Polygon_Culling_Enabled())) {
+	} else if (pass->Get_Cull_Volume() && MaterialPassClass::Is_Per_Polygon_Culling_Enabled()
+			&& drawModel->Get_Vertex_Count() <= 65535 && drawModel->Get_Polygon_Count() <= 65535 / 3) {
+		// The temporary per-polygon culling buffer uses 16-bit counts and indices.
+		// Larger meshes draw the complete pass with their registered geometry below.
 		
 		/*
 		** Generate the APT 
@@ -948,30 +956,30 @@ void MeshClass::Render_Material_Pass(MaterialPassClass * pass,IndexBufferClass *
 		localbox.Basis.Get_Z_Vector(&view_dir);
 		view_dir = -view_dir;
 			
-		if (Model->Has_Cull_Tree()) {
-			Model->Generate_Rigid_APT(localbox,view_dir,temp_apt);
+		if (drawModel->Has_Cull_Tree()) {
+			drawModel->Generate_Rigid_APT(localbox,view_dir,temp_apt);
 		} else {
-			Model->Generate_Rigid_APT(view_dir,temp_apt);
+			drawModel->Generate_Rigid_APT(view_dir,temp_apt);
 		}
 	
 		if (temp_apt.Count() > 0) {
 
 			int buftype = BUFFER_TYPE_DYNAMIC_DX8;
-			if (Model->Get_Flag(MeshGeometryClass::SORT) && WW3D::Is_Sorting_Enabled()) {
+			if (drawModel->Get_Flag(MeshGeometryClass::SORT) && WW3D::Is_Sorting_Enabled()) {
 				buftype = BUFFER_TYPE_DYNAMIC_SORTING;
 			}
 
 			/*
 			** Spew triangles in the APT into the dynamic index buffer
 			*/
-			int min_v = Model->Get_Vertex_Count();
+			int min_v = drawModel->Get_Vertex_Count();
 			int max_v = 0;
 
 			DynamicIBAccessClass dynamic_ib(buftype,temp_apt.Count() * 3);
 			{
 				DynamicIBAccessClass::WriteLockClass lock(&dynamic_ib);
 				unsigned short * indices = lock.Get_Index_Array();
-				const TriIndex * polys = Model->Get_Polygon_Array();
+				const TriIndex * polys = drawModel->Get_Polygon_Array();
 				try {
 				for (int i=0; i < temp_apt.Count(); i++)
 				{
@@ -1000,7 +1008,7 @@ void MeshClass::Render_Material_Pass(MaterialPassClass * pass,IndexBufferClass *
 			/*
 			** Render
 			*/
-			int vertex_offset = Model->PolygonRendererList.Peek_Head()->Get_Vertex_Offset();
+			int vertex_offset = drawModel->PolygonRendererList.Peek_Head()->Get_Vertex_Offset();
 			pass->Install_Materials();
 			
 			DX8Wrapper::Set_Transform(D3DTS_WORLD,Get_Transform());
@@ -1041,7 +1049,7 @@ void MeshClass::Render_Material_Pass(MaterialPassClass * pass,IndexBufferClass *
 		SNAPSHOT_SAY(("Set_World_Transform\n"));
 		DX8Wrapper::Set_Transform(D3DTS_WORLD,Transform);
 
-		DX8PolygonRendererListIterator it(&Model->PolygonRendererList);
+		DX8PolygonRendererListIterator it(&drawModel->PolygonRendererList);
 		while (!it.Is_Done()) {
 
 			if (it.Peek_Obj()->Get_Pass() == 0)
@@ -1173,6 +1181,7 @@ void MeshClass::Make_Unique(bool force_meshmdl_clone)
 	if (Model->Num_Refs()==1 && !force_meshmdl_clone) return;
 
 	MeshModelClass *newmesh=NEW_REF(MeshModelClass,(*Model));
+	DetailPosition=0; DetailTarget=0;
 	REF_PTR_SET(Model,newmesh);
 	REF_PTR_RELEASE(newmesh);
 }

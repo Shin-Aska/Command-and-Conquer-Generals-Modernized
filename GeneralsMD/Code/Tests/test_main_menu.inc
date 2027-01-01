@@ -152,6 +152,109 @@ TEST(original_campaign_availability_checks_every_configured_map_independently)
 
 #include "GameClient/RetailCampaignChoice.h"
 
+TEST(mod_campaign_slots_prefer_authored_chains_and_preserve_save_ids)
+{
+	CHECK(bootOnce());
+	CampaignManager manager;
+	Campaign *story = manager.newCampaign("GLA");
+	story->m_campaignNameLabel = "CAMPAIGN:Gla";
+	CHECK(!story->isGeneralsCampaign());
+	CHECK(!story->hasCustomName());
+	story->m_campaignNameLabel = "CAMPAIGN:AnotherStory";
+	CHECK(story->hasCustomName());
+	Campaign *stock = manager.newCampaign("GEN_GLA");
+	stock->m_campaignNameLabel = "CAMPAIGN:GLA";
+	CHECK(!stock->hasCustomName());
+	CHECK(manager.findMenuCampaign("GEN_GLA") == stock);
+
+	Campaign *alternate = manager.newCampaign("AlternateStory");
+	alternate->m_menuSlot = "GEN_GLA";
+	alternate->m_fromMod = TRUE;
+	CHECK(alternate->isGeneralsCampaign());
+	CHECK_STR(alternate->getSide().str(), "gla");
+	CHECK(manager.findMenuCampaign("GEN_GLA") == alternate);
+	CHECK(manager.findMenuCampaign("GLA") == story);
+	CHECK(manager.findCampaign("GEN_GLA") == stock);
+	manager.setCampaign(alternate->m_name);
+	CHECK(manager.getCurrentCampaign() == alternate);
+	alternate->m_isChallengeCampaign = TRUE;
+	CHECK(manager.findMenuCampaign("GEN_GLA") == stock);
+	alternate->m_isChallengeCampaign = FALSE;
+	stock->m_fromMod = TRUE;
+	CHECK(manager.findMenuCampaign("GEN_GLA") == stock);
+}
+
+TEST(campaign_chapters_follow_linked_missions_and_keep_briefing_and_player_separate)
+{
+	CHECK(bootOnce());
+	CampaignManager manager;
+	CampaignManager *saved = TheCampaignManager;
+	TheCampaignManager = &manager;
+	writeFile(TEST_INI,
+		"Campaign Story\n MenuSlot = GEN_CHINA\n ChapterButton = ButtonSeries\n FirstMission = Open\n"
+		" PlayerFaction = Army\n"
+		" Mission Late\n Map = late.map\n NextMission = Open\n End\n"
+		" Mission Orphan\n Map = omitted.map\n End\n"
+		" Mission Open\n Map = first.map\n NextMission = Late\n ChapterName = GUI:Opening\n"
+		" LocationNameLabel = GUI:Briefing\n ChapterLocation = GUI:Town\n"
+		" ChapterPlayer = Ally\n ChapterEnemy = Enemy\n ChapterMarkerX = 75%\n End\nEnd\n"
+		"Campaign Training\n FirstMission = One\n Mission One\n Map = dormant.map\n End\nEnd\n"
+		"Campaign Empty\n ChapterButton = ButtonMissing\n FirstMission = Absent\nEnd\n"
+		"Campaign Battle\n ChapterButton = ButtonBattle\n FirstMission = One\n IsChallengeCampaign = Yes\n"
+		" Mission One\n Map = fight.map\n End\nEnd\n");
+	CHECK(loadIni(TEST_INI));
+	remove(TEST_INI);
+	TheCampaignManager = saved;
+
+	const auto campaigns = manager.chapterCampaigns();
+	CHECK_EQ(campaigns.size(), (size_t)1);
+	if (campaigns.size() != 1) return;
+	Campaign *story = campaigns.front();
+	CHECK_STR(story->m_name.str(), "story");
+	CHECK_STR(story->m_playerFactionName.str(), "Army");
+	CHECK_STR(story->m_chapterButton.str(), "ButtonSeries");
+	CHECK_STR(story->getSide().str(), "china");
+	const auto chapters = story->chapters();
+	CHECK_EQ(chapters.size(), (size_t)2);
+	if (chapters.size() != 2) return;
+	CHECK_STR(chapters[0]->m_chapterName.str(), "GUI:Opening");
+	CHECK_STR(chapters[0]->m_locationNameLabel.str(), "GUI:Briefing");
+	CHECK_STR(chapters[0]->m_chapterLocation.str(), "GUI:Town");
+	CHECK_STR(chapters[0]->m_chapterPlayer.str(), "Ally");
+	CHECK_STR(chapters[0]->m_chapterEnemy.str(), "Enemy");
+	CHECK_NEAR(chapters[0]->m_chapterMarkerX, 0.75f, 0.001f);
+	CHECK(chapters[1]->m_chapterMarkerX < 0);
+	manager.setCampaignAndMission(story->m_name, chapters[1]->m_name);
+	CHECK(manager.getCurrentMission() == chapters[1]);
+	CHECK_EQ(manager.getCurrentMissionNumber(), 1);
+	CHECK_STR(manager.getCurrentMap().str(), "late.map");
+}
+
+TEST(challenge_campaigns_support_extra_positions_and_shared_ladders)
+{
+	CHECK(bootOnce());
+	ChallengeGenerals generals;
+	ChallengeGenerals *saved = TheChallengeGenerals;
+	TheChallengeGenerals = &generals;
+	writeFile(TEST_INI,
+		"ChallengeGenerals\n"
+		" GeneraIPersona7\n PlayerTemplate = First\n Campaign = Same\n End\n"
+		" GeneralPersona12\n PlayerTemplate = Extra\n StartsEnabled = Yes\n Campaign = Same\n End\n"
+		" GeneralPersona99999999999999999999\n PlayerTemplate = Ignored\n End\n"
+		" GeneralPersona16\n PlayerTemplate = Later\n End\nEnd\n");
+	CHECK(loadIni(TEST_INI));
+	remove(TEST_INI);
+	TheChallengeGenerals = saved;
+	const GeneralPersona *personas = generals.getChallengeGenerals();
+	CHECK(!personas[11].isStartingEnabled());
+	CHECK(personas[12].isStartingEnabled());
+	CHECK(generals.getGeneralByTemplateName("Extra") == &personas[12]);
+	CHECK(generals.getGeneralByTemplateName("Ignored") == NULL);
+	CHECK(generals.getGeneralByTemplateName("Later") == &personas[16]);
+	CHECK(generals.getPlayerGeneralByCampaignName("same") == &personas[7]);
+	CHECK(generals.getPlayerGeneralByCampaignName("Same", "extra") == &personas[12]);
+}
+
 TEST(retail_campaign_choice_routes_each_side_and_cancels_without_stale_selection)
 {
 	RetailCampaignChoice choice;

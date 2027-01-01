@@ -1074,7 +1074,7 @@ GUI:GraphicsQuality
 END
 
 TOOLTIP:GraphicsQuality
-"Sol en hızlı görüntü, sağ en güzeli. Sürgüyü çekince bu sayfadaki ve Efektler sayfasındaki kutular ayarlanır, ucuz olanlar önce açılır; dört hazır ayar sürgünün üstündeki noktalardır. Sonra bir kutuyu değiştirirseniz hazır ayar Özel olur. Kabul Et'e basınca uygulanır; bazı ayarlar bir sonraki haritayı ya da oyunun bir sonraki açılışını bekler."
+"Kaliteyi artırmak için sağa sürükleyin. Hazır ayarlar işleme ölçeğini ve su gölgelendirmesini değiştirir. Ultra ve modern su için Orijinal Grafik’i kapatın. Uygulamak için Kabul Et’e basın."
 END
 
 GUI:Faction
@@ -15126,20 +15126,24 @@ GUI:OptionsRestartSmoke
 "Duman yoğunluğu"
 END
 
+GUI:UltraRequiresModern
+"Ultra (Orijinal Grafik’i kapatın)"
+END
+
 GUI:DetailNote0
-"Bütün kutular açık, en çok parçacık, kalın duman; büyük çatışmada bile ayrıntı düşmez. Seçince sadece kutular dolar, Kabul Et'e basınca uygulanır."
+"Yüzde 100 ölçek, hibrit yansımalar ve destekleniyorsa donanımsal ışın izleme."
 END
 
 GUI:DetailNote1
-"Bütün gölgeler ve tam boy kaplamalar, duman oyunun kendi ayarında. Seçince sadece kutular dolar, Kabul Et'e basınca uygulanır."
+"Yüzde 100 ölçek, nesne gölgeleri ve tam boy kaplamalar. Modern suda hibrit yansımalar."
 END
 
 GUI:DetailNote2
-"Düşen gölgeler yerine yassı gölgeler, daha az parçacık; orta halli ekran kartı için. Seçince sadece kutular dolar, Kabul Et'e basınca uygulanır."
+"Yüzde 75 ölçek ve düz gölgeler. Modern suda çeyrek çözünürlük, yansımalar kapalı."
 END
 
 GUI:DetailNote3
-"Gölge yok, yarım boy kaplamalar ve en az parçacık; eski bilgisayar için. Seçince sadece kutular dolar, Kabul Et'e basınca uygulanır."
+"Yüzde 65 ölçek, yarım boy kaplamalar, gölgeler kapalı. Modern suda çeyrek çözünürlük, yansımalar kapalı."
 END
 
 GUI:DetailNote4
@@ -15312,6 +15316,30 @@ END
 
 TOOLTIP:FullscreenScaling
 "Çözünürlüğün oranı monitörünkiyle aynı değilse tam ekranın nasıl dolacağı; 1920x1200 ekranda 1920x1080 ya da geniş ekranda 1024x768 gibi. Ekranı doldur her pikseli kaplar; diğeri görüntünün oranını korur, kenarlara siyah şerit koyar."
+END
+
+GUI:OptionsGroupHardware
+"Donanım"
+END
+
+GUI:GraphicsAdapter
+"Ekran kartı"
+END
+
+GUI:GraphicsAdapterAuto
+"Otomatik"
+END
+
+GUI:GraphicsAdapterUnavailable
+"Kullanılamıyor"
+END
+
+GUI:GraphicsAdapterNote0
+"Etkin ekran kartı\n%ls"
+END
+
+TOOLTIP:GraphicsAdapter
+"Yeniden başlattıktan sonra kullanılacak ekran kartını seçin. Otomatik seçim, uyumlu bir harici ekran kartına öncelik verir. Bu ayarı ana menüden değiştirebilirsiniz."
 END
 
 GUI:Monitor
@@ -15875,6 +15903,34 @@ TOOLTIP:ChromaLighting
 "Maç sırasında Razer klavye, fare ve mousepad komut çubuğunu, elektriği, süper silahları ve parayı gösterir. Menülerde Synapse kendi ışığını yakar."
 END
 
+GUI:RallyPointStyle
+"Toplanma Noktaları"
+END
+
+GUI:RallyPointStyle0
+"Otomatik"
+END
+
+GUI:RallyPointStyle1
+"Yüksek Görünürlük"
+END
+
+GUI:RallyPointStyle2
+"İnce Kesik Çizgiler"
+END
+
+GUI:RallyPointStyle3
+"Klasik"
+END
+
+TOOLTIP:RallyPointStyle
+"Otomatik seçeneği modern grafiklerde belirgin oklar ve daha büyük bir bayrak, klasik grafiklerde ise orijinal bayrak ve çizgiyi gösterir. İnce Kesik Çizgiler önceki modern görünümü geri getirir."
+END
+
+OPTIONTIP:RallyPointStyle
+"Otomatik seçeneği grafik moduna uyar. Yüksek Görünürlük okları çimlerin üzerinde gösterir. İnce Kesik Çizgiler önceki modern görünümü geri getirir."
+END
+
 GUI:OrderLines
 "Emir Çizgileri"
 END
@@ -15892,11 +15948,19 @@ TOOLTIP:AircraftAltitudeLine
 END
 
 GUI:SelectionOutlines
-"Seçim Çizgileri"
+"Seçim Stili"
+END
+
+GUI:SelectionOutlines0
+"Klasik"
+END
+
+GUI:SelectionOutlines1
+"Modern"
 END
 
 TOOLTIP:SelectionOutlines
-"Seçili her birimin altında sahibinin renginde parlayan bir halka, seçili binanın çevresinde de aynı çizgi. Kapalıyken ikisi de çizilmez; emir çizgileri ve tıklanan yerdeki işaretler kalır."
+"Klasik stilde seçilen birim ve binalar kısa süreliğine parlar. Modern stil ayrıca birimlerin altına oyuncunun renginde bir halka, binaların çevresine de bir çizgi ekler. Can çubukları ve emir çizgileri ayrı ayarlanır."
 END
 
 GUI:GridKeys
@@ -16925,7 +16989,7 @@ GUI:WaterSplashes
 END
 
 TOOLTIP:WaterSplashes
-"Orijinal Grafik kapalıyken mermiler ve enkaz Orijinal suda su sıçratır. Efektler sekmesinde Uçak Efektleri açıkken suya düşen uçaklar her iki su stilinde de su ve köpük sıçratır. Modern suda alçaktan geçen jetler de su sıçratır."
+"Orijinal Grafik kapalıyken mermiler ve enkaz her iki su stilinde de su sıçratır. Efektler sekmesinde Uçak Efektleri açıkken suya düşen uçaklar her iki su stilinde de su ve köpük sıçratır. Modern suda alçaktan geçen jetler de su sıçratır."
 END
 
 GUI:Atmosphere
@@ -16985,27 +17049,55 @@ OPTIONTIP:LeafLightingMotion
 END
 
 GUI:EnhancedTrees
-"Ağaç Tacı Aydınlatması"
+"Gelişmiş Ağaçlar"
 END
 
 TOOLTIP:EnhancedTrees
-"Alt dalları gölgeler ve güneşe bakan ağaç tepelerini aydınlatır. MSAA yaprak kenarlarını yumuşatır. Modern grafikler gerektirir."
+"Uyumlu ağaçların taçlarını sıklaştırır ve dalları aldıkları güneş ışığına göre aydınlatır. Modern grafikler gerektirir."
 END
 
 OPTIONTIP:EnhancedTrees
-"Ağaçların renk tonlarını çeşitlendirir ve alt dalları koyulaştırır. 3B çimen ve yer bitki örtüsünden bağımsız çalışır."
+"Haritadaki ağaç modelleri ve dokularıyla daha dolgun taçlar oluşturur. Ağaçların renk tonlarını çeşitlendirir ve alt dalları gölgeler."
+END
+
+GUI:InteractiveVegetation
+"Etkileşimli Bitki Örtüsü"
+END
+
+TOOLTIP:InteractiveVegetation
+"Araçlar çimi ezer, patlamalar ağaçları devirir ve ateş yanık izleri bırakır. Hacimsel alev ve duman ekler. Modern grafikler ve tam arazi ayrıntısı gerektirir."
+END
+
+OPTIONTIP:InteractiveVegetation
+"Araçlar iz bırakır, patlamalar ağaçları devirir ve ateş zemini yakar."
 END
 
 GUI:EnhancedGrass
 "3B Çimen"
 END
 
+GUI:EnhancedGrass0
+"Kapalı"
+END
+
+GUI:EnhancedGrass1
+"Düşük"
+END
+
+GUI:EnhancedGrass2
+"Orta"
+END
+
+GUI:EnhancedGrass3
+"Yüksek"
+END
+
 TOOLTIP:EnhancedGrass
-"Araziye uygun, rüzgârda sallanan çimenler ekler. Bitki Örtüsü açıkken ot öbeklerinin yerini alır. Modern grafikler ve tam arazi ayrıntısı gerekir."
+"Yüksek ayarlarda çimenler sıklaşır ve tek tek çim yaprakları daha uzaktan görünür. Modern grafikler ve tam arazi ayrıntısı gerekir."
 END
 
 OPTIONTIP:EnhancedGrass
-"Çimenlerin rengi, boyu ve şekli zeminin dokusuna göre değişir. Birlikler içinden serbestçe geçer."
+"Özellikle yakın planda performansı artırmak için çimen kalitesini düşürün."
 END
 
 GUI:GroundFoliage
@@ -19525,6 +19617,18 @@ END
 
 TOOLTIP:WaterReflectionEnabled
 "Sahneyi modern suya yansıtır. Kapatmak performansı artırırken gökyüzü rengini ve güneş parıltılarını korur. Yansıma modu hatırlanır. Kabul Et'e basınca uygulanır."
+END
+
+GUI:FloodPhysics
+"Sel Fiziği"
+END
+
+TOOLTIP:FloodPhysics
+"Baraj yıkıldığında sel, ağaçları ve yok edilen birimlerin kalıntılarını sürükler. Yalnızca görsel bir etkidir. Modern su gerektirir."
+END
+
+OPTIONTIP:FloodPhysics
+"Sel, ağaçları ve yok edilen birimleri sürükler. Yalnızca görsel bir etkidir."
 END
 
 GUI:WaterShoreWaveTurning
@@ -23802,7 +23906,7 @@ OPTIONTIP:WaterFoam
 END
 
 OPTIONTIP:WaterSplashes
-"Modern grafiklerde Efektler sekmesinde Uçak Efektleri açıkken suya düşen uçaklar her iki su stilinde de su ve köpük sıçratır. Mermiler ve enkaz da Orijinal suda su sıçratır."
+"Modern grafiklerde Efektler sekmesinde Uçak Efektleri açıkken suya düşen uçaklar her iki su stilinde de su ve köpük sıçratır. Mermiler ve enkaz da her iki su stilinde de su sıçratır."
 END
 
 OPTIONTIP:WaterShadingResolution
@@ -24058,7 +24162,7 @@ OPTIONTIP:PlayerColors
 END
 
 OPTIONTIP:SelectionOutlines
-"Seçili her birliğin altında sahibinin renginde bir halka, seçili binanın çevresinde bir çizgi."
+"Modern stil, klasik seçim parlamasına birimlerin altındaki halkaları ve binaların çevresindeki çizgileri ekler."
 END
 
 OPTIONTIP:OrderLines
@@ -24391,10 +24495,6 @@ END
 
 GUI:SPEnded
 "Bitiş"
-END
-
-GUI:SPThisBuild
-", bu sürüm"
 END
 
 GUI:SPOlderBuild
@@ -25186,6 +25286,22 @@ END
 
 GUI:AdvancedSupport
 "Ekonomi ve destek"
+END
+
+GUI:AutoBuilding
+"Otomatik inşaat"
+END
+
+TOOLTIP:AutoBuilding
+"Boştaki dozerler ve işçiler yakındaki yarım kalmış binaları tamamlar. İnşaatı süren bir binayı önce bitirirler."
+END
+
+GUI:RepeatProduction
+"Sürekli üretim"
+END
+
+TOOLTIP:RepeatProduction
+"Bir birimi sürekli üretmek için Ctrl+Alt tuşlarını basılı tutarak birimin düğmesine tıklayın veya kısayol tuşuna basın. Para yetersizse üretim bekler."
 END
 
 GUI:AdvancedPersonalityHelp

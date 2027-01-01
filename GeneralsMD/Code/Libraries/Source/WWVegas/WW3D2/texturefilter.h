@@ -59,7 +59,9 @@ enum MipCountType
 	MIP_LEVELS_10,
 	MIP_LEVELS_11,
 	MIP_LEVELS_12,
-	MIP_LEVELS_MAX			// This isn't to be used (use MIP_LEVELS_ALL instead), it is just an enum for creating static tables etc.
+	// A full chain can have one level for each bit of its largest dimension.
+	// Keep the legacy named requests above separate from this storage bound.
+	MIP_LEVELS_MAX = 8 * sizeof(unsigned)
 };
 
 

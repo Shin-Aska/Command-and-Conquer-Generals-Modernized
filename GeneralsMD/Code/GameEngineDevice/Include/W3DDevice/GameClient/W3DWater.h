@@ -88,7 +88,10 @@
 class Drawable;
 class MeshModelClass;
 class W3DWaterPathScene;
+namespace WaterFlood { class Field; }
+namespace WaterReservoir { struct Level; }
 
+#include <memory>
 #include <vector>
 
 #define INVALID_WATER_HEIGHT 0.0f	///water height guaranteed to be below all terrain.
@@ -159,6 +162,9 @@ public:
 	void update(void); ///< update phase of the water
 #if ZH_MODERN_WATER
 	void takeReadsForRender(void);
+#if ZH_VULKAN_WATER
+	void prepareFloodForRender();
+#endif
 	void applyVesselBuoyancy();
 	void restoreVesselTransforms();
 #endif
@@ -174,6 +180,14 @@ public:
 	Bool getWeatherSurfaceHeight(Real x, Real y, Real *height, Vector3 *normal=NULL) const; ///< rendered polygon water only; no logic reads or simulation changes
 	Bool hasWeatherWaterInBox(Real minX,Real minY,Real maxX,Real maxY,Real terrainMinimum) const;
 	UnsignedInt weatherSurfaceRevision(void) const { return m_weatherSurfaceRevision; }
+	// Read-only support for ground effects, from the same render snapshot as
+	// the weather. Heights are world Z, row major, including both boundaries.
+	void raiseSurfaceGrid(Real *heights, unsigned side, Real x0, Real y0, Real x1, Real y1) const;
+	Bool hasDrawnFloodGrid() const {
+		return m_drawnMotionEnabled && m_drawnCellsX > 0 && m_drawnCellsY > 0
+			&& m_drawnMesh.size() == (size_t(m_drawnCellsX)+3)*(size_t(m_drawnCellsY)+3);
+	}
+	Real surfaceFloor(Real x, Real y, Real ground) const;
 	Bool isRenderingReflection(void) const { return m_renderingMirror; }
 	Real getWaterHeight(Real x, Real y);	///<return water height at given point - for use by WB.
 	/// The level of the sea drawn past the heightmap's edge (addSkirtSeas) at a point, INVALID_WATER_HEIGHT where none is.
@@ -500,6 +514,14 @@ protected:
 	const void *m_modernHeightMap = NULL, *m_modernHeightData = NULL;
 	Real m_modernOpticalLevel = 0.0f;
 	Bool m_modernFoamFixedGrid=FALSE,m_modernFoamPlanar=TRUE;
+#if ZH_VULKAN_WATER
+	std::unique_ptr<WaterFlood::Field> m_damField;
+	struct ReservoirWork;
+	std::unique_ptr<ReservoirWork> m_reservoirWork;
+	std::unique_ptr<WaterReservoir::Level> prepareReservoirLevel(Real level);
+	Bool m_drawingFlood=FALSE, m_mappedFlood=FALSE;
+	void drawDamSpillway(Bool fine);
+#endif
 	struct ModernOpticalTexture {
 		Real level; TextureClass *texture;
 		TextureClass *waveCage=NULL;
@@ -618,11 +640,13 @@ protected:
 	void updateModernWaterShore(void);
 	Real modernHullDamping(Real x,Real y,Real level) const;
 	Bool modernHasHull(UnsignedInt objectID) const;
-	void clearModernWaterOpticalTextures(void);
+	void clearModernWaterMeshCaches(void);
+	void clearModernWaterOpticalTextures(bool replacingLevel = false);
 	void refreshModernWaterOpticalPolygons(void);
-	TextureClass *modernWaterOpticalTexture(Real level);
+	TextureClass *modernWaterOpticalTexture(Real level, WaterReservoir::Level *ready = nullptr);
 #if ZH_VULKAN_WATER
-	Bool prepareModernWaterMedium(const WaterOpticalContext::Field &field, Real level);
+	Bool updateDistantWaterHeights(const UnsignedByte *heights);
+	Bool prepareModernWaterMedium(const WaterOpticalContext::Field &field, Real level, WaterReservoir::Level *ready);
 	Bool modernWaterMediumApplies(Real level, Bool river=FALSE) const;
 #endif
 	void drawModernWaterPatch(const Vector3 points[4], Bool river, Real riverStart = 0, Real riverEnd = 1);
@@ -637,13 +661,15 @@ protected:
 	RenderResult generateVertexBuffer( Int sizeX, Int sizeY, Int vertexSize, Bool doFill);///<Generate static vertex buffer
 
 private:
+	template<class Visit> void visitSurfaceTriangles(const Visit &visit) const;
+	Real floodFloor(Real x, Real y, Real ground) const;
 #if ZH_VULKAN_WATER
 	struct ModernWaterHeadingDiagnostics;
 	void prepareModernWaterCompatibilityHeading(ModernOpticalTexture &cached, Real level,
 		const ModernWaterHeadingDiagnostics &diagnostics);
 	void prepareModernWaterClean(ModernOpticalTexture &cached);
 	void prepareModernWaterMapAwareHeading(ModernOpticalTexture &cached, Real level,
-		const ModernWaterHeadingDiagnostics &diagnostics);
+		const ModernWaterHeadingDiagnostics &diagnostics, WaterReservoir::Level *ready = nullptr);
 	void prepareModernWaterLocalDiscs(const WaterOpenSeaSplit::Mask &mask, Real level, Real margin);
 #endif
 

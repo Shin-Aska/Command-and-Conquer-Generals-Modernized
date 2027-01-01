@@ -267,14 +267,14 @@ void updateFields(bool immediate = false)
                 auto mid = [](const GameClientRandomVariable &v) {
                     return .5f * (v.getMinimumValue() + v.getMaximumValue());
                 };
-                const Real half = .5f * mid(ground->m_lifetime);
-                const Real rate = mid(ground->m_sizeRate);
-                const Real damping = mid(ground->m_sizeRateDamping);
+                const Real half = .5f * mid(ground->m_lifetime.get());
+                const Real rate = mid(ground->m_sizeRate.get());
+                const Real damping = mid(ground->m_sizeRateDamping.get());
                 const Real growth = damping < 1 ? rate * (1 - std::pow(damping, half)) / (1 - damping) : rate * half;
                 const Real size = std::max(1.0f, mid(ground->m_startSize) + growth);
                 ground->m_startSize.setRange(size, size);
-                ground->m_sizeRate.setRange(0, 0);
-                ground->m_lifetime.setRange(0, 0);
+                ground->m_sizeRate.raw().setRange(0, 0);
+                ground->m_lifetime.raw().setRange(0, 0);
                 ground->stop();
                 refresh = true;
             }

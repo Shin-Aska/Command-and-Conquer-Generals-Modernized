@@ -64,13 +64,18 @@
 #include "Common/GameType.h"
 #include "Common/AsciiString.h"
 #include "Common/GlobalData.h"
+#include "W3DDevice/GameClient/FloodPhysics.h"
 #include "GameLogic/ScriptEngine.h"
 #include <vector>
+#if defined(ZH_RENDERER_SDL_GPU)
+#include "Vegetation/VegetationEvents.h"
+#endif
 
 //-----------------------------------------------------------------------------
 //           Forward References
 //-----------------------------------------------------------------------------
 class MeshClass;
+class MeshModelClass;
 class W3DTreeBuffer; 
 class TileData;
 class W3DTreeDrawModuleData;
@@ -131,9 +136,12 @@ typedef struct {
 	Int			nextInPartition;
 
 	Int			swayType;					///< Which sway array entry we are using.
+	FloodPhysics::TreeState flood;	///< visual pose only, never fed to the tree partition
 	Bool hasWaterForDraw;			///< Client-only water snapshot; not saved or used by simulation.
 	Real waterHeightForDraw;
 
+	Bool        compact;                    ///< Last fill chose the canopy geometry for this slot.
+	Bool        sunOnly;                    ///< Shadows outside the view get spare geometry last.
 	Int			firstIndex;				///< First index in the vertex buffer for this tree.
 	Int     bufferNdx;				///< Which vertex buffer this is in, -1 when the last fill left it out.
 	Bool		moved;						///< Its vertices changed since updateVertexBuffer last wrote them.
@@ -154,6 +162,9 @@ typedef struct {
 
 /// The individual data for a tree type.
 typedef struct {
+	MeshModelClass *m_canopy = nullptr;
+	Real m_canopyExtraRadius = 0;
+	std::vector<unsigned char> m_canopyLeafMask;
 	MeshClass * m_mesh = NULL;	///< Mesh for this kind of tree.
 	SphereClass m_bounds;		///< Bounding boxes for the base tree models.
 	const W3DTreeDrawModuleData *m_data;
@@ -240,6 +251,14 @@ public:
 	/// Draws the trees.  Uses camera for culling.
 	void drawTrees(CameraClass * camera, RefRenderObjListIterator *pDynamicLightsIterator,
 		const CameraClass *sunCamera = NULL);
+#if defined(ZH_RENDERER_SDL_GPU)
+	void captureReactions(veg::Motion &motion) const;
+	bool hasReactions() const { return m_animatingReactions; }
+	void reactToVegetation(veg::Battlefield *field, const veg::Motion *resume);
+#endif
+#if ZH_VULKAN_WATER
+	void stepFloodTrees(const FloodPhysics::Surface &water, bool rebind=false);
+#endif
 	void stepTrees(void);	///< the toppling and pushed trees, once a logic frame, at the render's sync point
 	Int drawModelShadowCasters(RenderInfoClass &sunInfo, const SunShadowCasterCull &cull); ///< the object trees drawn into the sun's map
 	Int getSunCasterTrees(void) const {return m_sunCasterTrees;} ///< batched trees the last sun pass drew
@@ -302,6 +321,14 @@ private:
 	Int m_sunCullTrees = 0;
 	Bool m_sunCullValid = FALSE;
 	Bool m_movedSinceCull = FALSE;	///< a tree moved since the last full cull (a sinking one's sort key moves)
+#if defined(ZH_RENDERER_SDL_GPU)
+	// Sorting moves TTree entries. Keep transient poses keyed by the real drawable.
+	std::unordered_map<uint32_t, veg::TreeReaction> m_reactions;
+	const veg::TreeReaction *reaction(const TTree &tree) const;
+	Int m_reactionFrame = -1, m_observer = -1;
+	uint64_t m_ashVersion = 0;
+	bool m_animatingReactions = false;
+#endif
 	std::vector<Int> m_movedTrees;	///< the trees with moved set, in the order stepTrees moved them
 	IDirect3DPixelShader9 *	m_dwTreePixelShader;	///<D3D pixel shader
 	IDirect3DVertexShader9 * m_dwTreeVertexShader;	///<D3D vertex shader

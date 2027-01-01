@@ -220,6 +220,51 @@ TEST(particlesys_smoke_bounds_invalidate_on_list_changes_serial_updates_and_load
 	TheWritableGlobalData = savedData;
 }
 
+TEST(particlesys_water_lighting_skips_the_smoke_tint_for_spray_and_foam)
+{
+	GlobalData *savedData = TheWritableGlobalData;
+	TheWritableGlobalData = NEW GlobalData;
+	TheWritableGlobalData->m_useFX = TRUE;
+	GameClient *savedClient = TheGameClient;
+	TheGameClient = getTestGameClient();
+	ParticleSystemManager *savedManager = TheParticleSystemManager;
+	{
+		TestParticleSystemManager mgr;
+		TheParticleSystemManager = &mgr;
+		ParticleSystemTemplate *shared = mgr.newTemplate(AsciiString("SharedWaterPlume"));
+		ParticleSystem *spray = mgr.createParticleSystem(shared, FALSE);
+		ParticleSystem *foam = mgr.createParticleSystem(shared, FALSE);
+		ParticleSystem *steam = mgr.createParticleSystem(shared, FALSE);
+		ParticleSystem *crash = mgr.createParticleSystem(shared, FALSE);
+		for (auto *sys : {spray, foam, steam, crash})
+			sys->m_shaderType = ParticleSystemInfo::ALPHA;
+		CHECK(spray->usesSmokeTint());
+		spray->m_colorKey[0].color.red = .5f;
+		spray->applyWaterLighting(.6f);
+		spray->setAircraftWaterImpact(25.f, {0, 0, 0});
+		foam->applyWaterLighting(.6f);
+		foam->setAircraftWaterFoam(25.f, 28.f);
+		steam->applyWaterLighting(.6f, TRUE);
+		crash->setAircraftSurfaceEffect();
+		crash->setAircraftWaterImpact(25.f, {0, 0, 0});
+		CHECK(spray->m_colorKey[0].color.red == .3f);
+		CHECK(!spray->usesSmokeTint());
+		CHECK(!foam->usesSmokeTint());
+		CHECK(steam->usesSmokeTint());
+		CHECK(crash->usesSmokeTint());
+		crash->m_shaderType = ParticleSystemInfo::ADDITIVE;
+		CHECK(!crash->usesSmokeTint());
+		crash->deleteInstance();
+		steam->deleteInstance();
+		foam->deleteInstance();
+		spray->deleteInstance();
+	}
+	TheParticleSystemManager = savedManager;
+	TheGameClient = savedClient;
+	delete TheWritableGlobalData;
+	TheWritableGlobalData = savedData;
+}
+
 // Exercise actual particle instances rather than relying on shared template names.
 TEST(aircraft_surface_particles_live_toggle_is_selective_and_clears_descendants)
 {

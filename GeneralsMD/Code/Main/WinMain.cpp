@@ -230,7 +230,9 @@ static Bool isCursorOverWindow( void )
 //-------------------------------------------------------------------------------------------------
 static Bool canPostQuitMessage( void )
 {
-	return TheMessageStream != NULL && ThePlayerList != NULL && ThePlayerList->getLocalPlayer() != NULL;
+	// Blocking movies pump OS events but cannot dispatch a queued quit message.
+	return !(TheGlobalData && TheGlobalData->m_isBreakableMovie) &&
+		TheMessageStream != NULL && ThePlayerList != NULL && ThePlayerList->getLocalPlayer() != NULL;
 }
 
 static HBITMAP gLoadScreenBitmap = NULL;

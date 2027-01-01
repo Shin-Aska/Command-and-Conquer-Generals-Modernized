@@ -7,6 +7,14 @@
 // an unrecognized effect remains on its existing particle path.
 namespace HazardCloudPolicy {
 
+// A water impact may move the visual centre away from the damage centre.
+// Ordinary ground emitters can also be on the bed, or just above the water.
+// A deck or airborne emitter keeps its own plane.
+inline bool followsSurface(float emitter, float terrain, float floor, float groundReach)
+{
+    return floor > terrain ? emitter <= floor + 1.f : emitter - terrain < groundReach;
+}
+
 inline bool sameName(const char *a, const char *b)
 {
     if (!a || !b) return false;
@@ -42,6 +50,15 @@ inline bool attachedParticleSource(const char *name)
         || sameName(name, "AnthraxGammaPuddleContinuous") || sameName(name, "ToxinTankPuddle");
 }
 
+// Each spray impact is separate from the lingering hazard created on stop.
+inline int paletteForContaminatePulse(const char *name)
+{
+    if (sameName(name, "ToxinPuddleLarge")) return 0;
+    if (sameName(name, "AnthraxPuddleLarge")) return 2;
+    if (sameName(name, "AnthraxGammaPuddleLarge")) return 3;
+    return -1;
+}
+
 // Palette indices are shared with the approved preview: toxin, nuclear, beta, gamma.
 inline int paletteForTemplate(const char *name)
 {
@@ -55,12 +72,7 @@ inline int paletteForTemplate(const char *name)
     for (int palette = 0; palette < 4; ++palette)
         for (int size = 0; size < 3; ++size)
             if (sameName(name, names[palette][size])) return palette;
-    // Contaminate emits these ground effects while the tractor is firing. The
-    // lingering PoisonField/AnthraxField systems above only appear after it stops.
-    if (sameName(name, "ToxinPuddleLarge")) return 0;
-    if (sameName(name, "AnthraxPuddleLarge")) return 2;
-    if (sameName(name, "AnthraxGammaPuddleLarge")) return 3;
-    return sameName(name, "NukeRadiationInitial") ? 1 : -1;
+    return sameName(name, "NukeRadiationInitial") ? 1 : paletteForContaminatePulse(name);
 }
 
 // The caller must additionally require CLEANUP_HAZARD and a live LifetimeUpdate.
@@ -128,8 +140,18 @@ inline Buildup visualBuildup(int palette, bool largeNuclear, float ageSeconds,
         ageSeconds < ramp ? 1.0f - 0.65f * progress : 0.0f};
 }
 
-inline float visualFringe(float halfLifePuddleSize)
+// A weapon impact may use a much smaller emission cylinder, or deal damage
+// entirely in its secondary band. Untagged effects keep their emitter radius.
+inline float cloudRadius(float damageRadius, float emissionRadius)
 {
+    return std::isfinite(damageRadius) && damageRadius > 0.f ? damageRadius : emissionRadius;
+}
+
+// The leaking scenery tank has no damaging weapon. Its line emitter can
+// collapse to a point, so retain the original particle spread for it alone.
+inline float visualFringe(const char *name, float halfLifePuddleSize)
+{
+    if (!sameName(name, "ToxinTankPuddle")) return 0.f;
     if (!std::isfinite(halfLifePuddleSize) || halfLifePuddleSize < 0.0f) return 0.0f;
     const float fringe = std::sqrt(2.0f) * 1.04f * halfLifePuddleSize;
     return std::isfinite(fringe) ? fringe : 0.0f;

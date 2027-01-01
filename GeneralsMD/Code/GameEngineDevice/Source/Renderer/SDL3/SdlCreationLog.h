@@ -22,9 +22,9 @@
 // frame longer than 50 ms, so a long frame can be set beside what was made in it.  Off unless asked: a
 // site then costs one cached check.
 //
-// The lines are kept in memory and written once a present, and at exit: PERF1 found the log's own
-// unbuffered writes to stderr blocking for up to 115 ms under memory pressure, inside the draws it timed.
-// A crash loses at most the lines since the last present.
+// Ordinary logging flushes on each present and at exit. During a timing capture,
+// defer the write until the report so stderr cannot stall individual samples.
+// The one MiB limit still forces a flush. A crash can lose the pending batch.
 
 #pragma once
 

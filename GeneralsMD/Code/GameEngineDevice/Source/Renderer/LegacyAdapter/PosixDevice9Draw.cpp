@@ -1,4 +1,5 @@
 #include "Platform/WaterLegacyHooks.h"
+#include "Platform/RenderParticles.h"
 #include "LegacyRenderDispatch.h"
 #include "Common/Errors.h"
 #include "Platform/OptionalAllocation.h"
@@ -39,6 +40,7 @@
 #include "SdlRenderMatrix.h"
 #include "SdlCreationLog.h"
 #include "SdlGpuFrame.h"
+#include "SdlGpuBackend.h"
 #include "SdlLegacyPipeline.h"
 #include "SdlProgramCache.h"
 #include "Platform/RigidOrderedRanges.h"
@@ -65,9 +67,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#if defined(ZH_SDL_GPU_VULKAN_SIDECAR) && !defined(_WIN32)
-#include <execinfo.h> // bounded opt-in CPU attribution; no GPU queries/readbacks
-#endif
 
 #include "SdlGpuDirectTerrain.inc"
 
@@ -362,6 +361,14 @@ bool PosixDevice9::Stage_Ends_Cascade(unsigned int stage) const
 		|| ((ts[D3DTSS_COLORARG1] & D3DTA_SELECTMASK) == D3DTA_TEXTURE && Textures[stage] == NULL);
 }
 
+// A previous draw can leave a texture factor in ARG0. Only the two
+// three-input operations read it. Use the warmup default for the others
+// so they share the same program without changing the device state.
+static RenderUInt32 combiner_argument0(RenderUInt32 operation, RenderUInt32 argument)
+{
+	return operation == D3DTOP_MULTIPLYADD || operation == D3DTOP_LERP ? argument : D3DTA_CURRENT;
+}
+
 void PosixDevice9::Build_Combiner_Description(CombinerDescription &description) const
 {
 	// memset first, as dx11backend's does: descriptions are compared with memcmp, padding included.
@@ -403,11 +410,11 @@ void PosixDevice9::Build_Combiner_Description(CombinerDescription &description) 
 		}
 		CombinerStage &stage = description.Stages[index];
 		stage.ColourOperation = ts[D3DTSS_COLOROP];
-		stage.ColourArgument0 = ts[D3DTSS_COLORARG0];
+		stage.ColourArgument0 = combiner_argument0(stage.ColourOperation, ts[D3DTSS_COLORARG0]);
 		stage.ColourArgument1 = ts[D3DTSS_COLORARG1];
 		stage.ColourArgument2 = ts[D3DTSS_COLORARG2];
 		stage.AlphaOperation = ts[D3DTSS_ALPHAOP];
-		stage.AlphaArgument0 = ts[D3DTSS_ALPHAARG0];
+		stage.AlphaArgument0 = combiner_argument0(stage.AlphaOperation, ts[D3DTSS_ALPHAARG0]);
 		stage.AlphaArgument1 = ts[D3DTSS_ALPHAARG1];
 		stage.AlphaArgument2 = ts[D3DTSS_ALPHAARG2];
 		stage.TextureCoordinateIndex = ts[D3DTSS_TEXCOORDINDEX];
@@ -754,11 +761,11 @@ static unsigned vertices_of(D3DPRIMITIVETYPE type, unsigned count)
 {
 	switch (type) {
 		case D3DPT_POINTLIST:		return count;
-		case D3DPT_LINELIST:		return count * 2;
+		case D3DPT_LINELIST:		return count <= UINT32_MAX / 2 ? count * 2 : 0;
 		case D3DPT_LINESTRIP:		return count + 1;
-		case D3DPT_TRIANGLELIST:	return count * 3;
+		case D3DPT_TRIANGLELIST:	return count <= UINT32_MAX / 3 ? count * 3 : 0;
 		case D3DPT_TRIANGLESTRIP:	return count + 2;
-		case D3DPT_TRIANGLEFAN:		return count + 2;
+		case D3DPT_TRIANGLEFAN:		return count <= UINT32_MAX / (3 * sizeof(uint32_t)) ? count + 2 : 0;
 		default:					return 0;
 	}
 }
@@ -795,12 +802,18 @@ void PosixDevice9::Refuse_Draw(const std::string &reason)
 	}
 }
 
+static const char *draw_trace()
+{
+	static const char *trace = std::getenv("ZH_GPU_TRACE");
+	return trace;
+}
+
 // A development aid until A3d's capture: ZH_GPU_TRACE="1024x1024" prints the state of each draw whose
 // stage-0 texture is that size, once per distinct program pair and texture, with its first vertices.
 void PosixDevice9::Trace_Draw_If_Asked(const DrawCall &call, const std::string &programs,
 	PosixVertexBuffer9 *vertex_buffer, unsigned int stride)
 {
-	static const char *trace = getenv("ZH_GPU_TRACE");
+	const char *trace = draw_trace();
 	if (trace == NULL || Textures[0] == NULL || Textures[0]->GetType() != D3DRTYPE_TEXTURE) {
 		return;
 	}
@@ -1100,6 +1113,61 @@ bool PosixDevice9::Draw_Ordered_Rigid(const RigidOrderedRanges::Range *ranges,
     return accepted;
 }
 
+namespace {
+// A depth-sorted volley can switch between the same few particle states thousands
+// of times. Keep the order, but resolve each state and stage the two streams once.
+// No resource is owned here. Both the sorter's scope and the GPU batch must match.
+struct SortedParticleDraws {
+	struct Source {
+		PosixVertexBuffer9 *vb;
+		PosixIndexBuffer9 *ib;
+		unsigned vertexStart, indexStart, stride, fvf;
+	};
+	struct Slot {
+		unsigned state;
+		uint32_t source;
+		bool receivesSun;
+	};
+	static constexpr unsigned Capacity = 64;
+	Slot slots[Capacity];
+	SdlGpuFrame *frame;
+	uint64_t batch;
+	Source source;
+	unsigned vbVersion, ibVersion, vertexOffset, indexOffset;
+	SdlTarget target;
+	bool sunReady;
+
+	Slot &slot(unsigned state) { return slots[state % Capacity]; }
+
+	bool matches(SdlGpuFrame *gpu, const SdlTarget &to, bool sun, const Source &input) const
+	{
+		return frame == gpu && batch == gpu->Batch() && sunReady == sun
+			&& target.Colour == to.Colour && target.Depth == to.Depth
+			&& target.Width == to.Width && target.Height == to.Height
+			&& source.vb == input.vb && source.ib == input.ib
+			&& source.vertexStart == input.vertexStart && source.indexStart == input.indexStart
+			&& source.fvf == input.fvf && source.stride == input.stride
+			&& vbVersion == input.vb->storage().version() && ibVersion == input.ib->storage().version();
+	}
+
+	void stage(SdlGpuFrame *gpu, const SdlTarget &to, bool sun, const Source &input,
+		const RenderParticles::SortedBatch &sorted)
+	{
+		for (auto &entry : slots) entry.state = RenderParticles::SortedBatch::Uncached;
+		frame = gpu;
+		batch = gpu->Batch();
+		target = to;
+		sunReady = sun;
+		source = input;
+		vbVersion = input.vb->storage().version();
+		ibVersion = input.ib->storage().version();
+		const unsigned vBytes = sorted.vertices * input.stride, iBytes = sorted.indices * 2;
+		memcpy(gpu->Stage(vBytes, vertexOffset), input.vb->storage().bytes() + input.vertexStart, vBytes);
+		memcpy(gpu->Stage(iBytes, indexOffset), input.ib->storage().bytes() + input.indexStart, iBytes);
+	}
+};
+}
+
 RenderResult PosixDevice9::Gpu_Draw(const DrawCall &call, bool allowTerrainRelief)
 {
 	const bool directTerrain = SdlGpuDirectTerrain::ActiveOwner == this;
@@ -1154,7 +1222,8 @@ RenderResult PosixDevice9::Gpu_Draw(const DrawCall &call, bool allowTerrainRelie
 	} phases(Sdl_Creation_Log_Asked());
 
 	const unsigned int reads = vertices_of(call.Type, call.PrimitiveCount);
-	if (reads == 0 && call.PrimitiveCount != 0) {
+	if (reads < call.PrimitiveCount
+		|| (call.Indexed && uint64_t(call.MinVertex) + call.VertexCount > UINT32_MAX)) {
 		if (SunActive) SunFailed = true;
 		return D3DERR_INVALIDCALL;
 	}
@@ -1201,6 +1270,48 @@ RenderResult PosixDevice9::Gpu_Draw(const DrawCall &call, bool allowTerrainRelie
 	if (!Resolve_Target(target, target_refusal)) {
 		Refuse_Draw("the render target: " + target_refusal);
 		return D3D_OK;
+	}
+
+	static thread_local SortedParticleDraws particles;
+	auto *sorted = RenderParticles::SortedBatch::Current;
+	SortedParticleDraws::Slot *particle = nullptr;
+	SortedParticleDraws::Source particleSource;
+	// Unlit particles use the vertex colours (including smoke glow). Lit meshes
+	// can depend on the lights left enabled by intervening draws.
+	if (sorted && sorted->state != RenderParticles::SortedBatch::Uncached && !directTerrain
+		&& !SunActive && !RenderStates[D3DRS_LIGHTING] && !VertexShader && !PixelShader
+		&& !SkinBinding.count && !call.OrderedCount
+		&& !draw_trace() && !Capture_Is_Asked() && !ProfileVertexStaging && !FailNextVertexStage
+		&& !SpriteRefusalForTest && !ModelRefusalForTest && !ModelEffect
+		// Very small diagnostic limits would cause many uploads of the same geometry.
+		&& (!Gpu->Batch_Draw_Limit() || Gpu->Batch_Draw_Limit() >= 512)
+		&& call.Indexed && !call.UserVertices && call.Type == D3DPT_TRIANGLELIST
+		&& call.BaseVertex >= 0 && call.StartIndex >= sorted->first && Streams[0] && Indices
+		&& uint64_t(call.MinVertex) + call.VertexCount <= sorted->vertices
+		&& uint64_t(sorted->first) + reads <= sorted->indices) {
+		auto *vb = static_cast<PosixVertexBuffer9 *>(Streams[0]);
+		auto *ib = static_cast<PosixIndexBuffer9 *>(Indices);
+		const uint64_t start = StreamOffsets[0] + uint64_t(call.BaseVertex) * StreamStrides[0];
+		const uint64_t first = uint64_t(call.StartIndex - sorted->first) * 2;
+		if (is_dynamic(vb) && is_dynamic(ib) && ib->format() == D3DFMT_INDEX16
+			&& !vb->storage().lockCount() && !ib->storage().lockCount()
+			&& start + uint64_t(sorted->vertices) * StreamStrides[0] <= vb->storage().length()
+			&& first + uint64_t(sorted->indices) * 2 <= ib->storage().length()) {
+			particleSource = {vb, ib, unsigned(start), unsigned(first), StreamStrides[0], FVF};
+			particle = &particles.slot(sorted->state);
+			if (!sorted->fresh && particles.matches(Gpu, target, SunReady, particleSource)
+				&& particle->state == sorted->state) {
+				Gpu->Set_Target(target);
+				Gpu->Record_Particle_Range(particle->source, sorted->first, reads);
+				++DrawsRecorded;
+				if (particle->receivesSun) {
+					++SunSolidReceivers;
+					if (Sun_Camera_Space()) ++SunCameraReceivers;
+					if (RenderStates[D3DRS_ALPHABLENDENABLE]) ++SunAlphaReceivers;
+				}
+				return D3D_OK;
+			}
+		}
 	}
 
     const bool foam_requested = EngineShader_Reads_Scene_Depth(static_cast<EngineShaderProgram>(pixel_engine));
@@ -1282,7 +1393,7 @@ RenderResult PosixDevice9::Gpu_Draw(const DrawCall &call, bool allowTerrainRelie
 		Refuse_Draw(refusal);
 		return D3D_OK;
 	}
-	// A grass batch with leaf weights contains generated firs. Ordinary grass,
+	// A grass batch can carry leaf weights for juniper. Ordinary grass,
 	// the blade pass and all shadow casters leave this varying unused.
 	const bool leafBatch = (vertex_engine == ENGINE_SHADER_TREES || vertex_engine == ENGINE_SHADER_GRASS)
 		&& VertexShaderConstants[8][3] >= 2.f;
@@ -1295,6 +1406,13 @@ RenderResult PosixDevice9::Gpu_Draw(const DrawCall &call, bool allowTerrainRelie
     }
 	// The dedicated generated water vertex path deliberately avoids arbitrary engine-program
 	// pairing. Only this path may bind native FFT textures to the vertex stage.
+    const bool modernWaterProgram = !SunActive
+        && (pixel_engine == ENGINE_SHADER_WATER_TRAPEZOID || pixel_engine == ENGINE_SHADER_WATER_RIVER);
+    const bool traceWater = phases.On && modernWaterProgram && Timing_Is_Asked();
+    const auto countPrograms = [&] { return Programs->Programs_Built() + Gpu->Water_Shading_Programs(); };
+    const auto countPipelines = [&] { return Pipelines->Pipelines_Requested() + Gpu->Water_Depth_Pipelines(); };
+    const unsigned waterPrograms = traceWater ? countPrograms() : 0;
+    const unsigned waterPipelines = traceWater ? countPipelines() : 0;
 	const bool fft_requested = Water_Fft_Requested(vertex_engine,pixel_engine,vertex);
 	const bool river_fft = !SunActive && pixel_engine == ENGINE_SHADER_WATER_RIVER
 		&& vertex_engine == ENGINE_SHADER_NONE && !vertex.LightingEnabled
@@ -1343,8 +1461,6 @@ RenderResult PosixDevice9::Gpu_Draw(const DrawCall &call, bool allowTerrainRelie
         && PixelShaderConstants[ModernWaterMaterial::RegisterParameters][3] > 0.5f
         && PixelShaderConstants[ModernWaterMaterial::RegisterParameters][3] < 1.5f
         && HardwareRayTracing::Requested() && HardwareRayTracing::Available(this);
-    const bool modernWaterProgram = !SunActive
-        && (pixel_engine == ENGINE_SHADER_WATER_TRAPEZOID || pixel_engine == ENGINE_SHADER_WATER_RIVER);
     const char *waterDebug = modernWaterProgram ? getenv("ZH_WATER_DEBUG") : nullptr;
     const bool aircraftDiagnostic = WaterAircraftRipple::IsDiagnostic(waterDebug);
     bool effectiveOpenSea = open_sea;
@@ -1459,17 +1575,18 @@ RenderResult PosixDevice9::Gpu_Draw(const DrawCall &call, bool allowTerrainRelie
 	}
     if (pixel_program->SamplerSlots > SdlRecordedDraw::MAXIMUM_SAMPLERS && !retry_without_sprites() && !retry_without_model_look() && !retry_without_foam())
         retry_without_sun("receiver sampler count");
+	const bool grassFlow = vertex_engine == ENGINE_SHADER_GRASS && vertex_program->SamplerSlots == 1;
 	if (pixel_program->SamplerSlots > SdlRecordedDraw::MAXIMUM_SAMPLERS
-		|| vertex_program->SamplerSlots > (fft_water ? (WaterCleanSpectrum::Enabled()?7u:5u) : 0u)) {
+		|| vertex_program->SamplerSlots > (fft_water ? (WaterCleanSpectrum::Enabled()?7u:5u) : grassFlow ? 1u : 0u)) {
 		Refuse_Draw("more sampler slots than a draw binds");
 		return D3D_OK;
 	}
 	const bool modern_water_pixel=pixel_engine==ENGINE_SHADER_WATER_TRAPEZOID || pixel_engine==ENGINE_SHADER_WATER_RIVER;
     if(!Sdl_Draw_Uniform_Buffers_Supported(fft_water,modern_water_pixel,
-        vertex_program->UniformBuffers,pixel_program->UniformBuffers) && !retry_without_sprites() && !retry_without_model_look() && !retry_without_foam())
+        vertex_program->UniformBuffers,pixel_program->UniformBuffers,aircraftRipples) && !retry_without_sprites() && !retry_without_model_look() && !retry_without_foam())
         retry_without_sun("receiver uniform layout");
 	if(pixel_program->Shader == NULL || !Sdl_Draw_Uniform_Buffers_Supported(fft_water,modern_water_pixel,
-		vertex_program->UniformBuffers,pixel_program->UniformBuffers)) {
+		vertex_program->UniformBuffers,pixel_program->UniformBuffers,aircraftRipples)) {
 		Refuse_Draw("uniform blocks without an explicit draw binding");
 		return D3D_OK;
 	}
@@ -1668,7 +1785,7 @@ RenderResult PosixDevice9::Gpu_Draw(const DrawCall &call, bool allowTerrainRelie
 	coastal_view=coastal_view && coastal_texture && coastal_sampler
 		&& coastal_texture!=target.Colour && coastal_texture!=target.Depth;
 	draw.VertexSamplerCount = vertex_program->SamplerSlots;
-	for (unsigned int slot = 0; slot < draw.VertexSamplerCount && slot < 3; ++slot) {
+	for (unsigned int slot = 0; !grassFlow && slot < draw.VertexSamplerCount && slot < 3; ++slot) {
 		draw.VertexTextures[slot] = river_fft ? Gpu->Ocean_Array() : Gpu->Ocean_Map(slot * 2);
 		draw.VertexSamplers[slot] = Gpu->Ocean_Sampler();
 	}
@@ -1869,12 +1986,7 @@ RenderResult PosixDevice9::Gpu_Draw(const DrawCall &call, bool allowTerrainRelie
 						(unsigned)states[D3DRS_ZENABLE],(unsigned)states[D3DRS_ZWRITEENABLE],(unsigned)states[D3DRS_ALPHABLENDENABLE],
 						(unsigned)states[D3DRS_SRCBLEND],(unsigned)states[D3DRS_DESTBLEND],(unsigned)states[D3DRS_COLORWRITEENABLE],
 						(int)combiner.ShadowReceiving,(int)combiner.SoftParticle,(int)combiner.DrawEffect,(int)combiner.SmokeGlow);
-#if defined(ZH_SDL_GPU_VULKAN_SIDECAR) && !defined(_WIN32)
-					void *stack[16];const int count=backtrace(stack,16);
-					fprintf(stderr,"target-alias-stack: begin event=%u frames=%d\n",aliasTraceCount,count);fflush(stderr);
-					backtrace_symbols_fd(stack,count,2);
-					fprintf(stderr,"target-alias-stack: end event=%u\n",aliasTraceCount);
-#endif
+					SdlGpuBackend::TraceTargetAlias(aliasTraceCount);
 				}
 				// Undefined in D3D9, and an error on SDL3 GPU: the pass would read what it writes.
 				Refuse_Draw("sampling the render target it draws into");
@@ -1904,14 +2016,15 @@ RenderResult PosixDevice9::Gpu_Draw(const DrawCall &call, bool allowTerrainRelie
 				return D3D_OK;
 			}
 		}
-		if (draw.VertexSamplerCount > 3) {
-			// The cage reads the same terrain resource as pixel stage 2. Resolve it
+		if (draw.VertexSamplerCount > 3 || grassFlow) {
+			// Stage 2 holds the dam current for grass or terrain for the water cage. Resolve it
 			// inside this retry loop: updating a mirror can flush the current batch.
+			const unsigned slot=grassFlow ? 0 : 3;
 			const double texture_since=phases.Now();
-			draw.VertexTextures[3]=Textures[2] ? Mirrors->Texture(Textures[2],refusal) : Mirrors->White();
+			draw.VertexTextures[slot]=Textures[2] ? Mirrors->Texture(Textures[2],refusal) : Mirrors->White();
 			phases.Part(0,texture_since);
-			if (!draw.VertexTextures[3]) { Refuse_Draw("the vertex terrain texture: "+refusal);return D3D_OK; }
-			if (draw.VertexTextures[3]==target.Colour || draw.VertexTextures[3]==target.Depth) {
+			if (!draw.VertexTextures[slot]) { Refuse_Draw("the vertex terrain texture: "+refusal);return D3D_OK; }
+			if (draw.VertexTextures[slot]==target.Colour || draw.VertexTextures[slot]==target.Depth) {
 				Refuse_Draw("sampling the render target as vertex terrain");return D3D_OK;
 			}
 			RenderUInt32 terrain_sampler[SAMPLER_STATE_COUNT];
@@ -1920,9 +2033,9 @@ RenderResult PosixDevice9::Gpu_Draw(const DrawCall &call, bool allowTerrainRelie
 			terrain_sampler[D3DSAMP_MINFILTER]=terrain_sampler[D3DSAMP_MAGFILTER]=D3DTEXF_LINEAR;
 			terrain_sampler[D3DSAMP_MIPFILTER]=D3DTEXF_NONE;
 			const double sampler_since=phases.Now();
-			draw.VertexSamplers[3]=Samplers->Sampler(terrain_sampler);
+			draw.VertexSamplers[slot]=Samplers->Sampler(terrain_sampler);
 			phases.Part(1,sampler_since);
-			if (!draw.VertexSamplers[3]) { Refuse_Draw("the vertex terrain sampler: "+Samplers->Refusal());return D3D_OK; }
+			if (!draw.VertexSamplers[slot]) { Refuse_Draw("the vertex terrain sampler: "+Samplers->Refusal());return D3D_OK; }
 		}
 		const double buffers_since = phases.Now();
 		if (!directTerrain && !stage_vertices) {
@@ -2000,7 +2113,19 @@ RenderResult PosixDevice9::Gpu_Draw(const DrawCall &call, bool allowTerrainRelie
         key = instanceKey;
         orderedInstanced = true;
     }
-    if (directTerrain) {
+	if (particle) {
+		// Resolving a texture can flush the batch. Validate the offsets again here.
+		if (sorted->fresh || !particles.matches(Gpu, target, SunReady, particleSource)) {
+			particles.stage(Gpu, target, SunReady, particleSource, *sorted);
+			sorted->fresh = false;
+		}
+		draw.VertexOffset = particles.vertexOffset;
+		draw.IndexOffset = particles.indexOffset;
+		draw.IndexSize = 2;
+		draw.BaseVertex = 0;
+		draw.First = sorted->first;
+		draw.Count = reads;
+	} else if (directTerrain) {
         if (!SdlGpuDirectTerrain::Stage(Gpu, draw)) return D3D_OK;
     } else {
 	// The vertices: a static buffer's copy is bound where the stream points, and a dynamic buffer's or
@@ -2011,7 +2136,20 @@ RenderResult PosixDevice9::Gpu_Draw(const DrawCall &call, bool allowTerrainRelie
 	// on every draw: in a particle-heavy frame nine bytes in ten were never read, and a Steam Deck's frames went from
 	// 15 to 60 ms and more.  The binding cannot start before the stream does, so a draw whose vertices would land
 	// too near its start still stages from its base, as before.
-	if (stage_vertices) {
+	// Native skin outputs are already world-space XYZNDUV2 vertices. Keep
+	// the same indices and pipeline, skipping the dynamic stream copy.
+	Skinning::Stream skin;
+	if (SkinBinding.count && stage_vertices && !user && call.Indexed &&
+		call.BaseVertex >= 0 && StreamOffsets[0] == 0 && stride == Skinning::Stride) {
+		skin = SkinBinding.find(vertex_buffer, unsigned(call.BaseVertex), call.MinVertex, call.VertexCount);
+	}
+	if (skin.buffer) {
+		draw.VertexBuffer = static_cast<SDL_GPUBuffer *>(skin.buffer);
+		draw.VertexOffset = skin.offset;
+		draw.First = 0;
+		draw.BaseVertex = 0;
+	}
+	else if (stage_vertices) {
 		unsigned int first = 0;
 		unsigned int count = reads;
 		unsigned int skipped = 0;		// vertices before MinVertex, not staged
@@ -2153,7 +2291,7 @@ RenderResult PosixDevice9::Gpu_Draw(const DrawCall &call, bool allowTerrainRelie
 	}
 
 	} // ordinary geometry staging
-	Trace_Draw_If_Asked(call, vertex_program->Key + " | " + pixel_program->Key,
+	if (draw_trace()) Trace_Draw_If_Asked(call, vertex_program->Key + " | " + pixel_program->Key,
 		vertex_buffer, stride);
 	if (Capture_Is_Asked()) {
 		// The signature: both programs' keys, and the pipeline key's bytes (the pipeline's states, formats
@@ -2239,7 +2377,6 @@ RenderResult PosixDevice9::Gpu_Draw(const DrawCall &call, bool allowTerrainRelie
 		draw.VertexConstants = Gpu->Constants(0, &vertex_constants, sizeof(vertex_constants));
 		draw.VertexConstantsSize = sizeof(vertex_constants);
 	}
-    uint32_t idleWaterConstants = 0, idleWaterConstantsSize = 0;
     float aircraftClipFromWorld[16] = {};
     const SdlTarget *scaledWater = water_draw && !SunActive && water_settings.shadingDivisor > 1
         && pixel_program->UniformBuffers != 0
@@ -2264,47 +2401,22 @@ RenderResult PosixDevice9::Gpu_Draw(const DrawCall &call, bool allowTerrainRelie
             SdlValidateWaterRayFilter(*Gpu, target, water_depth, waterRayView, water, waterRayAddresses);
         const auto uploadWaterConstants = [&](const auto &waterConstants) {
             using Layout = std::decay_t<decltype(waterConstants)>;
-            // The idle layout is exactly the original water block and ray-address tail.
-            struct IdleConstants {
+            // Active and idle draws now share the same common block.
+            struct Constants {
                 Layout Water;
                 WaterPathTracing::ProjectionRows HeldPathProjection;
                 uint32_t Addresses[4];
-            };
-            struct ActiveConstants {
-                Layout Water;
-                WaterPathTracing::ProjectionRows HeldPathProjection;
-                float AircraftRipples[WaterAircraftRipple::Registers][4];
-                uint32_t Addresses[4];
-            };
-            static_assert(offsetof(IdleConstants, HeldPathProjection) == sizeof(Layout), "idle water projection packing");
-            static_assert(offsetof(ActiveConstants, HeldPathProjection) == sizeof(Layout), "active water projection packing");
-            static_assert(offsetof(ActiveConstants, AircraftRipples) == sizeof(Layout)
-                + sizeof(WaterPathTracing::ProjectionRows), "water ripple packing");
-            const auto upload = [&](auto &constants) {
-                constants.Water = waterConstants;
-                if (water.MaterialParameters[3] > 2.5f)
-                    std::memcpy(constants.HeldPathProjection, PixelShaderConstants[WaterPathTracing::HeldProjectionRegister],
-                        sizeof(constants.HeldPathProjection));
-                if (waterRayLayout) std::memcpy(constants.Addresses, waterRayAddresses, sizeof(constants.Addresses));
-                const size_t bytes = waterRayLayout ? sizeof(constants) : offsetof(std::decay_t<decltype(constants)>, Addresses);
-                draw.PixelConstants = Gpu->Constants(1, &constants, bytes);
-                draw.PixelConstantsSize = bytes;
-            };
-            if (aircraftRipples) {
-                if (aircraftSplitEligible) {
-                    IdleConstants idle = {};
-                    upload(idle);
-                    idleWaterConstants = draw.PixelConstants;
-                    idleWaterConstantsSize = draw.PixelConstantsSize;
-                }
-                ActiveConstants constants = {};
-                if (hasAircraftEvents)
-                    std::memcpy(constants.AircraftRipples, PixelShaderConstants[WaterAircraftRipple::Register], sizeof(constants.AircraftRipples));
-                upload(constants);
-            } else {
-                IdleConstants constants = {};
-                upload(constants);
-            }
+            } constants{};
+            static_assert(offsetof(Constants, HeldPathProjection) == sizeof(Layout), "water projection packing");
+            static_assert(sizeof(Constants) <= 4096, "SDL Vulkan uniform range");
+            constants.Water = waterConstants;
+            if (water.MaterialParameters[3] > 2.5f)
+                std::memcpy(constants.HeldPathProjection, PixelShaderConstants[WaterPathTracing::HeldProjectionRegister],
+                    sizeof(constants.HeldPathProjection));
+            if (waterRayLayout) std::memcpy(constants.Addresses, waterRayAddresses, sizeof(constants.Addresses));
+            const size_t bytes = waterRayLayout ? sizeof(constants) : offsetof(Constants, Addresses);
+            draw.PixelConstants = Gpu->Constants(1, &constants, bytes);
+            draw.PixelConstantsSize = bytes;
         };
 		if (combiner.ShadowReceiving) {
 			SdlEnginePixelConstants sun={};Build_Sun_Constants(sun);
@@ -2364,29 +2476,51 @@ RenderResult PosixDevice9::Gpu_Draw(const DrawCall &call, bool allowTerrainRelie
 				}
 			}
 		}
-		if(pixel_program->UniformBuffers==4) {
-			SdlWaterVisualPixelConstants visual;
-			Build_Water_Visual_Constants(water,visual);
-            if(!WaterTuning::Enabled()) {
-                uploadWaterConstants(visual);
+        // The ripple registers already follow the hulls in the emulated bank.
+        // Upload them together in b3, or alone in b1 when meshes are disabled.
+        static_assert(WaterHullVisualLayout::PixelRegisterCount == WaterAircraftRipple::Register,
+            "ripples follow the last hull");
+        static_assert(WaterHullVisualLayout::Block2Registers + WaterAircraftRipple::Registers <= 256,
+            "hulls and ripples must fit one SDL Vulkan uniform range");
+        const bool hullMeshes = pixel_program->UniformBuffers == 4;
+        const auto uploadBlock = [&](unsigned block, unsigned first, unsigned registers, bool withRipples) {
+            const unsigned hullBytes = registers * 16;
+            if (withRipples) registers += WaterAircraftRipple::Registers;
+            const unsigned bytes = registers * 16;
+            if (withRipples && !hasAircraftEvents) {
+                // While the idle pipeline compiles, the active shader can
+                // draw empty water. Leave its event count at zero.
+                float idle[WaterHullVisualLayout::Block2Registers + WaterAircraftRipple::Registers][4]{};
+                std::memcpy(idle, PixelShaderConstants[first], hullBytes);
+                draw.PixelWaterConstants[block] = Gpu->Constants(1, idle, bytes, block + 1);
+            } else {
+                draw.PixelWaterConstants[block] = Gpu->Constants(1, PixelShaderConstants[first], bytes, block + 1);
             }
-			for(unsigned block=0;block<WaterHullVisualLayout::BlockCount;++block) {
-				const unsigned first=WaterHullVisualLayout::PacketRegister+WaterHullVisualLayout::BlockOffset(block);
-				const unsigned bytes=WaterHullVisualLayout::BlockRegisters(block)*16;
-				draw.PixelWaterConstants[block]=Gpu->Constants(1,PixelShaderConstants[first],bytes,block+1);
-				draw.PixelWaterConstantsSize[block]=bytes;
-			}
-		} else if(!WaterTuning::Enabled()) {
-            uploadWaterConstants(water);
-		}
+            draw.PixelWaterConstantsSize[block] = bytes;
+        };
+        if (hullMeshes) {
+            for (unsigned block = 0; block < WaterHullVisualLayout::BlockCount; ++block) {
+                const unsigned first = WaterHullVisualLayout::PacketRegister + WaterHullVisualLayout::BlockOffset(block);
+                uploadBlock(block, first, WaterHullVisualLayout::BlockRegisters(block),
+                    aircraftRipples && block + 1 == WaterHullVisualLayout::BlockCount);
+            }
+        } else if (aircraftRipples && pixel_program->UniformBuffers == 2) {
+            uploadBlock(0, WaterAircraftRipple::Register, 0, true);
+        }
         if(WaterTuning::Enabled()) {
             SdlWaterTunedVisualPixelConstants tuned{};
             tuned.Water.Water=water;
             tuned.Water.Tuning=Water_Tuning_Constants(WaterPerformanceSettings::Applied().activeFftResolution);
             if(water.HullParameters[0]>0)
                 memcpy(tuned.VisualHullMeta,PixelShaderConstants[WaterHullVisualLayout::MetadataRegister],sizeof(tuned.VisualHullMeta));
-            if (pixel_program->UniformBuffers == 4) uploadWaterConstants(tuned);
+            if (hullMeshes) uploadWaterConstants(tuned);
             else uploadWaterConstants(tuned.Water);
+        } else if (hullMeshes) {
+            SdlWaterVisualPixelConstants visual;
+            Build_Water_Visual_Constants(water,visual);
+            uploadWaterConstants(visual);
+        } else {
+            uploadWaterConstants(water);
         }
 		if (fft_water) {
 			// The generated water vertex program reads precisely the same per-draw hulls and
@@ -2439,6 +2573,10 @@ RenderResult PosixDevice9::Gpu_Draw(const DrawCall &call, bool allowTerrainRelie
             else {
                 Build_Main_View_Constants(engine_constants, combiner.ShadowReceiving);
                 std::memcpy(engine_constants.DrawEffectParameters, ModelEffectParameters, sizeof(ModelEffectParameters));
+                // Fade additive lights to black without drawing sparks on their transparent quads.
+                if (combiner.DrawEffect == DRAW_EFFECT_OUTAGE && RenderStates[D3DRS_ALPHABLENDENABLE]
+                    && destination_blend == D3DBLEND_ONE)
+                    engine_constants.DrawEffectParameters[3] = 0.0f;
             }
         }
 		draw.PixelConstants = Gpu->Constants(1, &engine_constants, sizeof(engine_constants));
@@ -2502,7 +2640,7 @@ RenderResult PosixDevice9::Gpu_Draw(const DrawCall &call, bool allowTerrainRelie
 		draw.BlendConstants[3] = 1.0f;
 	}
     bool splitAircraft = false;
-    if (aircraftSplitEligible && idleWaterConstantsSize) {
+    if (aircraftSplitEligible && draw.PixelConstantsSize) {
         using WaterAircraftScissor::Rect;
         const Rect full = {draw.Scissor[0], draw.Scissor[1], draw.Scissor[2], draw.Scissor[3]};
         Rect affected{};
@@ -2514,7 +2652,7 @@ RenderResult PosixDevice9::Gpu_Draw(const DrawCall &call, bool allowTerrainRelie
             // Ray-query fallback must match the texture/address layout already captured above.
             if (idleProgram.Shader && idleProgram.WaterRayFilter == waterRayLayout
                 && idleProgram.SamplerSlots == pixel_program->SamplerSlots
-                && idleProgram.UniformBuffers == pixel_program->UniformBuffers) {
+                && idleProgram.UniformBuffers == (pixel_program->UniformBuffers == 2 ? 1u : pixel_program->UniformBuffers)) {
                 SdlPipelineKey idleKey = key;
                 idleKey.PixelShader = idleProgram.Shader;
                 SDL_GPUGraphicsPipeline *idlePipeline = Pipelines->Supports_Background_Compilation() ?
@@ -2523,8 +2661,7 @@ RenderResult PosixDevice9::Gpu_Draw(const DrawCall &call, bool allowTerrainRelie
                 if (idlePipeline) {
                     SdlRecordedDraw idle = draw;
                     idle.Pipeline = idlePipeline;
-                    idle.PixelConstants = idleWaterConstants;
-                    idle.PixelConstantsSize = idleWaterConstantsSize;
+                    if (idleProgram.UniformBuffers == 1) idle.PixelWaterConstantsSize[0] = 0;
                     const auto recordRect = [&](int x, int y, int w, int h) {
                         if (w <= 0 || h <= 0) return;
                         idle.Scissor[0] = x;
@@ -2555,6 +2692,10 @@ RenderResult PosixDevice9::Gpu_Draw(const DrawCall &call, bool allowTerrainRelie
             }
         }
     }
+    // Include the idle pipeline selected by the optional aircraft scissor pass.
+    if (traceWater)
+        Timing_Water_Draw(pixel_engine == ENGINE_SHADER_WATER_RIVER, clean_main, scaledWater != nullptr,
+            hasAircraftEvents, countPrograms() - waterPrograms, countPipelines() - waterPipelines);
     if (orderedInstanced) {
         // Only proven ordered subruns enter MDI. Every refusal keeps the same
         // ordered prepared-packet fallback; a committed MDI run is never replayed.
@@ -2626,12 +2767,15 @@ RenderResult PosixDevice9::Gpu_Draw(const DrawCall &call, bool allowTerrainRelie
         if (pixel_program->UniformBuffers)
             blocks[count++] = {1, 0, &pixel_constants, sizeof(pixel_constants)};
         if (!Gpu->Record_Native_Draw(target, draw, blocks, count)) return D3D_OK;
-    } else if (!splitAircraft) Gpu->Record_Draw(draw);
+    } else if (!splitAircraft) {
+		if (particle)
+			*particle = {sorted->state, Gpu->Record_Particle_Template(draw), combiner.ShadowReceiving};
+		else
+			Gpu->Record_Draw(draw);
+	}
 	if (water_draw) Post_Water_Surface(target, draw, key);
-#if defined(ZH_SDL_GPU_VULKAN_SIDECAR)
 	if (water_draw && Water_Bank_Is_Asked())
 		Water_Bank_Draw(call, pixel_engine, stride, reads, target, water_background, water_depth);
-#endif
 	if (combiner.ShadowReceiving) {
 		if (pixel_engine == ENGINE_SHADER_NONE) ++SunSolidReceivers; else ++SunGroundReceivers;
 		if (Sun_Camera_Space()) ++SunCameraReceivers;

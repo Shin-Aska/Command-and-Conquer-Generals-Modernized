@@ -32,6 +32,7 @@
 
 #include "PreRTS.h"	// This must go first in EVERY cpp file int the GameEngine
 #include "Lib/Clock.h"
+#include "Lib/WideCharFns.h"
 
 
 #include "Common/BattleHonors.h"
@@ -45,6 +46,7 @@
 #include "Common/SkirmishBattleHonors.h"
 #include "Common/SkirmishPreferences.h"
 #include "GameLogic/GameLogic.h"
+#include "GameLogic/SkirmishScripts.h"
 #include "GameLogic/AI.h"
 #include "GameLogic/AodDirector.h"
 #include "GameClient/AnimateWindowManager.h"
@@ -255,8 +257,9 @@ static GameWindow *presetClearButton = NULL;
 static NameKeyType presetLoadID = NAMEKEY_INVALID;
 static NameKeyType presetSaveID = NAMEKEY_INVALID;
 static NameKeyType presetClearID = NAMEKEY_INVALID;
-static Int chosenGameSpeedPercent( void );
-static void populateGameSpeedComboBox( Int percent );
+static Int simulationTickRate = RETAIL_LOGICFRAMES_PER_SECOND;
+static void setSimulationTickRate( Int ticks );
+static void setSkirmishSpeed( Int percent );
 void updateSkirmishGameOptions( void );
 
 static AsciiString customKey( Int slot, const char *field )
@@ -268,7 +271,7 @@ static AsciiString customKey( Int slot, const char *field )
 
 // StartShrouded is the retired Hidden Map box's, nothing reads it; a cleared slot still drops an old one
 static const char *const theCustomFields[] = { "SlotList", "Map", "Players", "StartingCash", "Superweapons",
-	"UnitLimit", "StartShrouded", "DayNight", "SupplyRegrow", "AutomaticTunnelRouting", "ProRules", "EnhancedRules", "IncomeSharing", "TechRespawn", "SupplyPileLimit", "GameSpeed" };
+	"UnitLimit", "StartShrouded", "DayNight", "SupplyRegrow", "AutomaticTunnelRouting", "ProRules", "EnhancedRules", "EnhancedRulesVersion", "IncomeSharing", "TechRespawn", "SupplyPileLimit", "GameSpeed", "SimulationTickRate" };
 
 /// seats in the slot, 0 when it is empty
 static Int customPresetPlayers( const UserPreferences &pref, Int slot )
@@ -292,12 +295,13 @@ static void saveCustomPreset( Int slot )
 	pref.setInt( customKey( slot, "DayNight" ), TheSkirmishGameInfo->getDayNight() ? 1 : 0 );
 	pref.setInt( customKey( slot, "SupplyRegrow" ), TheSkirmishGameInfo->getSupplyRegrow() ? 1 : 0 );
 	pref.setInt( customKey( slot, "AutomaticTunnelRouting" ), TheSkirmishGameInfo->getAutomaticTunnelRouting() ? 1 : 0 );
-	pref.setInt( customKey( slot, "EnhancedRules" ), TheSkirmishGameInfo->getEnhancedRulesMask() );
+	pref.setEnhancedRules( TheSkirmishGameInfo->getEnhancedRulesMask(), customKey( slot, "EnhancedRules" ) );
 	pref.setInt( customKey( slot, "ProRules" ), TheSkirmishGameInfo->getProRules() ? 1 : 0 );
 	pref.setInt( customKey( slot, "IncomeSharing" ), TheSkirmishGameInfo->getIncomeSharing() );
 	pref.setInt( customKey( slot, "TechRespawn" ), TheSkirmishGameInfo->getTechRespawn() );
 	pref.setInt( customKey( slot, "SupplyPileLimit" ), TheSkirmishGameInfo->getSupplyPileLimit() );
-	pref.setInt( customKey( slot, "GameSpeed" ), chosenGameSpeedPercent() );
+	pref.setInt( customKey( slot, "GameSpeed" ), TheSkirmishGameInfo->getGameSpeedPercent() );
+	pref.setInt( customKey( slot, "SimulationTickRate" ), simulationTickRate );
 	pref.write();
 }
 
@@ -320,6 +324,7 @@ static Bool loadCustomPreset( Int slot )
 		return FALSE;
 	const UnicodeString name = TheSkirmishGameInfo->getConstSlot( 0 )->getName();
 	const AsciiString mapBefore = TheSkirmishGameInfo->getMap();
+	const Int speedBefore = TheSkirmishGameInfo->getGameSpeedPercent();
 	if (!ParseAsciiStringToGameInfo(TheSkirmishGameInfo, slots))
 	{
 		UnicodeString message;
@@ -340,12 +345,14 @@ static Bool loadCustomPreset( Int slot )
 	TheSkirmishGameInfo->setDayNight( pref.getInt( customKey( slot, "DayNight" ), 0 ) != 0 );
 	TheSkirmishGameInfo->setSupplyRegrow( pref.getInt( customKey( slot, "SupplyRegrow" ), 0 ) != 0 );
 	TheSkirmishGameInfo->setAutomaticTunnelRouting( pref.getInt( customKey( slot, "AutomaticTunnelRouting" ), 0 ) != 0 );
-	TheSkirmishGameInfo->setEnhancedRulesMask( pref.getInt( customKey( slot, "EnhancedRules" ), 0 ) );
+	TheSkirmishGameInfo->setEnhancedRulesMask( pref.getEnhancedRules( customKey( slot, "EnhancedRules" ) ) );
 	TheSkirmishGameInfo->setProRules( pref.getInt( customKey( slot, "ProRules" ), 0 ) != 0 );
 	TheSkirmishGameInfo->setIncomeSharing( pref.getInt( customKey( slot, "IncomeSharing" ), INCOME_SHARING_OFF ) );
 	TheSkirmishGameInfo->setTechRespawn( pref.getInt( customKey( slot, "TechRespawn" ), 0 ) );
 	TheSkirmishGameInfo->setSupplyPileLimit( pref.getInt( customKey( slot, "SupplyPileLimit" ), 0 ) );
-	populateGameSpeedComboBox( pref.getInt( customKey( slot, "GameSpeed" ), PLAYER_GAME_SPEED_PERCENT_DEFAULT ) );
+	// A preset saved before either control existed leaves that choice alone.
+	setSkirmishSpeed( pref.getInt( customKey( slot, "GameSpeed" ), speedBefore ) );
+	setSimulationTickRate( pref.getInt( customKey( slot, "SimulationTickRate" ), simulationTickRate ) );
 
 	// the saved map; a generated one is built again from its name for the seats now in the room
 	AsciiString map = QuotedPrintableToAsciiString( pref.getAsciiString( customKey( slot, "Map" ), AsciiString::TheEmptyString ) );
@@ -526,71 +533,56 @@ static Bool stillNeedsToSetOptions = FALSE;
 void skirmishUpdateSlotList( void );
 void skirmishPositionStartSpots( void );
 static void populateSkirmishBattleHonors( void );
-// The game speed combo, in percent of retail: 1.0x, 1.25x, 1.5x, 2.0x.  It is the fork's control, so
-// a stock SkirmishGameOptionsMenu.wnd that wins over Run/Window has none and plays at the default.
-// The old game speed dropdown's "FPS" preference and a TurboMode line are left in the file and
-// never read.
-
-static GameWindow *gameSpeedComboBox( void )
+static void setSimulationTickRate( Int ticks )
 {
-	return TheWindowManager->winGetWindowFromId( parentSkirmishGameOptions, comboBoxGameSpeedID );
+	simulationTickRate = GameSpeed_validTickRate( ticks ) ? ticks : RETAIL_LOGICFRAMES_PER_SECOND;
+	if ( GameWindow *slider = TheWindowManager->winGetWindowFromId( parentSkirmishGameOptions, NAMEKEY("SkirmishGameOptionsMenu.wnd:SliderSimulationTickRate") ) )
+		GadgetSliderSetPosition( slider, simulationTickRate );
+	if ( GameWindow *label = TheWindowManager->winGetWindowFromId( parentSkirmishGameOptions, NAMEKEY("SkirmishGameOptionsMenu.wnd:StaticTextSimulationTickRate") ) )
+	{
+		UnicodeString text;
+		text.format( TheGameText->fetch("GUI:SimulationTickRateValue"), simulationTickRate );
+		GadgetStaticTextSetText( label, text );
+	}
 }
 
-static Int chosenGameSpeedPercent( void )
+// The lobby slider and Advanced list use the same stops. Only Skirmish
+// has a half-speed choice before the regular room speeds.
+static Int skirmishSpeedAt( Int row )
 {
-	GameWindow *combo = gameSpeedComboBox();
-	Int selected = -1;
-	if ( combo )
-		GadgetComboBoxGetSelectedPos( combo, &selected );
-	if ( selected < 0 )
-		return PLAYER_GAME_SPEED_PERCENT_DEFAULT;
-	return ClampPlayerGameSpeedPercent( (Int)(intptr_t)GadgetComboBoxGetItemData( combo, selected ) );
+	return row == 0 ? SKIRMISH_HALF_SPEED_PERCENT : PLAYER_GAME_SPEED_PERCENTS[ row - 1 ];
 }
 
-// The stock slider chooses simulation speed. Its old FPS coupling is intentionally absent.
-static void updateClassicGameSpeedSlider(void)
+static void populateSkirmishSpeeds()
 {
-  GameWindow *combo = gameSpeedComboBox();
-  Int selected = 0;
-  if (combo) GadgetComboBoxGetSelectedPos(combo, &selected);
-  selected = max(0, min(PLAYER_GAME_SPEED_COUNT - 1, selected));
-  GameWindow *slider = TheWindowManager->winGetWindowFromId(parentSkirmishGameOptions,
-      NAMEKEY("SkirmishGameOptionsMenu.wnd:SliderGameSpeed"));
-  if (slider)
-  {
-    // The stock slider's keyboard step is two; one key press should select one speed.
-    TheWindowManager->winSendSystemMsg(slider, GSM_SET_MIN_MAX, 0, 2*(PLAYER_GAME_SPEED_COUNT - 1));
-    GadgetSliderSetPosition(slider, 2*selected);
-  }
-  GameWindow *label = TheWindowManager->winGetWindowFromId(parentSkirmishGameOptions,
-      NAMEKEY("SkirmishGameOptionsMenu.wnd:StaticTextGameSpeed"));
-  if (label)
-    GadgetStaticTextSetText(label, GameSpeedText(PLAYER_GAME_SPEED_PERCENTS[selected]));
-}
-
-static void populateGameSpeedComboBox( Int percent )
-{
-	GameWindow *combo = gameSpeedComboBox();
-	if ( combo == NULL )
-		return;
-	percent = ClampPlayerGameSpeedPercent( percent );
+	GameWindow *combo = TheWindowManager->winGetWindowFromId( parentSkirmishGameOptions, comboBoxGameSpeedID );
+	if ( !combo ) return;
 	GadgetComboBoxReset( combo );
 	const Color color = GameMakeColor( 255, 255, 255, 255 );
-	for ( Int i = 0; i < PLAYER_GAME_SPEED_COUNT; ++i )
+	for ( Int row = 0; row <= PLAYER_GAME_SPEED_COUNT; ++row )
+		GadgetComboBoxAddEntry( combo, GameSpeedText( skirmishSpeedAt( row ) ), color );
+}
+
+static void setSkirmishSpeed( Int percent )
+{
+	TheSkirmishGameInfo->setGameSpeedPercent( percent );
+	percent = TheSkirmishGameInfo->getGameSpeedPercent();
+	Int row = 0;
+	while ( row < PLAYER_GAME_SPEED_COUNT && skirmishSpeedAt( row ) != percent )
+		++row;
+
+	if ( GameWindow *slider = TheWindowManager->winGetWindowFromId( parentSkirmishGameOptions, NAMEKEY("SkirmishGameOptionsMenu.wnd:SliderGameSpeed") ) )
+		GadgetSliderSetPosition( slider, row );
+	if ( GameWindow *label = TheWindowManager->winGetWindowFromId( parentSkirmishGameOptions, NAMEKEY("SkirmishGameOptionsMenu.wnd:StaticTextGameSpeed") ) )
+		GadgetStaticTextSetText( label, GameSpeedText( percent ) );
+	if ( GameWindow *combo = TheWindowManager->winGetWindowFromId( parentSkirmishGameOptions, comboBoxGameSpeedID ) )
 	{
-		const Int speed = PLAYER_GAME_SPEED_PERCENTS[ i ];
-		UnicodeString text;
-		// 1.0x, 1.25x, 1.5x, 2.0x: one decimal unless the second one counts
-		if ( speed % 10 == 0 )
-			text.format( u"%d.%dx", speed / 100, ( speed % 100 ) / 10 );
-		else
-			text.format( u"%d.%02dx", speed / 100, speed % 100 );
-		const Int row = GadgetComboBoxAddEntry( combo, text, color );
-		GadgetComboBoxSetItemData( combo, row, (void *)(intptr_t)speed );
-		if ( speed == percent )
+		// Setting the selection sends GCM_SELECTED back to this room.
+		Int selected = -1;
+		GadgetComboBoxGetSelectedPos( combo, &selected );
+		if ( selected != row )
 			GadgetComboBoxSetSelectedPos( combo, row );
 	}
-  updateClassicGameSpeedSlider();
 }
 Bool doUpdateSlotList = TRUE;
 
@@ -793,7 +785,7 @@ Bool SkirmishPreferences::write(void)
   setInt( "DayNight", TheSkirmishGameInfo->getDayNight() ? 1 : 0 );
   setInt( "SupplyRegrow", TheSkirmishGameInfo->getSupplyRegrow() ? 1 : 0 );
   setInt( "AutomaticTunnelRouting", TheSkirmishGameInfo->getAutomaticTunnelRouting() ? 1 : 0 );
-  setInt( "EnhancedRules", TheSkirmishGameInfo->getEnhancedRulesMask() );
+  setEnhancedRules( TheSkirmishGameInfo->getEnhancedRulesMask() );
   setInt( "ProRules", TheSkirmishGameInfo->getProRules() ? 1 : 0 );
   setInt( "IncomeSharing", TheSkirmishGameInfo->getIncomeSharing() );
   setInt( "TechRespawn", TheSkirmishGameInfo->getTechRespawn() );
@@ -801,7 +793,8 @@ Bool SkirmishPreferences::write(void)
 
 	setSlotList();
 
-	setInt("GameSpeed", chosenGameSpeedPercent());
+	setInt("GameSpeed", TheSkirmishGameInfo->getGameSpeedPercent());
+	setInt("SimulationTickRate", simulationTickRate);
 
 	return UserPreferences::write();
 }
@@ -835,10 +828,9 @@ void reallyDoStart( void )
 	if (TheGameLogic->isInGame())
 		TheGameLogic->clearGameData(FALSE);
 
-	// on the game, so the replay's header carries it as a network lobby's does
-	TheSkirmishGameInfo->setGameSpeedPercent( chosenGameSpeedPercent() );	// Direct Strike's from its lobby's speed chip
 	const Int gameSpeedPercent = TheSkirmishGameInfo->getGameSpeedPercent();
-	DEBUG_LOG(("Game speed %d%%: %d logic frames a second\n", gameSpeedPercent, GameEngine_matchFramesPerSecond()));
+	DEBUG_LOG(("Game speed %d%%: %d logic frames a second\n", gameSpeedPercent,
+		GameEngine_matchFramesPerSecond(simulationTickRate)));
 
   TheWritableGlobalData->m_mapName = TheSkirmishGameInfo->getMap();
   // no room offers Hidden Map since 2026-11-25, whatever an old preference or slot list left on the game
@@ -854,13 +846,14 @@ void reallyDoStart( void )
 
 	if (isSkirmish)
 	{
+		TheSkirmishGameInfo->updateSkirmishUnitLimitRules();
 		InitRandom(TheSkirmishGameInfo->getSeed());
 
 		GameMessage *msg = TheMessageStream->appendMessage( GameMessage::MSG_NEW_GAME );
 		msg->appendIntegerArgument(GAME_SKIRMISH);
 		msg->appendIntegerArgument(DIFFICULTY_NORMAL);	// not really used; just specified so we can add the game speed last
 		msg->appendIntegerArgument(0);									// not really used; just specified so we can add the game speed last
-		GameEngine_appendNewGameRates( msg, gameSpeedPercent );
+		GameEngine_appendNewGameRates( msg, gameSpeedPercent, simulationTickRate );
 	}
 	else
 	{
@@ -928,6 +921,115 @@ void CheckForCDAtGameStart( gameStartCallback callback )
 }
 
 Bool sandboxOk = FALSE;
+
+static UnicodeString scriptLabel(const std::string &text)
+{
+	// Archive names in the mod catalog use UTF-8, including on Windows.
+	WideChar label[512];
+	WideCharFromUtf8(text.c_str(), label, ARRAY_SIZE(label));
+	return UnicodeString(label);
+}
+
+static UnicodeString scriptMismatch(const SkirmishScripts::Selection &choice, const char *key)
+{
+	const UnicodeString provider = choice.alternative.empty()
+		? TheGameText->fetch("GUI:SkirmishBaseGame") : scriptLabel(choice.alternative);
+	UnicodeString message;
+	message.format(TheGameText->fetch(key), provider.str(), scriptLabel(choice.expectedPackage).str());
+	return message;
+}
+
+// Map scripts can be large. Read them once per selection in the lobby, then
+// check again on Start, after the final random map and rule choices are known.
+static AsciiString previewedMap;
+static void updateScriptPreview(const MapMetaData *md)
+{
+	using namespace SkirmishScripts;
+	if (!md || !md->m_isMultiplayer || !TheSkirmishGameInfo) return;
+	GameWindow *label = TheWindowManager->winGetWindowFromId(parentSkirmishGameOptions,
+		NAMEKEY("SkirmishGameOptionsMenu.wnd:LabelAdvancedPersonalityHelp"));
+	if (!label) return;
+	const AsciiString map = TheSkirmishGameInfo->getMap();
+	const Bool enhanced = TheSkirmishGameInfo->isMatchRuleEnabled(MATCH_RULE_ENHANCED_STRATEGIC_AI);
+	static Bool previousRule;
+	static UnsignedInt previousCRC;
+	if (map == previewedMap && previousRule == enhanced && previousCRC == md->m_CRC) return;
+	previewedMap = map;
+	previousRule = enhanced;
+	previousCRC = md->m_CRC;
+	const Selection choice = preview(map, enhanced);
+	UnicodeString text;
+	if (choice.source == Source::Unavailable)
+		text = TheGameText->fetch("GUI:SkirmishScriptUnavailable");
+	else if (choice.source == Source::Map && choice.provider.empty())
+		text = TheGameText->fetch("GUI:SkirmishMapScripts");
+	else if (choice.conflict == Conflict::WrongProvider)
+		text = scriptMismatch(choice, "GUI:SkirmishProviderMismatch");
+	else if (choice.conflict == Conflict::Bypassed)
+		text.format(TheGameText->fetch("GUI:SkirmishScriptBypassed"), scriptLabel(choice.alternative).str());
+	else if (choice.source == Source::Game)
+		text.format(TheGameText->fetch("GUI:SkirmishGameScripts"), scriptLabel(choice.file).str());
+	else
+		text.format(TheGameText->fetch("GUI:SkirmishModScripts"), scriptLabel(choice.provider).str());
+	GadgetStaticTextSetText(label, text);
+}
+
+static void startWithStandardScripts()
+{
+	// Start already saved the player's lobby choices. Only the live GameInfo
+	// and its recording should get the accepted rule and normal AI personalities.
+	TheSkirmishGameInfo->setMatchRuleEnabled(MATCH_RULE_ENHANCED_STRATEGIC_AI, FALSE);
+	reallyDoStart();
+}
+
+static MessageBoxReturnType acceptStandardScripts(void *)
+{
+	CheckForCDAtGameStart(startWithStandardScripts);
+	return MB_RETURN_CLOSE;
+}
+
+static MessageBoxReturnType keepEnhancedScripts(void *)
+{
+	CheckForCDAtGameStart(reallyDoStart);
+	return MB_RETURN_CLOSE;
+}
+
+static Bool confirmSkirmishScripts()
+{
+	using namespace SkirmishScripts;
+	const Bool enhanced = TheSkirmishGameInfo->isMatchRuleEnabled(MATCH_RULE_ENHANCED_STRATEGIC_AI);
+	const Selection choice = preview(TheSkirmishGameInfo->getMap(), enhanced);
+	DEBUG_LOG(("Skirmish selection: map=%s script=%s provider=%s alternative=%s conflict=%d\n",
+		TheSkirmishGameInfo->getMap().str(), choice.file.c_str(), choice.provider.c_str(),
+		choice.alternative.c_str(), (Int)choice.conflict));
+	if (choice.conflict == Conflict::None && choice.source != Source::Unavailable) return TRUE;
+	UnicodeString message;
+	const UnicodeString title = TheGameText->fetch("GUI:EnhancedStrategicAI");
+	if (choice.conflict == Conflict::Bypassed)
+	{
+		if (choice.pinned)
+		{
+			message.format(TheGameText->fetch("GUI:SkirmishRequiredScript"), scriptLabel(choice.alternative).str());
+			ExMessageBoxOkCancel(title, message, NULL, acceptStandardScripts, cancelStartBecauseOfNoCD);
+		}
+		else
+		{
+			message.format(TheGameText->fetch("GUI:SkirmishAlternateScript"), scriptLabel(choice.alternative).str());
+			ExMessageBoxYesNoCancel(title, message, NULL, acceptStandardScripts, keepEnhancedScripts, cancelStartBecauseOfNoCD);
+		}
+	}
+	else
+	{
+		buttonPushed = FALSE;
+		if (choice.conflict == Conflict::WrongProvider)
+			message = scriptMismatch(choice, "GUI:SkirmishProviderError");
+		else
+			message = TheGameText->fetch("GUI:SkirmishScriptUnavailable");
+		MessageBoxOk(title, message, NULL);
+	}
+	return FALSE;
+}
+
 static void startPressed(void)
 {
 	if (FitRandomMapToRoom(TheSkirmishGameInfo))
@@ -967,7 +1069,7 @@ static void startPressed(void)
 		isReady = TRUE;
 	}
 	
-	if(isReady)
+	if(isReady && (!mmd.m_isMultiplayer || confirmSkirmishScripts()))
 	{
 		CheckForCDAtGameStart( reallyDoStart );
 	}
@@ -1938,6 +2040,7 @@ void skirmishUpdateSlotList( void )
 	  if (it != TheMapCache->end())
 	  {
       GadgetStaticTextSetText(textEntryMapDisplay, it->second.m_displayName);
+      updateScriptPreview(&it->second);
     }
     GadgetTextEntrySetText( textEntryPlayerName, TheSkirmishGameInfo->getSlot(0)->getName() );
     UpdateSlotList( TheSkirmishGameInfo, comboBoxPlayer,
@@ -1999,6 +2102,7 @@ void updateSkirmishGameOptions( void )
 	{
 		isSkirmish = md->m_isMultiplayer; // we can now select solo campaign maps in Skirmish.
     GadgetStaticTextSetText(textEntryMapDisplay, md->m_displayName);
+    updateScriptPreview(md);
 	}
 	else
 	{
@@ -2091,6 +2195,7 @@ void SkirmishGameOptionsMenuInit( WindowLayout *layout, void *userData )
 	TheSkirmishGameInfo->setLocalIP(localIP);
 
   TheSkirmishGameInfo->enterGame();
+	previewedMap.clear();
 
   EnableSlotListUpdates(FALSE);
 	//initialize the gadgets
@@ -2133,7 +2238,7 @@ void SkirmishGameOptionsMenuInit( WindowLayout *layout, void *userData )
   TheSkirmishGameInfo->setDayNight( prefs.getInt( "DayNight", 0 ) != 0 );
   TheSkirmishGameInfo->setSupplyRegrow( prefs.getInt( "SupplyRegrow", 0 ) != 0 );
   TheSkirmishGameInfo->setAutomaticTunnelRouting( prefs.getInt( "AutomaticTunnelRouting", 0 ) != 0 );
-  TheSkirmishGameInfo->setEnhancedRulesMask( prefs.getInt( "EnhancedRules", 0 ) );
+  TheSkirmishGameInfo->setEnhancedRulesMask( prefs.getEnhancedRules() );
   TheSkirmishGameInfo->setIncomeSharing( prefs.getInt( "IncomeSharing", INCOME_SHARING_OFF ) );
   TheSkirmishGameInfo->setTechRespawn( prefs.getInt( "TechRespawn", 0 ) );
   TheSkirmishGameInfo->setSupplyPileLimit( prefs.getInt( "SupplyPileLimit", 0 ) );
@@ -2164,8 +2269,10 @@ void SkirmishGameOptionsMenuInit( WindowLayout *layout, void *userData )
 	//updateSkirmishGameOptions();
 	//initSkirmishGameOptions();
 
-	// The Advanced speed list and stock slider share the saved simulation-speed preference.
-	populateGameSpeedComboBox( prefs.getInt( "GameSpeed", PLAYER_GAME_SPEED_PERCENT_DEFAULT ) );
+	// Restore the speed preset and the independent simulation rate.
+	populateSkirmishSpeeds();
+	setSkirmishSpeed( prefs.getInt( "GameSpeed", PLAYER_GAME_SPEED_PERCENT_DEFAULT ) );
+	setSimulationTickRate( prefs.getInt( "SimulationTickRate", RETAIL_LOGICFRAMES_PER_SECOND ) );
 	buttonStart->winSetText(TheGameText->fetch("GUI:Start"));
 	/* hey, for now we're also going to disable the map select button until it doesn't crash */
 	//buttonSelectMap->winEnable( FALSE );
@@ -2393,25 +2500,35 @@ WindowMsgHandledType SkirmishGameOptionsMenuSystem( GameWindow *window, Unsigned
 				return MSG_HANDLED;
 			}//case GWM_INPUT_FOCUS:
 		//-------------------------------------------------------------------------------------------------
-    case GSM_SLIDER_TRACK:
-    {
-      GameWindow *control = (GameWindow *)mData1;
-      if (control && control->winGetWindowId() == NAMEKEY("SkirmishGameOptionsMenu.wnd:SliderGameSpeed"))
-      {
-        const Int selected = max(0, min(PLAYER_GAME_SPEED_COUNT - 1, ((Int)mData2 + 1)/2));
-        GadgetComboBoxSetSelectedPos(gameSpeedComboBox(), selected, TRUE);
-        updateClassicGameSpeedSlider();
-        return MSG_HANDLED;
-      }
-      break;
-    }
+		case GSM_SLIDER_TRACK:
+		{
+			GameWindow *control = (GameWindow *)mData1;
+			if ( !control ) break;
+			if ( control->winGetWindowId() == NAMEKEY("SkirmishGameOptionsMenu.wnd:SliderGameSpeed") )
+			{
+				const Int row = (Int)mData2;
+				if ( row >= 0 && row <= PLAYER_GAME_SPEED_COUNT )
+					setSkirmishSpeed( skirmishSpeedAt( row ) );
+				return MSG_HANDLED;
+			}
+			if ( control->winGetWindowId() == NAMEKEY("SkirmishGameOptionsMenu.wnd:SliderSimulationTickRate") )
+			{
+				setSimulationTickRate( (Int)mData2 );
+				return MSG_HANDLED;
+			}
+			break;
+		}
 		case GCM_SELECTED:
 			{
 				GameWindow *control = (GameWindow *)mData1;
 				Int controlID = control->winGetWindowId();
         if (controlID == comboBoxGameSpeedID)
         {
-          updateClassicGameSpeedSlider();
+          Int selected = -1;
+          GadgetComboBoxGetSelectedPos(control, &selected);
+          if (selected >= 0 && selected <= PLAYER_GAME_SPEED_COUNT)
+            setSkirmishSpeed( skirmishSpeedAt( selected ) );
+          return MSG_HANDLED;
         }
         else if ( controlID == comboBoxStartingCashID )
         {
@@ -2476,7 +2593,6 @@ WindowMsgHandledType SkirmishGameOptionsMenuSystem( GameWindow *window, Unsigned
         if (ClassicLobbySuperweaponClicked(control, comboBoxSuperweapons))
           break; // Selecting its mirrored combo dispatches the ordinary GCM_SELECTED callback.
 
-///				static NameKeyType buttonResetFPSID = TheNameKeyGenerator->nameToKey( AsciiString( "SkirmishGameOptionsMenu.wnd:ButtonResetFPS" ) );
 				if(buttonPushed)
 					break;
 				if ( controlID == checkBoxUnitLimitID )
@@ -2511,7 +2627,17 @@ WindowMsgHandledType SkirmishGameOptionsMenuSystem( GameWindow *window, Unsigned
 					break;
 				}
 				if ( LobbyTabClicked( (NameKeyType)controlID ) )
+				{
+					// Save once when leaving Advanced, never on each slider movement.
+					if ( controlID == NAMEKEY("SkirmishGameOptionsMenu.wnd:ButtonAdvancedClose") )
+					{
+						SkirmishPreferences prefs;
+						if ( prefs.getInt("GameSpeed", PLAYER_GAME_SPEED_PERCENT_DEFAULT) != TheSkirmishGameInfo->getGameSpeedPercent() ||
+								 prefs.getInt("SimulationTickRate", RETAIL_LOGICFRAMES_PER_SECOND) != simulationTickRate )
+							prefs.write();
+					}
 					break;
+				}
 				if ( controlID == buttonRecordID || controlID == buttonRecordCloseID )
 				{
 					showRecord( controlID == buttonRecordID );
@@ -2564,12 +2690,6 @@ WindowMsgHandledType SkirmishGameOptionsMenuSystem( GameWindow *window, Unsigned
           TheSkirmishGameInfo = NULL;
 
 				} //if ( controlID == buttonBack )
-//				else if ( controlID == buttonResetFPSID )
-//				{
-//					static NameKeyType sliderGameSpeedID = TheNameKeyGenerator->nameToKey( AsciiString( "SkirmishGameOptionsMenu.wnd:SliderGameSpeed" ) );
-//					GameWindow *sliderGameSpeed = TheWindowManager->winGetWindowFromId( parentSkirmishGameOptions, sliderGameSpeedID );
-//					GadgetSliderSetPosition( sliderGameSpeed, TheGlobalData->m_framesPerSecondLimit );
-//				}
 				else if ( controlID == buttonSelectMapID )
 				{
 					sandboxOk = FALSE;
@@ -2587,7 +2707,11 @@ WindowMsgHandledType SkirmishGameOptionsMenuSystem( GameWindow *window, Unsigned
           prefs.write();
 					startPressed();
 				}
-				else if ( controlID == buttonResetID )
+				else if (controlID == NAMEKEY("SkirmishGameOptionsMenu.wnd:ButtonResetSimulationTickRate"))
+        {
+          setSimulationTickRate( RETAIL_LOGICFRAMES_PER_SECOND );
+        }
+        else if ( controlID == buttonResetID )
 				{
 					SkirmishBattleHonors stats;
 					stats.clear();

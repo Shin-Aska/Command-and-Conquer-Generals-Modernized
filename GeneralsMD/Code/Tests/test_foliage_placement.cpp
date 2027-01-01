@@ -5,6 +5,7 @@
 
 #include "test_harness.h"
 
+#include "W3DDevice/GameClient/CinematicCloud.h"
 #include "W3DDevice/GameClient/FoliagePlacement.h"
 #include "W3DDevice/GameClient/GrassDetail.h"
 #include "W3DDevice/GameClient/GrassArt.h"
@@ -29,6 +30,13 @@ TEST(foliage_class_density_follows_the_name_only_for_region_sets)
 	CHECK(!nameHasGrass("SwissRock"));
 	CHECK(!nameHasGrass("gras"));
 	CHECK(!nameHasGrass(0));
+	CHECK(floodCanLift("PTBush01", false, 5.f));
+	CHECK(floodCanLift("SnowSHRUB", false, 3.f));
+	CHECK(floodCanLift("PTPine01", true, 25.f));
+	CHECK(!floodCanLift("PTPine01", false, 25.f));
+	CHECK(!floodCanLift("BushStump", true, 12.f));
+	CHECK(!floodCanLift("Bush", true, 1.f));
+	CHECK(!floodCanLift("Sapling", true, 4.f));
 }
 
 TEST(terrain_grass_shape_tracks_the_painting_not_the_map_or_tile_number)
@@ -43,6 +51,32 @@ TEST(terrain_grass_shape_tracks_the_painting_not_the_map_or_tile_number)
 	CHECK_EQ(bladeStyle("SnowGrass", .55f, .63f, .45f), NO_BLADES);
 	CHECK_EQ(bladeStyle("CobblestoneGrass", .55f, .63f, .45f), NO_BLADES);
 	CHECK_EQ(bladeStyle("Concrete", .494f, .522f, .31f), NO_BLADES);
+}
+
+TEST(planted_fields_keep_ten_separate_rows_per_texture_at_both_detail_levels)
+{
+	using GrassDetail::Site;
+	CHECK(cropRowPaint("CropsType1") && cropRowPaint("CROPSTYPE1"));
+	CHECK(!nameHasGrass("CropsType1"));
+	CHECK(!cropRowPaint("CropsType10") && !cropRowPaint("OldCropsType1") && !cropRowPaint(nullptr));
+	for (int x=0; x<8; ++x) {
+		bool planted[10][3]={};
+		for (int y=0; y<8; ++y) for (int pass=0; pass<Site::CropRounds; ++pass) {
+			Site nearSite(x,y,pass,true), farSite(x,y,pass,false);
+			const bool plantedHere=nearSite.crop(x,y,pass);
+			CHECK_EQ(plantedHere,farSite.crop(x,y,pass));
+			if (!plantedHere) continue;
+			CHECK_EQ(nearSite.u,farSite.u);
+			CHECK_EQ(nearSite.v,farSite.v);
+			CHECK(nearSite.u>0 && nearSite.u<1 && nearSite.v>0 && nearSite.v<1);
+			const int row=nearSite.y, column=int(3*nearSite.u);
+			CHECK(row>=0 && row<10 && column>=0 && column<3);
+			CHECK_NEAR(y+nearSite.v,.4f+.8f*row,.05f);
+			CHECK(!planted[row][column]);
+			planted[row][column]=true;
+		}
+		for (const auto &row: planted) for (bool present: row) CHECK(present);
+	}
 }
 
 TEST(grass_uses_one_zoom_level_for_the_whole_view_and_retains_paired_blades)
@@ -80,6 +114,79 @@ TEST(grass_budgets_preserve_coverage_before_extra_detail)
 		if (n>=DETAIL_SLOTS) CHECK_EQ(lod.blades,0.f);
 		CHECK_EQ(lod.rounds,(float)ROUNDS);
 		last=lod;
+	}
+}
+
+TEST(field_ground_blend_starts_after_normal_zoom_and_reverses_smoothly)
+{
+	using namespace GrassDetail;
+	CHECK_EQ(groundBlend(280.f),0.f);
+	CHECK_EQ(groundBlend(318.f),0.f);
+	CHECK_EQ(groundBlend(525.5f),.5f);
+	CHECK_EQ(groundBlend(733.f),1.f);
+	CHECK_EQ(groundBlend(820.f),1.f);
+	for (int i=1; i<=415; ++i) {
+		const float previous=groundBlend(317.f+i);
+		const float next=groundBlend(318.f+i);
+		CHECK(next>=previous && next-previous<.004f);
+		CHECK(fabsf(next+groundBlend(733.f-i)-1.f)<.000001f);
+	}
+}
+
+TEST(grass_zooms_in_and_out_on_the_picture_clock)
+{
+	using namespace GrassDetail;
+	for (unsigned step : {1u,5u,10u,25u,50u}) {
+		ZoomBlend zoom;
+		CHECK_EQ(zoom.advance(400,0),400.f);
+		for (unsigned t=step;t<=100;t+=step) {
+			const float view=zoom.advance(700,t);
+			CHECK_NEAR(view,400.f+300.f*fade(t/100.f),.0001f);
+			CHECK_EQ(zoom.advance(700,t),view);
+		}
+		CHECK_EQ(zoom.advance(400,150),550.f);
+		CHECK_EQ(zoom.advance(400,200),400.f);
+		CHECK(zoom.steps.empty());
+	}
+	ZoomBlend zoom;
+	zoom.advance(400,0);
+	zoom.advance(700,25);
+	CHECK_EQ(zoom.advance(700,50),550.f);
+	// Reversing while the wheel is still moving keeps the view bounded.
+	for (unsigned t=51;t<150;++t) {
+		const float view=zoom.advance(400,t);
+		CHECK(view>=400 && view<=700);
+	}
+	CHECK_EQ(zoom.advance(400,150),400.f);
+	CHECK_EQ(zoom.advance(680,3000),680.f);
+	CHECK_EQ(zoom.advance(505,0),505.f);
+}
+
+TEST(distant_field_takes_over_as_the_last_high_detail_blades_fade)
+{
+	using namespace GrassDetail;
+	// The middle view keeps the original blades. At far zoom the field
+	// should already match maximum zoom, including on sparsely planted maps.
+	CHECK_EQ(DenseLevel(440.f,DenseLevel::High).farField,0.f);
+	CHECK(DenseLevel(500.f,DenseLevel::High).farField>.5f);
+	CHECK_EQ(DenseLevel(609.f,DenseLevel::High).farField,1.f);
+	float previous=0;
+	for (int i=0; i<=900; ++i) {
+		const float span=float(i);
+		DenseLevel high(span,DenseLevel::High), medium(span), low(span,DenseLevel::Low);
+		CHECK_EQ(low.farField,0.f);
+		CHECK_EQ(high.farField>0,span>DenseLevel::fieldStart);
+		CHECK_EQ(high.farField==1.f,high.blades==0.f);
+		CHECK(high.farField>=previous && high.farField-previous<.014f);
+		CHECK_NEAR(medium.farField,.45f*high.farField,.000001f);
+		previous=high.farField;
+		// Neither camera motion nor a crowded view should change the
+		// transition or require more geometry to distinguish the presets.
+		high.limitDetail(15000,DETAIL_SLOTS);
+		high.limitField(15000);
+		medium.limitField(15000);
+		CHECK_EQ(high.rounds,medium.rounds);
+		CHECK_EQ(high.farField,previous);
 	}
 }
 
@@ -135,6 +242,44 @@ TEST(dense_grass_simplifies_across_the_whole_view_before_reducing_coverage)
 	}
 }
 
+TEST(grass_quality_levels_scale_density_and_preserve_the_mesh_cache_limit)
+{
+	using namespace GrassDetail;
+	CHECK_EQ(DenseLevel(257.f,DenseLevel::Low).blades,0.f);
+	CHECK_EQ(DenseLevel(355.f).blades,0.f);
+	CHECK_EQ(DenseLevel(110.f,DenseLevel::High).blades,1.f);
+	CHECK_EQ(DenseLevel(330.5f,DenseLevel::High).blades,.5f);
+	CHECK_EQ(DenseLevel(551.f,DenseLevel::High).blades,0.f);
+
+	// On a dense map all three levels are budget limited. Only the mesh path
+	// should fade out when the number of patches exceeds its slot count.
+	const int cells=4000;
+	DenseLevel low(180.f,DenseLevel::Low), medium(180.f), high(180.f,DenseLevel::High);
+	low.limitDensity(cells);
+	low.limitField(10000);
+	medium.limitField(10000);
+	CHECK_NEAR(low.rounds*10000,47000.f,.01f);
+	CHECK_NEAR(medium.rounds*10000,94000.f,.01f);
+	CHECK_NEAR(low.blades*DENSE_ROUNDS*cells,18000.f,.01f);
+	medium.limitDensity(cells);
+	high.limitDensity(cells);
+	CHECK_NEAR(medium.blades*DENSE_ROUNDS*cells,36000.f,.01f);
+	CHECK_NEAR(high.blades*DENSE_ROUNDS*cells,108000.f,.01f);
+	CHECK(high.tufts()<medium.tufts());
+	medium.limitDetail(cells,DETAIL_SLOTS);
+	CHECK_EQ(medium.blades,0.f);
+
+	DenseLevel previous(110.f,DenseLevel::High);
+	for (int span=111; span<=552; ++span) {
+		DenseLevel lod(float(span),DenseLevel::High);
+		lod.limitDensity(cells);
+		CHECK(lod.blades<=previous.blades && lod.tufts()>=previous.tufts());
+		CHECK((lod.blades>0.f)==(span<551));
+		previous=lod;
+	}
+	CHECK_EQ(previous.tufts(),1.f);
+}
+
 TEST(dense_grass_roots_and_clump_indices_are_stable_and_bounded)
 {
 	using namespace GrassDetail;
@@ -157,16 +302,90 @@ TEST(dense_grass_roots_and_clump_indices_are_stable_and_bounded)
 			CHECK(mesh.indices.size()>=15 && mesh.indices.size()<=66 && mesh.indices.size()%3==0);
 			CHECK(*std::max_element(mesh.indices.begin(),mesh.indices.end())<mesh.vertices.size());
 			CHECK_EQ(mesh.vertices[0].p.z,3.f);
+			for (const auto &v : mesh.vertices) {
+				if (v.uv.blade()) {
+					CHECK(v.facingByte()<255);
+					CHECK_NEAR((v.facingByte()-127.f)/127.f-.26f,v.facing,.004f);
+				} else CHECK_EQ(v.facingByte(),255u);
+			}
 			if (kind==FLOWERS && mesh.indices.size()==66) flower = true;
 		}
 	}
 	CHECK(flower);
 }
 
+TEST(grass_texture_follows_the_fold_and_keeps_stalks_neutral)
+{
+	using namespace GrassArt;
+	auto sample=[](UV uv) { return atlasPixel(int(uv.u*atlasSide),int(uv.v*atlasSide)); };
+	CHECK_EQ(sample({}),0xffb0b0b0u);
+	for (unsigned variant=0; variant<4; ++variant) {
+		int ridge=0, sides=0;
+		for (int j=0; j<32; ++j) {
+			const float t=j/32.f;
+			for (float side : {-1.f,0.f,1.f}) {
+				const UV uv=Blade::bladeUV(variant,side,t);
+				CHECK(uv.blade());
+				const auto pixel=sample(uv);
+				CHECK_EQ(pixel>>24,255u);
+				CHECK_EQ(pixel,sample(Blade::bladeUV(variant^2,-side,t)));
+				(side==0 ? ridge : sides)+=(pixel>>8)&255;
+			}
+		}
+		CHECK(2*ridge>sides+64*8);
+	}
+}
+
+TEST(grass_seeds_and_flowers_keep_cutouts_around_a_solid_centre)
+{
+	using namespace GrassArt;
+	auto sample=[](UV uv) { return atlasPixel(int(uv.u*atlasSide),int(uv.v*atlasSide)); };
+	int gaps=0;
+	for (int j=0; j<32; ++j) {
+		const float t=.24f+.012f*j;
+		CHECK_EQ(sample(Blade::seedUV(0,t))>>24,255u);
+		if (!(sample(Blade::seedUV(.43f,t))>>24)) ++gaps;
+	}
+	CHECK(gaps>0 && gaps<32);
+	CHECK_EQ(sample(Blade::seedUV(1,.38f))>>24,0u);
+	CHECK(!Blade::seedUV(0,.5f).blade());
+	CHECK_EQ(sample(Blade::flowerUV(0,0))>>24,255u);
+	for (int i=0; i<10; ++i) {
+		const float a=Tau*i/10;
+		const auto uv=Blade::flowerUV(.72f*cosf(a),.72f*sinf(a));
+		CHECK(!uv.blade());
+		CHECK_EQ(sample(uv)>>24,i%2 ? 0u : 255u);
+	}
+}
+
+TEST(crop_leaves_keep_a_clear_outline_and_a_light_midrib)
+{
+	using namespace GrassArt;
+	for (unsigned tile=1; tile<=3; ++tile) {
+		auto sample=[&](float side,float t) {
+			const UV uv=Crop::leafUV(tile,side,t);
+			CHECK(!uv.blade());
+			return atlasPixel(int(uv.u*atlasSide),int(uv.v*atlasSide));
+		};
+		CHECK_EQ(sample(0,1.16f)>>24,0u);
+		CHECK_EQ(sample(1,.35f)>>24,0u);
+		int midrib=0, blade=0;
+		for (int i=0; i<32; ++i) {
+			const float t=.32f+.012f*i;
+			const unsigned centre=sample(0,t),side=sample(.36f,t);
+			CHECK_EQ(centre>>24,255u);
+			CHECK_EQ(side>>24,255u);
+			midrib+=(centre>>8)&255;
+			blade+=(side>>8)&255;
+		}
+		CHECK(midrib>blade+32*12);
+	}
+}
+
 TEST(distant_grass_has_blade_gaps_and_premultiplied_colours_for_mips)
 {
 	using namespace GrassArt::Tufts;
-	for (int layer=WOODLAND*variants; layer<layers; ++layer) {
+	for (int layer=0; layer<layers; ++layer) {
 		const auto pixels=bake(layer);
 		int covered=0, bad=0;
 		for (int i=0; i<size*size; ++i) {
@@ -393,6 +612,147 @@ bool insideTurnedBox(float px, float py, float cx, float cy, float hx, float hy,
 	return true;
 }
 
+}
+
+TEST(foliage_recognises_the_six_cinematic_cloud_mesh_and_texture_pairs)
+{
+	using CinematicCloud::matches;
+	CHECK(matches("CINE_BIAK01.PLANE01", "CINE_BiakClouds.tga"));
+	CHECK(matches("CINE_BIAK02.PLANE01", "Art\\Textures\\CINE_BiakClouds.DDS"));
+	CHECK(matches("cine_b301.plane01", "CINE_B3CloudsBottom.tga"));
+	CHECK(matches("CINE_B301.PLANE02", "CINE_B3CloudsTop.tga"));
+	CHECK(matches("CINE_B301.PLANE03", "CINE_B3CloudsMid.tga"));
+	CHECK(matches("CINE_B302.PLANE02", "textures/cine_b3cloudstop.tga"));
+
+	CHECK(!matches("CINE_BIAK01.PLANE02", "CINE_BiakTrail.tga"));
+	CHECK(!matches("CINE_BIAK03.PLANE01", "CINE_BiakClouds.tga"));
+	CHECK(!matches("CINE_B301.PLANE01", "CINE_B3CloudsTop.tga"));
+	CHECK(!matches(nullptr, "CINE_BiakClouds.tga"));
+	CHECK(!matches("CINE_BIAK01.PLANE01", nullptr));
+	CHECK(!matches("CINE_BIAK02.PLANE01", "TSCloudMed.dds"));
+	CHECK(!matches("CINE_BIAK02.PLANE01", "CINE_BiakClouds.tga.bak"));
+	CHECK(!matches("House.PLANE01", "CINE_BiakClouds.tga"));
+	CHECK(!matches("PLANE01", "CINE_BiakClouds.tga"));
+}
+
+TEST(foliage_recognises_the_bomber_floors_and_satellite_backdrops)
+{
+	using CinematicCloud::matches;
+	CHECK(matches("CINE_B301.PLANE04", "CINE_B3Terrain.tga"));
+	CHECK(matches("CINE_B302.PLANE03", ""));
+	CHECK(matches("CINE_SATTELITE1.PLANE01", "CINE_Earth.tga"));
+	CHECK(matches("CINE_SATTELITE2.PLANE01", "ART\\Textures\\cine_earth.dds"));
+	CHECK(matches("CINE_SAT02.PLANE01", "Cine_EarthHigh01.tga"));
+	CHECK(matches("CINE_SATP01.PLANE01", "CINE_SatPhoto01.tga"));
+	CHECK(matches("CINE_SATP02.PLANE01", "CINE_SatPhoto02.tga"));
+	CHECK(matches("CINE_SATP03.PLANE01", "CINE_SatPhoto03.tga"));
+	CHECK(!matches("CINE_B302.PLANE03", "Custom.tga"));
+	CHECK(!matches("CINE_B301.PLANE03", ""));
+	CHECK(!matches("CINE_SATP01.PLANE01", "CINE_SatPhoto03.tga"));
+	CHECK(!matches("CINE_SAT02.OBJECT01", "CINE_EarthHigh01.tga"));
+	CHECK(!matches("Building.PLANE01", "CINE_Earth.tga"));
+}
+
+TEST(foliage_uses_the_surface_below_the_clouds_and_respects_elevated_satellite_photos)
+{
+	// USA03 frame 153. The snow shrub reaches through the painted ground under the clouds.
+	const CinematicCloud::Panel clouds = {{848,4177,153}, {-15.5f,-562.7f,0}, {220.6f,-6,0}};
+	const CinematicCloud::Panel terrain = {{845,4079,70.2f}, {-15.5f,-562.7f,0}, {220.6f,-6,0}};
+	CHECK(!clouds.intersects(805.6f, 4495.6f, 70, 78.5f));
+	CHECK(terrain.intersects(805.6f, 4495.6f, 70, 78.5f));
+	CHECK(terrain.intersects(846.9f, 4498.9f, 69.68f, 70.57f)); // stone
+	CHECK(terrain.intersects(891.6f, 4538, 70, 70.5f));        // pebble card
+	CHECK(!terrain.intersects(891.6f, 4538, 70, 70.1f));
+	CHECK(!terrain.intersects(805.6f, 4495.6f, 72, 120));
+
+	// USA05 frame 41. A dead tree pierces Earth. A later photo floats high above real terrain.
+	const CinematicCloud::Panel earth = {{4532,523,145.265f}, {316,0,0}, {0,316,0}};
+	const CinematicCloud::Panel photo = {{4767,4534,646.5f}, {-316,0,0}, {0,-316,0}};
+	CHECK(earth.intersects(4517, 552, 140.625f, 165.2f));
+	CHECK(earth.intersects(4517, 552, 140.625f, 140.625f - PLANT_SINK + DRY_GRASS_HEIGHT * .75f));
+	CHECK(!photo.intersects(4767, 4534, 141.875f, 165.2f));
+}
+
+TEST(foliage_only_uses_the_two_cinematic_mountain_surfaces)
+{
+	using CinematicCloud::mountainMesh;
+	CHECK(mountainMesh("AVMNT_A.AVMNT00"));
+	CHECK(mountainMesh("avmnt_c.Avmnt00"));
+	CHECK(!mountainMesh("AVMNT_B.AVMNT00"));
+	CHECK(!mountainMesh("AVMNT_C.TREE_01"));
+	CHECK(!mountainMesh("AVMNT_A.TREE_30"));
+	CHECK(!mountainMesh("AVMNT_C.BOX01"));
+	CHECK(!mountainMesh("AVMNT00"));
+	CHECK(!mountainMesh(nullptr));
+}
+
+TEST(foliage_checks_the_visible_slope_at_each_root)
+{
+	using CinematicCloud::Triangle;
+	using CinematicCloud::crossesMountain;
+	const Triangle slope = {{0,0,4}, {10,0,14}, {0,10,24}};
+	const Triangle folded = {{0,0,17}, {0,10,17}, {10,0,17}};
+	const Triangle vertical = {{0,0,4}, {0,0,8}, {0,10,4}};
+	// At (2,3) the surface is 12 units high. A short plant under it stays put.
+	CHECK(crossesMountain({slope}, 2, 3, 8, 12));
+	CHECK(crossesMountain({{slope.c, slope.b, slope.a}}, 2, 3, 12, 15));
+	CHECK(!crossesMountain({slope}, 2, 3, 8, 11));
+	CHECK(!crossesMountain({slope}, 2, 3, 13, 15));
+	CHECK(!crossesMountain({slope}, 8, 8, 0, 50));  // inside bounds, outside triangle
+	CHECK(crossesMountain({slope}, 5, 5, 18, 20));  // shared edge
+	CHECK(!crossesMountain({vertical}, 0, 3, 0, 50));
+	CHECK(!crossesMountain({}, 2, 3, 0, 50));
+	CHECK(!crossesMountain({slope, folded}, 2, 3, 8, 16));
+	CHECK(!crossesMountain({folded, slope}, 2, 3, 8, 16));
+	CHECK(crossesMountain({folded, slope}, 2, 3, 8, 18));
+
+	// USA03 avalanche. The surface here is 91.09, just above the underlying terrain.
+	const Triangle face = {{1492.917f,3504.322f,52.411f}, {1469.049f,3524.589f,113.282f}, {1455.155f,3507.468f,51.539f}};
+	CHECK(crossesMountain({face}, 1464.709f, 3518.377f, 83.445f, 91.2f));
+	CHECK(!crossesMountain({face}, 1464.709f, 3518.377f, 83.445f, 91.f));
+}
+
+TEST(foliage_tracks_props_in_chunks_reached_by_rotated_panels)
+{
+	const CinematicCloud::Panel panel = {{100,200,10}, {-30,40,0}, {8,6,0}};
+	CHECK(panel.overlapsChunk(100, 200, 80));
+	CHECK(panel.overlapsChunk(100-38-80, 200+34+80, 80));
+	CHECK(!panel.overlapsChunk(100-38-81, 200, 80));
+	CHECK(!panel.overlapsChunk(100, 200+46+81, 80));
+}
+
+TEST(foliage_only_hides_trees_reaching_the_posed_cloud_panel)
+{
+	// USA01's second rocket shot. Snow is below the panel, the adjacent hill above it.
+	const CinematicCloud::Panel panel = {{5100,1130,25.86f}, {-624,-5,0}, {9,-1106,0}};
+	CHECK(panel.intersects(4717.2f, 1418.55f, 15.625f, 65.37f));
+	CHECK(!panel.intersects(4717.2f, 1418.55f, 15.625f, 21));
+	CHECK(!panel.intersects(5000, 1210, 27, 76));
+	CHECK(!panel.intersects(4400, 1210, 15.625f, 64));
+
+	// A turned, sloping panel. Its bounding rectangle would hide the last tree too.
+	const CinematicCloud::Panel turned = {{0,0,30}, {10,10,5}, {-2,2,0}};
+	CHECK(turned.intersects(-8, -8, 24, 27));
+	CHECK(!turned.intersects(8, 8, 24, 27));
+	CHECK(!turned.intersects(8, -8, 0, 60));
+}
+
+TEST(foliage_returns_as_the_last_overlapping_cloud_moves_or_disappears)
+{
+	const CinematicCloud::Panel panel = {{0,0,20}, {20,0,0}, {0,10,0}};
+	std::vector<CinematicCloud::Panel> panels;
+	auto hidden = [&] { return CinematicCloud::intersects(panels, 3, 2, 10, 47); };
+	CHECK(!hidden());
+	panels.push_back(panel);
+	panels.push_back(panel);
+	panels[0].centre[0] += 100;
+	CHECK(hidden());
+	panels[1].centre[2] += 100;
+	CHECK(!hidden());
+	panels.push_back(panel);
+	CHECK(hidden());
+	panels.pop_back();
+	CHECK(!hidden());
 }
 
 TEST(foliage_turned_footprint_clears_the_cells_whose_centres_it_covers)
@@ -673,7 +1033,7 @@ TEST(foliage_a_grove_has_a_thicket_and_a_lone_tree_a_fern)
 	const unsigned char edgeOfGrove[CELL_BYTES] = { 255, 0, 90, 0, 2 };
 	const unsigned char grove[CELL_BYTES] = { 255, 0, 90, 0, 5 };
 	const unsigned char cliffUnderTrees[CELL_BYTES] = { 0, 0, 0, CF_CLIFF, 5 };
-	const Piece floor[] = { PIECE_LITTER, PIECE_FERN, PIECE_SAPLING, PIECE_LOG, PIECE_STUMP };
+	const Piece floor[] = { PIECE_LITTER, PIECE_FERN, PIECE_WINTERGREEN, PIECE_LOG, PIECE_STUMP };
 	for (size_t i = 0; i < sizeof(floor) / sizeof(floor[0]); ++i)
 	{
 		CHECK_EQ(countPiece(floor[i], field), 0);					// no trees, no floor
@@ -685,13 +1045,13 @@ TEST(foliage_a_grove_has_a_thicket_and_a_lone_tree_a_fern)
 	CHECK_EQ(countPiece(PIECE_LOG, lone), 0);
 	CHECK(countPiece(PIECE_LITTER, grove) > 3000);
 	CHECK(countPiece(PIECE_FERN, grove) > countPiece(PIECE_FERN, lone));
-	CHECK(countPiece(PIECE_SAPLING, edgeOfGrove) > countPiece(PIECE_SAPLING, grove));	// saplings at the edge
+	CHECK(countPiece(PIECE_WINTERGREEN, edgeOfGrove) > countPiece(PIECE_WINTERGREEN, grove));	// wintergreen at the edge
 	CHECK(countPiece(PIECE_LOG, grove) > 0);
 	CHECK(countPiece(PIECE_SHRUB, grove) > countPiece(PIECE_SHRUB, field));
 	CHECK((int)groveGrass(grove) < (int)groveGrass(edgeOfGrove));	// the tall grass thins under the canopy
 	CHECK_EQ((int)groveGrass(field), 255);
 	CHECK(pieceThins(PIECE_LITTER) && pieceThins(PIECE_FERN));
-	CHECK(!pieceThins(PIECE_SAPLING) && !pieceThins(PIECE_LOG) && !pieceThins(PIECE_STUMP));
+	CHECK(!pieceThins(PIECE_WINTERGREEN) && !pieceThins(PIECE_LOG) && !pieceThins(PIECE_STUMP));
 	// a grove's bushes are green even on dry ground
 	const unsigned char dryGrove[CELL_BYTES] = { 60, 110, 60, 0, 4 };
 	int dry = 0;
@@ -704,7 +1064,7 @@ TEST(foliage_a_grove_has_a_thicket_and_a_lone_tree_a_fern)
 	// foot (Winter Wolf); patchy snow among grass under trees, as on Alpine, keeps its undergrowth
 	const unsigned char whiteSnow[CELL_BYTES] = { 120, 25, 40, CF_CLIFF_FOOT | CF_EDGE, 5, BARE_SNOW, 225 };
 	const unsigned char patchySnow[CELL_BYTES] = { 120, 25, 40, CF_CLIFF_FOOT | CF_EDGE, 5, BARE_SNOW, 150 };
-	const Piece undergrowth[] = { PIECE_SHRUB, PIECE_LITTER, PIECE_FERN, PIECE_SAPLING, PIECE_LOG, PIECE_STUMP };
+	const Piece undergrowth[] = { PIECE_SHRUB, PIECE_LITTER, PIECE_FERN, PIECE_WINTERGREEN, PIECE_LOG, PIECE_STUMP };
 	for (size_t i = 0; i < sizeof(undergrowth) / sizeof(undergrowth[0]); ++i)
 	{
 		CHECK_EQ(countPiece(undergrowth[i], whiteSnow), 0);
@@ -758,6 +1118,35 @@ TEST(foliage_shrub_detail_preserves_the_body_and_sits_on_sloped_ground)
 	CHECK_EQ(leaf[128*256+255] >> 24,0u);
 }
 
+TEST(foliage_leaf_patterns_keep_their_edges_and_pigment_in_a_strided_atlas)
+{
+	using namespace ShrubArt;
+	constexpr int guard=16, stride=leafSide+3;
+	std::vector<unsigned> pixels(stride*leafSide,0x12345678u);
+	std::vector<unsigned> previous;
+	for (Pattern p : {Pattern::Broad,Pattern::Needle,Pattern::Pinna,Pattern::Veined,Pattern::Fibre}) {
+		bakeLeaf(pixels.data(),stride,p,guard);
+		CHECK(pixels!=previous);
+		previous=pixels;
+		bakeLeaf(pixels.data(),stride,p,guard);
+		CHECK(pixels==previous);
+		int solid=0,low=255,high=0;
+		for (int y=0;y<leafSide;++y) {
+			for (int x=0;x<leafSide;++x) {
+				const unsigned pixel=pixels[y*stride+x];
+				if (!(pixel>>24)) continue;
+				if (cutout(p)) CHECK(x>=guard && x<leafSide-guard && y>=guard && y<leafSide-guard);
+				++solid;
+				low=(std::min)(low,int(pixel>>8&255));
+				high=(std::max)(high,int(pixel>>8&255));
+			}
+			for (int x=leafSide;x<stride;++x) CHECK_EQ(pixels[y*stride+x],0x12345678u);
+		}
+		CHECK(cutout(p) ? solid>15000 && solid<40000 : solid==leafSide*leafSide);
+		CHECK(high-low>40);
+	}
+}
+
 TEST(foliage_legacy_preview_bush_dome_is_open_only_underneath)
 {
 	const int (*faces)[3] = bushFaces();
@@ -795,7 +1184,7 @@ TEST(foliage_legacy_preview_bush_dome_is_open_only_underneath)
 	}
 }
 
-TEST(foliage_big_trees_stand_only_where_no_unit_goes)
+TEST(foliage_dry_grass_and_snow_shrubs_stay_off_playable_ground)
 {
 	// grass, stones, twigs, flags, canopy, kind
 	const unsigned char desertOpen[CELL_BYTES] = { 0, 90, 0, ROCK_SANDSTONE, 0, BARE_DESERT };
@@ -803,17 +1192,21 @@ TEST(foliage_big_trees_stand_only_where_no_unit_goes)
 	const unsigned char desertCliff[CELL_BYTES] = { 0, 0, 0, ROCK_SANDSTONE | CF_CLIFF, 0, BARE_ROCKY };
 	const unsigned char snowHug[CELL_BYTES] = { 0, 25, 0, ROCK_GRANITE, 0, BARE_SNOW | KIND_HUG };
 	const unsigned char snowBorder[CELL_BYTES] = { 0, 25, 0, ROCK_GRANITE, 0, BARE_SNOW | KIND_BORDER };
+	const unsigned char snowCliff[CELL_BYTES] = { 0, 25, 0, ROCK_GRANITE | CF_CLIFF, 0, BARE_SNOW };
 	const unsigned char snowOpen[CELL_BYTES] = { 0, 25, 0, ROCK_GRANITE, 0, BARE_SNOW };
 	const unsigned char grassBorder[CELL_BYTES] = { 255, 0, 90, 0, 0, BARE_NONE | KIND_BORDER };
-	CHECK_EQ(countPiece(PIECE_DEAD_TREE, desertOpen), 0);
-	CHECK_EQ(countPiece(PIECE_FIR, snowOpen), 0);
-	CHECK(countPiece(PIECE_DEAD_TREE, desertBorder) > 0);
-	CHECK(countPiece(PIECE_DEAD_TREE, desertCliff) > 0);	// sandstone rock counts as dry
-	CHECK_EQ(countPiece(PIECE_FIR, snowHug), 0);	// the lane beside a cliff is open ground
-	CHECK(countPiece(PIECE_FIR, snowBorder) > countPiece(PIECE_DEAD_TREE, desertBorder));	// clumps, not loose groups
-	CHECK(pieceFar(PIECE_FIR) && pieceFar(PIECE_DEAD_TREE) && !pieceFar(PIECE_BOULDER));
+	CHECK_EQ(countPiece(PIECE_DRY_GRASS, desertOpen), 0);
+	CHECK_EQ(countPiece(PIECE_SNOW_SHRUB, snowOpen), 0);
+	CHECK_EQ(countPiece(PIECE_SNOW_SHRUB, grassBorder), 0);
+	CHECK_EQ(countPiece(PIECE_SNOW_SHRUB, snowCliff), countPiece(PIECE_SNOW_SHRUB, snowBorder));
+	CHECK_EQ(pieceSlot(PIECE_SNOW_SHRUB), MAX_TUFTS_PER_CELL + 12); // preserve the former snow sites
+	CHECK(countPiece(PIECE_DRY_GRASS, desertBorder) > 0);
+	CHECK(countPiece(PIECE_DRY_GRASS, desertCliff) > 0);	// sandstone rock counts as dry
+	CHECK_EQ(countPiece(PIECE_SNOW_SHRUB, snowHug), 0);	// the lane beside a cliff is open ground
+	CHECK(countPiece(PIECE_SNOW_SHRUB, snowBorder) > countPiece(PIECE_DRY_GRASS, desertBorder));	// clumps, not loose groups
+	CHECK(pieceFar(PIECE_SNOW_SHRUB) && pieceFar(PIECE_DRY_GRASS) && !pieceFar(PIECE_BOULDER));
 	// every upright piece casts into the sun's map, no flat card does
-	CHECK_EQ((int)pieceGroup(PIECE_FIR), (int)GROUP_FAR);
+	CHECK_EQ((int)pieceGroup(PIECE_SNOW_SHRUB), (int)GROUP_FAR);
 	CHECK_EQ((int)pieceGroup(PIECE_SHRUB), (int)GROUP_FIXED);
 	CHECK_EQ((int)pieceGroup(PIECE_BOULDER), (int)GROUP_FIXED);
 	CHECK_EQ((int)pieceGroup(PIECE_LOG), (int)GROUP_FIXED_FLAT);
@@ -822,28 +1215,27 @@ TEST(foliage_big_trees_stand_only_where_no_unit_goes)
 	CHECK_EQ((int)pieceGroup(PIECE_LITTER), (int)GROUP_THIN_FLAT);
 	CHECK_EQ((int)pieceGroup(PIECE_PEBBLES), (int)GROUP_THIN_FLAT);
 	CHECK_EQ((int)pieceGroup(PIECE_TWIGS), (int)GROUP_THIN_FLAT);
-	CHECK_EQ(countPiece(PIECE_FIR, desertBorder), 0);
-	CHECK_EQ(countPiece(PIECE_DEAD_TREE, snowHug), 0);
-	CHECK_EQ(countPiece(PIECE_DEAD_TREE, grassBorder), 0);
-	CHECK(!pieceThins(PIECE_DEAD_TREE) && !pieceThins(PIECE_FIR));
+	CHECK_EQ(countPiece(PIECE_SNOW_SHRUB, desertBorder), 0);
+	CHECK_EQ(countPiece(PIECE_DRY_GRASS, snowHug), 0);
+	CHECK_EQ(countPiece(PIECE_DRY_GRASS, grassBorder), 0);
+	CHECK(!pieceThins(PIECE_DRY_GRASS) && !pieceThins(PIECE_SNOW_SHRUB));
 }
 
-TEST(foliage_tree_meshes_are_whole_and_stand_on_their_root)
+TEST(foliage_clumps_are_low_broad_and_rooted)
 {
-	for (int v = 0; v < DEAD_TREE_VARIANTS + FIR_VARIANTS; ++v)
+	for (Piece piece : { PIECE_DRY_GRASS, PIECE_WINTERGREEN, PIECE_SNOW_SHRUB })
+	for (int v = 0; v < (piece == PIECE_SNOW_SHRUB ? SNOW_SHRUB_VARIANTS : CLUMP_VARIANTS); ++v)
 	{
 		TreeMesh m;
-		const bool fir = v >= DEAD_TREE_VARIANTS;
-		if (fir)
-			firMesh(v - DEAD_TREE_VARIANTS, m);
+		const float height = piece == PIECE_SNOW_SHRUB ? SNOW_SHRUB_HEIGHT :
+			(piece == PIECE_DRY_GRASS ? DRY_GRASS_HEIGHT : WINTERGREEN_HEIGHT);
+		if (piece == PIECE_SNOW_SHRUB)
+			snowShrubMesh(v, m);
 		else
-			deadTreeMesh(v, m);
+			clumpMesh(piece, v, m);
 		const int faces = (int)m.indices.size() / 3;
 		CHECK_EQ((int)m.indices.size() % 3, 0);
-		if (fir)
-			CHECK(faces >= 32 && faces <= 36);
-		else
-			CHECK(faces >= 120 && faces <= 320);
+		CHECK(faces > 0 && faces <= 32);
 		for (size_t i = 0; i < m.indices.size(); ++i)
 			CHECK(m.indices[i] < m.vertices.size());
 		float top = -1.0f, low = 1.0f;
@@ -853,53 +1245,27 @@ TEST(foliage_tree_meshes_are_whole_and_stand_on_their_root)
 			if (t.z > top) top = t.z;
 			if (t.z < low) low = t.z;
 			CHECK(t.u >= 0.0f && t.u <= 1.0f && t.v >= 0.0f && t.v <= 1.0f);
-			CHECK(fir ? (t.cell == ATLAS_DEAD_BARK || t.cell == ATLAS_FIR_SPIRE
-				|| t.cell == ATLAS_FIR_WHORL) : t.cell == ATLAS_DEAD_BARK);
+			if (piece == PIECE_SNOW_SHRUB)
+				CHECK(t.cell == ATLAS_NEEDLE_TIP || t.cell == ATLAS_NEEDLE_SPRAY);
+			else if (piece == PIECE_DRY_GRASS)
+				CHECK(t.cell == ATLAS_DRY_SHORT || t.cell == ATLAS_DRY_TALL);
+			else
+				CHECK_EQ(t.cell, ATLAS_SHRUB_BERRY);
 			CHECK(fabsf(t.nx * t.nx + t.ny * t.ny + t.nz * t.nz - 1.0f) < 0.01f);
 		}
-		CHECK(top > 0.7f && top < 1.4f);
-		CHECK(low > -0.15f && low < 0.0f);	// the root just under the ground
-		if (!fir)
-			continue;
-		// the retail scheme: tent folded whorls from the bare trunk up, drooping more and reaching
-		// less toward the top, each about the trunk; the tuft on top
-		int whorls = 0, spires = 0;
-		float lastZ = -1.0f, lastReach = 1.0f, firstZ = 0.0f, firstReach = 0.0f;
-		size_t trunk = 0;
-		while (trunk < m.vertices.size() && m.vertices[trunk].cell == ATLAS_DEAD_BARK)
-			++trunk;
-		CHECK_EQ((m.vertices.size() - trunk) % 4, (size_t)0);
-		for (size_t q = trunk; q + 4 <= m.vertices.size(); q += 4)
+		CHECK_NEAR(low, 0.f, 1e-5f);
+		CHECK_NEAR(top, 1.f, 1e-5f); // the height used for cinematic occlusion
+		CHECK(height * 1.25f < 13.f);
+		float left = 0, right = 0, back = 0, front = 0;
+		for (const auto &t : m.vertices)
 		{
-			const TreeVertex *c = &m.vertices[q];
-			if (c[0].cell == ATLAS_FIR_SPIRE)
-			{
-				++spires;
-				CHECK(c[0].z > c[3].z);
-				continue;
-			}
-			CHECK_EQ(c[0].cell, (int)ATLAS_FIR_WHORL);
-			const float cx = (c[0].x + c[2].x) * 0.5f, cy = (c[0].y + c[2].y) * 0.5f;
-			const float reach = sqrtf((c[0].x - cx) * (c[0].x - cx) + (c[0].y - cy) * (c[0].y - cy));
-			const float droop = atanf((c[0].z - c[1].z) / reach) * 57.29578f;
-			CHECK(c[0].z == c[2].z && c[1].z == c[3].z);
-			CHECK(droop > 19.5f && droop < 34.5f);
-			CHECK(sqrtf(cx * cx + cy * cy) <= FIR_TIER_OFFSET + FIR_LEAN + 1e-4f);
-			CHECK(c[0].z > lastZ && reach < lastReach);
-			if (whorls == 0)
-			{
-				firstZ = c[1].z;	// the bare trunk ends where the lowest tier's corners hang
-				firstReach = reach;
-			}
-			lastZ = c[0].z;
-			lastReach = reach;
-			++whorls;
+			left = std::min(left, t.x);
+			right = std::max(right, t.x);
+			back = std::min(back, t.y);
+			front = std::max(front, t.y);
+			CHECK(sqrtf(t.x*t.x + t.y*t.y) * height * 1.25f < 16.f);
 		}
-		CHECK(whorls >= FIR_TIERS_MIN && whorls <= FIR_TIERS_MAX);
-		CHECK(firstZ >= FIR_BARE_LOW - 1e-4f && firstZ <= FIR_BARE_LOW + FIR_BARE_SPREAD + 1e-4f);
-		CHECK_NEAR(firstReach, FIR_REACH_LOW, 1e-4f);
-		CHECK_NEAR(lastReach, FIR_REACH_TOP, 1e-4f);
-		CHECK_EQ(spires, 2);
+		CHECK(right - left > 1.5f * top && front - back > 1.5f * top);
 	}
 }
 

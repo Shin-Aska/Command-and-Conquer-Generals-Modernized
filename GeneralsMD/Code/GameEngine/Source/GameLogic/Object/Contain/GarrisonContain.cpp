@@ -1009,6 +1009,11 @@ void GarrisonContain::positionObjectsAtStationGarrisonPoints()
 {
   if ( ! m_stationGarrisonPointsInitialized )
   {
+    // The first map transform can precede drawable creation. Leave stations
+    // uninitialized so the next placement pass can read the model's bones.
+    if ( !getObject()->getDrawable() )
+      return;
+
     loadStationGarrisonPoints();
   }
 

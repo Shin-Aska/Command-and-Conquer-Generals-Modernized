@@ -33,6 +33,7 @@
 #include "PreRTS.h"
 #include "Common/ModManager.h"
 #include "Common/ModProfile.h"
+#include "Common/OptionsCatalog.h"
 #include "zhio.h"
 #include "Common/file.h"
 #include "Common/FileSystem.h"
@@ -65,7 +66,8 @@
 #include "GameClient/InGameUI.h"
 #include "GameClient/ParticleSys.h"
 #include "GameClient/TerrainVisual.h"
-#if defined(__linux__)
+#include "GameClient/WaterInteractions.h"
+#if defined(__linux__) || defined(ZH_RENDERER_SDL_VULKAN)
 #include "Platform/RenderTiming.h"
 #endif
 #include "GameLogic/AI.h"
@@ -102,6 +104,8 @@ static const Int MAX_SAVE_FILE_NUMBER  =  99999999;
 // shroud and a mask now 64 bits wide among them, is written at the new length.  6 writes the logic
 // rate, so a save counted at one rate is refused by a build running at another; a 5 was written at 60.
 static const XferVersion GAME_STATE_VERSION = 6;
+static const XferVersion GAME_STATE_MOD_VERSION = 7;
+static const XferVersion GAME_STATE_TIMING_VERSION = 8;
 static const Int GAME_STATE_VERSION_5_LOGIC_RATE = 60;
 
 ///////////////////////////////////////////////////////////////////////////////////////////////////
@@ -126,6 +130,8 @@ SaveGameInfo::SaveGameInfo( void )
 	framesPerSecond		= 0;
 	version						= 0;
 	logicFramesPerSecond = LOGICFRAMES_PER_GAME_SECOND;
+	simulationTickRate = LOGICFRAMES_PER_SECOND;
+	speedPercent = 0;
 
 }  // end SaveGameInfo
 
@@ -140,6 +146,8 @@ SaveGameInfo::~SaveGameInfo( void )
 // ------------------------------------------------------------------------------------------------
 Bool SaveGameInfo::isLoadable( void ) const
 {
+	if( !recordedMod.matches() )
+		return FALSE;
 
 	// A mission save holds only this block and the campaign's, neither of which counts frames, so
 	// the one an older build, another logic rate or the original game wrote at a mission's start
@@ -147,19 +155,23 @@ Bool SaveGameInfo::isLoadable( void ) const
 	if( version >= 2 && saveFileType == SAVE_FILE_TYPE_MISSION )
 		return TRUE;
 
-	// a newer one never gets this far: xferVersion refuses it while the header is read.  5 is the
-	// oldest block whose per-player arrays this build reads; its frame counts are in ticks per game
-	// second, which names the logic rate and the game speed together, and has to be one of ours.
+	// Version 5 is the oldest compatible player layout. Check the time base
+	// before loading any objects whose durations are stored in ticks.
 	return version >= 5 && gameSpeedPercent() != 0;
 
 }  // end isLoadable
 
 // ------------------------------------------------------------------------------------------------
-/* The game speed a save was played at, from its ticks a game second: 30, 24, 20 and 15 are 100, 125,
-	 150 and 200 at a 30 Hz logic; 0 for one no speed of ours writes (a version 5 save's 60 among them). */
-// ------------------------------------------------------------------------------------------------
+// Older skirmishes changed wall pacing only. Their saved FPS must never be
+// used to reinterpret frame counts, even if it matches a modern slider value.
 Int SaveGameInfo::gameSpeedPercent( void ) const
 {
+	if( version >= GAME_STATE_TIMING_VERSION )
+	{
+		if( !GameSpeed_validTickRate( simulationTickRate ) || !GameSpeed_isAllowed( speedPercent ) )
+			return 0;
+		return GameSpeed_compute( speedPercent, simulationTickRate ).ticksPerGameSecond == logicFramesPerSecond ? speedPercent : 0;
+	}
 	return GameState_speedForTicksPerGameSecond( logicFramesPerSecond );
 }
 
@@ -448,6 +460,16 @@ void GameState::init( void )
 	addSnapshotBlock( "CHUNK_Partition",							ThePartitionManager,			SNAPSHOT_SAVELOAD );
 	addSnapshotBlock( "CHUNK_ParticleSystem",					TheParticleSystemManager,	SNAPSHOT_SAVELOAD );
 	addSnapshotBlock( "CHUNK_TerrainVisual",					TheTerrainVisual,					SNAPSHOT_SAVELOAD );
+	if (TheTerrainVisual) {
+		addSnapshotBlock( "CHUNK_NuclearScars", &TheTerrainVisual->nuclearScars, SNAPSHOT_SAVELOAD );
+		addSnapshotBlock( "CHUNK_WeaponScars", &TheTerrainVisual->weaponScars, SNAPSHOT_SAVELOAD );
+		addSnapshotBlock( "CHUNK_VegetationScars", &TheTerrainVisual->areaScars, SNAPSHOT_SAVELOAD );
+		addSnapshotBlock( "CHUNK_WaterInteractions", WaterInteractions::snapshot(), SNAPSHOT_SAVELOAD );
+		if (auto *motion = TheTerrainVisual->vegetationSnapshot())
+			addSnapshotBlock( "CHUNK_VegetationMotion", motion, SNAPSHOT_SAVELOAD );
+		if (auto *flood = TheTerrainVisual->floodSnapshot())
+			addSnapshotBlock( "CHUNK_FloodPhysics", flood, SNAPSHOT_SAVELOAD );
+	}
 	addSnapshotBlock( "CHUNK_GhostObject",						TheGhostObjectManager,		SNAPSHOT_SAVELOAD );
 
 	// add all the snapshot objects to our list of data blocks for deep CRCs of logic
@@ -822,7 +844,7 @@ Bool GameState::loadCheckpoint( AsciiString filepath, const std::function< Bool(
 // ------------------------------------------------------------------------------------------------
 Bool GameState::loadRejoinCheckpoint( AsciiString filepath, const std::function< Bool( void ) > &afterReset )
 {
-#if defined(__linux__)
+#if defined(__linux__) || defined(ZH_RENDERER_SDL_VULKAN)
 	PosixGpuTimingLoadMarker("load-begin", TheGameLogic->getFrame());
 #endif
 	TheGameStateMap->clearScratchPadMaps();
@@ -854,7 +876,7 @@ Bool GameState::loadRejoinCheckpoint( AsciiString filepath, const std::function<
 	const Bool resumed = afterReset();
 	// the checkpoint's frame counts are at its own speed, whatever the replay header said
 	if( resumed && checkpointInfo.gameSpeedPercent() != 0 )
-		GameSpeed_set( checkpointInfo.gameSpeedPercent() );
+		GameSpeed_set( checkpointInfo.gameSpeedPercent(), checkpointInfo.simulationTickRate );
 
 	// The post-process is part of the load, as it is in loadGame: a Cold Fusion plant's Control Rods
 	// put its power back there, and outside the load that browned the player out or in again and
@@ -934,7 +956,7 @@ SaveCode GameState::loadGame( AvailableGameInfo gameInfo )
 	if( refuseUnloadableSave( gameInfo.saveGameInfo ) )
 		return SC_INVALID_DATA;
 
-#if defined(__linux__)
+#if defined(__linux__) || defined(ZH_RENDERER_SDL_VULKAN)
 	PosixGpuTimingLoadMarker("load-begin", TheGameLogic->getFrame());
 #endif
 
@@ -971,7 +993,7 @@ SaveCode GameState::loadGame( AvailableGameInfo gameInfo )
 	// the speed the match was played at, before anything of it loads: every frame count in the file is
 	// in its ticks.  A mission save starts its map afresh, at the missions' speed, through MSG_NEW_GAME.
 	if( gameInfo.saveGameInfo.saveFileType != SAVE_FILE_TYPE_MISSION )
-		GameSpeed_set( gameInfo.saveGameInfo.gameSpeedPercent() );
+		GameSpeed_set( gameInfo.saveGameInfo.gameSpeedPercent(), gameInfo.saveGameInfo.simulationTickRate );
 
 	// lock creation of new ghost objects
 	TheGhostObjectManager->saveLockGhostObjects( TRUE );
@@ -1065,11 +1087,16 @@ SaveCode GameState::loadGame( AvailableGameInfo gameInfo )
 
 	}  // end if
 
-	// Every match ticks the same number of times a second, so a loaded one takes the match pace, not
-	// the ticks a second it was saved at (a slowed cinematic's, or an old build's for its game speed;
-	// the speed itself came from the frame counts' field above).
+	// Version 2 match rules save the match base, independent of a cinematic cap.
+	// Earlier single-player snapshots stored the current scripted cap here: keep
+	// their established load behavior instead of turning that cap into a new base.
+	// A recorded skirmish's explicit rate is retained, including legacy mod rates.
 	if( getSaveGameInfo()->saveFileType != SAVE_FILE_TYPE_MISSION )
-		TheGameEngine->setFramesPerSecondLimit( GameEngine_matchFramesPerSecond() );
+  {
+    const Bool legacySinglePlayer = TheGameLogic->getMatchRulesVersion() < 2 && TheGameLogic->isInSinglePlayerGame();
+    const Int savedRate = legacySinglePlayer ? 0 : getSaveGameInfo()->framesPerSecond;
+    TheGameEngine->setMatchSimulationTickRate( GameEngine_matchFramesPerSecond(savedRate) );
+  }
 
 	//
 	// when loading a mission save, we want to do as much normal loading stuff as we
@@ -1107,8 +1134,15 @@ Bool GameState::refuseUnloadableSave( const SaveGameInfo &saveGameInfo )
 	if( saveGameInfo.isLoadable() )
 		return FALSE;
 
-	DEBUG_LOG(( "GameState - refused a save with GameState version %d at %d ticks a game second, this build loads %d at a game speed's 30, 24, 20 or 15 (%d Hz)\n",
-							saveGameInfo.version, saveGameInfo.logicFramesPerSecond, GAME_STATE_VERSION, (Int)LOGICFRAMES_PER_SECOND ));
+	if( !saveGameInfo.recordedMod.matches() )
+	{
+		DEBUG_LOG(( "GameState - refused a save with different mod content.\n" ));
+		MessageBoxOk( TheGameText->fetch( "GUI:Error" ), saveGameInfo.recordedMod.message(), NULL );
+		return TRUE;
+	}
+
+	DEBUG_LOG(( "GameState - unsupported save version %d, logic rate %d, simulation rate %d, speed %d.\n",
+							saveGameInfo.version, saveGameInfo.logicFramesPerSecond, saveGameInfo.simulationTickRate, saveGameInfo.speedPercent ));
 
 	// A block this build reads, refused only for its ticks a game second, came from a build at the
 	// other logic rate (retail's 30 or twice it): the one some player speed turns into those ticks.
@@ -1571,7 +1605,15 @@ static Bool readSaveExtras( const AsciiString &path, SaveGameExtras &extras )
 					used += 4;
 				}
 				campaign = TRUE;
-				xferLoad.skip( blockSize - used );
+				// CampaignManager::xfer version 5 ends with the selected template
+				// after the variable-length Challenge snapshot. Older saves lack it.
+				if (version == 5 && blockSize >= used + 1 + (Int)sizeof(Int))
+				{
+					xferLoad.skip(blockSize - used - sizeof(Int));
+					xferLoad.xferInt(&extras.playerTemplate);
+				}
+				else
+					xferLoad.skip( blockSize - used );
 			}
 			else if( token.compareNoCase( "CHUNK_GameStateMap" ) == 0 )
 			{
@@ -1701,6 +1743,14 @@ void GameState::populateSaveGameListbox( GameWindow *listbox, SaveLoadLayoutType
 
 		}  // end if
 
+		// A mod's own save list has no details panel. Keep the reason beside
+		// the name without changing the description used for overwrites.
+		if( TheGlobalData->m_hudLayout == HUD_LAYOUT_RETAIL && !saveGameInfo->recordedMod.matches() )
+		{
+			displayLabel.concat( u"\n" );
+			displayLabel.concat( saveGameInfo->recordedMod.message() );
+		}
+
 		// pick color for text (we alternate it each game)
 		Color color;
 		if( saveGameInfo->saveFileType == SAVE_FILE_TYPE_MISSION )
@@ -1799,6 +1849,18 @@ void GameState::xferSaveData( Xfer *xfer, SnapshotType which )
 		
 			// get list data
 			blockInfo = &(*it);
+
+			if (TheTerrainVisual && blockInfo->snapshot==&TheTerrainVisual->nuclearScars &&
+					TheTerrainVisual->nuclearScars.strikes.empty()) continue;
+			if (TheTerrainVisual && blockInfo->snapshot==&TheTerrainVisual->weaponScars &&
+					TheTerrainVisual->weaponScars.marks.empty()) continue;
+			if (TheTerrainVisual && blockInfo->snapshot==&TheTerrainVisual->areaScars &&
+					TheTerrainVisual->areaScars.marks.empty()) continue;
+			if (blockInfo->snapshot==WaterInteractions::snapshot() && WaterInteractions::empty()) continue;
+			if (auto *motion = TheTerrainVisual ? TheTerrainVisual->vegetationSnapshot() : nullptr;
+					motion && blockInfo->snapshot==motion && motion->empty()) continue;
+			if (auto *flood = TheTerrainVisual ? TheTerrainVisual->floodSnapshot() : nullptr;
+					flood && blockInfo->snapshot==flood && flood->empty()) continue;
 
 			// get block name
 			blockName = blockInfo->blockName;
@@ -2016,7 +2078,7 @@ void GameState::gameStatePostProcessLoad(Bool finishDiskMapLoad)
 
 	// last, so nothing the load did can draw from the stream after it is put back
 	TheGameLogic->restoreLoadedRandomState();
-#if defined(__linux__)
+#if defined(__linux__) || defined(ZH_RENDERER_SDL_VULKAN)
 	if (!TheGameLogic->isInShellGame())
 		PosixGpuTimingLoadMarker("load-ready", TheGameLogic->getFrame());
 #endif
@@ -2032,44 +2094,52 @@ void GameState::gameStatePostProcessLoad(Bool finishDiskMapLoad)
 	* 4: Nothing new in the block; see GAME_STATE_VERSION
 	* 5: Nothing new in the block either; 48 players, see GAME_STATE_VERSION
 	* 6: Added the logic rate
-	* 7: A modded session records its content digest. Vanilla still writes 6. */
+	* 7: A modded session records its content digest.
+	* 8: Explicit tick rate and speed, with an optional mod digest. */
 // ------------------------------------------------------------------------------------------------
 void GameState::xfer( Xfer *xfer )
 {
 
-	// version
-	const XferVersion modVersion = GAME_STATE_VERSION + 1;
-	XferVersion version = Mods::active() ? modVersion : GAME_STATE_VERSION;
-	xfer->xferVersion( &version, modVersion );
+	// Leave existing saves and network checkpoints byte-compatible at ordinary rates.
+	const Bool explicitTiming = SIMULATION_TICK_RATE != LOGICFRAMES_PER_SECOND || GAME_SPEED_PERCENT == SKIRMISH_HALF_SPEED_PERCENT;
+	XferVersion version = explicitTiming ? GAME_STATE_TIMING_VERSION : Mods::active() ? GAME_STATE_MOD_VERSION : GAME_STATE_VERSION;
+	xfer->xferVersion( &version, GAME_STATE_TIMING_VERSION );
 
 	// get structure for our current game info
 	SaveGameInfo *saveGameInfo = getSaveGameInfo();
 	saveGameInfo->version = version;
-	if (version == modVersion) {
+	saveGameInfo->recordedMod = {};
+	const auto *loaded = Mods::active() ? &Mods::current().digest : nullptr;
+	Bool hasMod = version == GAME_STATE_MOD_VERSION;
+	if (version >= GAME_STATE_TIMING_VERSION)
+	{
+		hasMod = Mods::active();
+		xfer->xferBool(&hasMod);
+	}
+	if (hasMod) {
 		char digest[64] = {};
 		if (xfer->getXferMode() != XFER_LOAD)
 			memcpy(digest, Mods::current().digest.data(), sizeof(digest));
 		xfer->xferUser(digest, sizeof(digest));
-		if (!Mods::active() || Mods::current().digest.compare(0, sizeof(digest), digest, sizeof(digest)) != 0)
-			saveGameInfo->version = 0; // refuse before clearing the running game
-	} else if (Mods::active()) {
-		saveGameInfo->version = 0;
+		if (xfer->getXferMode() == XFER_LOAD) {
+			const std::string recorded(digest, sizeof(digest));
+			saveGameInfo->recordedMod = Mods::RecordedMod::compare(&recorded, loaded);
+		}
+	} else if (xfer->getXferMode() == XFER_LOAD) {
+		saveGameInfo->recordedMod = Mods::RecordedMod::compare(nullptr, loaded);
 	}
 
 	// version 3: the game speed, read back by loadGame. It goes first because the rest of this
 	// block ends in branches.
 	if( xfer->getXferMode() == XFER_SAVE )
-		saveGameInfo->framesPerSecond = TheGameEngine->getFramesPerSecondLimit();
+		saveGameInfo->framesPerSecond = GameEngine_getMatchSimulationTickRate();
 	else
 		saveGameInfo->framesPerSecond = 0;
 	if( version >= 3 )
 		xfer->xferInt( &saveGameInfo->framesPerSecond );
 
-	// version 6: the logic rate the frame counts in the file are in, checked by isLoadable.  Every
-	// block before 6 that this build can read (version 5) was written at 60; older ones are refused
-	// on their version anyway, and retail ran at its own rate.  The rate written is ticks per game
-	// second (LOGICFRAMES_PER_GAME_SECOND), which names the match's game speed as well (30, 24, 20,
-	// 15 at 30 Hz for 100, 125, 150, 200); loadGame sets that speed before the rest of the file loads.
+	// Version 6 inferred the speed from whole ticks per game second at 30 Hz.
+	// A version 5 file used a different engine clock and remains incompatible.
 	if( xfer->getXferMode() != XFER_LOAD )
 		saveGameInfo->logicFramesPerSecond = LOGICFRAMES_PER_GAME_SECOND;
 	else if( version >= 4 )
@@ -2078,6 +2148,18 @@ void GameState::xfer( Xfer *xfer )
 		saveGameInfo->logicFramesPerSecond = RETAIL_LOGICFRAMES_PER_SECOND;
 	if( version >= 6 )
 		xfer->xferInt( &saveGameInfo->logicFramesPerSecond );
+
+	// 30 Hz at half speed and 60 Hz at normal speed both have 60 ticks per
+	// game second. Preserve both inputs, including rates with fractional ticks.
+	saveGameInfo->simulationTickRate = LOGICFRAMES_PER_SECOND;
+	saveGameInfo->speedPercent = 0;
+	if( version >= GAME_STATE_TIMING_VERSION )
+	{
+		saveGameInfo->simulationTickRate = SIMULATION_TICK_RATE;
+		saveGameInfo->speedPercent = GAME_SPEED_PERCENT;
+		xfer->xferInt( &saveGameInfo->simulationTickRate );
+		xfer->xferInt( &saveGameInfo->speedPercent );
+	}
 
 	// version 2
 	if( version >= 2 )

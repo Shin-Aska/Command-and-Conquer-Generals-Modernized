@@ -64,6 +64,7 @@
 #include "texture.h"
 #include "dx8wrapper.h"
 #include "dx8caps.h"
+#include <algorithm>
 
 #define DISABLE_CLIPPING	0
 
@@ -177,6 +178,64 @@ void DecalPolyClass::Clip(const PlaneClass & plane,DecalPolyClass & dest) const
 
 static DecalPolyClass _DecalPoly0;
 static DecalPolyClass _DecalPoly1;
+
+// A rigid decal appends a fan for each clipped triangle. Skin decals append
+// individual triangles. Each complete fan uses at most three vertices per face.
+// Keep whole fans together so both dynamic buffers fit 16-bit counts and indices.
+template<typename MaterialRun>
+static void draw_decal_batches(const SimpleDynVecClass<TriIndex> &polys,
+	const SimpleVecClass<Vector3> &positions, const SimpleVecClass<Vector3> &normals,
+	const SimpleDynVecClass<Vector2> &uvs, const SimpleDynVecClass<uint32> *parent_indices,
+	MaterialRun install_material)
+{
+	for (int first = 0; first < polys.Count(); ) {
+		int end = first + (std::min)(polys.Count() - first, 65535 / 3);
+		while (end < polys.Count() && end > first && polys[end].I == polys[end - 1].I) {
+			--end;
+		}
+		if (end == first) return; // A single clipped triangle cannot span a full batch.
+		const int base = polys[first].I;
+		const int vertex_count = polys[end - 1].K - base + 1;
+		DynamicVBAccessClass vb(BUFFER_TYPE_DYNAMIC_DX8, dynamic_fvf_type, vertex_count);
+		{
+			DynamicVBAccessClass::WriteLockClass lock(&vb);
+			VertexFormatXYZNDUV2 *v = lock.Get_Formatted_Vertex_Array();
+			for (int i = base; i < base + vertex_count; ++i, ++v) {
+				const int src = parent_indices ? (*parent_indices)[i] : i;
+				v->x = positions[src].X;
+				v->y = positions[src].Y;
+				v->z = positions[src].Z;
+				v->nx = normals[src].X;
+				v->ny = normals[src].Y;
+				v->nz = normals[src].Z;
+				v->diffuse = 0xFFFFFFFF;
+				v->u1 = uvs[i].X;
+				v->v1 = uvs[i].Y;
+				v->u2 = v->v2 = 0.0f;
+			}
+		}
+
+		DynamicIBAccessClass ib(BUFFER_TYPE_DYNAMIC_DX8, (end - first) * 3);
+		{
+			DynamicIBAccessClass::WriteLockClass lock(&ib);
+			unsigned short *indices = lock.Get_Index_Array();
+			for (int i = first; i < end; ++i) {
+				*indices++ = static_cast<unsigned short>(polys[i].I - base);
+				*indices++ = static_cast<unsigned short>(polys[i].J - base);
+				*indices++ = static_cast<unsigned short>(polys[i].K - base);
+			}
+		}
+		for (int i = first; i < end; ) {
+			const int next = install_material(i, end);
+			DX8Wrapper::Set_Index_Buffer(ib, 0);
+			DX8Wrapper::Set_Vertex_Buffer(vb);
+			DX8Wrapper::Draw_Triangles(3 * (i - first), next - i, polys[i].I - base,
+				polys[next - 1].K - polys[i].I + 1);
+			i = next;
+		}
+		first = end;
+	}
+}
 
 
 /*
@@ -300,69 +359,8 @@ void RigidDecalMeshClass::Render(void)
 	*/
 	DX8Wrapper::Set_Transform(D3DTS_WORLD,Parent->Get_Transform());
 
-	/*
-	** Copy the vertices into the dynamic vb
-	*/
-	DynamicVBAccessClass dynamic_vb(BUFFER_TYPE_DYNAMIC_DX8,dynamic_fvf_type,Verts.Count());
-	{	
-		DynamicVBAccessClass::WriteLockClass lock(&dynamic_vb);
-		VertexFormatXYZNDUV2 * vertex = lock.Get_Formatted_Vertex_Array();
-
-		for (int i=0; i<Verts.Count(); i++) {
-			
-			vertex->x = Verts[i].X;
-			vertex->y = Verts[i].Y;
-			vertex->z = Verts[i].Z;
-
-			vertex->nx = VertNorms[i].X;
-			vertex->ny = VertNorms[i].Y;
-			vertex->nz = VertNorms[i].Z;
-
-			vertex->diffuse = 0xFFFFFFFF;
-
-			vertex->u1 = TexCoords[i].X;
-			vertex->v1 = TexCoords[i].Y;
-
-			vertex->u2 = 0.0f;
-			vertex->v2 = 0.0f;
-
-			vertex++;
-		}
-	}
-	
-	/*
-	** Copy the indices into the dynamic ib
-	*/
-	DynamicIBAccessClass dynamic_ib(BUFFER_TYPE_DYNAMIC_DX8,Polys.Count() * 3);
-	{
-		DynamicIBAccessClass::WriteLockClass lock(&dynamic_ib);
-		unsigned short * indices = lock.Get_Index_Array();
-		for (int i=0; i < Polys.Count(); i++)
-		{
-			indices[i*3 + 0] = (unsigned short)Polys[i].I;
-			indices[i*3 + 1] = (unsigned short)Polys[i].J;
-			indices[i*3 + 2] = (unsigned short)Polys[i].K;
-		}
-	}
-
-	/*
-	** Render in runs of constant material settings
-	*/
-	int cur_poly_index = 0;
-	int next_poly_index = 0;
-
-	while (next_poly_index < Polys.Count()) {
-		next_poly_index = Process_Material_Run(cur_poly_index);
-
-		DX8Wrapper::Set_Index_Buffer(dynamic_ib,0);
-		DX8Wrapper::Set_Vertex_Buffer(dynamic_vb);
-		DX8Wrapper::Draw_Triangles(	3*cur_poly_index,
-												(next_poly_index - cur_poly_index), // poly count
-												Polys[cur_poly_index].I, 
-												1 + Polys[next_poly_index-1].K - Polys[cur_poly_index].I);
-		cur_poly_index = next_poly_index;
-	}
-		
+	draw_decal_batches(Polys, Verts, VertNorms, TexCoords, nullptr,
+		[this](int first, int end) { return Process_Material_Run(first, end); });
 }
 
 
@@ -381,17 +379,17 @@ void RigidDecalMeshClass::Render(void)
  * HISTORY:                                                                                    *
  *   2/22/2001  gth : Created.                                                                 *
  *=============================================================================================*/
-int RigidDecalMeshClass::Process_Material_Run(int start_index)
+int RigidDecalMeshClass::Process_Material_Run(int start_index, int end_index)
 {
 	DX8Wrapper::Set_Texture(0,Textures[start_index]);
 	DX8Wrapper::Set_Material(VertexMaterials[Polys[start_index].I]);
 	DX8Wrapper::Set_Shader(Shaders[start_index]);
 
 	int next_index = start_index;
-	while (	(next_index < Polys.Count()) && 
+	while (	(next_index < end_index) &&
 				(Textures[next_index] == Textures[start_index]) &&
 				(Shaders[next_index] == Shaders[start_index]) &&
-				(VertexMaterials[next_index] == VertexMaterials[start_index])) 
+				(VertexMaterials[Polys[next_index].I] == VertexMaterials[Polys[start_index].I]))
 	{
 		next_index++;
 	}
@@ -656,10 +654,10 @@ bool RigidDecalMeshClass::Delete_Decal(uint32 id)
 	/*
 	** Remove all materials used by this decal (remember to release refs!)
 	*/
-	for (int fi=decal->FaceStartIndex; fi<decal->FaceCount; fi++) {
+	for (int fi=decal->FaceStartIndex; fi<decal->FaceStartIndex + decal->FaceCount; fi++) {
 		REF_PTR_RELEASE(Textures[fi]);
 	}
-	for (int vi=decal->VertexStartIndex; vi<decal->VertexCount; vi++) {
+	for (int vi=decal->VertexStartIndex; vi<decal->VertexStartIndex + decal->VertexCount; vi++) {
 		REF_PTR_RELEASE(VertexMaterials[vi]);
 	}
 	Shaders.Delete_Range(decal->FaceStartIndex,decal->FaceCount);
@@ -798,69 +796,8 @@ void SkinDecalMeshClass::Render(void)
 	_TempNormalBuffer.Uninitialised_Grow(model->Get_Vertex_Count());
 	Parent->Get_Deformed_Vertices(&(_TempVertexBuffer[0]),&(_TempNormalBuffer[0]));
 
-	/*
-	** Copy the vertices into the dynamic vb
-	*/
-	DynamicVBAccessClass dynamic_vb(BUFFER_TYPE_DYNAMIC_DX8,dynamic_fvf_type,ParentVertexIndices.Count());
-	{	
-		DynamicVBAccessClass::WriteLockClass lock(&dynamic_vb);
-		VertexFormatXYZNDUV2 * vertex = lock.Get_Formatted_Vertex_Array();
-
-		for (int i=0; i<ParentVertexIndices.Count(); i++) {
-			int src_i = ParentVertexIndices[i];
-			vertex->x = _TempVertexBuffer[src_i].X;
-			vertex->y = _TempVertexBuffer[src_i].Y;
-			vertex->z = _TempVertexBuffer[src_i].Z;
-
-			vertex->nx = _TempNormalBuffer[src_i].X;
-			vertex->ny = _TempNormalBuffer[src_i].Y;
-			vertex->nz = _TempNormalBuffer[src_i].Z;
-
-			vertex->diffuse = 0xFFFFFFFF;
-
-			vertex->u1 = TexCoords[i].X;
-			vertex->v1 = TexCoords[i].Y;
-
-			vertex->u2 = 0.0f;
-			vertex->v2 = 0.0f;
-			
-			vertex++;
-		}
-	}
-
-	/*
-	** Copy the indices into the dynamic ib
-	*/
-	DynamicIBAccessClass dynamic_ib(BUFFER_TYPE_DYNAMIC_DX8,Polys.Count() * 3);
-	{
-		DynamicIBAccessClass::WriteLockClass lock(&dynamic_ib);
-		unsigned short * indices = lock.Get_Index_Array();
-		for (int i=0; i < Polys.Count(); i++)
-		{
-			indices[i*3 + 0] = (unsigned short)Polys[i].I;
-			indices[i*3 + 1] = (unsigned short)Polys[i].J;
-			indices[i*3 + 2] = (unsigned short)Polys[i].K;
-		}
-	}
-
-	/*
-	** Render in runs of constant material settings
-	*/
-	int cur_poly_index = 0;
-	int next_poly_index = 0;
-
-	while (next_poly_index < Polys.Count()) {
-		next_poly_index = Process_Material_Run(cur_poly_index);
-
-		DX8Wrapper::Set_Index_Buffer(dynamic_ib,0);
-		DX8Wrapper::Set_Vertex_Buffer(dynamic_vb);
-		DX8Wrapper::Draw_Triangles(3*cur_poly_index,
-											(next_poly_index - cur_poly_index), // poly count
-											Polys[cur_poly_index].I, 
-											1 + Polys[next_poly_index-1].K - Polys[cur_poly_index].I);
-		
-		cur_poly_index = next_poly_index;
-	}
+	draw_decal_batches(Polys, _TempVertexBuffer, _TempNormalBuffer, TexCoords, &ParentVertexIndices,
+		[this](int first, int end) { return Process_Material_Run(first, end); });
 }
 
 
@@ -879,17 +816,17 @@ void SkinDecalMeshClass::Render(void)
  * HISTORY:                                                                                    *
  *   2/22/2001  gth : Created.                                                                 *
  *=============================================================================================*/
-int SkinDecalMeshClass::Process_Material_Run(int start_index)
+int SkinDecalMeshClass::Process_Material_Run(int start_index, int end_index)
 {
 	DX8Wrapper::Set_Texture(0,Textures[start_index]);
 	DX8Wrapper::Set_Material(VertexMaterials[Polys[start_index].I]);
 	DX8Wrapper::Set_Shader(Shaders[start_index]);
 
 	int next_index = start_index;
-	while (	(next_index < Polys.Count()) && 
+	while (	(next_index < end_index) &&
 				(Textures[next_index] == Textures[start_index]) &&
 				(Shaders[next_index] == Shaders[start_index]) &&
-				(VertexMaterials[next_index] == VertexMaterials[start_index])) 
+				(VertexMaterials[Polys[next_index].I] == VertexMaterials[Polys[start_index].I]))
 	{
 		next_index++;
 	}
@@ -1072,10 +1009,10 @@ bool SkinDecalMeshClass::Delete_Decal(uint32 id)
 	/*
 	** Remove all materials used by this decal (remember to release refs!)
 	*/
-	for (int fi = decal->FaceStartIndex; fi < decal->FaceCount; fi++) {
+	for (int fi = decal->FaceStartIndex; fi < decal->FaceStartIndex + decal->FaceCount; fi++) {
 		REF_PTR_RELEASE(Textures[fi]);
 	}
-	for (int vi=decal->VertexStartIndex; vi<decal->VertexCount; vi++) {
+	for (int vi=decal->VertexStartIndex; vi<decal->VertexStartIndex + decal->VertexCount; vi++) {
 		REF_PTR_RELEASE(VertexMaterials[vi]);
 	}
 	Shaders.Delete_Range(decal->FaceStartIndex,decal->FaceCount);

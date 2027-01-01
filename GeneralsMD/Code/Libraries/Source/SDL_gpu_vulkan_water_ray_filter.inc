@@ -168,7 +168,11 @@ ZHR_WaterRay_State *ZHR_WaterRay_Create(SDL_GPUDevice *device,const void *spirv,
     VkShaderModule shader=VK_NULL_HANDLE;if(r->vkCreateShaderModule(r->logicalDevice,&module,NULL,&shader)!=VK_SUCCESS)goto native_fail;
     VkComputePipelineCreateInfo pipeline={VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};pipeline.layout=s->gpu.layout;
     pipeline.stage.sType=VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;pipeline.stage.stage=VK_SHADER_STAGE_COMPUTE_BIT;pipeline.stage.module=shader;pipeline.stage.pName="main";
+#ifdef GM_VULKAN_PIPELINE_CACHE
+    VkResult result=GM_CreatePipeline(r,NULL,&pipeline,&s->gpu.pipeline);
+#else
     VkResult result=r->vkCreateComputePipelines(r->logicalDevice,VK_NULL_HANDLE,1,&pipeline,NULL,&s->gpu.pipeline);
+#endif
     r->vkDestroyShaderModule(r->logicalDevice,shader,NULL);if(result!=VK_SUCCESS)goto native_fail;
     return s;
 native_fail:

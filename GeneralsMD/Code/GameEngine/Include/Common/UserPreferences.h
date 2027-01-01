@@ -68,11 +68,13 @@ public:
 	Bool getBool(AsciiString key, Bool defaultValue) const;
 	Real getReal(AsciiString key, Real defaultValue) const;
 	Int getInt(AsciiString key, Int defaultValue) const;
+	UnsignedInt getEnhancedRules(AsciiString key = "EnhancedRules") const;
 	AsciiString getAsciiString(AsciiString key, AsciiString defaultValue) const;
 
 	void setBool(AsciiString key, Bool val);
 	void setReal(AsciiString key, Real val);
 	void setInt(AsciiString key, Int val);
+	void setEnhancedRules(UnsignedInt mask, AsciiString key = "EnhancedRules");
 	void setAsciiString(AsciiString key, AsciiString val);
 
 protected:

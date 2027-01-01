@@ -43,6 +43,10 @@ public:
     ~SdlPostAtmosphere();
     SdlPostAtmosphere(const SdlPostAtmosphere &) = delete;
     SdlPostAtmosphere &operator=(const SdlPostAtmosphere &) = delete;
+    bool Prewarm(SdlGpuFrame &frame, unsigned format);
+    static constexpr const char *WaterSurfaceSource =
+        "float main(float4 position : SV_Position) : SV_Target0 { return position.z; }\n";
+    static SdlPipelineKey Water_Surface_Key(SdlPipelineKey key, SDL_GPUShader *shader);
     // Prepare every enabled program/pipeline/fallback texture before the first visible operation.
     // Copies settings, views and the row-major inverse camera. Main identity must name the active,
     // unresolved post scene at OpaqueScene. All strengths zero disables/resets without GPU work.

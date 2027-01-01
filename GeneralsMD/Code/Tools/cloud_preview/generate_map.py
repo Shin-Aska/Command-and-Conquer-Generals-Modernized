@@ -184,7 +184,7 @@ def write_waypoint(writer, number, x, y):
         })
 
 
-def build_map(inspection_yard=False):
+def build_map(inspection_yard=False, *, add_objects=None):
     writer = MapWriter()
     width = PLAYABLE_CELLS + 2 * BORDER_CELLS
     area = width * width
@@ -219,6 +219,8 @@ def build_map(inspection_yard=False):
     with writer.chunk("ObjectsList", 3):
         write_waypoint(writer, 1, 180.0, 180.0)
         write_waypoint(writer, 2, 1100.0, 1100.0)
+        if add_objects is not None:
+            add_objects(writer)
     with writer.chunk("PolygonTriggers", 4):
         if inspection_yard:
             write_water(writer)

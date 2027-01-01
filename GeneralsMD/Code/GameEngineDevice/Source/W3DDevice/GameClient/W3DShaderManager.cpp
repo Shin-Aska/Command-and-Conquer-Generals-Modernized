@@ -2558,8 +2558,7 @@ void TerrainShader2Stage::updateNoise1(D3DXMATRIX *destMatrix,D3DXMATRIX *curVie
 		 so two turbo shots of one frame match.  Still not the paced shot's place. */
 	if (TheGlobalData && TheGlobalData->m_turbo && TheGameLogic)
 	{
-		const Real gameSeconds = (Real)TheGameLogic->getFrame() * MSEC_PER_LOGICFRAME_REAL
-			* ( (Real)GAME_SPEED_PERCENT / 100.0f ) / 1000.0f;
+		const Real gameSeconds = (Real)TheGameLogic->getFrame() * GAME_SECONDS_PER_LOGICFRAME_REAL;
 		m_xOffset = fmodf( m_xSlidePerSecond / repeat * gameSeconds, 1.0f );
 		m_yOffset = fmodf( m_ySlidePerSecond / repeat * gameSeconds, 1.0f );
 	}

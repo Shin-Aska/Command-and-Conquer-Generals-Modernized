@@ -102,6 +102,7 @@
 #include "GameClient/GadgetPushButton.h"
 #include "GameClient/CampaignManager.h"
 #include "GameClient/VideoPlayer.h"
+#include "GameClient/LoadScreen.h"
 #include "GameNetwork/GameSpy/PeerDefs.h"
 #include "GameNetwork/GameSpy/GameResultsThread.h"
 #include "GameNetwork/NetworkDefs.h"
@@ -1038,6 +1039,12 @@ void ScoreScreenShutdown( WindowLayout *layout, void *userData )
 	// hide the layout
 	layout->hide( TRUE );
 
+	// End Campaign can arrive while FadeWholeScreen still has ScoreScreenShow
+	// queued. Retire both before the returning menu queues its own animation,
+	// or the shell map's fade can replace the one that reveals its controls.
+	if( screenType == SCORESCREEN_SINGLEPLAYER && TheTransitionHandler )
+		TheTransitionHandler->reset();
+
 	// our shutdown is complete; where the card's buttons go elsewhere, the page uncovered stays asleep
 	TheShell->shutdownComplete( layout, leave != SCORE_LEAVE_STAY );
 
@@ -1392,23 +1399,9 @@ void PlayMovieAndBlock(AsciiString movieTitle)
 
 	GameWindow *movieWindow = s_blankLayout->getFirstWindow();
 	TheWritableGlobalData->m_loadScreenRender = TRUE;
-	while (videoStream->frameIndex() < videoStream->frameCount() - 1)
+	CampaignMovie movie(movieWindow, videoStream);
+	while (movie.waitForFrame())
 	{
-		TheGameEngine->serviceWindowsOS();
-
-		if(!videoStream->isFrameReady())
-		{
-			sleepMilliseconds( 1 );
-			continue;
-		}
-
-		if (!TheGameEngine->isActive())
-		{	//we are alt-tabbed out, so just increment the frame
-			videoStream->frameNext();
-			videoStream->frameDecompress();
-			continue;
-		}
-		
 		videoStream->frameDecompress();
 		videoStream->frameRender(videoBuffer);
 		videoStream->frameNext();
@@ -1839,12 +1832,12 @@ static void updateSkirmishBattleHonors(SkirmishBattleHonors& stats)
 	if (/*TheGameInfo->isSkirmish() &&*/ s->getTotalUnitsBuilt(validMask, invalidMask) >= 20)
 		stats.setHonors(BATTLE_HONOR_AIR_WING);
 
-	if (/*TheGameInfo->isSkirmish() &&*/ (TheGameLogic->getFrame() / LOGICFRAMES_PER_SECOND / 60) < 5)
+	if (/*TheGameInfo->isSkirmish() &&*/ (TheGameLogic->getFrame() / SIMULATION_TICK_RATE / 60) < 5)
 	{
 		stats.setHonors(BATTLE_HONOR_BLITZ5);
 	}
 
-	if (/*TheGameInfo->isSkirmish() &&*/ (TheGameLogic->getFrame() / LOGICFRAMES_PER_SECOND / 60) < 10)
+	if (/*TheGameInfo->isSkirmish() &&*/ (TheGameLogic->getFrame() / SIMULATION_TICK_RATE / 60) < 10)
 	{
 		stats.setHonors(BATTLE_HONOR_BLITZ10);
 	}
@@ -1942,13 +1935,13 @@ static void updateMPBattleHonors(Int& honors, PSPlayerStats& stats)
 		honors |= BATTLE_HONOR_APOCALYPSE;
 
 	//	BATTLE_HONOR_BLITZ5					= 0x0008000,
-	if (/*TheGameInfo->isSkirmish() &&*/ (TheGameLogic->getFrame() / LOGICFRAMES_PER_SECOND / 60) < 5)
+	if (/*TheGameInfo->isSkirmish() &&*/ (TheGameLogic->getFrame() / SIMULATION_TICK_RATE / 60) < 5)
 	{
 		honors |= BATTLE_HONOR_BLITZ5;
 	}
 
 	//	BATTLE_HONOR_BLITZ10				= 0x0008000,
-	if (/*TheGameInfo->isSkirmish() &&*/ (TheGameLogic->getFrame() / LOGICFRAMES_PER_SECOND / 60) < 10)
+	if (/*TheGameInfo->isSkirmish() &&*/ (TheGameLogic->getFrame() / SIMULATION_TICK_RATE / 60) < 10)
 	{
 		honors |= BATTLE_HONOR_BLITZ10;
 	}
@@ -2292,7 +2285,7 @@ void populatePlayerInfo( Player *player, Int pos)
 							TheGameResultsQueue->addRequest(gameResReq);
 						}
 					}
-					if (TheVictoryConditions->getEndFrame() < LOGICFRAMES_PER_SECOND * 25 && TheVictoryConditions->getEndFrame())
+					if (TheVictoryConditions->getEndFrame() < SIMULATION_TICK_RATE * 25 && TheVictoryConditions->getEndFrame())
 					{
  						return;
 					}
@@ -2416,7 +2409,7 @@ void populatePlayerInfo( Player *player, Int pos)
 					}
 
 					stats.earnings[ptIdx] += s->getTotalMoneyEarned();
-					stats.duration[ptIdx] += TheGameLogic->getFrame() / LOGICFRAMES_PER_SECOND / 60; // in minutes
+					stats.duration[ptIdx] += TheGameLogic->getFrame() / SIMULATION_TICK_RATE / 60; // in minutes
 					stats.games[ptIdx]++;
  					//since we raise this number when game starts, we need to lower it back on completion
  					Int disCons;

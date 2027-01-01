@@ -45,9 +45,8 @@ ChallengeGenerals *createChallengeGenerals( void )
 }
 
 
-ChallengeGenerals::ChallengeGenerals()
+ChallengeGenerals::ChallengeGenerals() : m_PlayerTemplateNum(-1), m_currentDifficulty(DIFFICULTY_NORMAL)
 {
-	//ctor
 }
 
 
@@ -100,12 +99,9 @@ void ChallengeGenerals::parseGeneralPersona(INI *ini, void *instance, void *stor
 	ini->initFromINI(store, dataFieldParse);
 }
 
-// The table's catch-all: a persona whose name the file misspells.  A mod's ChallengeMode.ini
-// (Project Raptor) names one GeneraIPersona7, capital I, and stopped the game at start (v4.0.0
-// reports 3897-3899, 4096, 4097).  Its trailing number still says which general it is; a name with
-// none is read into a persona nobody keeps, so the parse stays in step either way.  A field with no
-// "persona" in its name is not one, and is refused as EA refused it.
-void ChallengeGenerals::parseMisnamedPersona(INI *ini, void *instance, void * /*store*/, const void *userData)
+// Read numbered persona blocks, including legacy misspellings such as
+// GeneraIPersona7. Consume out-of-range blocks without exposing a choice.
+void ChallengeGenerals::parsePersonaBlock(INI *ini, void *instance, void * /*store*/, const void *userData)
 {
 	const char *name = (const char *)userData;
 	Int end = (Int)strlen( name );
@@ -117,30 +113,21 @@ void ChallengeGenerals::parseMisnamedPersona(INI *ini, void *instance, void * /*
 	Int digits = end;
 	while( digits > 0 && name[ digits - 1 ] >= '0' && name[ digits - 1 ] <= '9' )
 		--digits;
-	const Int index = digits < end ? atoi( name + digits ) : -1;
+	Int index = 0;
+	for (Int i = digits; i < end && index < MAX_CHALLENGE_PERSONAS; ++i)
+		index = index * 10 + (name[i] - '0');
 	GeneralPersona unused;
-	GeneralPersona *persona = ( index >= 0 && index < NUM_GENERALS ) ? &((ChallengeGenerals *)instance)->m_position[ index ] : &unused;
-	DEBUG_LOG(( "[LINE: %d in '%s'] unknown persona '%s' read as GeneralPersona%d\n",
-		ini->getLineNum(), ini->getFilename().str(), name, index ));
-	parseGeneralPersona( ini, instance, persona, NULL );
+	GeneralPersona *persona = &unused;
+	if (digits < end && index < MAX_CHALLENGE_PERSONAS)
+		persona = &static_cast<ChallengeGenerals *>(instance)->m_position[index];
+	else
+		DEBUG_LOG(("[LINE: %d in '%s'] ignored persona '%s'\n", ini->getLineNum(), ini->getFilename().str(), name));
+	parseGeneralPersona(ini, instance, persona, NULL);
 }
 
-
-const FieldParse ChallengeGenerals::s_fieldParseTable[] = 
+const FieldParse ChallengeGenerals::s_fieldParseTable[] =
 {
-	{ "GeneralPersona0", ChallengeGenerals::parseGeneralPersona, NULL, offsetof( ChallengeGenerals, m_position[0] ) },
-	{ "GeneralPersona1", ChallengeGenerals::parseGeneralPersona, NULL, offsetof( ChallengeGenerals, m_position[1] ) },
-	{ "GeneralPersona2", ChallengeGenerals::parseGeneralPersona, NULL, offsetof( ChallengeGenerals, m_position[2] ) },
-	{ "GeneralPersona3", ChallengeGenerals::parseGeneralPersona, NULL, offsetof( ChallengeGenerals, m_position[3] ) },
-	{ "GeneralPersona4", ChallengeGenerals::parseGeneralPersona, NULL, offsetof( ChallengeGenerals, m_position[4] ) },
-	{ "GeneralPersona5", ChallengeGenerals::parseGeneralPersona, NULL, offsetof( ChallengeGenerals, m_position[5] ) },
-	{ "GeneralPersona6", ChallengeGenerals::parseGeneralPersona, NULL, offsetof( ChallengeGenerals, m_position[6] ) },
-	{ "GeneralPersona7", ChallengeGenerals::parseGeneralPersona, NULL, offsetof( ChallengeGenerals, m_position[7] ) },
-	{ "GeneralPersona8", ChallengeGenerals::parseGeneralPersona, NULL, offsetof( ChallengeGenerals, m_position[8] ) },
-	{ "GeneralPersona9", ChallengeGenerals::parseGeneralPersona, NULL, offsetof( ChallengeGenerals, m_position[9] ) },
-	{ "GeneralPersona10", ChallengeGenerals::parseGeneralPersona, NULL, offsetof( ChallengeGenerals, m_position[10] ) },
-	{ "GeneralPersona11", ChallengeGenerals::parseGeneralPersona, NULL, offsetof( ChallengeGenerals, m_position[11] ) },
-	{ 0, ChallengeGenerals::parseMisnamedPersona, NULL, 0 }	// catch-all, and the end of the table
+	{ 0, ChallengeGenerals::parsePersonaBlock, NULL, 0 }
 };
 
 
@@ -155,24 +142,28 @@ void INI::parseChallengeModeDefinition( INI* ini )
 	}
 }
 
-const GeneralPersona* ChallengeGenerals::getPlayerGeneralByCampaignName( AsciiString name ) const 
+const GeneralPersona* ChallengeGenerals::getPlayerGeneralByCampaignName( AsciiString name, AsciiString player ) const
 {
-	for (Int i = 0; i < NUM_GENERALS; i++)
+	// Multiple templates can share a ladder. Prefer the selected one on load.
+	const GeneralPersona *first = NULL;
+	for (const GeneralPersona &persona : m_position)
 	{
-		AsciiString campaignName = m_position[i].getCampaign();
-		if (campaignName.compareNoCase( name.str() ) == 0)
-			return &m_position[i];
+		if (persona.getCampaign().isEmpty() || persona.getCampaign().compareNoCase(name.str()) != 0) continue;
+		if (!first) first = &persona;
+		if (player.isNotEmpty() && persona.getPlayerTemplateName().compareNoCase(player.str()) == 0)
+			return &persona;
 	}
+	if (first) return first;
 	DEBUG_ASSERTCRASH(NULL, ("Can't find General by Campaign Name"));
 	return NULL;
 }
 
 const GeneralPersona* ChallengeGenerals::getGeneralByGeneralName( AsciiString name ) const
 {
-	for (Int i = 0; i < NUM_GENERALS; i++)
+	for (Int i = 0; i < MAX_CHALLENGE_PERSONAS; i++)
 	{
 		AsciiString generalName = m_position[i].getBioName();
-		if (generalName.compareNoCase( name.str() ) == 0)
+		if (generalName.isNotEmpty() && generalName.compareNoCase( name.str() ) == 0)
 			return &m_position[i];
 	}
 	return NULL;
@@ -180,10 +171,10 @@ const GeneralPersona* ChallengeGenerals::getGeneralByGeneralName( AsciiString na
 
 const GeneralPersona* ChallengeGenerals::getGeneralByTemplateName( AsciiString name ) const
 {
-	for (Int i = 0; i < NUM_GENERALS; i++)
+	for (Int i = 0; i < MAX_CHALLENGE_PERSONAS; i++)
 	{
 		AsciiString templateName = m_position[i].getPlayerTemplateName();
-		if (templateName.compareNoCase( name.str() ) == 0)
+		if (templateName.isNotEmpty() && templateName.compareNoCase( name.str() ) == 0)
 			return &m_position[i];
 	}
 	return NULL;

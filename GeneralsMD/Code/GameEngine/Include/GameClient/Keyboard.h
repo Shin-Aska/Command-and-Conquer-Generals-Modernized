@@ -117,6 +117,8 @@ public:
 	// access methods for key data
 	void resetKeys( void );												///< reset the state of the keys
 	KeyboardIO *getFirstKey( void );							///< get first key ready for processing
+	/// A blocking input loop handled this press outside the message stream.
+	void consumeKeyUntilRelease( KeyDefType key ) { m_consumedKey = key; }
 	void setKeyStatusData( UnsignedByte key, 
 												 KeyboardIO::StatusType data );   ///< set key status
 	WideChar translateKey( WideChar keyCode );		///< translte key code to printable UNICODE char
@@ -164,6 +166,7 @@ protected:
 
 	} m_keyNames[ KEY_NAMES_COUNT ];
 	UnsignedInt m_inputFrame;  ///< frame input was gathered on
+	KeyDefType m_consumedKey = KEY_NONE;
 
 };  // end Keyboard
 

@@ -76,6 +76,48 @@ Text adaptLine(Text line)
     return line;
 }
 
+// Bind the shipped chapter buttons to real campaigns. MenuSlot only chooses a
+// native menu entry. Scripts, saves and progression keep Reborn's own IDs.
+void adaptCampaign(Text &line, const Text &field, bool &inMission)
+{
+    if (field == "campaign") {
+        struct Binding { Text button, slot; };
+        static const std::map<Text,Binding> buttons = {
+            {"usa",{"ButtonUSA",{}}}, {"gla",{"ButtonGLA",{}}}, {"china",{"ButtonChina",{}}},
+            {"usa_gen",{"ButtonUSAGen","GEN_USA"}}, {"gla_gen",{"ButtonGLAGen","GEN_GLA"}},
+            {"china_gen",{"ButtonChinaGen","GEN_CHINA"}}, {"training",{"ButtonTRAINING","TRAINING"}}
+        };
+        auto it = buttons.find(key(word(line,1)));
+        if (it != buttons.end()) {
+            line += "\n  ChapterButton = " + it->second.button;
+            if (!it->second.slot.empty()) line += "\n  MenuSlot = " + it->second.slot;
+        }
+    }
+    if (field == "mission") inMission = true;
+    if (field == "end") inMission = false;
+    if (!inMission) return;
+
+    // PlayerFaction on the campaign itself is a separate, standard field.
+    static const std::map<Text,Text> fields = {
+        {"displayname","ChapterName"}, {"locationnamelabelcm","ChapterLocation"},
+        {"playerfaction","ChapterPlayer"}, {"allyfaction1","ChapterAlly"},
+        {"enemyfaction1","ChapterEnemy"}, {"enemyfaction2","ChapterEnemy2"}
+    };
+    if (auto it = fields.find(field); it != fields.end())
+        line = it->second + " = " + word(line,1);
+    if (field == "worldmapmarkerx" || field == "worldmapmarkery") {
+        // Approximate the marker grid as 400 x 256, then scale with the layout.
+        const bool x = field == "worldmapmarkerx";
+        const int extent = x ? 400 : 256;
+        std::istringstream input(word(line,1));
+        int value;
+        line.clear();
+        if (input >> value && value >= 0 && value <= extent)
+            line = Text(x ? "ChapterMarkerX" : "ChapterMarkerY") + " = " +
+                   std::to_string((value*100 + extent/2)/extent) + "%";
+    }
+}
+
 // Keep block order and repeated keys (notably animations, weapon sets and sounds).
 // These are the nested blocks in the Reborn object and mapped-image grammars.
 struct Node {
@@ -268,25 +310,20 @@ void adaptReborn(Files &files)
             for (auto &node : nodes) index[key(word(node.header,1))] = &node;
         } else {
             Text raw, result;
-            bool skip = false;
+            bool skip = false, inMission = false;
             while (std::getline(in,raw)) {
                 Text line = adaptLine(raw);
                 if (path == "data/ini/objectcreationlist.ini" && key(word(line)) == "hidesubobject")
                     line.clear();
-                // The original challenge screen has twelve entries (0 through 11).
                 const Text block = key(word(line));
-                static const std::set<Text> chapters = {
-                    "displayname", "playerfaction", "enemyfaction1", "enemyfaction2", "allyfaction1",
-                    "worldmapmarkerx", "worldmapmarkery", "locationnamelabelcm"
-                };
+                if (path == "data/ini/campaign.ini") adaptCampaign(line,block,inMission);
                 static const std::set<Text> commands = {
                     "begin_power_mode", "end_power_mode", "increase_observer_stats_font",
                     "decrease_observer_stats_font", "increase_observer_notification_font",
                     "decrease_observer_notification_font"
                 };
-                if (path == "data/ini/campaign.ini" && chapters.count(block)) line.clear();
                 if ((block == "commandmap" && commands.count(key(word(line,1)))) ||
-                    block == "generalpersona12" || (block == "mousecursor" &&
+                    (block == "mousecursor" &&
                     (key(word(line,1)) == "cantpower" || key(word(line,1)) == "powermode"))) skip = true;
                 if (!skip) result += line;
                 if (block == "end") skip = false;

@@ -196,6 +196,9 @@ include_directories(${CMAKE_CURRENT_SOURCE_DIR}/Libraries/Include)
 # fetches them before it configures; say so here rather than let the generator report a missing
 # source file per library.
 set(VENDORED
+    ${LIBSRC}/Archive/libarchive/libarchive/archive_read_support_format_rar5.c
+    ${LIBSRC}/Archive/xz/src/liblzma/api/lzma.h
+    ${LIBSRC}/Archive/bzip2/bzlib.c
     ${COMP}/ZLib/deflate.c
     ${COMP}/LZHCompress/CompLibSource/Lzhl.cpp
     # The GameSpy SDK is built everywhere since B6 (see "gamespy" below).
@@ -637,6 +640,8 @@ target_link_libraries(wwsaveload PRIVATE wwdebug wwlib wwmath)
 # (the native Direct3D 11 backend's switchboard). SDL callers dispatch through their adapter
 # directly, without linking placeholder Direct3D 11 implementations.
 set(ZH_WW3D2_SOURCES
+  ${WW}/WW3D2/treecanopy.cpp ${WW}/WW3D2/treecanopyw3d.cpp
+  ${WW}/WW3D2/automeshlod.cpp ${WW}/WW3D2/automeshlodcache.cpp ${WW}/WW3D2/meshdetail.cpp
   ${WW}/WW3D2/aabtree.cpp ${WW}/WW3D2/aabtreebuilder.cpp ${WW}/WW3D2/agg_def.cpp
   ${WW}/WW3D2/animatedsoundmgr.cpp ${WW}/WW3D2/animobj.cpp ${WW}/WW3D2/assetmgr.cpp
   ${WW}/WW3D2/assetstatus.cpp ${WW}/WW3D2/bitmaphandler.cpp ${WW}/WW3D2/bmp2d.cpp
@@ -962,6 +967,7 @@ endif()
 # The reusable renderer is independent of the platform audio/input/game setup below.
 if(ZH_BUILD_SDL_GPU)
   zh_add_sdl_gpu_renderer()
+  get_target_property(_zh_sidecar sdlgpu ZH_SDL_GPU_HAS_VULKAN_SIDECAR)
 endif()
 
 # Platform audio and fonts remain independent of the renderer backend.
@@ -1051,9 +1057,8 @@ endif()
 
 set(GE ${CMAKE_CURRENT_SOURCE_DIR}/GameEngine)
 
-# The source tree is a frozen 2003 snapshot, so a glob cannot go stale the way
-# it would in a live project - and 580 explicit paths would drown this file.
-file(GLOB_RECURSE GAMEENGINE_SOURCES ${GE}/Source/*.cpp)
+# Pick up new engine sources in existing build directories too.
+file(GLOB_RECURSE GAMEENGINE_SOURCES CONFIGURE_DEPENDS ${GE}/Source/*.cpp)
 
 # On disk but absent from GameEngine.dsp, i.e. never in the shipping build:
 # dead experiments (SimplePlayer, urlLaunch, VideoStream), an older copy of
@@ -1139,14 +1144,20 @@ file(GLOB_RECURSE ZH_ONLINE_SOURCES ${GE}/Source/GameNetwork/GeneralsOnline/*.cp
 list(REMOVE_ITEM GAMEENGINE_SOURCES ${ZH_ONLINE_SOURCES})
 
 # Data-only mod support is shared by both native launchers and the fixture tests.
-add_library(zhmods STATIC Mods/ModManager.cpp Mods/Import.cpp Mods/Water.cpp Mods/Reborn.cpp
-            Mods/Bzip.cpp Mods/Lzma.cpp Mods/Rar.cpp Mods/SmartInstall.cpp)
+include(cmake/ArchiveReaders.cmake)
+add_library(zhmods STATIC Mods/ModManager.cpp Mods/Storage.cpp Mods/Import.cpp Mods/Detection.cpp
+            Mods/Water.cpp Mods/Reborn.cpp Mods/Redux.cpp Mods/Revolution.cpp
+            Mods/ArchiveReader.cpp Mods/Bzip.cpp Mods/Deflate64.cpp Mods/LegacyInno.cpp Mods/Lzma.cpp
+            Mods/Rar.cpp Mods/SmartInstall.cpp)
 set_target_properties(zhmods PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
 target_compile_definitions(zhmods PRIVATE Z_PREFIX)
 target_include_directories(zhmods PRIVATE ${GE}/Include ${WW}/WWLib ${WW}/WW3D2 ${COMP})
-target_link_libraries(zhmods PRIVATE compression wwlib)
+target_link_libraries(zhmods PRIVATE compression wwlib archive_static)
 if(WIN32)
   target_link_libraries(zhmods PRIVATE shell32)
+else()
+  find_package(Iconv REQUIRED)
+  target_link_libraries(zhmods PRIVATE Iconv::Iconv)
 endif()
 
 add_executable(test_modmanager Tests/test_modmanager.cpp)
@@ -1158,8 +1169,14 @@ if(ZH_PLATFORM_WINDOWS)
   target_link_libraries(test_modmanager PRIVATE winsteam)
 endif()
 add_test(NAME test_modmanager COMMAND test_modmanager)
+add_test(NAME test_package_formats COMMAND test_modmanager --package-formats)
 add_test(NAME test_mod_fixtures COMMAND test_modmanager --fixtures)
-set_tests_properties(test_mod_fixtures PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 600)
+add_test(NAME test_direct_mod_fixtures COMMAND test_modmanager --direct-fixtures)
+add_test(NAME test_sim_mod_fixtures COMMAND test_modmanager --sim-fixtures)
+add_test(NAME test_profile_fixtures COMMAND test_modmanager --profile-fixtures)
+add_test(NAME test_patch_fixtures COMMAND test_modmanager --patch-fixtures)
+set_tests_properties(test_mod_fixtures test_direct_mod_fixtures test_sim_mod_fixtures test_profile_fixtures test_patch_fixtures
+  PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 900)
 
 add_library(gameengine STATIC ${ZH_NOT_YET_PORTABLE} ${GAMEENGINE_SOURCES})
 target_link_libraries(gameengine PUBLIC game_renderer_config zhmods)
@@ -1529,20 +1546,15 @@ if(ZH_GAME_RENDERER STREQUAL "SDL_GPU")
   file(GLOB POSIXD3D9_SOURCES ${ZH_LEGACY_RENDER_DIR}/*.cpp)
   # The engine scene bridges belong to w3ddevice, above this low-level adapter.
   list(FILTER POSIXD3D9_SOURCES EXCLUDE REGEX "/SdlHazardCloud[^/]*\\.cpp$")
-  list(FILTER POSIXD3D9_SOURCES EXCLUDE REGEX "/SdlReachOverlay[^/]*\\.cpp$")
+  list(FILTER POSIXD3D9_SOURCES EXCLUDE REGEX "/Sdl(ReachOverlay[^/]*|SceneShaderWarmup)\\.cpp$")
   add_library(posixd3d9 STATIC ${POSIXD3D9_SOURCES}
     ${CMAKE_CURRENT_SOURCE_DIR}/GameEngineDevice/Source/W3DDevice/GameClient/ParticleGpuShader.cpp)
   set_target_properties(posixd3d9 PROPERTIES CXX_STANDARD 17)
   target_link_libraries(posixd3d9 PUBLIC game_renderer_config)
-  get_target_property(_zh_sidecar sdlgpu ZH_SDL_GPU_HAS_VULKAN_SIDECAR)
-  if(_zh_sidecar)
-    # PosixDevice9 has capability-specific members, so every adapter caller needs this definition.
-    target_compile_definitions(posixd3d9 PUBLIC ZH_SDL_GPU_VULKAN_SIDECAR=1)
-  endif()
   target_include_directories(posixd3d9 PUBLIC ${ZH_POSIX_D3D9_INCLUDE}
     PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/GameEngineDevice/Include
             ${CMAKE_CURRENT_SOURCE_DIR}/GameEngine/Include
-            ${CMAKE_CURRENT_SOURCE_DIR}/GameEngineDevice/Source/Renderer/SDL3 ${CMAKE_CURRENT_BINARY_DIR}/sdlgpu-sidecar)
+            ${CMAKE_CURRENT_SOURCE_DIR}/GameEngineDevice/Source/Renderer/SDL3)
   target_link_libraries(posixd3d9 PUBLIC ZH::SdlGpu
     PRIVATE sdl3shadercompile engineshader ffshader ffvertex postprocess)
 
@@ -1598,13 +1610,26 @@ if(ZH_GAME_RENDERER STREQUAL "SDL_GPU")
   target_link_libraries(sdl_gpu_frame_selfcheck PRIVATE posixd3d9 SDL3::SDL3-static)
   add_test(NAME sdl_gpu_frame_selfcheck COMMAND sdl_gpu_frame_selfcheck)
 
+  if(ZH_SDL_GPU_DRIVER STREQUAL "vulkan")
+    # Exercise the clean ocean across heading resets and live edits in its own process.
+    add_test(NAME sdl_water_reservoir_fft COMMAND sdl_gpu_frame_selfcheck --water-fft-only)
+    set_tests_properties(sdl_water_reservoir_fft PROPERTIES SKIP_RETURN_CODE 77
+      ENVIRONMENT "ZH_WATER_CLEAN=1;ZH_WATER_TUNING=1;ZH_WATER_CLEAN_TRAVEL_MODE=auto")
+    if(ZH_PLATFORM_LINUX)
+      set_property(TEST sdl_water_reservoir_fft APPEND PROPERTY ENVIRONMENT "SDL_VIDEO_DRIVER=offscreen")
+    endif()
+  endif()
+
   if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-    add_test(NAME sdl_water_compute_fft COMMAND ${CMAKE_COMMAND} -E env --unset=ZH_WATER_COMPUTE_FFT
-      $<TARGET_FILE:sdl_gpu_frame_selfcheck> --water-compute-fft)
-    set_tests_properties(sdl_water_compute_fft PROPERTIES SKIP_RETURN_CODE 77 ENVIRONMENT "SDL_VIDEO_DRIVER=offscreen")
     add_test(NAME sdl_water_raster_fft COMMAND sdl_gpu_frame_selfcheck --water-raster-fft)
     set_tests_properties(sdl_water_raster_fft PROPERTIES SKIP_RETURN_CODE 77
       ENVIRONMENT "SDL_VIDEO_DRIVER=offscreen;ZH_WATER_COMPUTE_FFT=0")
+  endif()
+
+  if(_zh_sidecar AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_test(NAME sdl_water_compute_fft COMMAND ${CMAKE_COMMAND} -E env --unset=ZH_WATER_COMPUTE_FFT
+      $<TARGET_FILE:sdl_gpu_frame_selfcheck> --water-compute-fft)
+    set_tests_properties(sdl_water_compute_fft PROPERTIES SKIP_RETURN_CODE 77 ENVIRONMENT "SDL_VIDEO_DRIVER=offscreen")
 
     # Explicit opt-in hardware proof: no window/assets; manual --require-rtx4060 asserts the proof GPU.
     add_executable(test_hardware_sun_shadow ${CMAKE_CURRENT_SOURCE_DIR}/Tests/test_hardware_sun_shadow.cpp)
@@ -1623,7 +1648,8 @@ if(ZH_GAME_RENDERER STREQUAL "SDL_GPU")
   target_link_libraries(test_water_path_gpu PRIVATE posixd3d9 SDL3::SDL3-static wwmath wwsaveload wwlib wwdebug)
   add_test(NAME test_water_path_gpu COMMAND test_water_path_gpu)
   set_tests_properties(test_water_path_gpu PROPERTIES SKIP_RETURN_CODE 77)
-  if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  if(_zh_sidecar AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    target_compile_definitions(test_water_path_gpu PRIVATE ZH_TEST_VULKAN_RAY_QUERIES=1)
     add_test(NAME test_hardware_water_reflection COMMAND test_water_path_gpu --hardware)
     set_tests_properties(test_hardware_water_reflection PROPERTIES SKIP_RETURN_CODE 77)
     add_test(NAME test_hardware_water_path COMMAND test_water_path_gpu --hardware-path)
@@ -1684,14 +1710,6 @@ if(ZH_GAME_RENDERER STREQUAL "SDL_GPU")
   if(ZH_PLATFORM_WINDOWS)
     set_tests_properties(test_renderer_startup test_renderer_startup_gpu PROPERTIES
       ENVIRONMENT "ZH_USER_DATA_DIR=${CMAKE_BINARY_DIR}/test-renderer-startup")
-  elseif(ZH_PLATFORM_LINUX)
-    # Only the recovery test needs a window surface. Leave other GPU tests
-    # offscreen and let local desktop runs use SDL's usual driver selection.
-    set(ZH_TEST_WINDOW_DRIVER "" CACHE STRING "SDL video driver for windowed GPU tests")
-    if(ZH_TEST_WINDOW_DRIVER)
-      set_property(TEST test_renderer_startup_gpu APPEND PROPERTY ENVIRONMENT
-        "SDL_VIDEO_DRIVER=${ZH_TEST_WINDOW_DRIVER}")
-    endif()
   endif()
 
   add_executable(test_renderer_lighting ${CMAKE_CURRENT_SOURCE_DIR}/Tests/test_renderer_lighting.cpp)
@@ -1705,6 +1723,16 @@ if(ZH_GAME_RENDERER STREQUAL "SDL_GPU")
   add_test(NAME test_renderer_lighting COMMAND test_renderer_lighting)
   add_test(NAME test_renderer_lighting_gpu COMMAND test_renderer_lighting --gpu)
   set_tests_properties(test_renderer_lighting_gpu PROPERTIES SKIP_RETURN_CODE 77 RUN_SERIAL TRUE)
+
+  add_executable(test_large_mesh_loader ${CMAKE_CURRENT_SOURCE_DIR}/Tests/test_large_mesh_loader.cpp)
+  set_target_properties(test_large_mesh_loader PROPERTIES CXX_STANDARD 17)
+  target_include_directories(test_large_mesh_loader PRIVATE ${ZH_LEGACY_RENDER_DIR})
+  target_link_libraries(test_large_mesh_loader PRIVATE w3ddevice ww3d2
+    $<$<BOOL:${ZH_PLATFORM_POSIX}>:posixdevice> gameengine SDL3::SDL3-static test_harness)
+  if(MINGW)
+    target_link_options(test_large_mesh_loader PRIVATE -static-libstdc++)
+  endif()
+  add_test(NAME test_large_mesh_loader COMMAND test_large_mesh_loader)
 
   if(ZH_PLATFORM_LINUX)
     add_executable(test_renderer_ordered ${CMAKE_CURRENT_SOURCE_DIR}/Tests/test_renderer_ordered.cpp)
@@ -2077,7 +2105,8 @@ if(ZH_GAME_RENDERER STREQUAL "SDL_GPU")
   target_sources(w3ddevice PRIVATE
     ${ZH_LEGACY_RENDER_DIR}/SdlReachOverlay.cpp
     ${ZH_LEGACY_RENDER_DIR}/SdlReachOverlayShader.cpp
-    ${ZH_LEGACY_RENDER_DIR}/SdlReachOverlayAdapter.cpp)
+    ${ZH_LEGACY_RENDER_DIR}/SdlReachOverlayAdapter.cpp
+    ${ZH_LEGACY_RENDER_DIR}/SdlSceneShaderWarmup.cpp)
   set_source_files_properties(${CMAKE_CURRENT_SOURCE_DIR}/GameEngineDevice/Source/W3DDevice/GameClient/SdlGpuParticlesAdapter.cpp
     PROPERTIES INCLUDE_DIRECTORIES "${ZH_LEGACY_RENDER_DIR}")
   set_target_properties(w3ddevice PROPERTIES CXX_STANDARD 17)
@@ -2824,8 +2853,13 @@ target_include_directories(test_optional_render_allocation PRIVATE ${CMAKE_CURRE
 find_package(Threads REQUIRED)
 target_link_libraries(test_water_shore_work PRIVATE Threads::Threads)
 
-add_lib_test(test_projected_shadow_gpu)
-target_include_directories(test_projected_shadow_gpu PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/GameEngineDevice/Include)
+foreach(name test_projected_shadow_gpu test_shadow_volume_proxy test_shadow_volume_adjacency test_w3d_model_lod)
+  add_lib_test(${name})
+  target_include_directories(${name} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/GameEngineDevice/Include)
+endforeach()
+target_sources(test_w3d_model_lod PRIVATE ${WW}/WW3D2/automeshlod.cpp ${WW}/WW3D2/automeshlodcache.cpp)
+target_include_directories(test_w3d_model_lod PRIVATE ${WW}/WW3D2)
+target_link_libraries(test_w3d_model_lod PRIVATE Threads::Threads)
 # W3DDevice/GameClient/TerrainRelief.h: the Ground Relief option's relief, made from the terrain atlas.
 add_lib_test(test_terrain_relief)
 target_include_directories(test_terrain_relief PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/GameEngineDevice/Include)
@@ -2838,6 +2872,9 @@ target_include_directories(test_terrain_skirt PRIVATE ${CMAKE_CURRENT_SOURCE_DIR
 # W3DDevice/GameClient/FractureCore.h: the pre-fractured structures' files and the holes a hit knocks in.
 add_lib_test(test_fracture)
 target_include_directories(test_fracture PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/GameEngineDevice/Include)
+add_lib_test(test_tree_canopy)
+target_include_directories(test_tree_canopy PRIVATE ${WW}/WW3D2)
+target_sources(test_tree_canopy PRIVATE ${WW}/WW3D2/treecanopy.cpp)
 # W3DDevice/GameClient/FoliagePlacement.h: where the GroundFoliage option's grass tufts stand.
 add_lib_test(test_foliage_placement)
 target_include_directories(test_foliage_placement PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/GameEngineDevice/Include)
@@ -3087,6 +3124,7 @@ add_lib_test(test_gameengine gameengine ARGS --exclude=every_start_reaches_its_m
 target_compile_definitions(test_gameengine PRIVATE ZH_CODE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
 if(ZH_GAME_RENDERER STREQUAL "SDL_GPU" AND ZH_SDL_GPU_DRIVER STREQUAL "vulkan")
   # Run the release options checks without starting a game or requiring retail data.
+  add_test(NAME vulkan_options_adapters COMMAND test_gameengine graphics_adapter_)
   add_test(NAME vulkan_options_msaa COMMAND test_gameengine msaa_)
   add_test(NAME vulkan_options_shadows COMMAND test_gameengine vulkan_graphics_options_)
   add_test(NAME vulkan_options_presets COMMAND test_gameengine graphics_quality_slider)
@@ -3136,6 +3174,38 @@ if(ZH_GAME_DATA)
 else()
   set_tests_properties(test_terrain_golden PROPERTIES ENVIRONMENT "ZH_DATA_DIR=${CMAKE_CURRENT_SOURCE_DIR}/../Run")
 endif()
+if(TARGET sdl3shadercompile)
+  add_lib_test(test_shader_cache sdl3shadercompile)
+  set_target_properties(test_shader_cache PROPERTIES CXX_STANDARD 17)
+  if(_zh_sidecar)
+    file(STRINGS ${LIBSRC}/SDL3/src/gpu/vulkan/SDL_gpu_vulkan.c _zh_pipeline_cache
+      REGEX "include.*SDL_gpu_vulkan_pipeline_cache.inc")
+    # Compile the private driver into a separate process. The test overrides
+    # only that device's function table to exercise errors with a live driver.
+    file(STRINGS ${LIBSRC}/SDL3/src/gpu/vulkan/SDL_gpu_vulkan.c _zh_failure_guard
+      REGEX "define GM_VULKAN_TERMINAL_FAILURE")
+    if(_zh_failure_guard)
+      add_executable(test_sdl_vulkan_failure ${TESTS}/test_sdl_vulkan_failure.c)
+      set_target_properties(test_sdl_vulkan_failure PROPERTIES C_STANDARD 17)
+      target_link_libraries(test_sdl_vulkan_failure PRIVATE SDL3::SDL3-static)
+      target_compile_definitions(test_sdl_vulkan_failure PRIVATE $<TARGET_PROPERTY:SDL3-static,COMPILE_DEFINITIONS>)
+      target_include_directories(test_sdl_vulkan_failure PRIVATE $<TARGET_PROPERTY:SDL3-static,INCLUDE_DIRECTORIES>)
+      add_test(NAME test_sdl_vulkan_failure COMMAND test_sdl_vulkan_failure)
+      set_tests_properties(test_sdl_vulkan_failure PROPERTIES SKIP_RETURN_CODE 77 RUN_SERIAL TRUE TIMEOUT 90)
+    else()
+      message(WARNING "SDL3 lacks Vulkan failure handling. Refresh the renderer sources with Tools/vendor.sh --sdl-gpu-only.")
+    endif()
+    if(_zh_pipeline_cache)
+      add_lib_test(test_vulkan_pipeline_cache sdl3shadercompile)
+      target_include_directories(test_vulkan_pipeline_cache PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/sdlgpu-sidecar)
+      set_target_properties(test_vulkan_pipeline_cache PROPERTIES CXX_STANDARD 17)
+      set_tests_properties(test_vulkan_pipeline_cache PROPERTIES SKIP_RETURN_CODE 77 RUN_SERIAL TRUE)
+    else()
+      message(WARNING "SDL3 lacks the Vulkan pipeline cache patch. Refresh the renderer sources with Tools/vendor.sh --sdl-gpu-only.")
+    endif()
+  endif()
+endif()
+
 # T1c (defect 17): the water grid's step, moved to the top of each logic frame, against the original
 # code's output under EA's one-pass-per-frame loop (Tests/water_grid_oracle.cpp), under catch-up too.
 if(ZH_PLATFORM_LINUX)
@@ -3153,6 +3223,11 @@ add_lib_test(test_clean_fft_water)
 set_target_properties(test_clean_fft_water PROPERTIES CXX_STANDARD 17)
 add_lib_test(test_clean_water_depth)
 set_target_properties(test_clean_water_depth PROPERTIES CXX_STANDARD 17)
+if(TARGET sdlgpu)
+  add_lib_test(test_water_interactions sdlgpu)
+  target_include_directories(test_water_interactions PRIVATE ${GED}/Include ${GED}/Include/Renderer/SDL3)
+  set_target_properties(test_water_interactions PROPERTIES CXX_STANDARD 17)
+endif()
 
 add_lib_test(test_water_wave_heading)
 set_target_properties(test_water_wave_heading PROPERTIES CXX_STANDARD 17)
@@ -3617,6 +3692,58 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME test_mod_game COMMAND "${Python3_EXECUTABLE}" -B
       "${TESTS}/run_mod_check.py" "${_mod_test_game}" $<TARGET_FILE:test_modmanager> "${CMAKE_BINARY_DIR}/overlay")
     set_tests_properties(test_mod_game PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 1800 RUN_SERIAL TRUE)
+    add_test(NAME test_mod_bridge_save COMMAND "${Python3_EXECUTABLE}" -B
+      "${TESTS}/run_mod_check.py" "${_mod_test_game}" $<TARGET_FILE:test_modmanager> "${CMAKE_BINARY_DIR}/overlay" --bridge-save)
+    set_tests_properties(test_mod_bridge_save PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 600 RUN_SERIAL TRUE)
+    if(ZH_GAME_DATA)
+      set_tests_properties(test_mod_bridge_save PROPERTIES ENVIRONMENT "ZH_DATA_DIR=${ZH_GAME_DATA}")
+    endif()
+    if(ZH_PLATFORM_LINUX)
+      add_test(NAME test_infantry_turning COMMAND "${Python3_EXECUTABLE}" -B
+        "${TESTS}/run_infantry_turn_check.py" "${_mod_test_game}" "${CMAKE_BINARY_DIR}/overlay")
+      set_tests_properties(test_infantry_turning PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
+      if(ZH_GAME_DATA)
+        set_tests_properties(test_infantry_turning PROPERTIES ENVIRONMENT "ZH_DATA_DIR=${ZH_GAME_DATA}")
+      endif()
+      # CTest runs on Ubuntu after the Sniper build container exits. Let the
+      # space probe use CC or cc on the host where it loads the helper.
+      add_test(NAME test_mod_enospc COMMAND "${Python3_EXECUTABLE}" -B
+        "${TESTS}/run_mod_enospc_check.py" $<TARGET_FILE:test_modmanager>)
+      set_tests_properties(test_mod_enospc PROPERTIES SKIP_RETURN_CODE 77)
+    endif()
+    if(ZH_PLATFORM_LINUX AND ZH_GAME_RENDERER STREQUAL "SDL_GPU")
+      add_test(NAME test_auto_building COMMAND "${Python3_EXECUTABLE}" -B
+        "${TESTS}/run_auto_building_check.py" "${_mod_test_game}" "${CMAKE_BINARY_DIR}/overlay")
+      set_tests_properties(test_auto_building PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 1200 RUN_SERIAL TRUE)
+      add_test(NAME test_campaign_shroud COMMAND "${Python3_EXECUTABLE}" -B
+        "${TESTS}/run_campaign_shroud_check.py" "${_mod_test_game}" "${CMAKE_BINARY_DIR}/overlay")
+      set_tests_properties(test_campaign_shroud PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 360 RUN_SERIAL TRUE)
+      add_test(NAME test_mod_profile_ui COMMAND "${Python3_EXECUTABLE}" -B
+        "${TESTS}/run_mod_check.py" "${_mod_test_game}" $<TARGET_FILE:test_modmanager> "${CMAKE_BINARY_DIR}/overlay" --profiles)
+      add_test(NAME test_mod_campaign_ui COMMAND "${Python3_EXECUTABLE}" -B
+        "${TESTS}/run_mod_check.py" "${_mod_test_game}" $<TARGET_FILE:test_modmanager> "${CMAKE_BINARY_DIR}/overlay" --campaigns)
+      set_tests_properties(test_mod_profile_ui test_mod_campaign_ui PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 360 RUN_SERIAL TRUE)
+      if(ZH_GAME_DATA)
+        set_tests_properties(test_mod_profile_ui test_mod_campaign_ui test_auto_building test_campaign_shroud
+          PROPERTIES ENVIRONMENT "ZH_DATA_DIR=${ZH_GAME_DATA}")
+      endif()
+      add_test(NAME test_tdr_deployment COMMAND "${Python3_EXECUTABLE}" -B
+        "${TESTS}/run_tdr_deployment_check.py" "${_mod_test_game}" $<TARGET_FILE:test_modmanager> "${CMAKE_BINARY_DIR}/overlay")
+      set_tests_properties(test_tdr_deployment PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 1200 RUN_SERIAL TRUE)
+      add_test(NAME test_unified_commands COMMAND "${Python3_EXECUTABLE}" -B
+        "${TESTS}/run_unified_commands_check.py" "${_mod_test_game}" "${CMAKE_BINARY_DIR}/overlay")
+      set_tests_properties(test_unified_commands PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 360 RUN_SERIAL TRUE)
+      add_test(NAME test_campaign_water_preload COMMAND "${Python3_EXECUTABLE}" -B
+        "${TESTS}/run_water_preload_check.py" "${_mod_test_game}" "${CMAKE_BINARY_DIR}/overlay")
+      add_test(NAME test_campaign_water_breach COMMAND "${Python3_EXECUTABLE}" -B
+        "${TESTS}/run_water_preload_check.py" "${_mod_test_game}" "${CMAKE_BINARY_DIR}/overlay" --breach)
+      set_tests_properties(test_campaign_water_preload test_campaign_water_breach
+        PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 360 RUN_SERIAL TRUE)
+      if(ZH_GAME_DATA)
+        set_tests_properties(test_unified_commands test_campaign_water_preload test_campaign_water_breach
+          PROPERTIES ENVIRONMENT "ZH_DATA_DIR=${ZH_GAME_DATA}")
+      endif()
+    endif()
   endif()
   if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     add_executable(water_clean_defaults_probe ${TESTS}/water_clean_defaults_probe.cpp)
@@ -3661,6 +3788,8 @@ if(Python3_Interpreter_FOUND)
            COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/Tests/test_bigfile_extract.py)
   add_test(NAME test_portrait_pack
            COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/Tests/test_portrait_pack.py)
+  add_test(NAME test_classic_hud_art
+           COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/Tests/test_classic_hud_art.py)
   # Tools/artpack.py is the only guard on a rebuilt model batch, which the INI checksum no longer
   # covers; its selfcheck builds a model that breaks each rule and checks it is refused.
   add_test(NAME artpack_selfcheck
@@ -3899,6 +4028,17 @@ if(ZH_PLATFORM_POSIX)
       endif()
     endforeach()
   elseif(ZH_PLATFORM_LINUX)
+    # These tests need a window surface for swapchain recovery and failure cases.
+    # CI uses X11 under Xvfb when Lavapipe lacks VK_EXT_headless_surface.
+    set(ZH_TEST_WINDOW_DRIVER "" CACHE STRING "SDL video driver for windowed GPU tests")
+    if(ZH_TEST_WINDOW_DRIVER)
+      foreach(_zh_test test_renderer_startup_gpu test_sdl_vulkan_failure)
+        if(TEST ${_zh_test})
+          set_property(TEST ${_zh_test} APPEND PROPERTY ENVIRONMENT "SDL_VIDEO_DRIVER=${ZH_TEST_WINDOW_DRIVER}")
+        endif()
+      endforeach()
+    endif()
+
     foreach(_zh_test sdl_gpu_frame_selfcheck sdl_program_cache_selfcheck sdl_pipeline_state_selfcheck
                      posix_gpu_draw_selfcheck ffref_gpu_selfcheck ffref_capture_selfcheck test_sun_shadow_sorting test_renderer_ordered_gpu test_renderer_ordered_disabled_gpu
                      test_renderer_ordered_prepare_gpu test_renderer_ordered_shader_gpu test_renderer_ordered_pipeline_gpu

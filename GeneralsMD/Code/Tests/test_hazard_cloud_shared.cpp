@@ -114,7 +114,7 @@ void productionSnapshotsAreTransactional()
 	CHECK(moved.valid() && moved.width > full.width);
 	CHECK(std::find(moved.indices.begin(),moved.indices.end(),0) == moved.indices.end());
 	const auto stable = model.sources();
-	for (unsigned kind = 0; kind < 12; ++kind) {
+	for (unsigned kind = 0; kind < 15; ++kind) {
 		auto bad = sources; auto badBounds = bounds;
 		switch (kind) {
 		case 0: bad[1].id = 0; break;
@@ -129,6 +129,9 @@ void productionSnapshotsAreTransactional()
 		case 9: bad[1].field.radius = -1; break;
 		case 10: bad[1].seed = (std::numeric_limits<float>::infinity)(); break;
 		case 11: bad[1].field.density = 2; break;
+		case 12: bad[1].groundHeat = (std::numeric_limits<float>::quiet_NaN)(); break;
+		case 13: bad[1].groundHeat = 1.1f; break;
+		case 14: bad[1].field.palette = 0; bad[1].groundHeat = 1.f; break;
 		}
 		CHECK(!model.setSources(bad,badBounds));
 		sameSources(stable,model.sources());
@@ -146,6 +149,52 @@ void productionSnapshotsAreTransactional()
 TEST(shared_cloud_bins_retain_257_overlapping_fields) { uncappedBins(); }
 TEST(shared_cloud_bins_cover_all_129_distributed_supports) { binCoverageMatchesSupport(); }
 TEST(shared_cloud_snapshots_are_transactional) { productionSnapshotsAreTransactional(); }
+
+TEST(shared_cloud_water_mist_keeps_its_sampling_layers_between_impacts)
+{
+	S::Model model;
+	auto sources = fields(2, true);
+	const S::Bounds box = {-128, 0, 128, 256, 10, 95};
+	const std::vector<float> shore = {37, 37, 37.5f, 37};
+	for (auto &source : sources) {
+		source.field.ground.z = 37;
+		source.field.palette = 1;
+		source.fullHeight = source.field.height;
+		source.field.height = 5.77f;
+	}
+	for (float neighbour : {5.77f, 18.61f, 14.f, 8.f, 5.77f}) {
+		sources[1].field.height = neighbour;
+		CHECK(model.setSources(sources, box));
+		const auto volume = model.volumeBounds(shore);
+		CHECK_EQ(volume.minZ, 37.f);
+		CHECK_EQ(volume.maxZ, 37.5f + 18.61f);
+		CHECK_EQ(model.sources()[0].field.height, 5.77f);
+	}
+	sources[0].fullHeight = (std::numeric_limits<float>::infinity)();
+	CHECK(!model.setSources(sources, box));
+	sources[0].fullHeight = -1;
+	CHECK(!model.setSources(sources, box));
+}
+
+TEST(shared_cloud_samples_the_surface_only_for_ground_sources)
+{
+	S::Model model;
+	auto sources = fields(2, true);
+	const S::Bounds box = {-128, 0, 128, 256, 10, 120};
+	sources[0].field.ground.z = 37;
+	sources[1].terrain = false;
+	sources[1].field.ground.z = 70;
+	CHECK(model.setSources(sources, box));
+	const auto mixed = model.volumeBounds({37.f, 37.f, 40.f, 40.f});
+	CHECK_EQ(mixed.minZ, 37.f);
+	CHECK_EQ(mixed.maxZ, 70.f + sources[1].field.height);
+	sources[0].terrain = false;
+	CHECK(model.setSources(sources, box));
+	const auto raised = model.volumeBounds({0.f, 100.f});
+	CHECK_EQ(raised.minZ, 37.f);
+	CHECK_EQ(raised.maxZ, mixed.maxZ);
+	CHECK_EQ(model.volumeBounds({}).minZ, 37.f);
+}
 
 TEST(shared_cloud_capability_declines_without_a_backend)
 {

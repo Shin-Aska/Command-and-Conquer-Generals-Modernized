@@ -50,7 +50,8 @@ public:
     bool Finish(SdlGpuFrame &frame, const SdlTarget &scene, const SdlTarget &presentation,
         const SdlPostSceneInputs *beforePost = nullptr);
     bool Needs_BeforePost_Depth() const;
-    // OpaqueScene world AO precedes water; BeforeTransparent chain AO precedes particles.
+    // OpaqueScene applies world or chain AO before water. BeforeTransparent is
+    // the fallback for chain AO when the earlier pass did not run.
     // Both require an active, unresolved prepared main scene; chain AO additionally requires "ao".
     // Successful early occlusion is shared across phases and suppresses every final-chain AO entry.
     bool Apply_World_AO(SdlGpuFrame &frame, const SdlTarget &scene, const SdlPostSceneInputs &inputs);

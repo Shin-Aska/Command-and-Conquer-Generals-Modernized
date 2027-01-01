@@ -1605,6 +1605,7 @@ bool DX11BackendClass::Draw_Shadow_Casters(const ShadowCasterRun * runs, unsigne
 	unsigned bound_stride = 0;
 	unsigned bound_texture_offset = 0;
 	ID3D11Buffer * bound_indices = NULL;
+	DXGI_FORMAT bound_index_format = DXGI_FORMAT_UNKNOWN;
 	bool bound_strip = false;
 	bool states_known = false;
 	ShadowCasterKind bound_kind = SHADOW_CASTER_RIGID;
@@ -1644,9 +1645,10 @@ bool DX11BackendClass::Draw_Shadow_Casters(const ShadowCasterRun * runs, unsigne
 			bound_stride = stride;
 			bound_texture_offset = run.TextureOffset;
 		}
-		if (index == 0 || run.Indices != bound_indices) {
-			context->IASetIndexBuffer(run.Indices, DXGI_FORMAT_R16_UINT, 0);
+		if (run.Indices != bound_indices || run.IndexFormat != bound_index_format) {
+			context->IASetIndexBuffer(run.Indices, run.IndexFormat, 0);
 			bound_indices = run.Indices;
+			bound_index_format = run.IndexFormat;
 		}
 		if (index == 0 || run.Strip != bound_strip) {
 			context->IASetPrimitiveTopology(run.Strip
@@ -3866,13 +3868,19 @@ void DX11BackendClass::Upload_Constants()
 	}
 }
 
+// An additive light and the solid mesh share the outage program but need different constants.
+static const unsigned OUTAGE_LIGHT_BIT = 1u << 18; // above the eight bits of alpha reference
+
 // What the pixel block takes from the blend, and from the vertex format and the programs, which raise
 // no flag of their own: the look Draw_Effect picks, the multiply test that keeps the blast lights off
 // a pass multiplying what is under it, whether the program reads the scene's depth, and the alpha
 // reference, which the sun's caster pass answers by the blend switch.  The same key is the same block.
 unsigned DX11BackendClass::Pixel_Blend_Key() const
 {
-	return Draw_Effect() | (Multiplies_Below() ? 0x100u : 0u)
+	const unsigned effect = Draw_Effect();
+	const bool outageLight = effect == DRAW_EFFECT_OUTAGE && RenderStates.Get_Render_State(D3DRS_ALPHABLENDENABLE)
+		&& RenderStates.Get_Render_State(D3DRS_DESTBLEND) == D3DBLEND_ONE;
+	return effect | (outageLight ? OUTAGE_LIGHT_BIT : 0u) | (Multiplies_Below() ? 0x100u : 0u)
 		| (EngineShader_Reads_Scene_Depth(PixelProgram) ? 0x200u : 0u)
 		| ((RenderStates.Get_Render_State(D3DRS_ALPHAREF) & 0xffu) << 10);
 }
@@ -4029,6 +4037,8 @@ void DX11BackendClass::Upload_Pixel_Constants()
 			? 1.0f / static_cast<float>(ViewportHeight) : 0.0f;
 		memcpy(pixel_block.WorldFromClip, WorldFromClip, sizeof(pixel_block.WorldFromClip));
 		memcpy(pixel_block.DrawEffectParameters, DrawEffectNumbers, sizeof(DrawEffectNumbers));
+		if (HeldPixelBlendKey & OUTAGE_LIGHT_BIT)
+			pixel_block.DrawEffectParameters[3] = 0.0f;
 	}
 	// The ground's sun (TERRAIN_RELIGHT_SAMPLING) in the normal mapped fields nothing else reads.
 	if (relight) {

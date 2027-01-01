@@ -144,6 +144,11 @@ static const char *archiveBaseName(const AsciiString &path)
 	return name;
 }
 
+Bool ArchiveFileSystem::archiveNameMatches(const AsciiString& path, const char *expected)
+{
+	return expected && *expected && strcasecmp(archiveBaseName(path), expected) == 0;
+}
+
 static Int reforgedMountRank(const AsciiString &path)
 {
 	static const char *const baseArt[] = { "ReforgedTextures.big", "ReforgedNormals.big", "ReforgedTerrain.big" };

@@ -79,9 +79,7 @@ class StreamingArchiveFile : public RAMFile
 
 		File					*m_file;											///< The archive file that I came from
 		std::mutex		*m_archiveLock;								///< its ArchiveFile::m_readLock, held across each seek and read
-		Int						m_startingPos;								///< My starting position in the archive
-		Int						m_size;												///< My length
-		Int						m_curPos;											///< My current position.
+		Int64					m_startingPos;								///< My starting position in the archive
 		
 	public:
 		
@@ -93,7 +91,6 @@ class StreamingArchiveFile : public RAMFile
 		virtual void	close( void );																			///< Close the file
 		virtual Int		read( void *buffer, Int bytes );										///< Read the specified number of bytes in to buffer: See File::read
 		virtual Int		write( const void *buffer, Int bytes );							///< Write the specified number of bytes from the buffer: See File::write
-		virtual Int		seek( Int new_pos, seekMode mode = CURRENT );				///< Set file position: See File::seek
 		
 		// Ini's should not be parsed with streaming files, that's just dumb.
 		virtual void	nextLine(Char *buf = NULL, Int bufSize = 0) { DEBUG_CRASH(("Should not call nextLine on a streaming file.\n")); } 
@@ -102,11 +99,12 @@ class StreamingArchiveFile : public RAMFile
 		virtual Bool	scanString(AsciiString &newString) { DEBUG_CRASH(("Should not call scanString on a streaming file.\n")); return FALSE; } 
 
 		virtual Bool	open( File *file );																	///< Open file for fast RAM access
-		virtual Bool	openFromArchive(File *archiveFile, std::mutex &archiveLock, const AsciiString& filename, Int offset, Int size); ///< stream the given file's bytes at the given offset for the given size
+		Bool			openFromArchive(File *archiveFile, std::mutex &archiveLock, const AsciiString& filename, UnsignedInt offset, UnsignedInt size) override;
 		virtual Bool	copyDataToFile(File *localFile) { DEBUG_CRASH(("Are you sure you meant to copyDataToFile on a streaming file?")); return FALSE; }
 
-		virtual char* readEntireAndClose() { DEBUG_CRASH(("Are you sure you meant to readEntireAndClose on a streaming file?")); return NULL; }
-		virtual File* convertToRAMFile() { DEBUG_CRASH(("Are you sure you meant to readEntireAndClose on a streaming file?")); return this; }
+		// Oversized members are streamed even if the caller requested a RAM file.
+		char* readEntireAndClose() override { close(); return NULL; }
+		File* convertToRAMFile() override { return this; }
 };
 
 

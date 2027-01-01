@@ -5706,11 +5706,12 @@ void ScriptEngine::updateCountdownTimers( void )
 {
 	// Scripts continue during FREEZE_TIME, so carry their own game-time phase instead of
 	// deriving it from the world's frozen frame. Preserve retail-tick crossing semantics.
-	const Int denominator = 100 * LOGICFRAMES_PER_RETAIL_FRAME;
+	const Int denominator = GAME_SPEED_READ.retailPeriod;
+	const Int step = GAME_SPEED_READ.retailStep;
 	const Int phase = m_countdownTimerFrame;
-	const Int retailTicks = (phase + GAME_SPEED_PERCENT + denominator - 1) / denominator
+	const Int retailTicks = (phase + step + denominator - 1) / denominator
 		- (phase + denominator - 1) / denominator;
-	m_countdownTimerFrame = (UnsignedByte)((phase + GAME_SPEED_PERCENT) % denominator);
+	m_countdownTimerFrame = (UnsignedByte)((phase + step) % denominator);
 	for (Int i = 1; i < m_numCounters; ++i) {
 		TCounter &counter = m_counters[i];
 		counter.valueBeforeTick = counter.value;
@@ -7249,7 +7250,7 @@ void ScriptEngine::executeScript( Script *pScript )
 	Int delaySeconds = pScript->getDelayEvalSeconds();
 
 	if (delaySeconds>0) {
-		pScript->setFrameToEvaluate(TheGameLogic->getFrame()+delaySeconds*LOGICFRAMES_PER_GAME_SECOND);
+		pScript->setFrameToEvaluate(TheGameLogic->getFrame()+ConvertRetailFrames( delaySeconds * RETAIL_LOGICFRAMES_PER_SECOND ));
 	}
 #ifdef DEBUG_LOGGING
 #ifdef SPECIAL_SCRIPT_PROFILING
@@ -7603,7 +7604,7 @@ Bool ScriptEngine::isSpeechComplete( const AsciiString& testSpeech, Bool removeF
 		// which every machine has moved differently by now.
 		event.setIsLogicalAudio(TRUE);
 		Real audioLength = TheAudio->getAudioLengthMS(&event);
-		UnsignedInt frameCount = REAL_TO_UNSIGNEDINT(audioLength / MSEC_PER_LOGICFRAME_REAL);
+		UnsignedInt frameCount = REAL_TO_UNSIGNEDINT(audioLength / ( (Real)MSEC_PER_SECOND / SIMULATION_TICK_RATE ));
 
 		newPair.first = testSpeech;
 		newPair.second = frameCount + TheGameLogic->getFrame();
@@ -7639,7 +7640,7 @@ Bool ScriptEngine::isAudioComplete( const AsciiString& testAudio, Bool removeFro
 		AudioEventRTS event(testAudio);
 		event.setIsLogicalAudio(TRUE);	// see isSpeechComplete
 		Real audioLength = TheAudio->getAudioLengthMS(&event);
-		UnsignedInt frameCount = REAL_TO_UNSIGNEDINT(audioLength / MSEC_PER_LOGICFRAME_REAL);
+		UnsignedInt frameCount = REAL_TO_UNSIGNEDINT(audioLength / ( (Real)MSEC_PER_SECOND / SIMULATION_TICK_RATE ));
 
 		newPair.first = testAudio;
 		newPair.second = frameCount + TheGameLogic->getFrame();
@@ -9720,7 +9721,7 @@ void ScriptEngine::xfer( Xfer *xfer )
 	if (version >= 7)
 	{
 		xfer->xferUnsignedByte(&m_countdownTimerFrame);
-		if (m_countdownTimerFrame >= 100 * LOGICFRAMES_PER_RETAIL_FRAME)
+		if (m_countdownTimerFrame >= GAME_SPEED_READ.retailPeriod)
 			throw SC_INVALID_DATA;
 	}
 	else

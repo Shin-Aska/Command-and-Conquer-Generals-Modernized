@@ -109,9 +109,7 @@
 StreamingArchiveFile::StreamingArchiveFile()
 : m_file(NULL),
 	m_archiveLock(NULL),
-	m_startingPos(0),
-	m_size(0), 
-	m_curPos(0)
+	m_startingPos(0)
 {
 
 }
@@ -167,7 +165,7 @@ Bool StreamingArchiveFile::open( File *file )
 //============================================================================
 // StreamingArchiveFile::openFromArchive
 //============================================================================
-Bool StreamingArchiveFile::openFromArchive(File *archiveFile, std::mutex &archiveLock, const AsciiString& filename, Int offset, Int size)
+Bool StreamingArchiveFile::openFromArchive(File *archiveFile, std::mutex &archiveLock, const AsciiString& filename, UnsignedInt offset, UnsignedInt size)
 {
 	//USE_PERF_TIMER(StreamingArchiveFile)
 	if (archiveFile == NULL) {
@@ -182,20 +180,13 @@ Bool StreamingArchiveFile::openFromArchive(File *archiveFile, std::mutex &archiv
 	m_archiveLock = &archiveLock;
 	m_startingPos = offset;
 	m_size = size;
-	m_curPos = 0;
+	m_pos = 0;
 
-	// read() seeks before every read, so the position left here is only the check's
+	// A successful seek alone cannot detect a truncated payload.
 	std::lock_guard<std::mutex> lock( archiveLock );
-	if (m_file->seek(offset, File::START) != offset) {
+	if (m_startingPos + m_size > m_file->size64()) {
 		return FALSE;
 	}
-
-	if (m_file->seek(size) != m_startingPos + size) {
-		return FALSE;
-	}
-
-	// We know this will succeed.
-	m_file->seek(offset, File::START);
 
 	m_nameStr = filename;
 
@@ -226,16 +217,15 @@ Int StreamingArchiveFile::read( void *buffer, Int bytes )
 		return 0;
 	}
 
-	if (bytes + m_curPos > m_size)
-		bytes = m_size - m_curPos;
+	if (bytes < 0) return -1;
+	if (bytes > m_size - m_pos)
+		bytes = Int(m_size - m_pos);
 
 	Int bytesRead;
 	{
 		std::lock_guard<std::mutex> lock( *m_archiveLock );
-		// There shouldn't be a way that this can fail, because we've already verified that the file
-		// contains at least this many bits.
-		m_file->seek(m_startingPos + m_curPos, File::START);
-		bytesRead = m_file->read(buffer, bytes);
+		const Int64 offset = m_startingPos + m_pos;
+		bytesRead = m_file->seek64(offset, File::START) == offset ? m_file->read(buffer, bytes) : -1;
 	}
 	// the archive's drive gone under a stream (music, speech): see Win32BIGFile::openFile.  From the audio's
 	// thread GameDataGone only records it, and the main loop stops the game (GameDataGoneCheck).
@@ -244,7 +234,7 @@ Int StreamingArchiveFile::read( void *buffer, Int bytes )
 
 	// a failed read moved nothing; adding its -1 walked the stream back over bytes already played
 	if (bytesRead > 0)
-		m_curPos += bytesRead;
+		m_pos += bytesRead;
 
 	return bytesRead;
 }
@@ -258,44 +248,3 @@ Int StreamingArchiveFile::write( const void *buffer, Int bytes )
 	DEBUG_CRASH(("Cannot write to streaming files.\n"));
 	return -1;
 }
-
-//=================================================================
-// StreamingArchiveFile::seek 
-//=================================================================
-
-Int StreamingArchiveFile::seek( Int pos, seekMode mode)
-{
-	Int newPos;
-
-	switch( mode )
-	{
-		case START:
-			newPos = pos;
-			break;
-		case CURRENT:
-			newPos = m_curPos + pos;
-			break;
-		case END:
-			DEBUG_ASSERTCRASH(pos <= 0, ("StreamingArchiveFile::seek - position should be <= 0 for a seek starting from the end."));
-			newPos = m_size + pos;
-			break;
-		default:
-			// bad seek mode
-			return -1;
-	}
-
-	if ( newPos < 0 )
-	{
-		newPos = 0;
-	}
-	else if ( newPos > m_size )
-	{
-		newPos = m_size;
-	}
-
-	m_curPos = newPos;
-
-	return m_curPos;
-
-}
-

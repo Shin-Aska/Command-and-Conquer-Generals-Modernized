@@ -131,11 +131,11 @@ static void finishReplayStripMove(GameWindow *window, Int x, Int y)
 }
 
 
-/** 1x: the rate the game was played at.  A skirmish on its fast setting recorded 60. */
+/** The replay speed buttons scale the recorded wall rate. */
 static Int replayNormalFramesPerSecond( void )
 {
 	const Int recorded = TheRecorder->getPlaybackFramesPerSecond();
-	return recorded > 0 ? recorded : LOGICFRAMES_PER_SECOND;
+	return recorded > 0 ? recorded : SIMULATION_TICK_RATE;
 }
 
 /** The speed button lit now, -1 for a speed that is none of them. */
@@ -158,7 +158,7 @@ static UnsignedInt replayLength( void )
 
 static UnicodeString replayClock( UnsignedInt frame )
 {
-	const Int seconds = (Int)( frame / LOGICFRAMES_PER_SECOND );
+	const Int seconds = (Int)( frame / SIMULATION_TICK_RATE );
 	UnicodeString text;
 	if( seconds >= 60 * 60 )
 		text.format( u"%d:%02d:%02d", seconds / ( 60 * 60 ), seconds / 60 % 60, seconds % 60 );

@@ -328,7 +328,7 @@ ArchiveFile * Win32BIGFileSystem::openArchiveFile(const Char *filename) {
 	AsciiString archiveFileName;
 	archiveFileName = filename;
 	archiveFileName.toLower();
-	Int archiveFileSize = 0;
+	UnsignedInt archiveFileSize = 0;
 	Int numLittleFiles = 0;
 
 	DEBUG_LOG(("Win32BIGFileSystem::openArchiveFile - opening BIG file %s\n", filename));
@@ -369,7 +369,7 @@ ArchiveFile * Win32BIGFileSystem::openArchiveFile(const Char *filename) {
 	// read in the file size.
 	fp->read(&archiveFileSize, 4);
 
-	DEBUG_LOG(("Win32BIGFileSystem::openArchiveFile - size of archive file is %d bytes\n", archiveFileSize));
+	DEBUG_LOG(("Win32BIGFileSystem::openArchiveFile - size of archive file is %u bytes\n", archiveFileSize));
 
 //	char t;
 
@@ -383,10 +383,10 @@ ArchiveFile * Win32BIGFileSystem::openArchiveFile(const Char *filename) {
 	// A directory entry is at least nine bytes (offset, size, a one-letter name's terminator). A
 	// count that cannot fit is a broken download: one INIZH.big claimed 503382016 files, and the
 	// listing below then read garbage names past its buffer until the stack guard killed the game.
-	const Int fileSize = fp->size();
+	const Int64 fileSize = fp->size64();
 	if (numLittleFiles < 0 || fileSize < 0x10 || numLittleFiles > (fileSize - 0x10) / 9) {
-		DEBUG_LOG(("Win32BIGFileSystem::openArchiveFile - %s is damaged: %d files claimed in %d bytes, left out\n",
-			filename, numLittleFiles, fileSize));
+		DEBUG_LOG(("Win32BIGFileSystem::openArchiveFile - %s is damaged: %d files claimed in %lld bytes, left out\n",
+			filename, numLittleFiles, (long long)fileSize));
 		delete archiveFile;
 		fp->close();
 		return NULL;
@@ -403,8 +403,8 @@ ArchiveFile * Win32BIGFileSystem::openArchiveFile(const Char *filename) {
 	ArchivedFileInfo *fileInfo = NEW ArchivedFileInfo;
 
 	for (Int i = 0; i < numLittleFiles; ++i) {
-		Int filesize = 0;
-		Int fileOffset = 0;
+		UnsignedInt filesize = 0;
+		UnsignedInt fileOffset = 0;
 		fp->read(&fileOffset, 4);
 		fp->read(&filesize, 4);
 
@@ -431,7 +431,14 @@ ArchiveFile * Win32BIGFileSystem::openArchiveFile(const Char *filename) {
 
 		// Directory scans enumerate individual archives. Apply the validated
 		// mount here so scans and direct opens see the same set of mod files.
-		if (modArchive && !Mods::current().members.count(Mods::key(buffer))) continue;
+		const Char *member = modArchive ? Mods::bigMemberPath(filename, buffer) : buffer;
+		if (modArchive) {
+			const auto path = Mods::key(member);
+			const auto &mod = Mods::current();
+			const auto winner = mod.members.find(path);
+			if (winner == mod.members.end() || mod.loose.count(path) || winner->second >= mod.archives.size() ||
+				mod.archives[winner->second] != filename) continue;
+		}
 
 		Int filenameIndex = pathIndex;
 		// the index test first: a name with no separator used to read buffer[-1] before the test stopped it
@@ -444,7 +451,7 @@ ArchiveFile * Win32BIGFileSystem::openArchiveFile(const Char *filename) {
 		buffer[filenameIndex + 1] = 0;
 
 		AsciiString path;
-		path = buffer;
+		path = member;
 
 		AsciiString debugpath;
 		debugpath = path;

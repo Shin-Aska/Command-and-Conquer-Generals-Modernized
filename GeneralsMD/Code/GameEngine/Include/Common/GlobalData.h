@@ -205,6 +205,7 @@ public:
 	Bool m_useFpsLimit;
 	Bool m_dumpAssetUsage;
 	Int m_framesPerSecondLimit;
+	Bool m_commandLineFPSLimit;
 	Int	m_chipSetType;	///<See W3DShaderManager::ChipsetType for options
 	Bool m_windowed;
 	Int m_windowMode;					///< WindowModeType: fullscreen, borderless or windowed.  m_windowed
@@ -216,6 +217,7 @@ public:
 	Int m_msaaLevel;					///< multisampling, as an index into the levels the options menu offers
 	Bool m_vsync;						///< wait for the monitor; off is the uncapped picture the frame-rate cap removal shipped
 	Int m_frameRateLimit;			///< "FrameRateLimit": the player's picture cap as a level, frameRateLimitForLevel gives the rate
+	Int m_backgroundFrameRateLimit;	///< Additional picture cap while another window has focus
 	Bool m_noFrameRateCap;		///< -noFPSLimit: no picture cap at all, the shell's 60 included
 	Bool m_direct3D11;			///< draw and present through the Direct3D 11 backend; -d3d9 and -headless turn it off
 	AsciiString m_direct3D11DumpPath;	///< -dx11dump: where to write each generated program
@@ -263,6 +265,7 @@ public:
 	Bool m_useHardwareRayTracing; // Global opt-in, validated on the current Vulkan GPU before enabling
 #endif
 	Bool m_waterReflectionEnabled; // "WaterReflectionEnabled": scene reflections on/off; remembers the selected mode
+	Bool m_floodPhysics; // "FloodPhysics": visual drift in dam floods
 	Bool m_waterShoreWaveTurning; // "WaterShoreWaveTurning": waves turn toward the shore
 	Bool m_waterWaveFiltering; // "WaterWaveFiltering": filter distant waves and sun glints
 	Int m_waterShadingResolution;	// Modern water shading per axis: 0 = Full, 1 = Half, 2 = Quarter
@@ -429,6 +432,8 @@ public:
 	Int m_healthBarColors;				///< 0 the green-to-red health ramp, 1 the owner's player colour (client only)
 	Int m_hudLayout;							///< "HudLayout": HUD_LAYOUT_CLASSIC, _SIDEBAR, _RETAIL or _GRID (OptionsCatalog.h, client only)
 	Int m_hudPlacement;					///< "HudPlacement": centered or split Classic command bar (client only)
+	Int m_hudScale; // Auto, then the manual HUD scale positions in OptionsCatalog.h
+	Int m_hudAccent; // HUD_ACCENT_PLAYER, _FACTION or _NEUTRAL
 	Int m_hudWidth;								///< "HudWidth": HUD_WIDTH_FULL, _21_9 or _16_9, the interface's centred area (client only)
 	Int m_hotkeyScheme;						///< "HotkeyScheme": HOTKEY_SCHEME_CLASSIC, _RED_ALERT or _GRID, independent of HUD layout (client only)
 	Bool m_gridKeys;							///< "GridKeys": command buttons pressed by where they stand (OptionsCatalog.cpp, client only)
@@ -445,6 +450,7 @@ public:
 	Int m_playerColorScheme;			///< PlayerColorSchemeType: whose colour the client draws (client only)
 	Int m_textLanguage;						///< TextLanguageType: the translation GameText lays over the CSF, read once at startup (client only)
 	Bool m_showOrderLines;				///< draw a line from each selected unit to where it is going, and its queue (client only)
+	Int m_rallyPointStyle;				///< building rally paths and flags (client only)
 	Bool m_aircraftAltitudeLine;	///< "AircraftAltitudeLine": a line from each aircraft in the air down to the ground under it (client only)
 	Bool m_selectionOutlines;			///< "SelectionOutlines": the ring under each selected unit and the line round a selected building (client only)
 	Bool m_scriptDebug;						///< Should we attempt to load the script debugger window (.DLL)
@@ -658,7 +664,8 @@ public:
 	Bool m_teamGlow;								///< "TeamGlow": bright house colour glows (Direct3D 11, client only)
 	Bool m_underwaterClarity;				///< "UnderwaterClarity": shallow shelves and ruins show through Modern water (SDL, client only)
 	Bool m_waterFoam;								///< "WaterFoam": foam, shore band and the sun's shadow on water (Direct3D 11, client only)
-	Bool m_enhancedGrass;						///< Terrain-matched grass blades, independent of ground foliage (client only)
+	Bool m_interactiveVegetation;		///< Client-side grass, tracks, tree and fire reactions
+	Int m_grassQuality;						///< Terrain-matched grass blades, independent of ground foliage (client only)
 	Bool m_enhancedTrees;						///< Canopy lighting and smoother leaf edges in Modern graphics (client only)
 	Bool m_leafLightingMotion;				///< Light transmission, colour variation and flutter on leaves (client only)
 	Bool m_groundFoliage;						///< "GroundFoliage": grass tufts on grass ground, swaying in the wind (client only; off under Classic graphics)
@@ -666,7 +673,7 @@ public:
 	Bool m_ragdoll;									///< "Ragdoll": a dying soldier goes limp instead of playing his death animation (W3DRagdoll; client only, never read by the logic; off under Classic graphics)
 	Bool m_groundMarks;							///< "GroundMarks": craters, stains and longer treads that fade over minutes (Linux SDL GPU / Windows DX11, client only)
 	Bool m_firelight;								///< "Firelight": flames light the ground, walls and units around them (Direct3D 11, client only)
-	Bool m_fullDetailAtDistance;		///< "FullDetailAtDistance": a model with levels of detail draws its full one at every distance (client only)
+	Int m_modelDetail;				///< ModelDetail, 0..3 adaptive levels, 4 always draws full geometry.
 	Bool m_hemiAmbient;							///< "HemiAmbient": models take the ambient from the sky above and the ground below (Direct3D 11, client only)
 	Bool m_ambientOcclusion;				///< "AmbientOcclusion": corners and the ground under what stands on it darken, half size in world units (Direct3D 11, client only)
 	Int m_sunShafts;								///< "SunShafts": 0 off, 1 Low, 2 High; light shafts in a low dust layer and a glare toward the sun (Direct3D 11, client only)

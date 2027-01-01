@@ -247,12 +247,6 @@ UnsignedInt SupplyTruckAIUpdate::getActionDelayForDock( Object *dock )
 	return 0;
 }
 
-//----------------------------------------------------------------------------------------
-void SupplyTruckAIUpdate::noteDockActionWindow( UnsignedInt frames )
-{
-	m_dockActionEndFrame = TheGameLogic->getFrame() + frames;
-}
-
 //-------------------------------------------------------------------------------------------------
 //-------------------------------------------------------------------------------------------------
 Real SupplyTruckAIUpdate::getWarehouseScanDistance() const

@@ -56,6 +56,7 @@
 #include "GameClient/Drawable.h"
 #include "GameClient/FXList.h"
 #include "GameClient/AircraftEffects.h"
+#include "GameClient/WaterInteractions.h"
 #include "GameClient/ObserverCamera.h"
 #include "GameClient/PlayerColorScheme.h"
 #include "GameClient/Shadow.h"
@@ -92,7 +93,9 @@
 #include "WW3D2/dynamesh.h"
 #include "WW3D2/htree.h"
 #include "WW3D2/rendobj.h"
+#include "W3DDevice/GameClient/FoliagePlacement.h"
 #include "WW3D2/mesh.h"
+#include "WW3D2/treecanopy.h"
 #include "WW3D2/meshmdl.h"
 #include "WW3D2/ww3d.h"
 #include "WW3D2/dx11runtime.h"
@@ -2485,6 +2488,14 @@ void W3DModelDraw::adjustAnimSpeedToMovementSpeed()
 					Real desiredDurationInMsec = dist / speed * GAME_MSEC_PER_LOGICFRAME_REAL;	// the W3D clock runs game time
 					setCurAnimDurationInMsec(desiredDurationInMsec);
 				}
+				else if (m_curState->m_mode == RenderObjClass::ANIM_MODE_LOOP &&
+						getDrawable()->isKindOf(KINDOF_INFANTRY) && m_renderObject &&
+						m_renderObject->Class_ID() == RenderObjClass::CLASSID_HLOD)
+				{
+					// Hold this stride during a brief stop. Otherwise the loop keeps
+					// the last running speed until the move state switches to idle.
+					static_cast<HLodClass*>(m_renderObject)->Set_Animation_Frame_Rate_Multiplier(0.0f);
+				}
 			}
 		}
 	}
@@ -3724,6 +3735,9 @@ void W3DModelDraw::recalcBonesForClientParticleSystems()
 				// At a water entry they obscure the splash; keep its smaller fire/smoke and synced
 				// damage, but never create these two surface sprites. All dry/other napalm FX survive.
 				const Bool wetCrashFire = drawable->isWetAircraftCrashFireForDraw();
+				// Model particles are rebuilt on load. A timed wreck effect has already used part of its life.
+				const unsigned wreckAge = m_curState->m_particleSysBones.empty() ? 0 :
+					WaterInteractions::takeWreckEmitterAge(drawable->getID());
 				for (std::vector<ParticleSysBoneInfo>::const_iterator it = m_curState->m_particleSysBones.begin(); it != m_curState->m_particleSysBones.end(); ++it)
 				{
 					if (disabled) continue;
@@ -3735,6 +3749,7 @@ void W3DModelDraw::recalcBonesForClientParticleSystems()
 					if (sys != NULL) 
 					{
 						if (aircraftCrash) sys->setAircraftSurfaceEffect();
+						if (wreckAge) WaterInteractions::resumeWreckEmitter(*sys,wreckAge);
 						Coord3D pos;
 						pos.zero();
 						Real rotation = 0.0f;
@@ -4537,6 +4552,12 @@ void W3DModelDraw::setModelState(const ModelConditionInfo* newState)
 				m_trackRenderObject->setOwnerDrawable(draw);
 		}
 
+		// Some mods use ordinary objects for trees and omit the shrubbery flag.
+		if (m_renderObject && draw->isKindOf(KINDOF_IMMOBILE) && (draw->isKindOf(KINDOF_SHRUBBERY) ||
+			(tmplate && FoliagePlacement::nameHas(tmplate->getName().str(), "tree")) ||
+			TreeCanopy::hasEmbeddedTrees(newState->m_modelName.str())))
+			MeshClass::Prepare_Scenery_Tree(m_renderObject, newState->m_modelName.str());
+
 		// A tree the buffer casts for us wants no decal of its own under it.
 		if (!registerModelShadow())
 		{
@@ -5272,7 +5293,7 @@ Int W3DModelDraw::getBarrelCount(WeaponSlotType wslot) const
 }
 
 //-------------------------------------------------------------------------------------------------
-Bool W3DModelDraw::handleWeaponFireFX(WeaponSlotType wslot, Int specificBarrelToUse, const FXList* fxl, Real weaponSpeed, const Coord3D* victimPos, Real damageRadius)
+Bool W3DModelDraw::handleWeaponFireFX(WeaponSlotType wslot, Int specificBarrelToUse, const FXList* fxl, Real weaponSpeed, const Coord3D* victimPos, FXRadii radii)
 {
 	DEBUG_ASSERTCRASH(specificBarrelToUse >= 0, ("specificBarrelToUse should now always be explicit"));
 
@@ -5308,7 +5329,7 @@ Bool W3DModelDraw::handleWeaponFireFX(WeaponSlotType wslot, Int specificBarrelTo
 				pos.x = mtx.Get_X_Translation();
 				pos.y = mtx.Get_Y_Translation();
 				pos.z = mtx.Get_Z_Translation();
-				FXList::doFXPos(fxl, &pos, &mtx, weaponSpeed, victimPos, damageRadius);
+				FXList::doFXPos(fxl, &pos, &mtx, weaponSpeed, victimPos, radii, logicObject ? logicObject->getID() : INVALID_ID);
 			}
 			else
 			{
@@ -5323,7 +5344,7 @@ Bool W3DModelDraw::handleWeaponFireFX(WeaponSlotType wslot, Int specificBarrelTo
 				// In that case, tracers will have to be rewritten to be "point towards secondary" instead of 
 				// "point straight ahead" which assumes we are facing the target.
 				*/
-				FXList::doFXPos(fxl, &pos, mtx, weaponSpeed, victimPos, damageRadius);
+				FXList::doFXPos(fxl, &pos, mtx, weaponSpeed, victimPos, radii, logicObject->getID());
 			}
 
 			handled = true;

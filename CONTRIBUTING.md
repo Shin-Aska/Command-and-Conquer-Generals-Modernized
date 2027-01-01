@@ -2,8 +2,8 @@
 
 Generals Modernized targets Windows and Linux. Include the operating system,
 compiler, GPU and driver versions with build or graphics reports.
-[README.md](README.md) covers setup for both platforms. [docs/linux.md](docs/linux.md)
-records the verified Ubuntu/NVIDIA environment and remaining checks.
+[README.md](README.md) covers setup. The [Windows](docs/windows.md) and [Linux](docs/linux.md)
+guides explain how to build packages, check the renderer and test with installed game data.
 
 Pull requests are welcome. These are the things that decide whether one goes in as it is, goes in
 in pieces, or waits for a question to be answered.
@@ -53,10 +53,10 @@ ctest --test-dir build-linux --output-on-failure
 ```
 
 GCC 16 is the tested compiler; another compiler can be selected for a fresh build tree. The combined
-`./build-linux.sh Release test` command stages only after the tests pass. On the documented NVIDIA
-machine, `ffref_capture_selfcheck` still fails; report that result and any new failures explicitly.
-Do not widen the reference tolerance just to make the run pass. Checks without their required assets
-or environment may skip; list those limits with the result. The build is 64-bit only.
+`./build-linux.sh Release test` command stages only after the tests pass. Report any failures
+and list checks skipped for missing assets or environment requirements. For a
+[GPU comparison](docs/linux.md#compare-the-gpu-self-checks), include the device and driver.
+Keep the reference tolerance unchanged. The build is 64-bit only.
 
 A change to how the game behaves leaves a test behind that fails without it. Put the fix back to
 the old behaviour once and watch the test go red before you trust it.

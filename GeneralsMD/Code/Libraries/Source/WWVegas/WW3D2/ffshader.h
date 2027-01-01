@@ -179,14 +179,15 @@ enum
 enum
 {
 	DRAW_EFFECT_NONE = 0,
-	DRAW_EFFECT_OUTAGE = 1,		///< a building out of power: drained, cold, lights out, sparks
+	DRAW_EFFECT_OUTAGE = 1,		///< disabled machinery, with its lights out
 	DRAW_EFFECT_EMP = 2,		///< anything an EMP disabled: arcs crawling over it
 	DRAW_EFFECT_CLOAK = 3,		///< own stealthed unit: what is behind it, gently bent, through its muted paint
 	DRAW_EFFECT_REVEALED = 4,	///< enemy stealthed unit a detector found: seen as heat
 	DRAW_EFFECT_CLOAK_SHADOW = 5,	///< own stealthed unit in the sun's map: casts a share of its shadow
 	DRAW_EFFECT_DISSOLVE = 6,	///< a wreck or a corpse at the end of its death: chars and burns away instead of sinking
 	DRAW_EFFECT_DISSOLVE_CLIP = 7,	///< the same object's adding or multiplying draws: eaten by the same front, no ember
-	DRAW_EFFECT_COUNT = 8
+	DRAW_EFFECT_LOD = 8,	///< complementary pixel coverage during an authored LOD transition
+	DRAW_EFFECT_COUNT = 9
 };
 
 // Tree tags share the mesh queue with pixel effects but select a vertex
@@ -209,9 +210,21 @@ const unsigned NORMAL_MAPPED_LIGHTS = 4;
 // blocked is the share of the light that is missing.  ShadowParameters is the map's texel size, the
 // depth bias, how dark a fully blocked pixel goes and the radius in texels; a strength of zero is a
 // frame with no shadow map and every pixel in full sun.  SHADOW-MAP-PLAN.md phase 2.
+//
+// A receiver can span many depths across the filter when the sun is low. Project the receiver
+// plane to each point-sampled texel centre before comparing or averaging blocker depths. The
+// plane starts at the original pixel, before the normal offset. The factors -2 and 2 account
+// for the clip-to-texture scale and flipped Y. Keep the original bias for nearly edge-on planes.
 #define SHADOW_SAMPLING \
 	"Texture2D ShadowMap : register(t5);\n" \
 	"SamplerState ShadowSampler : register(s5);\n" \
+	"\n" \
+	"float sample_shadow_plane(float2 at, float2 receiver, float2 depth_gradient, float texel)\n" \
+	"{\n" \
+	"    float2 tap = clamp(floor(at / texel) + 0.5, 0.5, 1.0 / texel - 0.5) * texel;\n" \
+	"    float depth = ShadowMap.SampleLevel(ShadowSampler, tap, 0).r;\n" \
+	"    return depth - dot(depth_gradient, tap - receiver);\n" \
+	"}\n" \
 	"\n" \
 	"float sun_reaching(float4 position)\n" \
 	"{\n" \
@@ -233,6 +246,8 @@ const unsigned NORMAL_MAPPED_LIGHTS = 4;
 	"       keeps only what the slope across one pixel needs.  Pull the camera back and that slope\n" \
 	"       grows, which is the case a fixed bias cannot cover. */\n" \
 	"    float3 surface = normalize(cross(ddx(sun.xyz), ddy(sun.xyz)));\n" \
+	"    float2 receiver = map;\n" \
+	"    float2 depth_gradient = abs(surface.z) > 0.01 ? surface.xy * float2(-2.0,2.0) / surface.z : float2(0.0,0.0);\n" \
 	"    map += surface.xy * texel * 0.6;\n" \
 	"    float slope = max(abs(ddx(sun.z)), abs(ddy(sun.z)));\n" \
 	"    float bias = ShadowParameters.y * 0.35 + slope * 1.5;\n" \
@@ -247,7 +262,7 @@ const unsigned NORMAL_MAPPED_LIGHTS = 4;
 	"    for (int sy = -2; sy <= 2; ++sy) {\n" \
 	"        for (int sx = -2; sx <= 2; ++sx) {\n" \
 	"            float2 at = map + float2(sx, sy) * texel * widest * 0.5;\n" \
-	"            float depth = ShadowMap.SampleLevel(ShadowSampler, at, 0).r;\n" \
+	"            float depth = sample_shadow_plane(at, receiver, depth_gradient, texel);\n" \
 	"            if (depth + bias < sun.z) { blocker_depth += depth; blockers += 1.0; }\n" \
 	"        }\n" \
 	"    }\n" \
@@ -266,7 +281,7 @@ const unsigned NORMAL_MAPPED_LIGHTS = 4;
 	"    float half_side = radius * 1.25;\n" \
 	"    if (half_side <= 0.0) {\n" \
 	"        // A hard shadow is one point sample; its zero-area filter cannot be normalized.\n" \
-	"        float depth = ShadowMap.SampleLevel(ShadowSampler, map, 0).r;\n" \
+	"        float depth = sample_shadow_plane(map, receiver, depth_gradient, texel);\n" \
 	"        blocked = (depth + bias < sun.z) ? 25.0 : 0.0;\n" \
 	"    } else if (half_side <= 2.0) {\n" \
 	"        // A narrow filter weighs each texel the square touches by how much of it lies inside.\n" \
@@ -282,7 +297,7 @@ const unsigned NORMAL_MAPPED_LIGHTS = 4;
 	"            for (int x = 0; x < 5; ++x) {\n" \
 	"                float column = first.x + x;\n" \
 	"                float weight_x = saturate(min(column + 1.0, centre.x + half_side) - max(column, centre.x - half_side));\n" \
-	"                float depth = ShadowMap.SampleLevel(ShadowSampler, (float2(column, row) + 0.5) * texel, 0).r;\n" \
+	"                float depth = sample_shadow_plane((float2(column, row) + 0.5) * texel, receiver, depth_gradient, texel);\n" \
 	"                blocked += (depth + bias < sun.z) ? weight_x * weight_y : 0.0;\n" \
 	"            }\n" \
 	"        }\n" \
@@ -302,7 +317,7 @@ const unsigned NORMAL_MAPPED_LIGHTS = 4;
 	"            step = float2(step.x * turn_cos_sin.x - step.y * turn_cos_sin.y,\n" \
 	"                          step.x * turn_cos_sin.y + step.y * turn_cos_sin.x);\n" \
 	"            float2 at = map + step * texel * radius;\n" \
-	"            float depth = ShadowMap.SampleLevel(ShadowSampler, at, 0).r;\n" \
+	"            float depth = sample_shadow_plane(at, receiver, depth_gradient, texel);\n" \
 	"            blocked += (depth + bias < sun.z) ? 1.0 : 0.0;\n" \
 	"        }\n" \
 	"    }\n" \
@@ -811,14 +826,16 @@ const unsigned NORMAL_MAPPED_LIGHTS = 4;
 	"}\n" \
 	"\n"
 
+// A negative packed value selects Black Napalm. Its magnitude is always above zero.
 // The whole number's low three bits are the flipbook's log2 frames a side (ParticleSystemTemplate's
 // FlipbookGrid, 0 for a plain card), and the bend works in the frame's own coordinates and stays
 // inside its cell, so a flipbook frame flickers like a whole card and never reaches into the next
 // frame.  The cell comes from the interpolated coordinate itself: only a pixel on a cell's very edge
 // can land in the neighbour, and every frame's edge is empty.
 #define FIRE_LOOK_BEND \
-	"    float fire_age = saturate((frac(input.TexCoord1.y) - 0.01) / 0.98);\n" \
-	"    float fire_seed = floor(input.TexCoord1.y);\n" \
+	"    float fire_stamp = abs(input.TexCoord1.y);\n" \
+	"    float fire_age = saturate((frac(fire_stamp) - 0.01) / 0.98);\n" \
+	"    float fire_seed = floor(fire_stamp);\n" \
 	"    float fire_cells = (float)(1u << ((uint)fire_seed & 7u));\n" \
 	"    float2 fire_cell = min(floor(input.TexCoord0 * fire_cells), fire_cells - 1.0);\n" \
 	"    float2 fire_local = input.TexCoord0 * fire_cells - fire_cell;\n" \
@@ -835,7 +852,14 @@ const unsigned NORMAL_MAPPED_LIGHTS = 4;
 	"    float fire_grain = fire_noise(fire_at * 2.3 + float2(fire_age * 3.0, -fire_age * 6.0));\n" \
 	"    float fire_heat = saturate((1.0 - fire_age) * 0.85 + fire_shape * 0.35 - 0.1);\n" \
 	"    float fire_level = max(current.r, max(current.g, current.b));\n" \
-	"    current.rgb = lerp(current.rgb, fire_ramp(fire_heat) * fire_level, 0.65);\n" \
+	"    float3 fire_colour = fire_ramp(fire_heat);\n" \
+	"    bool black_napalm = input.TexCoord1.y < 0.0;\n" \
+	"    if (black_napalm) {\n" \
+	"        // Keep the same cooling curve with cobalt fringes and a blue-white core.\n" \
+	"        float h2 = fire_heat * fire_heat;\n" \
+	"        fire_colour = fire_colour.r * float3(0.04 + 0.78 * h2 * h2 * fire_heat, 0.06 + 0.82 * h2, 1.0);\n" \
+	"    }\n" \
+	"    current.rgb = lerp(current.rgb, fire_colour * fire_level, black_napalm ? 0.82 : 0.65);\n" \
 	"    float fire_edge = fire_age * fire_age * 0.9 - 0.1;\n" \
 	"    float fire_keep = smoothstep(fire_edge, fire_edge + 0.2, fire_shape * (0.5 + 0.5 * fire_grain));\n"
 
@@ -853,10 +877,11 @@ const unsigned NORMAL_MAPPED_LIGHTS = 4;
 	"    float4 BlastLightAmbient[" BLAST_LIGHT_SLOTS_TEXT "];\n" \
 	"    float4 SoftParticleDepth;\n"
 
-// The per-object looks (CombinerDescription::DrawEffect), Direct3D 11 only, declared after the
+// The per-object looks (CombinerDescription::DrawEffect) for D3D11 and SDL GPU, declared after the
 // whole block above: DrawEffectParameters is its last field.  x is seconds on the wall clock, y a
 // strength (the detector's pulse for the two stealth looks), z a seed from the object's id so two
-// buildings do not flicker in step.  The two stealth looks take z as the object's foot in world z
+// objects pulse independently. For an outage w is 1 on the body and 0 on additive lights.
+// The two stealth looks take z as the object's foot in world z
 // and w packed, stealth_unpack's fade + 2 * over paint + 4 * front + 16 * height in whole
 // world units (chooseDrawEffect in W3DScene.cpp packs it).  The surface is taken
 // back to the world through WorldFromClip the way the headlights take it, and faces the eye.  The
@@ -939,39 +964,42 @@ inline float CombinerShader_Pack_Stealth(int height, int front, bool paint, floa
 	"    facing = saturate(dot(surface, to_eye));\n" \
 	"}\n" \
 	"\n" \
-	"/* Out of power.  The colour drains to a cold grey and sags, the brightest texels, which on\n" \
-	"   this art are the windows, lamps and beacons, go out, and now and then the whole building\n" \
-	"   blinks dark or the lights catch for a moment.  A few points on the walls short out in\n" \
-	"   blue-white for a sixth of a second each, past white so the bloom finds them. */\n" \
+	"/* Warp a single contour with finer noise. Measure its width in pixels so the current\n" \
+	"   stays thin even where the noise is nearly flat. The second field breaks it into strands. */\n" \
+	"float effect_arc(float3 world, float t, float seed, float threshold)\n" \
+	"{\n" \
+	"    float wide = effect_noise(world * 0.105 + float3(seed * 17.0, 0.0, t * 0.72));\n" \
+	"    float fine = effect_noise(world * 0.37 + float3(0.0, -t * 1.35, seed * 9.0));\n" \
+	"    float field = wide - 0.5 + (fine - 0.5) * 0.32;\n" \
+	"    float d = abs(field) / clamp(fwidth(field), 0.012, 0.085);\n" \
+	"    float core = exp2(-3.5 * d * d);\n" \
+	"    float halo = 0.25 * exp2(-1.15 * d);\n" \
+	"    return (core + halo) * smoothstep(threshold, threshold + 0.22, fine);\n" \
+	"}\n" \
+	"\n" \
 	"float4 effect_outage(float4 current, float4 position)\n" \
 	"{\n" \
+	"    float strength = smoothstep(0.0, 1.0, DrawEffectParameters.y);\n" \
+	"    if (DrawEffectParameters.w == 0.0) {\n" \
+	"        current.rgb *= 1.0 - strength;\n" \
+	"        return current;\n" \
+	"    }\n" \
 	"    float3 world; float3 surface; float facing;\n" \
 	"    effect_surface(position, world, surface, facing);\n" \
 	"    float t = DrawEffectParameters.x;\n" \
 	"    float seed = DrawEffectParameters.z;\n" \
+	"    float pulse = smoothstep(0.55, 1.0, sin(t * 2.6 + seed * 6.2832));\n" \
 	"    float grey = dot(current.rgb, float3(0.299, 0.587, 0.114));\n" \
-	"    float3 cold = grey * float3(0.80, 0.88, 1.0);\n" \
-	"    float stutter = effect_hash(float3(floor(t * 7.0 + seed * 31.0), seed * 97.0, 1.0));\n" \
-	"    float sag = 0.45 + 0.08 * sin(t * 1.7 + seed * 6.2832);\n" \
-	"    float dip = (stutter > 0.82) ? 0.3 : 1.0;\n" \
-	"    float relit = (stutter > 0.95) ? 1.0 : 0.0;\n" \
-	"    float lamp = smoothstep(0.42, 0.8, max(current.r, max(current.g, current.b)));\n" \
-	"    float3 dark = cold * sag * dip * (1.0 - 0.95 * lamp * (1.0 - relit)) + relit * lamp * current.rgb * 0.8;\n" \
-	"    float3 cell = floor(world * 0.125);\n" \
-	"    float3 inside = frac(world * 0.125) - 0.5;\n" \
-	"    float slot = floor(t * 8.0 + seed * 7.0);\n" \
-	"    float live = step(0.985, effect_hash(cell + float3(slot * 1.31, seed * 13.0, 0.0)));\n" \
-	"    float3 point_at = float3(effect_hash(cell + 3.1), effect_hash(cell + 5.7), effect_hash(cell + 7.3)) - 0.5;\n" \
-	"    float3 off = inside - point_at * 0.6;\n" \
-	"    float spark = live * saturate(1.0 - length(off - surface * dot(off, surface)) * 2.5);\n" \
-	"    float crackle = 0.6 + 0.4 * effect_hash(float3(floor(t * 40.0), cell.x, cell.y));\n" \
-	"    current.rgb = lerp(current.rgb, dark, DrawEffectParameters.y)\n" \
-	"        + spark * spark * crackle * saturate(grey * 8.0) * float3(4.0, 5.0, 6.5);\n" \
+	"    float3 paint = lerp(grey * float3(0.78, 0.89, 1.0), current.rgb, 0.18);\n" \
+	"    float3 dim = paint * (0.78 + 0.08 * pulse) / (1.0 + 0.50 * grey);\n" \
+	"    float rim = (1.0 - facing) * (1.0 - facing);\n" \
+	"    float spark = 0.0;\n" \
+	"    if (pulse > 0.0) spark = effect_arc(world, t, seed, 0.56) * pulse;\n" \
+	"    dim += (0.022 + 0.09 * rim + 1.1 * spark) * float3(0.45, 0.74, 1.0);\n" \
+	"    current.rgb = lerp(current.rgb, dim, strength);\n" \
 	"    return current;\n" \
 	"}\n" \
 	"\n" \
-	"/* Caught by an EMP.  The surface dims a little towards blue and thin lines of current crawl\n" \
-	"   over it: two bands of moving noise at two sizes, strobing, with a cold rim on top. */\n" \
 	"float4 effect_emp(float4 current, float4 position)\n" \
 	"{\n" \
 	"    float3 world; float3 surface; float facing;\n" \
@@ -980,15 +1008,11 @@ inline float CombinerShader_Pack_Stealth(int height, int front, bool paint, floa
 	"    float seed = DrawEffectParameters.z;\n" \
 	"    float grey = dot(current.rgb, float3(0.299, 0.587, 0.114));\n" \
 	"    float3 base = lerp(current.rgb, grey * float3(0.70, 0.80, 1.0), 0.65) * 0.6;\n" \
-	"    float wide = effect_noise(world * 0.11 + float3(seed * 17.0, 0.0, t * 1.6));\n" \
-	"    float fine = effect_noise(world * 0.29 - float3(0.0, t * 2.3, seed * 9.0));\n" \
-	"    float line_wide = saturate(1.0 - abs(wide - 0.5) * 16.0);\n" \
-	"    float line_fine = saturate(1.0 - abs(fine - 0.5) * 24.0);\n" \
-	"    float strobe = 0.35 + 0.65 * step(0.25, effect_hash(float3(floor(t * 24.0), seed * 41.0, 2.0)));\n" \
-	"    float arc = (line_wide * line_wide + 0.8 * line_fine * line_fine) * strobe;\n" \
-	"    float rim = pow(1.0 - facing, 2.0) * (0.6 + 0.4 * sin(t * 37.0 + seed * 6.2832));\n" \
-	"    float hum = 0.08 + 0.05 * sin(t * 11.0 + seed * 6.2832);\n" \
-	"    current.rgb = base + (arc * 4.0 + rim * 0.9 + hum) * float3(0.45, 0.72, 1.0) * DrawEffectParameters.y;\n" \
+	"    float arc = effect_arc(world, t * 1.6, seed, 0.22);\n" \
+	"    float pulse = 0.82 + 0.18 * sin(t * 8.0 + seed * 6.2832);\n" \
+	"    float rim = (1.0 - facing) * (1.0 - facing);\n" \
+	"    float3 glow = (2.1 * arc + 0.38 * rim + 0.07) * pulse * float3(0.32, 0.67, 1.0);\n" \
+	"    current.rgb = lerp(current.rgb, base + glow, smoothstep(0.0, 1.0, DrawEffectParameters.y));\n" \
 	"    return current;\n" \
 	"}\n" \
 	"\n" \

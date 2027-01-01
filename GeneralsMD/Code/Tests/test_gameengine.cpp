@@ -33,11 +33,14 @@
 #include "Common/LocalFileSystem.h"
 #include "Common/LocalFile.h"
 #include "Common/INI.h"
+#include "Common/LatchRestore.h"
 #include "Common/ArchiveFile.h"
 #include "Common/ArchiveFileSystem.h"
+#include "Common/ModProfile.h"
+#include "Common/ModManager.h"
+#include "GameLogic/SkirmishScripts.h"
 #if !defined(_WIN32)
 #include "Common/InstallFiles.h"
-#include "Common/ModProfile.h"
 #include "PosixDevice/Common/PosixLocalFileSystem.h"
 #include "posixpath.h"
 #endif
@@ -60,6 +63,7 @@
 #include "GameNetwork/GameDataMatch.h"
 #include "GameNetwork/GameInfo.h"
 #include "Common/PlayerTemplate.h"
+#include "Common/WellKnownKeys.h"
 #include "Common/Science.h"
 #include "GameLogic/RankInfo.h"
 #include "GameClient/ChallengeGenerals.h"
@@ -198,6 +202,8 @@ static int GetSystemMetrics( int which )
 #include "GameLogic/AIIdentity.h"
 #include "GameLogic/Module/ProductionUpdate.h"
 #include "GameLogic/Module/SupplyTruckAIUpdate.h"
+#include "GameLogic/Module/ChinookAIUpdate.h"
+#include "GameLogic/Module/WorkerAIUpdate.h"
 #include "GameLogic/Module/SpecialAbilityUpdate.h"
 #include "GameClient/InGameUI.h"
 #include "GameClient/GlobalLanguage.h"
@@ -218,14 +224,20 @@ static int GetSystemMetrics( int which )
 #include "GameLogic/Module/DefaultProductionExitUpdate.h"
 #include "GameLogic/Module/QueueProductionExitUpdate.h"
 #include "GameLogic/Module/SupplyCenterProductionExitUpdate.h"
+#include "GameLogic/Module/UnitCrateCollide.h"
 #include "WWMath/matrix3d.h"
 #include "Common/JobSystem.h"
 #include "Common/CriticalSection.h"
+#include "GameClient/Anim2D.h"
 #include "GameClient/Drawable.h"
 #include "Common/BuildAssistant.h"
 #include "GameLogic/Object.h"
 #define DEFINE_WEAPONBONUSCONDITION_NAMES	// TheWeaponBonusNames, for weapon_bonus_names_*
 #include "GameLogic/Weapon.h"
+#include "GameLogic/Module/MissileAIUpdate.h"
+#include "GameLogic/Module/SpawnBehavior.h"
+#include "GameLogic/TurretAI.h"
+#include "GameClient/Eva.h"
 #include "GameLogic/ObjectCreationList.h"
 #include "GameClient/CommandXlat.h"
 #include "Common/ActionManager.h"
@@ -818,6 +830,169 @@ TEST(ini_unknown_field_is_skipped_only_when_asked)
 	CHECK_EQ( WaterSettings[ TIME_OF_DAY_EVENING ].m_waterRepeatCount, 6 );
 
 	remove( TEST_INI );
+}
+
+// Exercise the actual module field tables without constructing a map or a running game.
+struct DurationIniBlock : INI
+{
+	explicit DurationIniBlock( const char *fields )
+	{
+		writeFile( TEST_INI, fields );
+		prepFile( AsciiString( TEST_INI ), INI_LOAD_OVERWRITE );
+	}
+	~DurationIniBlock()
+	{
+		unPrepFile();
+		remove( TEST_INI );
+	}
+};
+
+TEST(ini_duration_limits_keep_positive_milliseconds_out_of_the_frame_sentinels)
+{
+	CHECK_EQ( INI::scanDurationMsec( "0" ), 0 );
+	CHECK_EQ( INI::scanDurationMsec( "-1" ), -1 );
+	CHECK_EQ( INI::scanDurationMsec( "999999900" ), 999999900 );
+	CHECK_EQ( INI::scanDurationMsec( "2147483646" ), INT_MAX - 1 );
+	for( const char *text : { "2147483647", "3000000000", "4294967295", "4294967296",
+			"99999999999", "9999999999999999999", "99999999999999999999999999999999" } )
+		CHECK_EQ( INI::scanDurationMsec( text ), INT_MAX - 1 );
+
+	for( const char *text : { "bad", "-2147483649", "-999999999999999999999999" } )
+	{
+		Bool threw = FALSE;
+		try { INI::scanDurationMsec( text ); } catch( ... ) { threw = TRUE; }
+		CHECK( threw );
+	}
+	CHECK_EQ( INI::scanUnsignedInt( "4294967295" ), UINT_MAX );
+	CHECK_EQ( FrameAfterDelay( 85, 0 ), 85u );
+	CHECK_EQ( FrameAfterDelay( 85, UINT_MAX ), UINT_MAX );
+	CHECK_EQ( FrameAfterDelay( UINT_MAX - 2, 3 ), UINT_MAX );
+}
+
+TEST(ini_duration_oversized_missile_turret_and_spawn_delays_scale_at_every_match_rate)
+{
+	CHECK( bootOnce() );
+	LatchRestore<GameSpeedState> timing( TheGameSpeed, TheGameSpeed );
+	MissileAIUpdateModuleData missile;
+	SpawnBehaviorModuleData spawn;
+	TurretAIData *turret = newInstance(TurretAIData);
+	MemoryPoolObjectHolder hold( turret );
+
+	// ShockWave's Hurricane ignited at frame 85 with its fuel already expired at 84.
+	DurationIniBlock( "FuelLifetime = 99999999999\r\nEnd\r\n" )
+		.initFromINIMultiProc( &missile, MissileAIUpdateModuleData::buildFieldParse );
+	DurationIniBlock( "RecenterTime = 99999999999999999999999999999999\r\nEnd\r\n" )
+		.initFromINIMultiProc( turret, TurretAIData::buildFieldParse );
+	DurationIniBlock( "SpawnReplaceDelay = 9999999999999999999\r\nEnd\r\n" )
+		.initFromINIMultiProc( &spawn, SpawnBehaviorModuleData::buildFieldParse );
+	CHECK_EQ( missile.m_fuelLifetime.raw(), (UnsignedInt)MAX_INI_DURATION_MSEC );
+	CHECK_EQ( turret->m_recenterTime.raw(), missile.m_fuelLifetime.raw() );
+	CHECK_EQ( spawn.m_spawnReplaceDelayData.raw(), MAX_INI_DURATION_MSEC );
+	for( Int hz = SKIRMISH_MIN_TICK_RATE; hz <= SKIRMISH_MAX_TICK_RATE; ++hz )
+		for( Int speed : { 50, 100, 125, 150, 200 } )
+		{
+			GameSpeed_set( speed, hz );
+			const UnsignedInt ticks = (UnsignedInt)ceilf( ConvertDurationFromMsecsToFrames( (Real)MAX_INI_DURATION_MSEC ) );
+			CHECK( ticks > 0 && ticks < UPDATE_SLEEP_FOREVER );
+			CHECK_EQ( missile.getFuelExpirationFrame( 85 ), 85u + ticks );
+			CHECK_EQ( (UnsignedInt)turret->m_recenterTime, ticks );
+			CHECK_EQ( (Int)spawn.m_spawnReplaceDelayData, (Int)ticks );
+		}
+}
+
+TEST(ini_duration_stock_fuel_and_expiration_values_keep_their_meaning)
+{
+	CHECK( bootOnce() );
+	LatchRestore<GameSpeedState> timing( TheGameSpeed, TheGameSpeed );
+	GameSpeed_set( 100, 30 );
+	MissileAIUpdateModuleData missile;
+	const auto expires = [&missile]( const char *fields )
+	{
+		DurationIniBlock( fields ).initFromINIMultiProc( &missile, MissileAIUpdateModuleData::buildFieldParse );
+		return missile.getFuelExpirationFrame( 85 );
+	};
+	CHECK_EQ( expires( "FuelLifetime = 0\r\nEnd\r\n" ), 0x7fffffffu );
+	CHECK_EQ( expires( "FuelLifetime = 1\r\nEnd\r\n" ), 86u );
+	CHECK_EQ( expires( "FuelLifetime = 350\r\nEnd\r\n" ), 96u );
+	CHECK_EQ( expires( "FuelLifetime = 10000\r\nEnd\r\n" ), 385u );
+	CHECK_EQ( expires( "FuelLifetime = -1\r\nEnd\r\n" ), UINT_MAX );
+
+	// An old save supplies frames directly. The two stored "never" values must survive.
+	for( UnsignedInt stored : { 0x7fffffffu, UINT_MAX } )
+	{
+		missile.m_fuelLifetime.setConverted( stored );
+		CHECK_EQ( missile.m_fuelLifetime.raw(), stored );
+		CHECK_EQ( missile.m_fuelLifetime.get(), stored );
+	}
+
+	EvaCheckInfo *eva = newInstance(EvaCheckInfo);
+	MemoryPoolObjectHolder hold( eva );
+	DurationIniBlock( "ExpirationTimeMS = -1\r\nEnd\r\n" ).initFromINI( eva, eva->getFieldParse() );
+	CHECK_EQ( (UnsignedInt)eva->m_framesToExpire, UINT_MAX );
+}
+
+TEST(ini_duration_narrow_and_fractional_fields_keep_their_own_formats)
+{
+	CHECK( bootOnce() );
+	struct Fields
+	{
+		DurationFramesShort animation;
+		DurationFramesReal fractional;
+		RetailFrames frames;
+	} data;
+	static const FieldParse table[] = {
+		{ "AnimationDelay", SPEED_FIELD( Fields, animation ) },
+		{ "Fractional", SPEED_FIELD( Fields, fractional ) },
+		{ "Frames", SPEED_FIELD( Fields, frames ) },
+		{ NULL, NULL, NULL, 0 }
+	};
+	DurationIniBlock( "AnimationDelay = 65535\r\nFractional = 25.5\r\nFrames = 4294967295\r\nEnd\r\n" )
+		.initFromINI( &data, table );
+	CHECK_EQ( data.animation.raw(), USHRT_MAX );
+	CHECK_EQ( data.fractional.raw(), 25.5f );
+	CHECK_EQ( data.frames.raw(), UINT_MAX );
+
+	Bool rejected = FALSE;
+	try { DurationIniBlock( "AnimationDelay = 65536\r\nEnd\r\n" ).initFromINI( &data, table ); }
+	catch( const INIException & ) { rejected = TRUE; }
+	CHECK( rejected );
+	CHECK_EQ( data.animation.raw(), USHRT_MAX );
+}
+
+TEST(ini_duration_weapon_delays_keep_retail_rounding_before_match_scaling)
+{
+	CHECK( bootOnce() );
+	LatchRestore<GameSpeedState> timing( TheGameSpeed, TheGameSpeed );
+	WeaponStore weapons;
+	LatchRestore<WeaponStore *> binding( TheWeaponStore, &weapons );
+	writeFile( TEST_INI,
+		"Weapon LongDurationProbe\r\n"
+		"  ClipReloadTime = 999999999999\r\n"
+		"  DelayBetweenShots = Min:25 Max:9999999999\r\n"
+		"End\r\n"
+		"Weapon SingleDelayProbe\r\n"
+		"  ClipReloadTime = 25\r\n"
+		"  DelayBetweenShots = 4294967296\r\n"
+		"  PreAttackDelay = -1\r\n"
+		"End\r\n" );
+	CHECK( loadIni( TEST_INI ) );
+	remove( TEST_INI );
+	const WeaponTemplate *ranged = TheWeaponStore->findWeaponTemplate( "LongDurationProbe" );
+	const WeaponTemplate *single = TheWeaponStore->findWeaponTemplate( "SingleDelayProbe" );
+	CHECK( ranged && single );
+	if( !ranged || !single ) return;
+	WeaponBonus bonus;
+	for( Int hz : { 15, 30, 60 } )
+	{
+		GameSpeed_set( 100, hz );
+		const Int longDelay = ConvertRetailFrames( (Int)ceilf( (Real)MAX_INI_DURATION_MSEC * 0.03f ) );
+		CHECK_EQ( ranged->getClipReloadTime( bonus ), longDelay );
+		CHECK_EQ( ranged->getMinDelayBetweenShots(), ConvertRetailFrames( 1 ) );
+		CHECK_EQ( ranged->getMaxDelayBetweenShots(), longDelay );
+		CHECK_EQ( single->getDelayBetweenShots( bonus ), longDelay );
+		CHECK_EQ( single->getClipReloadTime( bonus ), ConvertRetailFrames( 1 ) );
+		CHECK_EQ( single->getPreAttackDelay( bonus ), -1 );
+	}
 }
 
 /* Data\INI\BalanceReforged.ini is loaded INI_LOAD_MULTIFILE after Weapon.ini: a Weapon block in it
@@ -1975,6 +2150,11 @@ TEST(stackdump_walks_the_callers)
 	memset( frames, 0, sizeof( frames ) );
 	::FillStackAddresses( frames, 12, 0 );
 	CHECK( frames[ 0 ] != NULL );
+#if defined(__linux__)
+	void *skipped[ 1 ] = { NULL };
+	::FillStackAddresses( skipped, 1, 1 );
+	CHECK( frames[ 1 ] != NULL && skipped[ 0 ] == frames[ 1 ] );
+#endif
 
 	s_stackText[ 0 ] = 0;
 	::StackDumpFromAddresses( frames, 12, collectStackLine );
@@ -2008,6 +2188,19 @@ TEST(stackdump_walks_the_callers)
 		if( strstr( resolved, "stackdump_walks_the_callers" ) == NULL )
 			printf( "%s\n  %s -> %s\n", s_stackText, command, resolved );
 		CHECK( strstr( resolved, "stackdump_walks_the_callers" ) != NULL );
+	}
+#elif defined(__MINGW32__) && defined(__x86_64__)
+	// MinGW stores DWARF symbols. When DbgHelp prints a module offset,
+	// verify that it names the first frame and belongs to this test function.
+	if ( !strstr( s_stackText, "stackdump_walks_the_callers" ) )
+	{
+		const DWORD64 pc = reinterpret_cast<DWORD64>( frames[ 0 ] );
+		DWORD64 base = 0;
+		const auto entry = RtlLookupFunctionEntry( pc, &base, NULL );
+		CHECK( entry && base + entry->BeginAddress == reinterpret_cast<DWORD64>( &stackdump_walks_the_callers ) );
+		char location[ 80 ];
+		snprintf( location, sizeof( location ), "test_gameengine.exe+0x%X;", (unsigned int)(pc - base) );
+		CHECK( strstr( s_stackText, location ) != NULL );
 	}
 #else
 	/* Needs the PDB next to the exe; without symbols this is where it shows. */
@@ -3002,6 +3195,62 @@ TEST(unit_limit_shares_840_between_the_players)
 	CHECK_EQ( UnitLimitPerPlayer( 1 ), 840 );
 }
 
+TEST(unit_limit_counts_sentry_drones_and_exempts_vehicle_add_ons)
+{
+	KindOfMaskType sentry = MAKE_KINDOF_MASK( KINDOF_VEHICLE );
+	sentry.set( KINDOF_DRONE );
+	sentry.set( KINDOF_SELECTABLE );
+
+	KindOfMaskType vehicleAddOn = sentry;
+	vehicleAddOn.set( KINDOF_NO_SELECT );
+
+	CHECK( UnitCapCountsKindOf( sentry, TRUE ) );
+	CHECK( !UnitCapCountsKindOf( vehicleAddOn, TRUE ) );
+	CHECK( !UnitCapCountsKindOf( sentry, FALSE ) );
+	CHECK( UnitCapCountsKindOf( MAKE_KINDOF_MASK( KINDOF_VEHICLE ), TRUE ) );
+	CHECK( (MATCH_RULE_LEGACY_MASK & MATCH_RULE_REVISED_UNIT_LIMIT) == 0 );
+}
+
+TEST(unit_limit_exempts_stinger_crew)
+{
+	KindOfMaskType crew = MAKE_KINDOF_MASK( KINDOF_INFANTRY );
+	crew.set( KINDOF_SPAWNS_ARE_THE_WEAPONS );
+
+	CHECK( !UnitCapCountsKindOf( crew, TRUE ) );
+	CHECK( UnitCapCountsKindOf( crew, FALSE ) );
+	CHECK( UnitCapCountsKindOf( MAKE_KINDOF_MASK( KINDOF_INFANTRY ), TRUE ) );
+
+	crew.set( KINDOF_SELECTABLE );
+	CHECK( UnitCapCountsKindOf( crew, TRUE ) );
+}
+
+TEST(unit_limit_rule_preserves_ai_choices_for_validation)
+{
+	GlobalData *saved = TheWritableGlobalData;
+	TheWritableGlobalData = NEW GlobalData;
+	SkirmishGameInfo game;
+	game.init();
+	game.setEnhancedRulesMask(MATCH_RULE_REPEAT_PRODUCTION | MATCH_RULE_AUTO_BUILDING);
+	GameSlot *computer = game.getSlot(1);
+	computer->setState(SLOT_BRUTAL_AI);
+	computer->setAIPersonality(AIPERSONA_TURTLE);
+	computer->setAIRating(AILevelAboveHardRating[0]);
+
+	for (Bool unitLimit : {TRUE, FALSE})
+	{
+		game.setUnitLimit(unitLimit);
+		game.updateSkirmishUnitLimitRules();
+		CHECK_EQ(game.isMatchRuleEnabled(MATCH_RULE_REVISED_UNIT_LIMIT), unitLimit);
+		CHECK(game.isMatchRuleEnabled(MATCH_RULE_REPEAT_PRODUCTION));
+		CHECK(game.isMatchRuleEnabled(MATCH_RULE_AUTO_BUILDING));
+		CHECK(!game.isMatchRuleEnabled(MATCH_RULE_ENHANCED_STRATEGIC_AI));
+		CHECK_EQ(computer->getAIPersonality(), (Int)AIPERSONA_TURTLE);
+		CHECK_EQ(computer->getAIRating(), AILevelAboveHardRating[0]);
+	}
+	delete TheWritableGlobalData;
+	TheWritableGlobalData = saved;
+}
+
 /* Player.cpp: a build is refused when it and its payload would go past the share, not when the
    share is already full. */
 TEST(unit_limit_charges_a_transport_for_its_payload)
@@ -3819,6 +4068,33 @@ TEST(attack_move_turns_on_whoever_is_shooting_it)
 	CHECK( !AIAttackMove_shouldRetaliate( 0, 0, WINDOW, false, true ) );
 	CHECK( !AIAttackMove_shouldRetaliate( 0xffffffff, 10, WINDOW, false, true ) );
 	CHECK( !AIAttackMove_shouldRetaliate( 0xffffffff, 0xfffffff0, WINDOW, false, true ) );
+}
+
+extern Bool AI_updateWalkAnimation(const Coord3D &velocity, UnsignedInt now, UnsignedInt &lastStepFrame);
+
+TEST(infantry_hold_a_stride_across_a_short_pause_then_stand_until_the_next_step)
+{
+	LatchRestore<GameSpeedState> timing(TheGameSpeed, TheGameSpeed);
+	const Coord3D stopped = { 0.0f, 0.0f, 0.0f };
+	const Coord3D settling = { 0.0f, 0.0f, -0.00001f };
+	const Coord3D walking = { 0.5f, 0.0f, 0.0f };
+	const Coord3D slowStep = { 0.0f, -0.01f, 0.0f };
+	for (Int hz : { 30, 60 })
+	{
+		GameSpeed_set(100, hz);
+		UnsignedInt lastStep = 0;
+		CHECK(!AI_updateWalkAnimation(stopped, 1, lastStep));
+		CHECK(AI_updateWalkAnimation(walking, 10, lastStep));
+		CHECK(AI_updateWalkAnimation(stopped, 11, lastStep));
+		CHECK(AI_updateWalkAnimation(walking, 12, lastStep));
+
+		// The move state can be suspended while the pathfinder works.
+		const UnsignedInt expiry = 12 + hz / 3;
+		CHECK(AI_updateWalkAnimation(settling, expiry - 1, lastStep));
+		CHECK(!AI_updateWalkAnimation(settling, expiry, lastStep));
+		CHECK(!AI_updateWalkAnimation(stopped, expiry + 1, lastStep));
+		CHECK(AI_updateWalkAnimation(slowStep, expiry + 2, lastStep));
+	}
 }
 
 extern Bool AIUpdate_canCopyTeamState( StateID state, Bool effectivelyDead, Bool aiDead );
@@ -4825,6 +5101,17 @@ static void closedFormCheckRun( const ClosedFormRun &run, UnsignedInt diedAt )
 	CHECK( run.overEnvelope < 1e-5f );
 	CHECK_EQ( run.deathMismatches, 0 );
 	CHECK_EQ( run.diedAt, diedAt );
+}
+
+TEST(particle_lifetime_preserves_zero_and_expires_subframe_flashes)
+{
+	CHECK_EQ(ParticleInfo::lifetimeFrames(0.0f), 0u);
+	CHECK_EQ(ParticleInfo::lifetimeFrames(0.001f), 1u);
+	CHECK_EQ(ParticleInfo::lifetimeFrames(0.999f), 1u);
+	CHECK_EQ(ParticleInfo::lifetimeFrames(1.0f), 1u);
+	CHECK_EQ(ParticleInfo::lifetimeFrames(2.9f), 2u);
+	CHECK_EQ(ParticleInfo::lifetimeFrames(-1.0f), 1u << 24);
+	CHECK_EQ(ParticleInfo::lifetimeFrames(1.0e30f), 1u << 24);
 }
 
 TEST(particle_closed_form_preserves_the_first_frame_and_fades_longer_particles)
@@ -7106,6 +7393,74 @@ TEST(held_input_cinematic_at_full_rate_paces_at_retail_speed)
 	GameSpeed_set( NATIVE_GAME_SPEED_PERCENT );
 }
 
+TEST(mod_data_cannot_set_the_match_or_command_line_tick_rate)
+{
+	CHECK(bootOnce());
+	GlobalData *saved = TheWritableGlobalData;
+	TheWritableGlobalData = NEW GlobalData;
+	const std::string original = Mods::profileOverride();
+	writeFile(TEST_INI, "GameData\n  FramesPerSecondLimit = 45\nEnd\n");
+	strcpy(Mods::profileOverride(), "test-profile/");
+	CHECK(loadIni(TEST_INI));
+	CHECK_EQ(TheGlobalData->m_framesPerSecondLimit, (Int)LOGICFRAMES_PER_SECOND);
+	CHECK_EQ(GameEngine_matchFramesPerSecond(23), 23);
+	writeFile(TEST_INI, "GameData\n  FramesPerSecondLimit = unlimited\nEnd\n");
+	CHECK(loadIni(TEST_INI));
+	CHECK_EQ(GameEngine_matchFramesPerSecond(), (Int)LOGICFRAMES_PER_SECOND);
+	writeFile(TEST_INI, "GameData\n  FramesPerSecondLimit = 35\nEnd\n");
+	CHECK(loadIni(TEST_INI));
+	CHECK_EQ(GameEngine_matchFramesPerSecond(), (Int)LOGICFRAMES_PER_SECOND);
+	Mods::profileOverride()[0] = 0;
+	CHECK(loadIni(TEST_INI));
+	CHECK_EQ(GameEngine_matchFramesPerSecond(), ConvertRetailFramesWall(35));
+	TheWritableGlobalData->m_commandLineFPSLimit = TRUE;
+	TheWritableGlobalData->m_framesPerSecondLimit = 30;
+	CHECK(loadIni(TEST_INI));
+	CHECK_EQ(GameEngine_matchFramesPerSecond(45), 30);
+	strcpy(Mods::profileOverride(), original.c_str());
+	remove(TEST_INI);
+	delete TheWritableGlobalData;
+	TheWritableGlobalData = saved;
+}
+
+TEST(skirmish_script_choice_respects_maps_mod_overrides_and_package_pins)
+{
+	using namespace SkirmishScripts;
+	Mods::Mount mod;
+	const auto base = Mods::key(path(false));
+	const auto improved = Mods::key(path(true));
+	CHECK(select(mod, false, true).source == Source::Game);
+	CHECK(select(mod, false, true).conflict == Conflict::None);
+	mod.archives = {"parent/old.big", "child/scripts.big"};
+	mod.members[base] = 1;
+	mod.sources[base] = "child";
+	auto choice = select(mod, false, false);
+	CHECK(choice.source == Source::Mod);
+	CHECK(choice.provider == "scripts.big");
+	CHECK(choice.conflict == Conflict::None);
+	choice = select(mod, false, true);
+	CHECK(choice.conflict == Conflict::Bypassed);
+	CHECK(choice.alternative == "scripts.big" && !choice.pinned);
+	mod.loose[improved] = "mod/Data/Scripts/SkirmishScriptsEnhanced.scb";
+	CHECK(select(mod, false, true).conflict == Conflict::None);
+	CHECK(select(mod, false, true).source == Source::Mod);
+	mod.requiredProviders[base] = "child";
+	choice = select(mod, false, true);
+	CHECK(choice.conflict == Conflict::Bypassed && choice.pinned);
+	mod.sources[base] = "parent";
+	mod.members[base] = 0;
+	choice = select(mod, false, false);
+	CHECK(choice.conflict == Conflict::WrongProvider);
+	CHECK(choice.alternative == "old.big" && choice.expectedPackage == "child");
+	mod.sources[base] = "child";
+	mod.members.erase(base); // Prefer the game removed the winning provider.
+	choice = select(mod, false, false);
+	CHECK(choice.conflict == Conflict::WrongProvider);
+	CHECK(choice.alternative.empty() && choice.expectedPackage == "child");
+	CHECK(select(mod, true, true).source == Source::Map);
+	CHECK(select(mod, true, true).conflict == Conflict::None);
+}
+
 TEST(match_pace_is_frames_per_second_limit_at_every_game_speed)
 {
 	/* Every MSG_NEW_GAME a player starts passes this and its game speed after it: GameData.ini's native
@@ -7114,6 +7469,14 @@ TEST(match_pace_is_frames_per_second_limit_at_every_game_speed)
 	TheWritableGlobalData = NEW GlobalData;
 
 	TheWritableGlobalData->m_framesPerSecondLimit = LOGICFRAMES_PER_SECOND;
+	for (Int rate = 15; rate <= 60; ++rate)
+		CHECK_EQ(GameEngine_matchFramesPerSecond(rate), rate);
+	CHECK_EQ(GameEngine_matchFramesPerSecond(90), 90); // pre-slider save
+	CHECK_EQ(GameEngine_matchFramesPerSecond(-1), (Int)LOGICFRAMES_PER_SECOND);
+	CHECK_EQ(GameEngine_matchFramesPerSecond(1001), (Int)LOGICFRAMES_PER_SECOND);
+	TheWritableGlobalData->m_commandLineFPSLimit = TRUE;
+	CHECK_EQ(GameEngine_matchFramesPerSecond(45), (Int)LOGICFRAMES_PER_SECOND);
+	TheWritableGlobalData->m_commandLineFPSLimit = FALSE;
 	for( Int i = 0; i < PLAYER_GAME_SPEED_COUNT; ++i )
 	{
 		GameSpeed_set( PLAYER_GAME_SPEED_PERCENTS[ i ] );
@@ -8109,6 +8472,76 @@ TEST(logicrandom_unchanged_honours_its_bounds)
 	// degenerate ranges answer the way the ordinary versions do
 	CHECK_EQ( GetGameLogicRandomValueUnchanged( 5, 5 ), 5 );
 	CHECK_EQ( GetGameLogicRandomValueRealUnchanged( 3.0f, 3.0f ), 3.0f );
+}
+
+extern Int SidesList_bindSkirmishScripts(ScriptList **lists, const AsciiString *names, const Dict *players, Int count);
+
+TEST(skirmish_script_binding_requires_a_unique_complete_assignment)
+{
+	CHECK( bootOnce() );
+	GlobalData *savedGlobals = TheWritableGlobalData;
+	PlayerTemplateStore *savedStore = ThePlayerTemplateStore;
+	ScriptEngine *savedEngine = TheScriptEngine;
+	TheWritableGlobalData = NEW GlobalData;
+	ThePlayerTemplateStore = NEW PlayerTemplateStore;
+	ThePlayerTemplateStore->init();
+	TheScriptEngine = NEW ScriptEngine;
+	TheScriptEngine->init();
+	writeFile(TEST_INI,
+		"PlayerTemplate FactionEast\n Side = East\n PlayableSide = Yes\n StartingUnit0 = EastBuilder\n StartingBuilding = EastHQ\nEnd\n"
+		"PlayerTemplate FactionWest\n Side = West\n PlayableSide = Yes\n StartingUnit0 = WestBuilder\n StartingBuilding = WestHQ\nEnd\n");
+	CHECK( loadIni(TEST_INI) );
+	const AsciiString names[] = {"", "PlyrCivilian", "SkirmishEast", "SkirmishWest"};
+	const char *factions[] = {"", "FactionCivilian", "FactionEast", "FactionWest"};
+	Dict players[4];
+	for (Int i = 0; i < 4; ++i) {
+		players[i].setAsciiString(TheKey_playerName, names[i]);
+		players[i].setAsciiString(TheKey_playerFaction, factions[i]);
+	}
+	auto testObject = [](const char *name) {
+		Condition *c = newInstance(Condition)(Condition::PLAYER_HAS_OBJECT_COMPARISON);
+		c->getParameter(0)->friend_setString(THIS_PLAYER);
+		c->getParameter(1)->friend_setInt(Parameter::LESS_EQUAL);
+		c->getParameter(2)->friend_setInt(0);
+		c->getParameter(3)->friend_setString(name);
+		return c;
+	};
+	auto program = [&](const char *builder, const char *center) {
+		Script *s = newInstance(Script);
+		OrCondition *clause = newInstance(OrCondition);
+		s->setOrCondition(clause);
+		clause->setFirstAndCondition(testObject(builder));
+		clause->getFirstAndCondition()->setNextCondition(testObject(center));
+		return s;
+	};
+	ScriptList *neutral = newInstance(ScriptList), *civilian = newInstance(ScriptList);
+	ScriptList *east = newInstance(ScriptList), *west = newInstance(ScriptList);
+	ScriptGroup *group = newInstance(ScriptGroup);
+	east->addGroup(group, 0);
+	group->addScript(program("EastBuilder", "EastHQ"), 0);
+	Script *other = program("WestBuilder", "WestHQ");
+	west->addScript(other, 0);
+	Script *duplicate = program("WestBuilder", "WestHQ");
+	civilian->addScript(duplicate, 0);
+	ScriptList *lists[] = {neutral, west, civilian, east};
+	CHECK_EQ(0, SidesList_bindSkirmishScripts(lists, names, players, 4));
+	CHECK(lists[1] == west && lists[2] == civilian && lists[3] == east);
+	duplicate->getOrCondition()->getFirstAndCondition()->getParameter(0)->friend_setString(THIS_PLAYER_ENEMY);
+	other->getOrCondition()->getFirstAndCondition()->getNext()->getParameter(3)->friend_setString("MissingHQ");
+	CHECK_EQ(0, SidesList_bindSkirmishScripts(lists, names, players, 4));
+	CHECK(lists[1] == west && lists[2] == civilian && lists[3] == east);
+	other->getOrCondition()->getFirstAndCondition()->getNext()->getParameter(3)->friend_setString("WestHQ");
+	CHECK_EQ(3, SidesList_bindSkirmishScripts(lists, names, players, 4));
+	CHECK(lists[0] == neutral && lists[1] == civilian && lists[2] == east && lists[3] == west);
+	CHECK_EQ(0, SidesList_bindSkirmishScripts(lists, names, players, 4));
+	for (auto *list : lists) list->deleteInstance();
+	delete TheScriptEngine;
+	TheScriptEngine = savedEngine;
+	delete ThePlayerTemplateStore;
+	ThePlayerTemplateStore = savedStore;
+	delete TheWritableGlobalData;
+	TheWritableGlobalData = savedGlobals;
+	remove(TEST_INI);
 }
 
 extern Int SidesList_removeUnusedCombatZoneHooks(TeamsInfoRec &teams, ScriptList *const *lists, Int count);
@@ -9473,6 +9906,56 @@ TEST(terrainlogic_finds_a_waypoint_by_name_and_by_id)
 	tl.dropAllWaypoints();
 	CHECK( tl.getWaypointByName( "Alpha" ) == NULL );
 	CHECK( tl.getWaypointByID( 1 ) == NULL );
+}
+
+TEST(terrainlogic_water_lookup_preserves_order_and_reads_current_elevations)
+{
+	PolygonTrigger::deleteTriggers();
+	TestTerrainLogic terrain;
+	auto square = [](Int origin, Int level, Bool water) {
+		auto *area = newInstance(PolygonTrigger)(4);
+		area->setWaterArea(water);
+		for (const ICoord3D &p : {ICoord3D{origin, -17, level}, ICoord3D{origin+420, -17, level},
+			ICoord3D{origin+420, 315, level}, ICoord3D{origin, 315, level}})
+			area->addPoint(p);
+		PolygonTrigger::addPolygonTrigger(area);
+		return area;
+	};
+	auto *first = square(-100, 8, TRUE);
+	auto *second = square(40, 8, TRUE);
+	square(-100, 12, FALSE);
+	// The list is newest first. The last matching area wins at equal height.
+	CHECK(terrain.getWaterHandle(100, 100) == first->getWaterHandle());
+	CHECK(terrain.getWaterHandle(-10, 100) == first->getWaterHandle());
+	CHECK(terrain.getWaterHandle(450, 100) == second->getWaterHandle());
+	CHECK(terrain.getWaterHandle(810, 100) == nullptr);
+	for (Int i=0; i<second->getNumPoints(); ++i) {
+		ICoord3D p = *second->getPoint(i);
+		p.z = 9;
+		second->setPoint(p, i);
+	}
+	CHECK(terrain.getWaterHandle(100, 100) == second->getWaterHandle());
+	for (Int i=0; i<second->getNumPoints(); ++i) {
+		ICoord3D p = *second->getPoint(i);
+		p.x += 700;
+		second->setPoint(p, i);
+	}
+	CHECK(terrain.getWaterHandle(100, 100) == first->getWaterHandle());
+	CHECK(terrain.getWaterHandle(810, 100) == second->getWaterHandle());
+	// The job path still walks the full list. Compare points across the
+	// cell boundaries and either side of the integer coordinate rounding.
+	struct Sample { TerrainLogic *terrain; Real x, y; const WaterHandle *answer; };
+	for (Real x : {-100.6f, -100.4f, 0.f, 156.f, 320.f, 320.6f, 512.f, 740.f, 810.f, 1161.f})
+		for (Real y : {-18.f, -16.f, 239.f, 315.f, 316.f}) {
+			Sample sample{&terrain, x, y, nullptr};
+			JobSystem::parallel_for(1, 1, [](Int, void *context) {
+				auto &s = *static_cast<Sample *>(context);
+				s.answer = s.terrain->getWaterHandle(s.x, s.y);
+			}, &sample);
+			CHECK(terrain.getWaterHandle(x, y) == sample.answer);
+		}
+	PolygonTrigger::deleteTriggers();
+	CHECK(terrain.getWaterHandle(100, 100) == nullptr);
 }
 
 TEST(terrainlogic_finds_a_trigger_area_by_name_and_notices_edits)
@@ -11510,6 +11993,26 @@ TEST(minimap_zoom_keeps_the_cursor_spot_and_stays_on_the_map)
 	CHECK_NEAR( view.y, 2250.0f, 0.01f );
 }
 
+TEST(listbox_keyboard_skips_disabled_rows_without_renumbering_choices)
+{
+    ListEntryRow rows[4] = {};
+    ListboxData list = {};
+    list.listData = rows;
+    list.endPos = 4;
+    list.selectPos = -1;
+    rows[0].disabled = rows[2].disabled = TRUE;
+    CHECK_EQ(list.nextSelectableRow(TRUE), 1);
+    CHECK_EQ(list.nextSelectableRow(FALSE), 1);
+    list.selectPos = 1;
+    CHECK_EQ(list.nextSelectableRow(FALSE), -1);
+    CHECK_EQ(list.nextSelectableRow(TRUE), 3);
+    list.selectPos = 3;
+    CHECK_EQ(list.nextSelectableRow(FALSE), 1);
+    rows[0].disabled = FALSE;
+    list.selectPos = 1;
+    CHECK_EQ(list.nextSelectableRow(FALSE), 0);
+}
+
 // ---------------------------------------------------------------------------------------------
 // A listbox scroll offset is a pixel offset into the running height of every entry above it.
 // Both of the fields that carry it used to be Short while the running total they are compared
@@ -11814,6 +12317,48 @@ TEST(simulation_uses_no_runtime_trig)
 	if (hits != 0)
 		printf("    %d runtime math call(s) in the simulation; use Lib/Trig.h\n", hits);
 	CHECK_EQ(hits, 0);
+}
+
+TEST(inactive_pickup_limits_each_prerequisite_without_blocking_the_next)
+{
+	CHECK( bootOnce() );
+	GlobalData *savedGlobals = TheWritableGlobalData;
+	if( !savedGlobals )
+		TheWritableGlobalData = NEW GlobalData;
+	{
+		ThingFactory factory;
+		LatchRestore<ThingFactory *> bind( TheThingFactory, &factory );
+		writeFile( TEST_INI,
+			"Object FirstUnlock\n  KindOf = INERT\n  MaxSimultaneousOfType = 1\nEnd\n"
+			"Object NextUnlock\n  KindOf = INERT\n  MaxSimultaneousOfType = 3\nEnd\n"
+			"Object UnlimitedUnlock\n  KindOf = INERT\nEnd\n"
+			"Object OrdinaryUnit\n  KindOf = VEHICLE\nEnd\n" );
+		CHECK( loadIni( TEST_INI ) );
+		remove( TEST_INI );
+
+		UnitCrateCollideModuleData grant;
+		grant.m_unitCount = 1;
+		const ThingTemplate *first = factory.findTemplate( "FirstUnlock" );
+		const ThingTemplate *next = factory.findTemplate( "NextUnlock" );
+		CHECK( grant.canGrantInactiveReward( first, 0 ) );
+		CHECK( !grant.canGrantInactiveReward( first, 1 ) );
+		CHECK( grant.canGrantInactiveReward( next, 0 ) );
+		CHECK( !grant.canGrantInactiveReward( NULL, 0 ) );
+		CHECK( !grant.canGrantInactiveReward( factory.findTemplate( "OrdinaryUnit" ), 0 ) );
+
+		grant.m_unitCount = 2;
+		CHECK( grant.canGrantInactiveReward( next, 1 ) );
+		CHECK( !grant.canGrantInactiveReward( next, 2 ) );
+		CHECK( !grant.canGrantInactiveReward( next, 4 ) );
+		CHECK( grant.canGrantInactiveReward( factory.findTemplate( "UnlimitedUnlock" ), 10 ) );
+		grant.m_unitCount = 0;
+		CHECK( !grant.canGrantInactiveReward( first, 0 ) );
+	}
+	if( !savedGlobals )
+	{
+		delete TheWritableGlobalData;
+		TheWritableGlobalData = NULL;
+	}
 }
 
 /* The build placement preview draws the door of the structure it is carrying before that structure
@@ -12180,6 +12725,54 @@ TEST(a_held_and_disabled_object_still_shows_a_blue_health_bar)
 	CHECK( Drawable_disabledShowsBlueHealthBar( MAKE_DISABLED_MASK2( DISABLED_HELD, DISABLED_SUBDUED ) ) == TRUE );
 }
 
+TEST(disabled_model_shading_follows_powered_machinery)
+{
+	typedef Drawable::ObjectForDraw State;
+	for( KindOfType kind : { KINDOF_STRUCTURE, KINDOF_VEHICLE, KINDOF_FS_BASE_DEFENSE } )
+	{
+		for( DisabledType cause : { DISABLED_UNDERPOWERED, DISABLED_SCRIPT_UNDERPOWERED,
+				DISABLED_HACKED, DISABLED_SUBDUED, DISABLED_PARALYZED } )
+		{
+			State state = {};
+			state.updateDisabledLook( MAKE_KINDOF_MASK( kind ), MAKE_DISABLED_MASK( cause ), 0.5f );
+			CHECK_EQ( state.disabledLook, State::OUTAGE );
+			CHECK_EQ( state.disabledStrength, 1.0f );
+		}
+	}
+
+	State state = {};
+	state.updateDisabledLook( MAKE_KINDOF_MASK( KINDOF_INFANTRY ), MAKE_DISABLED_MASK( DISABLED_PARALYZED ), 1.0f );
+	CHECK_EQ( state.disabledLook, State::ONLINE );
+	state.updateDisabledLook( MAKE_KINDOF_MASK( KINDOF_VEHICLE ), MAKE_DISABLED_MASK( DISABLED_HELD ), 1.0f );
+	CHECK_EQ( state.disabledLook, State::ONLINE );
+	state.updateDisabledLook( MAKE_KINDOF_MASK( KINDOF_VEHICLE ), MAKE_DISABLED_MASK( DISABLED_UNMANNED ), 1.0f );
+	CHECK_EQ( state.disabledLook, State::ONLINE );
+}
+
+TEST(disabled_model_recovers_from_emp_into_an_outage_then_fades_back_to_normal)
+{
+	typedef Drawable::ObjectForDraw State;
+	State state = {};
+	const KindOfMaskType tank = healthBarKinds( KINDOF_VEHICLE, KINDOF_POWERED );
+	const DisabledMaskType outage = MAKE_DISABLED_MASK( DISABLED_UNDERPOWERED );
+	state.updateDisabledLook( tank, outage, 0.125f );
+	CHECK_EQ( state.disabledStrength, 0.5f );
+	state.updateDisabledLook( tank, MAKE_DISABLED_MASK2( DISABLED_UNDERPOWERED, DISABLED_EMP ), 0.125f );
+	CHECK_EQ( state.disabledLook, State::EMP );
+	CHECK_EQ( state.disabledStrength, 1.0f );
+	state.updateDisabledLook( tank, outage, 0.125f );
+	CHECK_EQ( state.disabledLook, State::OUTAGE );
+	CHECK_EQ( state.disabledStrength, 1.0f );
+	state.updateDisabledLook( tank, DISABLEDMASK_NONE, 0.5f );
+	CHECK_EQ( state.disabledLook, State::OUTAGE );
+	CHECK_EQ( state.disabledStrength, 0.5f );
+	state.updateDisabledLook( tank, outage, 0.0625f );
+	CHECK_EQ( state.disabledStrength, 0.75f );
+	state.updateDisabledLook( tank, DISABLEDMASK_NONE, 1.0f );
+	CHECK_EQ( state.disabledLook, State::ONLINE );
+	CHECK_EQ( state.disabledStrength, 0.0f );
+}
+
 /** Always and never are the two ends and answer without looking at the object at all. */
 TEST(health_bar_always_and_never_ignore_everything_else)
 {
@@ -12369,6 +12962,34 @@ TEST(frame_rate_limit_round_trips_through_options_ini)
 	TheWritableGlobalData = saved;
 }
 
+TEST(background_frame_rate_limit_is_independent_of_the_normal_limit)
+{
+	CHECK(bootOnce());
+	const OptionDef *def = findOptionDef( "BackgroundFrameRateLimit" );
+	CHECK( def != NULL );
+	CHECK_EQ( (Int)def->kind, (Int)OPTION_ENUM );
+	CHECK_EQ( (Int)def->apply, (Int)APPLY_LIVE );
+	CHECK_EQ( def->hi, BACKGROUND_FRAME_RATE_LIMIT_COUNT - 1 );
+	GlobalData *saved = TheWritableGlobalData;
+	TheWritableGlobalData = NEW GlobalData;
+	CHECK_EQ( backgroundFrameRateLimitForLevel( TheGlobalData->m_backgroundFrameRateLimit ), 30 );
+	CHECK_EQ( backgroundFrameRateLimitForLevel( optionDefaultValue(*def) ), 30 );
+	UserPreferences pref;
+	pref[ AsciiString("FrameRateLimit") ] = AsciiString("2");
+	const Int expected[] = { 0, 60, 45, 30 };
+	for (Int level = 0; level < BACKGROUND_FRAME_RATE_LIMIT_COUNT; ++level)
+	{
+		AsciiString value;
+		value.format("%d", level);
+		pref[ AsciiString("BackgroundFrameRateLimit") ] = value;
+		loadOptionsFromPreferences(pref);
+		CHECK_EQ( backgroundFrameRateLimitForLevel( TheGlobalData->m_backgroundFrameRateLimit ), expected[level] );
+		CHECK_EQ( frameRateLimitForLevel( TheGlobalData->m_frameRateLimit ), 144 );
+	}
+	delete TheWritableGlobalData;
+	TheWritableGlobalData = saved;
+}
+
 /** Retired layout preferences migrate without changing independent display or keyboard choices. */
 TEST(hud_layout_and_width_round_trip_through_options_ini)
 {
@@ -12425,6 +13046,8 @@ TEST(hud_layout_and_width_round_trip_through_options_ini)
 	delete TheWritableGlobalData;
 	TheWritableGlobalData = saved;
 }
+
+#include "test_classic_hud_scale.inc"
 
 TEST(classic_hud_placement_defaults_to_centered_and_saves_split)
 {
@@ -19158,6 +19781,90 @@ TEST(a_supply_visit_costs_what_the_load_costs)
 	CHECK_EQ( 30u, supplyWarehouseActionDelay( 30, 1, 7, 8 ) );
 }
 
+TEST(supply_load_delay_saturates_only_when_the_actual_load_overflows)
+{
+	const UnsignedInt perBox = UINT_MAX / 2 + 1;
+	CHECK_EQ( supplyWarehouseActionDelay( perBox, 2, 0, 2 ), UINT_MAX );
+	CHECK_EQ( supplyWarehouseActionDelay( UINT_MAX / 3, 3, 0, 3 ), UINT_MAX );
+	CHECK_EQ( supplyWarehouseActionDelay( perBox - 1, 2, 0, 2 ), UINT_MAX - 1 );
+	CHECK_EQ( supplyWarehouseActionDelay( perBox, 1, 0, 2 ), perBox );
+	CHECK_EQ( supplyWarehouseActionDelay( perBox, 2, 1, 2 ), perBox );
+	CHECK_EQ( supplyWarehouseActionDelay( UINT_MAX, INT_MAX, 0, INT_MAX ), UINT_MAX );
+	CHECK_EQ( supplyWarehouseActionDelay( 0, INT_MAX, 0, INT_MAX ), 0u );
+	CHECK_EQ( supplyWarehouseActionDelay( 1, 2, -1, INT_MAX ), 2u );
+}
+
+TEST(supply_dock_leg_respects_a_completion_frame_at_the_limit)
+{
+	// At 50 Hz, 2147483520 ms per box fits for 40 boxes. Starting after frame 255 would wrap the deadline.
+	const UnsignedInt load = supplyWarehouseActionDelay( 107374176, 40, 0, 99 );
+	CHECK_EQ( load, UINT_MAX - 255 );
+	CHECK_EQ( FrameAfterDelay( 100, supplyDockLegDelay( load, 100, 0 ) ), UINT_MAX - 155 );
+	CHECK_EQ( FrameAfterDelay( 600, supplyDockLegDelay( load, 600, 0 ) ), UINT_MAX );
+
+	// A saturated collection window is also the starting point for the next leg.
+	CHECK_EQ( supplyDockLegDelay( 5, 1000, UINT_MAX ), UINT_MAX - 1000 );
+	CHECK_EQ( supplyDockLegDelay( 5, UINT_MAX - 20, UINT_MAX - 2 ), 20u );
+	CHECK_EQ( supplyDockLegDelay( 5, 1000, 0 ), 5u );
+}
+
+TEST(supply_collectors_keep_their_stock_load_times)
+{
+	CHECK( bootOnce() );
+	LatchRestore<GameSpeedState> timing( TheGameSpeed, TheGameSpeed );
+	GameSpeed_set( 100, 30 );
+	SupplyTruckAIUpdateModuleData truck;
+	WorkerAIUpdateModuleData worker;
+	ChinookAIUpdateModuleData chinook;
+	DurationIniBlock( "MaxBoxes = 4\r\nSupplyWarehouseActionDelay = 1000\r\nEnd\r\n" )
+		.initFromINIMultiProc( &truck, SupplyTruckAIUpdateModuleData::buildFieldParse );
+	DurationIniBlock( "MaxBoxes = 1\r\nSupplyWarehouseActionDelay = 150\r\nEnd\r\n" )
+		.initFromINIMultiProc( &worker, WorkerAIUpdateModuleData::buildFieldParse );
+	DurationIniBlock( "MaxBoxes = 8\r\nSupplyWarehouseActionDelay = 1200\r\nEnd\r\n" )
+		.initFromINIMultiProc( &chinook, ChinookAIUpdateModuleData::buildFieldParse );
+
+	CHECK_EQ( supplyWarehouseActionDelay( truck.m_warehouseDelay, 40, 0, truck.m_maxBoxesData ), 120u );
+	CHECK_EQ( supplyWarehouseActionDelay( worker.m_warehouseDelay, 40, 0, worker.m_maxBoxesData ), 5u );
+	CHECK_EQ( supplyWarehouseActionDelay( chinook.m_warehouseDelay, 40, 0, chinook.m_maxBoxesData ), 288u );
+}
+
+TEST(supply_warehouse_delays_from_mod_inis_stay_long_at_every_match_rate)
+{
+	CHECK( bootOnce() );
+	LatchRestore<GameSpeedState> timing( TheGameSpeed, TheGameSpeed );
+	// EPA's temporary supply drone uses long delays to move without collecting supplies.
+	const char *fields = "MaxBoxes = 99\r\nSupplyWarehouseActionDelay = 99999999999999999999\r\n"
+	                     "SupplyCenterActionDelay = 99999999999999999999\r\nEnd\r\n";
+	SupplyTruckAIUpdateModuleData truck;
+	WorkerAIUpdateModuleData worker;
+	DurationIniBlock( fields ).initFromINIMultiProc( &truck, SupplyTruckAIUpdateModuleData::buildFieldParse );
+	DurationIniBlock( fields ).initFromINIMultiProc( &worker, WorkerAIUpdateModuleData::buildFieldParse );
+	CHECK_EQ( truck.m_maxBoxesData, 99 );
+	CHECK_EQ( worker.m_maxBoxesData, 99 );
+	CHECK_EQ( truck.m_warehouseDelay.raw(), (UnsignedInt)MAX_INI_DURATION_MSEC );
+	CHECK_EQ( worker.m_warehouseDelay.raw(), truck.m_warehouseDelay.raw() );
+
+	// At 50 Hz the old product was 2^32 + 64, so the load finished in 64 frames.
+	GameSpeed_set( 100, 50 );
+	CHECK_EQ( truck.m_centerDelay.get(), 107374184u );
+	CHECK_EQ( worker.m_centerDelay.get(), 107374184u );
+	CHECK_EQ( supplyWarehouseActionDelay( truck.m_warehouseDelay, 40, 0, truck.m_maxBoxesData ), UINT_MAX );
+	CHECK_EQ( supplyWarehouseActionDelay( worker.m_warehouseDelay, 99, 59, worker.m_maxBoxesData ), UINT_MAX );
+
+	for( Int hz = SKIRMISH_MIN_TICK_RATE; hz <= SKIRMISH_MAX_TICK_RATE; ++hz )
+		for( Int speed : { 50, 100, 125, 150, 200 } )
+		{
+			GameSpeed_set( speed, hz );
+			const UnsignedInt perBox = truck.m_warehouseDelay;
+			CHECK_EQ( worker.m_warehouseDelay.get(), perBox );
+			for( Int boxes = 1; boxes <= truck.m_maxBoxesData; ++boxes )
+			{
+				const UnsignedInt expected = perBox > UINT_MAX / boxes ? UINT_MAX : perBox * boxes;
+				CHECK_EQ( supplyWarehouseActionDelay( perBox, boxes, 0, truck.m_maxBoxesData ), expected );
+			}
+		}
+}
+
 /** A worker standing in the gap between a supply pile and a stash built beside it docked at both
 	 without a step, a $75 box every 15 frames.  A docking now waits out the rest of the shortest leg a
 	 walking worker takes, counted from the last one; a worker that did walk never waits longer. */
@@ -24471,6 +25178,53 @@ TEST(order_lines_are_a_live_check_box_that_starts_off)
 	TheWritableGlobalData = saved;
 }
 
+TEST(rally_point_style_defaults_to_classic_and_keeps_saved_choices)
+{
+	const OptionDef *def = findOptionDef( "RallyPointStyle" );
+	CHECK( def != NULL );
+	if( !def )
+		return;
+	CHECK_EQ( def->kind, OPTION_ENUM );
+	CHECK_EQ( def->apply, APPLY_LIVE );
+	CHECK_EQ( classicGraphicsValue( *def ), -1 );
+	CHECK_STR( def->widgetName, "OptionsMenu.wnd:ComboBoxRallyPointStyle" );
+
+	GlobalData *saved = TheWritableGlobalData;
+	TheWritableGlobalData = NEW GlobalData;
+	UserPreferences defaults;
+	loadOptionsFromPreferences( defaults );
+	CHECK_EQ( def->get(), (Int)RALLY_POINT_CLASSIC );
+	CHECK_EQ( optionDefaultValue( *def ), (Int)RALLY_POINT_CLASSIC );
+	TheWritableGlobalData->m_classicGraphics = FALSE;
+	CHECK_EQ( InGameUI::rallyPointStyle(), (Int)RALLY_POINT_CLASSIC );
+	TheWritableGlobalData->m_classicGraphics = TRUE;
+	CHECK_EQ( InGameUI::rallyPointStyle(), (Int)RALLY_POINT_CLASSIC );
+
+	for( Int style = RALLY_POINT_AUTO; style < RALLY_POINT_STYLE_COUNT; ++style )
+	{
+		UserPreferences pref;
+		def->set( style );
+		saveOptionsToPreferences( pref );
+		def->set( style == RALLY_POINT_AUTO ? RALLY_POINT_CLASSIC : RALLY_POINT_AUTO );
+		loadOptionsFromPreferences( pref );
+		CHECK_EQ( def->get(), style );
+		CHECK_EQ( optionDefaultValue( *def ), (Int)RALLY_POINT_CLASSIC );
+		for( Int classic = 0; classic <= 1; ++classic )
+		{
+			TheWritableGlobalData->m_classicGraphics = classic != 0;
+			const Int automatic = classic ? RALLY_POINT_CLASSIC : RALLY_POINT_HIGH_VISIBILITY;
+			const Int expected = style == RALLY_POINT_AUTO ? automatic : style;
+			CHECK_EQ( InGameUI::rallyPointStyle(), expected );
+			InGameUI::setRallyMarkersLoaded( TRUE );
+			CHECK_EQ( InGameUI::rallyMarkersOn(), expected != RALLY_POINT_CLASSIC );
+			InGameUI::setRallyMarkersLoaded( FALSE );
+			CHECK( !InGameUI::rallyMarkersOn() );
+		}
+	}
+	delete TheWritableGlobalData;
+	TheWritableGlobalData = saved;
+}
+
 TEST(classic_graphics_disables_modern_effects_but_keeps_shared_controls)
 {
 #if defined(ZH_RENDERER_SDL_VULKAN)
@@ -24485,8 +25239,8 @@ TEST(classic_graphics_disables_modern_effects_but_keeps_shared_controls)
         "UseShadowVolumesForSkins", "ShadowsForProjectiles", "ShadowsForProps", "ShadowsForParticles",
         "VolumetricSmokeShadows", "Smoke", "ParticleBounce", "SmokeFireLighting", "DebrisTrails",
         "MapLight", "TeamGlow", "Firelight", "GroundMarks", "Weather", "GroundFoliage", "TerrainRelief",
-        "EnhancedGrass", "EnhancedTrees", "LeafLightingMotion", "FullDetailAtDistance", "WaterStyle",
-        "WaterFoam", "WaterSplashes", "WaterShadingResolution", "WaterReflectionEnabled",
+        "EnhancedGrass", "InteractiveVegetation", "EnhancedTrees", "LeafLightingMotion", "ModelDetail", "WaterStyle",
+        "WaterFoam", "WaterSplashes", "FloodPhysics", "WaterShadingResolution", "WaterReflectionEnabled",
         "WaterReflection", "WaterReflectionDetail", "WaterRefractionQuality", "UnderwaterClarity",
         "WaterShoreWaveTurning", "WaterWaveFiltering", "WaterFftResolution", "StructureCollapse",
         "Atmosphere", "HemiAmbient", "AmbientOcclusion", "Ragdoll",
@@ -24500,15 +25254,17 @@ TEST(classic_graphics_disables_modern_effects_but_keeps_shared_controls)
         if (def) pref[key] = formatOptionValue(*def, def->hi);
     }
     for (const char *key : {"HeatHaze", "AircraftSurfaceEffects", "UseCloudMap", "HDPortraits",
-            "MSAA", "TextureFilter", "Anisotropy", "ClassicGraphics", "SmoothMotion"}) {
+            "MSAA", "TextureFilter", "Anisotropy", "RenderScale", "ClassicGraphics", "SmoothMotion"}) {
         const OptionDef *def = findOptionDef(key);
         CHECK(def && classicGraphicsValue(*def) < 0);
     }
     pref["ClassicGraphics"] = "yes";
     pref["HeatHaze"] = "yes";
+    pref["RenderScale"] = "85";
     loadOptionsFromPreferences(pref);
     data->applyGraphicsMode();
     CHECK(data->m_useHeatEffects);
+    CHECK_EQ(data->m_renderScale, 85);
 #if defined(ZH_RENDERER_SDL_VULKAN)
     CHECK(!HardwareRayTracing::Requested());
 #endif
@@ -24518,12 +25274,23 @@ TEST(classic_graphics_disables_modern_effects_but_keeps_shared_controls)
         const bool dormant = isModernWaterOption(*def) || strcmp(key, "WaterStyle") == 0;
         CHECK_EQ(def->get(), dormant ? def->hi : 0);
         CHECK_EQ(savedOptionValue(pref, *def, -1), def->hi);
+        CHECK_EQ(savedModernOptionValue(pref, *def, TRUE), def->hi);
     }
+    // On a fresh Classic profile the live shadow value matches Low, but omitting
+    // its key would reload Medium and turn a newly accepted Low preset into Custom.
+    UserPreferences empty;
+    const OptionDef &shadows = *findOptionDef("ShadowQuality");
+    const Int low = TheGraphicsQualityAnchors[STATIC_GAME_LOD_LOW];
+    CHECK_EQ(shadows.get(), findGraphicsQualityRow("ComboBoxShadowQuality")->values[low]);
+    CHECK_EQ(savedModernOptionValue(empty, shadows, TRUE), 1);
+    CHECK_EQ(savedModernOptionValue(empty, shadows, FALSE), shadows.get());
+    CHECK_EQ(savedModernOptionValue(empty, *findOptionDef("WaterShadingResolution"), TRUE), 2);
     pref["ClassicGraphics"] = "no";
     loadOptionsFromPreferences(pref);
     data->applyGraphicsMode();
     CHECK_EQ(data->m_waterStyle, 1);
     CHECK_EQ(data->m_waterShadingResolution, 2);
+    CHECK_EQ(data->m_renderScale, 85);
     CHECK(data->m_enhancedTrees && data->m_smokeFireLighting);
     CHECK(data->m_useHeatEffects);
 #if defined(ZH_RENDERER_SDL_VULKAN)
@@ -24816,7 +25583,7 @@ TEST(modern_water_performance_choices_round_trip_without_device_or_modern_style)
     TheWritableGlobalData = saved;
 }
 
-TEST(render_scale_is_a_live_display_setting_independent_of_graphics_and_water)
+TEST(render_scale_can_be_adjusted_independently_of_water_and_display_resolution)
 {
     GlobalData *saved = TheWritableGlobalData;
     GlobalData *data = NEW GlobalData;
@@ -24830,7 +25597,6 @@ TEST(render_scale_is_a_live_display_setting_independent_of_graphics_and_water)
         CHECK_EQ(scale->lo, RenderScale::Minimum);
         CHECK_EQ(scale->hi, RenderScale::Native);
         CHECK_EQ(scale->get(), 100);
-        CHECK(!findGraphicsQualityRow("SliderRenderScale"));
         CHECK_EQ(classicGraphicsValue(*scale), -1);
         CHECK_EQ(RenderScale::Dimension(2880, 75), 2160u);
         CHECK_EQ(RenderScale::Dimension(1920, 75), 1440u);
@@ -24877,7 +25643,6 @@ TEST(water_shading_is_independent_of_wave_detail_and_game_resolution)
     GlobalData *saved = TheWritableGlobalData;
     auto *data = NEW GlobalData;
     TheWritableGlobalData = data;
-    CHECK(!findGraphicsQualityRow("ComboBoxWaterShadingResolution"));
     data->m_xResolution = 2880;
     data->m_yResolution = 1920;
     UserPreferences pref;
@@ -25119,7 +25884,284 @@ TEST(modern_water_reflection_detail_is_retained_while_scene_reflections_are_off)
     TheWritableGlobalData = saved;
 }
 
-TEST(modern_water_quality_slider_high_is_the_sdl_default_and_low_is_modern_low)
+TEST(graphics_quality_slider_reserves_only_ultra_for_modern)
+{
+    const Int ultra = TheGraphicsQualityAnchors[STATIC_GAME_LOD_ULTRA];
+    CHECK_EQ(maxGraphicsQualityStep(FALSE), ultra);
+    CHECK_EQ(maxGraphicsQualityStep(TRUE), ultra - 1);
+    CHECK(maxGraphicsQualityStep(TRUE) > TheGraphicsQualityAnchors[STATIC_GAME_LOD_HIGH]);
+}
+
+TEST(graphics_quality_slider_balances_scene_and_water_resolution)
+{
+    const auto *scale = findGraphicsQualityRow("SliderRenderScale");
+    const auto *shading = findGraphicsQualityRow("ComboBoxWaterShadingResolution");
+    const auto *style = findGraphicsQualityRow("ComboBoxWaterStyle");
+    const auto *lighting = findGraphicsQualityRow("ComboBoxLightingStyle");
+    const auto *reflections = findGraphicsQualityRow("CheckWaterReflectionEnabled");
+    const auto *mode = findGraphicsQualityRow("ComboBoxWaterReflection");
+    CHECK(scale && shading && style && lighting && reflections && mode);
+    if (!scale || !shading || !style || !lighting || !reflections || !mode) return;
+    CHECK(!graphicsQualityRowIsReforged(*scale));
+    CHECK(graphicsQualityRowIsReforged(*style));
+    CHECK(graphicsQualityRowIsReforged(*shading));
+    CHECK(graphicsQualityRowIsReforged(*lighting));
+    CHECK(!findGraphicsQualityRow("SliderHudScale"));
+    for (Int step = 0; step < GRAPHICS_QUALITY_STEPS; ++step) {
+        CHECK_EQ(scale->values[step], RenderScale::Normalize(scale->values[step]));
+        CHECK_EQ(style->values[step], 1);
+        CHECK_EQ(lighting->values[step], 1);
+        CHECK(shading->values[step] >= 0 && shading->values[step] < WATER_SHADING_RESOLUTION_COUNT);
+        CHECK(mode->values[step] >= 0 && mode->values[step] <= WaterScreenReflection::Hybrid);
+    }
+    // The shading entries are Full (0), Half (1) and Quarter (2).
+    const struct { StaticGameLODLevel level; Int scale, shading, reflect; } presets[] = {
+        {STATIC_GAME_LOD_LOW,    65, 2, 0},
+        {STATIC_GAME_LOD_MEDIUM, 75, 2, 0},
+        {STATIC_GAME_LOD_HIGH,  100, 1, 1},
+        {STATIC_GAME_LOD_ULTRA, 100, 0, 1}
+    };
+    for (const auto &preset : presets) {
+        const Int step = TheGraphicsQualityAnchors[preset.level];
+        CHECK_EQ(scale->values[step], preset.scale);
+        CHECK_EQ(shading->values[step], preset.shading);
+        CHECK_EQ(reflections->values[step], preset.reflect);
+        if (preset.reflect) CHECK_EQ(mode->values[step], (Int)WaterScreenReflection::Hybrid);
+    }
+}
+
+TEST(graphics_quality_slider_adjusts_modern_sampling_for_output_pixels)
+{
+    const struct { Int width, height, highAA, highWater, ultraAA, ultraWater; } cases[] = {
+        {1920, 1080, 2, 1, 3, 0},
+        {2500, 1000, 2, 1, 3, 0},
+        {2501, 1000, 1, 1, 2, 0},
+        {2560, 1440, 1, 1, 2, 0},
+        {2800, 1500, 1, 1, 2, 0},
+        {2801, 1500, 0, 1, 1, 1},
+        {3440, 1440, 0, 1, 1, 1},
+        {4000, 1500, 0, 1, 1, 1},
+        {4001, 1500, 0, 2, 0, 1},
+        {3840, 2160, 0, 2, 0, 1},
+        {5120, 1440, 0, 2, 0, 1},
+        {65536, 65536, 0, 2, 0, 1}
+    };
+    const auto *aa = findGraphicsQualityRow("ComboBoxMSAA");
+    const auto *water = findGraphicsQualityRow("ComboBoxWaterShadingResolution");
+    for (const auto &c : cases) {
+        const auto high = graphicsPresetSampling(TheGraphicsQualityAnchors[STATIC_GAME_LOD_HIGH], c.width, c.height, FALSE);
+        const auto ultra = graphicsPresetSampling(TheGraphicsQualityAnchors[STATIC_GAME_LOD_ULTRA], c.width, c.height, FALSE);
+        CHECK_EQ(high.msaaLevel, c.highAA);
+        CHECK_EQ(high.waterShading, c.highWater);
+        CHECK_EQ(ultra.msaaLevel, c.ultraAA);
+        CHECK_EQ(ultra.waterShading, c.ultraWater);
+        GraphicsPresetSampling previous = {0, 2};
+        for (Int step = 0; step < GRAPHICS_QUALITY_STEPS; ++step) {
+            const auto classic = graphicsPresetSampling(step, c.width, c.height, TRUE);
+            CHECK_EQ(classic.msaaLevel, aa->values[step]);
+            CHECK_EQ(classic.waterShading, water->values[step]);
+            const auto current = graphicsPresetSampling(step, c.width, c.height, FALSE);
+            CHECK(current.msaaLevel >= previous.msaaLevel && current.msaaLevel < OPTION_MSAA_LEVEL_COUNT);
+            CHECK(current.waterShading <= previous.waterShading && current.waterShading >= 0);
+            if (step <= TheGraphicsQualityAnchors[STATIC_GAME_LOD_MEDIUM]) {
+                CHECK_EQ(current.msaaLevel, classic.msaaLevel);
+                CHECK_EQ(current.waterShading, classic.waterShading);
+            }
+            previous = current;
+        }
+    }
+}
+
+TEST(graphics_quality_slider_upgrades_saved_modern_high_and_ultra_once)
+{
+    GlobalData *saved = TheWritableGlobalData;
+    GlobalData *data = NEW GlobalData;
+    TheWritableGlobalData = data;
+    const struct { const char *name; Int width, height, step, aa, water; } profiles[] = {
+        {"High",  3840, 2160,  7, 0, 2},
+        {"Ultra", 3840, 2160, 10, 0, 1},
+        {"HIGH",  2560, 1440,  7, 1, 1},
+        {"ultra", 3440, 1440, 10, 1, 1}
+    };
+    for (const auto &profile : profiles) {
+        UserPreferences pref;
+        pref["ClassicGraphics"] = "no";
+        pref["StaticGameLOD"] = profile.name;
+        pref["GraphicsQuality"] = "4";
+        pref["Resolution"] = "1920 1080"; // The resolved borderless size takes precedence.
+        pref["MSAA"] = "3";
+        pref["WaterShadingResolution"] = "0";
+        pref["WaterReflection"] = "3";
+        pref["RenderScale"] = "75";
+        pref["BuildingOcclusion"] = "no";
+        pref["HudScale"] = "120";
+        pref["FrameRateLimit"] = "4";
+        pref["MusicVolume"] = "23";
+        loadOptionsFromPreferences(pref);
+        data->m_xResolution = profile.width;
+        data->m_yResolution = profile.height;
+        CHECK(upgradeGraphicsPreset(pref));
+        CHECK_EQ(data->m_graphicsQuality, profile.step);
+        CHECK(data->m_enhancedTrees);
+        CHECK_STR(pref["EnhancedTrees"].str(), "yes");
+        CHECK_EQ(data->m_msaaLevel, profile.aa);
+        CHECK_EQ(data->m_waterShadingResolution, profile.water);
+        CHECK_EQ(data->m_waterReflection, 2);
+        CHECK_EQ(data->m_renderScale, 100);
+        CHECK_EQ(pref.getInt("MSAA", -1), profile.aa);
+        CHECK_EQ(pref.getInt("WaterShadingResolution", -1), profile.water);
+        CHECK_STR(pref["BuildingOcclusion"].str(), profile.step == 10 ? "yes" : "no");
+        CHECK_STR(pref["WaterFftResolution"].str(), "256");
+        CHECK_STR(pref["StaticGameLOD"].str(), profile.name);
+        CHECK_STR(pref["Resolution"].str(), "1920 1080");
+        CHECK_STR(pref["HudScale"].str(), "120");
+        CHECK_STR(pref["FrameRateLimit"].str(), "4");
+        CHECK_STR(pref["MusicVolume"].str(), "23");
+        pref["MSAA"] = "2";
+        loadOptionsFromPreferences(pref);
+        CHECK(!upgradeGraphicsPreset(pref));
+        CHECK_EQ(data->m_msaaLevel, 2);
+    }
+
+    for (const char *name : {"Low", "Medium", "Custom", "High", ""}) {
+        UserPreferences pref;
+        if (*name) pref["StaticGameLOD"] = name;
+        pref["ClassicGraphics"] = strcmp(name, "High") == 0 ? "yes" : "no";
+        pref["GraphicsQuality"] = "10";
+        pref["IdealStaticGameLOD"] = "Ultra";
+        loadOptionsFromPreferences(pref);
+        const UserPreferences before = pref;
+        CHECK(!upgradeGraphicsPreset(pref));
+        CHECK(pref == before);
+    }
+    delete data;
+    TheWritableGlobalData = saved;
+}
+
+TEST(graphics_quality_upgrades_only_trees_on_version_one_modern_high)
+{
+    GlobalData *saved = TheWritableGlobalData;
+    TheWritableGlobalData = NEW GlobalData;
+    for (const char *name : {"High", "Ultra", "Custom", "Medium", "Low"}) {
+        UserPreferences pref;
+        pref["StaticGameLOD"] = name;
+        pref["ClassicGraphics"] = "no";
+        pref["GraphicsPresetVersion"] = "1";
+        pref["GraphicsQuality"] = "7";
+        pref["EnhancedTrees"] = "no";
+        pref["MSAA"] = "3";
+        loadOptionsFromPreferences(pref);
+        UserPreferences expected = pref;
+        const bool high = strcmp(name, "High") == 0;
+        if (high) {
+            expected["EnhancedTrees"] = "yes";
+            markGraphicsPresetCurrent(expected);
+        }
+        CHECK_EQ(upgradeGraphicsPreset(pref), high);
+        CHECK_EQ(TheGlobalData->m_enhancedTrees, high);
+        CHECK(pref == expected);
+        CHECK(!upgradeGraphicsPreset(pref));
+    }
+    delete TheWritableGlobalData;
+    TheWritableGlobalData = saved;
+}
+
+TEST(graphics_quality_match_locks_cover_map_and_particle_settings_but_leave_live_edits_available)
+{
+    for (const char *key : {"ClassicGraphics", "LightingStyle", "MapLight", "TeamGlow",
+                            "UseShadowVolumesForSkins", "ShadowsForProjectiles", "ShadowsForProps",
+                            "Smoke", "ParticleBounce"}) {
+        const OptionDef *def = findOptionDef(key);
+        CHECK(def && graphicsOptionLockedInMatch(*def));
+    }
+    // Asset preloading runs only during loading. HD portraits only change the next launch.
+    for (const char *key : {"RenderScale", "WaterShadingResolution", "MSAA", "TextureFilter",
+                            "ShadowQuality", "HeatHaze", "AssetPreloading", "HDPortraits", "TextLanguage"}) {
+        const OptionDef *def = findOptionDef(key);
+        CHECK(def && !graphicsOptionLockedInMatch(*def));
+    }
+}
+
+TEST(graphics_quality_in_match_edit_carries_the_active_detail_into_custom)
+{
+    GlobalData *saved = TheWritableGlobalData;
+    GlobalData *data = NEW GlobalData;
+    TheWritableGlobalData = data;
+    UserPreferences pref;
+    pref["StaticGameLOD"] = "Ultra";
+    pref["ClassicGraphics"] = "no";
+    pref["GraphicsQuality"] = "10";
+    pref["MSAA"] = "1";
+    pref["WaterShadingResolution"] = "2";
+    // An earlier Custom setup can leave stale values beside the selected preset.
+    pref["TextureReduction"] = "2";
+    pref["MaxParticleCount"] = "100";
+    pref["UseShadowVolumes"] = "no";
+    data->m_classicGraphics = FALSE;
+    data->m_textureReductionFactor = 0;
+    data->m_maxParticleCount = 5000;
+    data->m_useShadowVolumes = TRUE;
+    data->m_useShadowDecals = FALSE;
+    data->m_useLightMap = TRUE;
+    data->m_showSoftWaterEdge = FALSE;
+    data->m_useDrawModuleLOD = FALSE;
+    data->m_useTreeSway = FALSE;
+    data->m_enableDynamicLOD = FALSE;
+    data->m_useTrees = TRUE;
+
+    saveCustomDetailPreferences(pref);
+    CHECK_STR(pref["StaticGameLOD"].str(), "Custom");
+    CHECK_STR(pref["TextureReduction"].str(), "0");
+    CHECK_STR(pref["MaxParticleCount"].str(), "5000");
+    CHECK_STR(pref["UseShadowVolumes"].str(), "yes");
+    CHECK_STR(pref["UseShadowDecals"].str(), "no");
+    CHECK_STR(pref["UseLightMap"].str(), "yes");
+    CHECK_STR(pref["ShowSoftWaterEdge"].str(), "no");
+    CHECK_STR(pref["ExtraAnimations"].str(), "yes");
+    CHECK_STR(pref["TreeSway"].str(), "no");
+    CHECK_STR(pref["DynamicLOD"].str(), "no");
+    CHECK_STR(pref["ShowTrees"].str(), "yes");
+    CHECK(!upgradeGraphicsPreset(pref));
+    CHECK_STR(pref["GraphicsQuality"].str(), "10");
+    CHECK_STR(pref["MSAA"].str(), "1");
+    CHECK_STR(pref["WaterShadingResolution"].str(), "2");
+    delete data;
+    TheWritableGlobalData = saved;
+}
+
+TEST(graphics_quality_resolution_changes_preserve_explicit_sampling_preferences)
+{
+    GlobalData *saved = TheWritableGlobalData;
+    GlobalData *data = NEW GlobalData;
+    TheWritableGlobalData = data;
+    // Older profiles may carry a manual override beside a versioned preset name.
+    for (const char *name : {"Custom", "Ultra"}) {
+        UserPreferences pref;
+        pref["ClassicGraphics"] = "no";
+        pref["StaticGameLOD"] = name;
+        pref["GraphicsQuality"] = "10";
+        pref["MSAA"] = "1";
+        pref["WaterShadingResolution"] = "2";
+        pref["RenderScale"] = "90";
+        if (strcmp(name, "Ultra") == 0) markGraphicsPresetCurrent(pref);
+        for (const char *size : {"1920 1080", "3840 2160", "2560 1440"}) {
+            pref["Resolution"] = size;
+            loadOptionsFromPreferences(pref);
+            CHECK(!upgradeGraphicsPreset(pref));
+            CHECK_EQ(data->m_msaaLevel, 1);
+            CHECK_EQ(data->m_waterShadingResolution, 2);
+            saveOptionsToPreferences(pref);
+            CHECK_STR(pref["MSAA"].str(), "1");
+            CHECK_STR(pref["WaterShadingResolution"].str(), "2");
+            CHECK_STR(pref["RenderScale"].str(), "90");
+            CHECK_STR(pref["StaticGameLOD"].str(), name);
+        }
+    }
+    delete data;
+    TheWritableGlobalData = saved;
+}
+
+TEST(modern_water_wave_and_reflection_settings_follow_the_slider_and_saved_overrides)
 {
     const GraphicsQualityRow *reflections = findGraphicsQualityRow("CheckWaterReflectionEnabled");
     const GraphicsQualityRow *refraction = findGraphicsQualityRow("ComboBoxWaterRefractionQuality");
@@ -25129,14 +26171,12 @@ TEST(modern_water_quality_slider_high_is_the_sdl_default_and_low_is_modern_low)
     const GraphicsQualityRow *detail = findGraphicsQualityRow("ComboBoxWaterReflectionDetail");
     CHECK(reflections && refraction && shore && filtering && waves && detail);
     if (!reflections || !refraction || !shore || !filtering || !waves || !detail) return;
-    CHECK_EQ(findGraphicsQualityRow("ComboBoxWaterReflection")->values[GRAPHICS_QUALITY_STEPS-1], WATER_REFLECTION_COUNT-1);
-
     GlobalData *saved = TheWritableGlobalData;
     GlobalData *scratch = NEW GlobalData;
     TheWritableGlobalData = scratch;
 
     for (Int step = 0; step < GRAPHICS_QUALITY_STEPS; ++step) {
-        CHECK_EQ(shore->values[step], step >= 4 ? 1 : 0);
+        CHECK_EQ(shore->values[step], step >= 5 ? 1 : 0);
         CHECK_EQ(filtering->values[step], step >= 7 ? 1 : 0);
         CHECK_EQ(waves->values[step], step < 4 ? 0 : step < 7 ? 1 : 2);
         CHECK(graphicsQualityRowIsReforged(*shore));
@@ -25374,6 +26414,35 @@ TEST(option_catalog_writes_bools_as_yes_and_no)
 	CHECK_EQ( zoom->get(), 0 );
 
 	delete scratch;					// while it is the current one: a Debug build's ~GlobalData reads TheWritableGlobalData
+	TheWritableGlobalData = saved;
+}
+
+TEST(model_detail_migrates_full_geometry_and_preserves_new_choices)
+{
+	GlobalData *saved = TheWritableGlobalData;
+	GlobalData *scratch = NEW GlobalData;
+	TheWritableGlobalData = scratch;
+	UserPreferences pref;
+	const auto *def = findOptionDef("ModelDetail");
+	CHECK(def && def->kind == OPTION_ENUM && def->lo == 0 && def->hi == 4);
+	pref["FullDetailAtDistance"] = "yes";
+	pref["StaticGameLOD"] = "Ultra";
+	loadOptionsFromPreferences(pref);
+	CHECK_EQ(scratch->m_modelDetail, 4);
+	pref["ModelDetail"] = "1";
+	loadOptionsFromPreferences(pref);
+	CHECK_EQ(scratch->m_modelDetail, 1);
+	pref.clear();
+	pref["FullDetailAtDistance"] = "no";
+	pref["StaticGameLOD"] = "Ultra";
+	loadOptionsFromPreferences(pref);
+	CHECK_EQ(scratch->m_modelDetail, 3);
+	pref.clear();
+	pref["GraphicsQuality"] = "4";
+	pref["ClassicGraphics"] = "no";
+	loadOptionsFromPreferences(pref);
+	CHECK_EQ(scratch->m_modelDetail, 1);
+	delete scratch;
 	TheWritableGlobalData = saved;
 }
 
@@ -25908,17 +26977,164 @@ TEST(aircraft_altitude_lines_are_a_check_box_that_starts_on)
 	delete scratch;
 }
 
+TEST(flood_physics_follows_high_and_ultra_and_preserves_a_manual_override)
+{
+	GlobalData *saved = TheWritableGlobalData;
+	TheWritableGlobalData = NEW GlobalData;
+	UserPreferences pref;
+	const auto *def = findOptionDef("FloodPhysics");
+	CHECK(def && isModernWaterOption(*def) && classicGraphicsValue(*def) == 0);
+	CHECK_STR(def->widgetName,"OptionsMenu.wnd:CheckFloodPhysics");
+	const auto *row = findGraphicsQualityRow("CheckFloodPhysics");
+	CHECK(row && inheritedQualityRow(*def) == row);
+	pref["ClassicGraphics"] = "no";
+	pref["InteractiveVegetation"] = "no";
+	for (const char *name : {"Low","Medium","High","Ultra"}) {
+		const int level = GameLODManager::getStaticGameLODIndex(name);
+		const bool on = level==STATIC_GAME_LOD_HIGH || level==STATIC_GAME_LOD_ULTRA;
+		CHECK_EQ(row->values[TheGraphicsQualityAnchors[level]], on ? 1 : 0);
+		pref["StaticGameLOD"] = name;
+		loadOptionsFromPreferences(pref);
+		CHECK_EQ(TheGlobalData->m_floodPhysics, on);
+		CHECK(!TheGlobalData->m_interactiveVegetation);
+	}
+	CHECK(pref.find("FloodPhysics") == pref.end());
+	pref["FloodPhysics"] = "no";
+	loadOptionsFromPreferences(pref);
+	CHECK(!TheGlobalData->m_floodPhysics);
+	upgradeGraphicsPreset(pref);
+	CHECK(!TheGlobalData->m_floodPhysics);
+	CHECK_STR(pref["FloodPhysics"].str(),"no");
+	pref["StaticGameLOD"] = "Medium";
+	pref["FloodPhysics"] = "yes";
+	loadOptionsFromPreferences(pref);
+	CHECK(TheGlobalData->m_floodPhysics);
+	pref.erase(AsciiString("FloodPhysics"));
+	pref["StaticGameLOD"] = "Custom";
+	for (int step=0;step<GRAPHICS_QUALITY_STEPS;++step) {
+		pref.setInt("GraphicsQuality",step);
+		loadOptionsFromPreferences(pref);
+		CHECK_EQ(TheGlobalData->m_floodPhysics, step>=TheGraphicsQualityAnchors[STATIC_GAME_LOD_HIGH]);
+	}
+	delete TheWritableGlobalData;
+	TheWritableGlobalData = saved;
+}
+
+TEST(older_modern_profiles_inherit_interactive_vegetation_until_the_player_chooses)
+{
+	GlobalData *saved = TheWritableGlobalData;
+	TheWritableGlobalData = NEW GlobalData;
+	UserPreferences pref;
+	pref["ClassicGraphics"] = "no";
+	pref["StaticGameLOD"] = "High";
+	loadOptionsFromPreferences( pref );
+	CHECK( TheGlobalData->m_interactiveVegetation );
+	pref["StaticGameLOD"] = "Medium";
+	loadOptionsFromPreferences( pref );
+	CHECK( !TheGlobalData->m_interactiveVegetation );
+	pref["StaticGameLOD"] = "ultra";
+	loadOptionsFromPreferences( pref );
+	CHECK( TheGlobalData->m_interactiveVegetation );
+	CHECK( pref.find("InteractiveVegetation") == pref.end() );
+
+	pref["StaticGameLOD"] = "Custom";
+	pref["GraphicsQuality"] = "6";
+	loadOptionsFromPreferences( pref );
+	CHECK( !TheGlobalData->m_interactiveVegetation );
+	pref["GraphicsQuality"] = "9";
+	loadOptionsFromPreferences( pref );
+	CHECK( TheGlobalData->m_interactiveVegetation );
+	pref["InteractiveVegetation"] = "no";
+	loadOptionsFromPreferences( pref );
+	CHECK( !TheGlobalData->m_interactiveVegetation );
+	pref["StaticGameLOD"] = "Ultra";
+	loadOptionsFromPreferences( pref );
+	CHECK( !TheGlobalData->m_interactiveVegetation );
+	pref["StaticGameLOD"] = "Low";
+	pref["InteractiveVegetation"] = "yes";
+	loadOptionsFromPreferences( pref );
+	CHECK( TheGlobalData->m_interactiveVegetation );
+
+	delete TheWritableGlobalData;
+	TheWritableGlobalData = saved;
+}
+
+TEST(grass_quality_presets_and_legacy_checkboxes)
+{
+	GlobalData *saved = TheWritableGlobalData;
+	TheWritableGlobalData = NEW GlobalData;
+	const auto *def = findOptionDef("EnhancedGrass");
+	const auto *row = findGraphicsQualityRow("ComboBoxEnhancedGrass");
+	CHECK(def && row && inheritedQualityRow(*def) == row);
+	CHECK_EQ(classicGraphicsValue(*def), GRASS_OFF);
+	CHECK(!graphicsOptionLockedInMatch(*def));
+	UserPreferences pref;
+	pref["ClassicGraphics"] = "no";
+	for (const char *name : {"Low", "Medium", "High", "Ultra"}) {
+		const int level = GameLODManager::getStaticGameLODIndex(name);
+		pref["StaticGameLOD"] = name;
+		loadOptionsFromPreferences(pref);
+		CHECK_EQ(def->get(), level);
+	}
+	pref["StaticGameLOD"] = "Custom";
+	for (int step = 0; step < GRAPHICS_QUALITY_STEPS; ++step) {
+		pref.setInt("GraphicsQuality", step);
+		loadOptionsFromPreferences(pref);
+		CHECK_EQ(def->get(), step < 4 ? GRASS_OFF : step < 7 ? GRASS_LOW : step < 10 ? GRASS_MEDIUM : GRASS_HIGH);
+	}
+	CHECK(pref.find("EnhancedGrass") == pref.end());
+	pref["EnhancedGrass"] = "no";
+	pref["InteractiveVegetation"] = "no";
+	loadOptionsFromPreferences(pref);
+	CHECK_EQ(def->get(), GRASS_OFF);
+	pref["InteractiveVegetation"] = "yes";
+	pref["StaticGameLOD"] = "High";
+	loadOptionsFromPreferences(pref);
+	CHECK_EQ(def->get(), GRASS_MEDIUM);
+	pref.erase(AsciiString("InteractiveVegetation"));
+	loadOptionsFromPreferences(pref);
+	CHECK_EQ(def->get(), GRASS_MEDIUM);
+	pref["EnhancedGrass"] = "yes";
+	loadOptionsFromPreferences(pref);
+	CHECK_EQ(def->get(), GRASS_HIGH);
+	pref["EnhancedGrass"] = "0";
+	loadOptionsFromPreferences(pref);
+	CHECK(upgradeGraphicsPreset(pref));
+	CHECK_EQ(def->get(), GRASS_OFF);
+	CHECK_EQ(savedOptionValue(pref, *def, -1), GRASS_OFF);
+	CHECK(TheGlobalData->m_interactiveVegetation);
+	delete TheWritableGlobalData;
+	TheWritableGlobalData = saved;
+}
+
 TEST(vegetation_layers_are_independent_live_options)
 {
 	const OptionDef *grass = findOptionDef( "EnhancedGrass" );
+	const OptionDef *interactive = findOptionDef( "InteractiveVegetation" );
 	const OptionDef *trees = findOptionDef( "EnhancedTrees" );
 	const OptionDef *leaves = findOptionDef( "LeafLightingMotion" );
 	const OptionDef *props = findOptionDef( "GroundFoliage" );
-	CHECK( grass && trees && leaves && props );
-	if( !grass || !trees || !leaves || !props ) return;
-	CHECK_EQ( (Int)grass->kind, (Int)OPTION_BOOL );
+	CHECK( grass && interactive && trees && leaves && props );
+	if( !grass || !interactive || !trees || !leaves || !props ) return;
+	CHECK_EQ( (Int)grass->kind, (Int)OPTION_ENUM );
+	CHECK_EQ( grass->lo, GRASS_OFF );
+	CHECK_EQ( grass->hi, GRASS_HIGH );
 	CHECK_EQ( (Int)grass->apply, (Int)APPLY_LIVE );
-	CHECK_STR( grass->widgetName, "OptionsMenu.wnd:CheckEnhancedGrass" );
+	CHECK_STR( grass->widgetName, "OptionsMenu.wnd:ComboBoxEnhancedGrass" );
+	CHECK_EQ( (Int)interactive->kind, (Int)OPTION_BOOL );
+	CHECK_EQ( (Int)interactive->apply, (Int)APPLY_LIVE );
+	CHECK_STR( interactive->widgetName, "OptionsMenu.wnd:CheckInteractiveVegetation" );
+	for( const auto *option : { interactive, trees } )
+	{
+		const auto *quality = findGraphicsQualityRow( option == trees ? "CheckEnhancedTrees" : "CheckInteractiveVegetation" );
+		CHECK( quality != NULL );
+		if( !quality ) continue;
+		const Int high = TheGraphicsQualityAnchors[STATIC_GAME_LOD_HIGH];
+		for( Int step = 0; step < GRAPHICS_QUALITY_STEPS; ++step )
+			CHECK_EQ( quality->values[step], step >= high ? 1 : 0 );
+		CHECK( graphicsQualityRowIsReforged( *quality ) );
+		CHECK_EQ( classicGraphicsValue( *option ), 0 );
+	}
 	CHECK_EQ( (Int)trees->kind, (Int)OPTION_BOOL );
 	CHECK_EQ( (Int)trees->apply, (Int)APPLY_LIVE );
 	CHECK_STR( trees->widgetName, "OptionsMenu.wnd:CheckEnhancedTrees" );
@@ -25928,31 +27144,35 @@ TEST(vegetation_layers_are_independent_live_options)
 
 	GlobalData *saved = TheWritableGlobalData;
 	TheWritableGlobalData = NEW GlobalData;
+	CHECK_EQ( interactive->get(), 0 );
 	CHECK_EQ( trees->get(), 0 );
 	CHECK_EQ( leaves->get(), 0 );
-	for( Int state = 0; state < 16; ++state )
+	for( Int state = 0; state < 64; ++state )
 	{
 		UserPreferences pref;
 		props->set( state & 1 );
-		grass->set( (state >> 1) & 1 );
-		trees->set( (state >> 2) & 1 );
-		leaves->set( state >> 3 );
+		grass->set( (state >> 1) & 3 );
+		trees->set( (state >> 3) & 1 );
+		leaves->set( (state >> 4) & 1 );
+		interactive->set( state >> 5 );
 		saveOptionsToPreferences( pref );
 		grass->set( 0 );
+		interactive->set( 0 );
 		trees->set( 0 );
 		leaves->set( 0 );
 		props->set( 0 );
 		loadOptionsFromPreferences( pref );
-		CHECK_EQ( grass->get(), (state >> 1) & 1 );
-		CHECK_EQ( trees->get(), (state >> 2) & 1 );
-		CHECK_EQ( leaves->get(), state >> 3 );
+		CHECK_EQ( grass->get(), (state >> 1) & 3 );
+		CHECK_EQ( trees->get(), (state >> 3) & 1 );
+		CHECK_EQ( leaves->get(), (state >> 4) & 1 );
+		CHECK_EQ( interactive->get(), state >> 5 );
 		CHECK_EQ( props->get(), state & 1 );
 	}
 	delete TheWritableGlobalData;
 	TheWritableGlobalData = saved;
 }
 
-TEST(selection_outlines_are_a_check_box_that_starts_on)
+TEST(selection_style_defaults_to_classic_and_keeps_saved_outline_choices)
 {
 	const OptionDef *def = findOptionDef( "SelectionOutlines" );
 	CHECK( def != NULL );
@@ -25960,18 +27180,32 @@ TEST(selection_outlines_are_a_check_box_that_starts_on)
 		return;
 	CHECK_EQ( (Int)def->kind, (Int)OPTION_BOOL );
 	CHECK_EQ( (Int)def->apply, (Int)APPLY_LIVE );
-	CHECK( strstr( def->widgetName, "CheckSelectionOutlines" ) != NULL );
+	CHECK_STR( def->widgetName, "OptionsMenu.wnd:ComboBoxSelectionOutlines" );
+	CHECK_EQ( classicGraphicsValue( *def ), -1 );
 
 	GlobalData *saved = TheWritableGlobalData;
 	GlobalData *scratch = NEW GlobalData;
 	TheWritableGlobalData = scratch;
 
-	CHECK( scratch->m_selectionOutlines );
-	def->set( 0 );
-	CHECK( !scratch->m_selectionOutlines );
+	UserPreferences defaults;
+	loadOptionsFromPreferences( defaults );
+	CHECK_EQ( optionEntryForValue( *def, def->get() ), 0 );
+	CHECK_EQ( optionDefaultValue( *def ), 0 );
+	for( Int entry = 0; entry <= 1; ++entry )
+	{
+		UserPreferences pref;
+		def->set( 1 - entry );
+		pref["SelectionOutlines"] = entry ? "yes" : "no";
+		loadOptionsFromPreferences( pref );
+		CHECK_EQ( optionEntryForValue( *def, def->get() ), entry );
+		def->set( optionValueForEntry( *def, 1 - entry ) );
+		CHECK_EQ( (Int)scratch->m_selectionOutlines, 1 - entry );
+		saveOptionsToPreferences( pref );
+		CHECK_STR( pref["SelectionOutlines"].str(), entry ? "no" : "yes" );
+	}
 
-	TheWritableGlobalData = saved;
 	delete scratch;
+	TheWritableGlobalData = saved;
 }
 
 TEST(high_static_lod_keeps_the_picture_settings)
@@ -26026,14 +27260,15 @@ TEST(graphics_quality_slider_only_ever_turns_settings_up)
 	{
 		const GraphicsQualityRow &quality = TheGraphicsQualityTable[ row ];
 		CHECK( findGraphicsQualityRow( quality.control ) == &quality );
-		// Modern water lists Standard before Undistorted, so its index falls at higher quality steps.
-		const Bool falls = strcmp( quality.control, "ComboBoxWaterRefractionQuality" ) == 0;
+		// Both controls list the highest quality first.
+		const Bool falls = strcmp( quality.control, "ComboBoxWaterRefractionQuality" ) == 0
+			|| strcmp( quality.control, "ComboBoxWaterShadingResolution" ) == 0;
 		for( Int step = 1; step < GRAPHICS_QUALITY_STEPS; ++step )
 			CHECK( falls ? quality.values[ step ] <= quality.values[ step - 1 ] : quality.values[ step ] >= quality.values[ step - 1 ] );
 	}
 	const Int ultra = TheGraphicsQualityAnchors[STATIC_GAME_LOD_ULTRA];
 	for (const char *control : {"CheckRagdoll", "CheckBehindBuilding", "CheckUnderwaterClarity",
-			"ComboBoxWaterStyle", "CheckFullDetailAtDistance", "CheckHDPortraits",
+			"ComboBoxWaterStyle", "CheckHDPortraits",
 #if defined(__linux__) || defined(ZH_RENDERER_SDL_VULKAN)
 			"CheckUseHardwareRayTracing",
 #endif
@@ -26041,16 +27276,16 @@ TEST(graphics_quality_slider_only_ever_turns_settings_up)
 		const auto *quality = findGraphicsQualityRow(control);
 		CHECK(quality && quality->values[ultra] == 1);
 	}
+	CHECK_EQ(findGraphicsQualityRow("ComboBoxModelDetail")->values[ultra], 3);
 	CHECK_EQ(findGraphicsQualityRow("ComboBoxBloom")->values[ultra], BLOOM_LEVEL_COUNT-1);
 	CHECK_EQ(findGraphicsQualityRow("ComboBoxMSAA")->values[ultra], OPTION_MSAA_LEVEL_COUNT-1);
 	CHECK_EQ(findGraphicsQualityRow("ComboBoxSmoke")->values[ultra], SMOKE_LEVEL_COUNT-1);
 	CHECK_EQ(findGraphicsQualityRow("ComboBoxShadowQuality")->values[ultra], findOptionDef("ShadowQuality")->hi);
 
-	// the looks of 2026-10-31 rise above High, which stays the picture the Classic box's untick gives,
-	// and every one is on at Ultra and a fork's row, so a Classic page keeps them off
+	// These Modern effects start above High and remain off in Classic.
 	static const char *const aboveHigh[] = { "CheckInternalHdr", "CheckHemiAmbient", "CheckGroundMarks", "CheckStructureCollapse",
 		"CheckWaterSplashes", "CheckAtmosphere", "CheckAmbientOcclusion", "CheckFirelight", "CheckWeather", "CheckGroundFoliage",
-		"CheckEnhancedGrass", "CheckEnhancedTrees", "CheckLeafLightingMotion" };
+		"CheckLeafLightingMotion" };
 	for( Int i = 0; i < (Int)( sizeof( aboveHigh ) / sizeof( aboveHigh[ 0 ] ) ); ++i )
 	{
 		const GraphicsQualityRow *look = findGraphicsQualityRow( aboveHigh[ i ] );
@@ -26084,9 +27319,6 @@ TEST(graphics_quality_slider_only_ever_turns_settings_up)
 	CHECK_EQ( low.m_textureReduction, 1 );
 }
 
-/* A preset is its column at startup, catalog rows included, while Options.ini has no quality step:
-	 the file's own keys win over the column, a file the slider has saved is left alone, and with no
-	 preset named the first preset applied fills only the rows nothing set after the load. */
 /* A preset named in Options.ini is EA's detail settings.  A row the fork added comes on only from a
 	 line of its own, which the menu writes when it shows the preset and the player accepts. */
 TEST(a_preset_in_the_file_turns_on_no_row_without_a_line)
@@ -26100,6 +27332,7 @@ TEST(a_preset_in_the_file_turns_on_no_row_without_a_line)
 	loadOptionsFromPreferences( pref );
 	CHECK( !TheGlobalData->m_teamGlow );
 	CHECK( !TheGlobalData->m_waterFoam );
+	CHECK( !TheGlobalData->m_interactiveVegetation );
 	CHECK_EQ( findOptionDef( "Smoke" )->get(), 0 );
 	CHECK_EQ( findOptionDef( "MSAA" )->get(), 0 );
 	CHECK( TheGlobalData->m_mapLight );
@@ -26123,11 +27356,13 @@ TEST(no_options_file_uses_classic_graphics_and_maximum_start_zoom)
 		"ShadowsForProjectiles", "ShadowsForProps", "ShadowsForParticles", "VolumetricSmokeShadows", "SmokeFireLighting",
 		"DebrisTrails", "MapLight", "TeamGlow", "WaterFoam", "GroundMarks", "Firelight", "HemiAmbient", "AmbientOcclusion",
 		"Weather", "WaterSplashes", "Atmosphere", "StructureCollapse", "InternalHdr", "Smoke", "ParticleBounce",
-		"GroundFoliage", "EnhancedGrass", "EnhancedTrees", "LeafLightingMotion", "Ragdoll", "UnderwaterClarity", "FullDetailAtDistance",
+		"GroundFoliage", "EnhancedGrass", "EnhancedTrees", "LeafLightingMotion", "Ragdoll", "UnderwaterClarity",
 		"SunShafts", NULL
 	};
 	for( Int i = 0; off[ i ] != NULL; ++i )
 		CHECK_EQ( findOptionDef( off[ i ] )->get(), 0 );
+
+	CHECK_EQ(findOptionDef("ModelDetail")->get(), 2);
 
 	// on while the logic ticks slower than a 60 Hz screen refreshes, which retail never did
 	CHECK_EQ( findOptionDef( "SmoothMotion" )->get(), LOGICFRAMES_PER_SECOND < 60 ? 1 : 0 );
@@ -29384,6 +30619,112 @@ TEST(unsigned_text_parses_as_windows_32_bit_strtoul)
 
 #include "Common/GameState.h"
 
+TEST(replay_peace_time_is_optional_validated_and_scoped_to_local_skirmish)
+{
+	for (Int minutes : {0, 1, 10, 60})
+	{
+		AsciiString options("US=1;");
+		options.concat(RecorderClass::replayPeaceTimeField(GAME_SKIRMISH, minutes));
+		CHECK_EQ(RecorderClass::takeReplayPeaceTime(options), minutes);
+		CHECK_STR(options.str(), "US=1;");
+	}
+	for (Int mode : {GAME_NONE, GAME_LAN, GAME_INTERNET, GAME_SINGLE_PLAYER, GAME_REPLAY, GAME_SHELL})
+		CHECK(RecorderClass::replayPeaceTimeField(mode, 10).isEmpty());
+	CHECK(RecorderClass::replayPeaceTimeField(GAME_SKIRMISH, -1).isEmpty());
+	CHECK(RecorderClass::replayPeaceTimeField(GAME_SKIRMISH, 61).isEmpty());
+	AsciiString legacy("US=1;PT=10;S=HnamePTM=60,0;");
+	const AsciiString unchanged = legacy;
+	CHECK_EQ(RecorderClass::takeReplayPeaceTime(legacy), -1);
+	CHECK_STR(legacy.str(), unchanged.str());
+	for (const char *bad : {"PTM=;", "PTM=-1;", "PTM=61;", "PTM=999999999999999;",
+		"PTM=+10;", "PTM=10x;", "PTM= 10;", "PTM=10", "PTM=10;PTM=0;"})
+	{
+		AsciiString options(bad);
+		CHECK_EQ(RecorderClass::takeReplayPeaceTime(options), -2);
+		CHECK_STR(options.str(), bad);
+	}
+	// Removing our own metadata leaves unknown options for the usual parser to reject.
+	AsciiString unknown("US=1;PTM=10;UNKNOWN=5;");
+	CHECK_EQ(RecorderClass::takeReplayPeaceTime(unknown), 10);
+	CHECK_STR(unknown.str(), "US=1;UNKNOWN=5;");
+
+	class Playback : public RecorderClass
+	{
+	public:
+		void set(RecorderModeType mode, Int originalMode, Int minutes)
+		{
+			m_mode = mode;
+			m_originalGameMode = originalMode;
+			m_playbackPeaceTime = minutes;
+		}
+	};
+	class Text : public GameTextInterface
+	{
+		AsciiStringVec strings;
+	public:
+		void init() {} void reset() {} void update() {}
+		UnicodeString fetch(const Char *, Bool *exists = NULL) { if (exists) *exists = TRUE; return UnicodeString(); }
+		UnicodeString fetch(AsciiString label, Bool *exists = NULL) { return fetch(label.str(), exists); }
+		Bool tryFetch(const Char *, UnicodeString &text) override { text.clear(); return TRUE; }
+		AsciiStringVec &getStringsWithLabelPrefix(AsciiString) { return strings; }
+		void initMapStringFile(const AsciiString &) {}
+	} text;
+	GlobalData *savedData = TheWritableGlobalData;
+	GameTextInterface *savedText = TheGameText;
+	TheWritableGlobalData = NEW GlobalData;
+	TheGameText = &text;
+	{
+		Playback playback;
+		for (Int minutes : {-1, 0, 10, 60})
+		{
+			playback.set(RECORDERMODETYPE_PLAYBACK, GAME_SKIRMISH, minutes);
+			CHECK_EQ(playback.getReplayPeaceTime(), minutes);
+			for (Int mode : {GAME_LAN, GAME_INTERNET, GAME_SINGLE_PLAYER, GAME_REPLAY, GAME_SHELL})
+			{
+				playback.set(RECORDERMODETYPE_PLAYBACK, mode, minutes);
+				CHECK_EQ(playback.getReplayPeaceTime(), -1);
+			}
+			playback.set(RECORDERMODETYPE_RECORD, GAME_SKIRMISH, minutes);
+			CHECK_EQ(playback.getReplayPeaceTime(), -1);
+		}
+		playback.init();
+		CHECK_EQ(playback.getReplayPeaceTime(), -1);
+	}
+	TheGameText = savedText;
+	delete TheWritableGlobalData;
+	TheWritableGlobalData = savedData;
+}
+
+TEST(recorded_mod_checks_the_whole_version_before_loading_saves_or_replays)
+{
+	using Mods::RecordedMod;
+	using Requirement = RecordedMod::Requirement;
+	const std::string version(64, 'a');
+	std::string other = version;
+	other.back() = 'b'; // Same displayed prefix, different content.
+	CHECK( RecordedMod::compare(nullptr, nullptr, false).matches() );
+	CHECK( RecordedMod::compare(&version, &version).matches() );
+	CHECK( RecordedMod::compare(nullptr, &version).requirement == Requirement::Vanilla );
+	CHECK( RecordedMod::compare(&version, nullptr).requirement == Requirement::Version );
+	CHECK( RecordedMod::compare(&version, &version, false).requirement == Requirement::GameData );
+	const std::string malformed(64, '!');
+	const std::string truncated = version.substr(0, 12);
+	CHECK( RecordedMod::compare(&malformed, &other).requirement == Requirement::Invalid );
+	CHECK( RecordedMod::compare(&truncated, &version).requirement == Requirement::Invalid );
+	RecorderClass::ReplayHeader replay{};
+	replay.recordedMod = RecordedMod::compare(&version, &other, false);
+	CHECK( replay.recordedMod.requirement == Requirement::Version );
+	CHECK( replay.recordedMod.version == truncated );
+	SaveGameInfo save;
+	save.version = 7;
+	save.recordedMod = replay.recordedMod;
+	CHECK( !save.isLoadable() );
+	save.saveFileType = SAVE_FILE_TYPE_MISSION;
+	CHECK( !save.isLoadable() );
+	save.recordedMod = RecordedMod::compare(&version, &version);
+	CHECK( save.isLoadable() );
+}
+
 // The ticks a game second a save's frame counts are in name its game speed, which the load sets before
 // anything of the match is read; a number no speed of this build ticks is refused.
 TEST(save_field_names_the_game_speed_it_was_played_at)
@@ -29581,7 +30922,7 @@ TEST(game_speed_native_is_the_old_constants_bit_for_bit)
 	GameSpeed_set( NATIVE_GAME_SPEED_PERCENT );
 	CHECK_EQ( GAME_SPEED_PERCENT, 150 );
 	CHECK_EQ( LOGICFRAMES_PER_GAME_SECOND, 20 );
-	CHECK_EQ( GAME_FACTOR_EXPONENT_EIGHTHS, 12 );
+	CHECK_EQ( TheGameSpeed.factorExponent, 3 * GAME_SPEED_FACTOR_ONE / 2 );
 	const Real OLD_SECONDS = 1.0f / (Real)20;
 	CHECK( sameBits( LOGICFRAMES_PER_GAME_SECOND_REAL, (Real)20 ) );
 	CHECK( sameBits( GAME_SECONDS_PER_LOGICFRAME_REAL, OLD_SECONDS ) );
@@ -29715,7 +31056,8 @@ TEST(speed_scaled_set_converted_reads_back_what_the_old_save_held)
 TEST(game_speed_set_to_200_and_back_reads_what_it_read)
 {
 	CHECK( GameSpeed_isAllowed( 100 ) && GameSpeed_isAllowed( 125 ) && GameSpeed_isAllowed( 150 ) && GameSpeed_isAllowed( 200 ) );
-	CHECK( !GameSpeed_isAllowed( 175 ) && !GameSpeed_isAllowed( 50 ) && !GameSpeed_isAllowed( 0 ) );
+	CHECK( GameSpeed_isAllowed( 50 ) && !GameSpeed_isRoomSpeed( 50 ) );
+	CHECK( !GameSpeed_isAllowed( 175 ) && !GameSpeed_isAllowed( 0 ) );
 
 	GameSpeed_set( NATIVE_GAME_SPEED_PERCENT );
 	const GameSpeedState before = TheGameSpeed;
@@ -29729,7 +31071,7 @@ TEST(game_speed_set_to_200_and_back_reads_what_it_read)
 
 	GameSpeed_set( 200 );
 	CHECK_EQ( LOGICFRAMES_PER_GAME_SECOND, 15 );
-	CHECK_EQ( GAME_FACTOR_EXPONENT_EIGHTHS, 16 );
+	CHECK_EQ( TheGameSpeed.factorExponent, 2 * GAME_SPEED_FACTOR_ONE );
 	CHECK( sameBits( ConvertRetailPerFrameRate( 1.0f ), 2.0f ) );
 	CHECK( sameBits( ConvertRetailPerFrameSquared( 1.0f ), 4.0f ) );
 	CHECK( sameBits( ConvertRetailPerFrameFactor( 0.97f ), 0.97f * 0.97f ) );
@@ -29772,6 +31114,33 @@ TEST(game_speed_set_to_200_and_back_reads_what_it_read)
 #include "test_options_menu.inc"
 #include "test_single_player.inc"
 #include "test_online_self.inc"
+
+TEST(disabled_model_lightning_holds_each_frame_for_the_full_delay_when_started_mid_match)
+{
+	CHECK(bootOnce());
+	CountdownTestContext context;
+	const UnsignedInt previous = context.world->getFrame();
+	const UnsignedInt start = 1234;
+	context.world->setFrame( start );
+	Anim2DCollection animations;
+	Anim2DTemplate *bolt = animations.newTemplate( AsciiString( "Disabled" ) );
+	DurationIniBlock( "NumberImages = 16\r\nAnimationDelay = 66\r\nAnimationMode = LOOP\r\nEnd\r\n" )
+		.initFromINI( bolt, bolt->getFieldParse() );
+	Anim2D *icon = newInstance(Anim2D)( bolt, &animations );
+	const UnsignedInt delay = bolt->getNumFramesBetweenUpdates();
+	CHECK( delay > 0 );
+	for( UnsignedInt frame = 0; frame <= 16; ++frame )
+	{
+		for( UnsignedInt tick = 0; tick < delay; ++tick )
+		{
+			context.world->setFrame( start + frame * delay + tick );
+			animations.update();
+			CHECK_EQ( icon->getCurrentFrame(), frame % 16 );
+		}
+	}
+	icon->deleteInstance();
+	context.world->setFrame( previous );
+}
 
 TEST(control_server_saves_wait_for_the_new_match_frame)
 {
@@ -30033,6 +31402,18 @@ TEST(handicap_rides_the_slot_entry_and_full_health_leaves_the_string_unchanged)
 	host.setSlot(1, savedComputer);
 	CHECK(ParseAsciiStringToGameInfo(&guest, picked));
 
+	host.setUnitLimit(TRUE);
+	host.updateSkirmishUnitLimitRules();
+	const AsciiString droneCap = GameInfoOptionsString(&host, mapPath, 0);
+	CHECK(strstr(droneCap.str(), "RV=2;AT=0;PR=0;RG=0;ER=4000;") != NULL);
+	CHECK(ParseAsciiStringToGameInfo(&guest, droneCap));
+	CHECK(guest.getUnitLimit());
+	CHECK(guest.isMatchRuleEnabled(MATCH_RULE_REVISED_UNIT_LIMIT));
+	CHECK(!guest.isMatchRuleEnabled(MATCH_RULE_REPEAT_PRODUCTION));
+	CHECK(!guest.isMatchRuleEnabled(MATCH_RULE_AUTO_BUILDING));
+	host.setUnitLimit(FALSE);
+	host.updateSkirmishUnitLimitRules();
+
 	// a string from before the column, and one whose value no build wrote
 	CHECK( ParseAsciiStringToGameInfo( &guest, untouched ) );
 	for( Int i = 0; i < MAX_SLOTS; ++i )
@@ -30083,7 +31464,7 @@ TEST(handicap_rides_the_slot_entry_and_full_health_leaves_the_string_unchanged)
 	CHECK( !host.getAutomaticTunnelRouting() );
 	CHECK( !host.getProRules() );
 	CHECK_EQ( host.getGameSpeedPercent(), (Int)RETAIL_GAME_SPEED_PERCENT );
-	CHECK( strstr( picked.str(), "RV=1;AT=0;PR=0;RG=0;" ) != NULL );
+	CHECK( strstr( picked.str(), "RV=2;AT=0;PR=0;RG=0;" ) != NULL );
 	host.setAutomaticTunnelRouting( TRUE );
 	host.setSupplyRegrow( TRUE );
 	host.setProRules( TRUE );
@@ -30091,7 +31472,7 @@ TEST(handicap_rides_the_slot_entry_and_full_health_leaves_the_string_unchanged)
 	host.getSlot(2)->setAIPersonality(AIPERSONA_TURTLE);
 	host.getSlot(2)->setAIRating(AILevelAboveHardRating[0]);
 	const AsciiString enhanced = GameInfoOptionsString( &host, mapPath, 0 );
-	CHECK( strstr( enhanced.str(), "RV=1;AT=1;PR=1;RG=1;" ) != NULL );
+	CHECK( strstr( enhanced.str(), "RV=2;AT=1;PR=1;RG=1;" ) != NULL );
 	CHECK( ParseAsciiStringToGameInfo( &guest, enhanced ) );
 	CHECK( guest.getAutomaticTunnelRouting() );
 	CHECK( guest.getSupplyRegrow() );
@@ -30199,15 +31580,21 @@ TEST(handicap_rides_the_slot_entry_and_full_health_leaves_the_string_unchanged)
 			CHECK_EQ( loaded.getAutomaticTunnelRouting(), layouts[layout] < 21 ? TRUE : enabled != 0 );
 			CHECK_EQ( loaded.getSupplyRegrow(), layouts[layout] < 19 ? TRUE : enabled != 0 );
 			CHECK_EQ( loaded.getProRules(), enabled != 0 );
-			CHECK_EQ( loaded.getMatchRulesVersion(), layouts[layout] < 21 ? 0 : 1 );
+			CHECK_EQ( loaded.getMatchRulesVersion(), layouts[layout] < 21 ? 0 : MATCH_RULES_VERSION_CURRENT );
 			CHECK_EQ( loaded.getEnhancedRulesMask(), layouts[layout] < 21 ? MATCH_RULE_LEGACY_MASK : enabled ? MATCH_RULE_SUPPORTED_MASK : 0u );
 		}
 
 	// Supported historical Reforged strings predate RV: missing RG and AT keep their old meanings.
 	std::string historical( picked.str() );
-	const size_t ruleAt = historical.find( "RV=1;AT=0;PR=0;RG=0;ER=0;" );
+	const size_t ruleAt = historical.find( "RV=2;AT=0;PR=0;RG=0;ER=0;" );
 	CHECK( ruleAt != std::string::npos );
-	historical.erase( ruleAt, strlen( "RV=1;AT=0;PR=0;RG=0;ER=0;" ) );
+	if (ruleAt == std::string::npos) return;
+	historical.erase( ruleAt, strlen( "RV=2;AT=0;PR=0;RG=0;ER=0;" ) );
+	const std::string previous = historical + "RV=1;AT=0;PR=0;RG=0;ER=FFF;";
+	CHECK( ParseAsciiStringToGameInfo( &guest, AsciiString(previous.c_str()) ) );
+	CHECK_EQ( guest.getMatchRulesVersion(), 1 );
+	CHECK_EQ( guest.getEnhancedRulesMask(), MATCH_RULE_LEGACY_MASK );
+	CHECK( strstr( GameInfoOptionsString(&guest, mapPath, 0).str(), "RV=1;AT=0;PR=0;RG=0;ER=FFF;" ) != NULL );
 	CHECK( ParseAsciiStringToGameInfo( &guest, AsciiString(historical.c_str()) ) );
 	CHECK( guest.getAutomaticTunnelRouting() );
 	CHECK( guest.getSupplyRegrow() );
@@ -30223,7 +31610,7 @@ TEST(handicap_rides_the_slot_entry_and_full_health_leaves_the_string_unchanged)
 	CHECK( ParseAsciiStringToGameInfo(&guest, legacyRoundTrip) );
 	CHECK_EQ( guest.getMatchRulesVersion(), 0 );
 
-	const char *badRules[] = { "RV=2;AT=0;PR=0;RG=0;", "RV=1;PR=0;RG=0;",
+	const char *badRules[] = { "RV=3;AT=0;PR=0;RG=0;ER=0;", "RV=2;AT=0;PR=0;RG=0;ER=8000;", "RV=1;PR=0;RG=0;",
 		"RV=1;AT=1;RG=0;", "RV=1;AT=1;PR=0;", "AT=0;", "RV=1;AT=2;PR=0;RG=0;",
 		"RV=1;AT=0;PR=fish;RG=0;", "RV=1;AT=0;PR=0;RG=fish;", "RV=1;RV=1;AT=0;PR=0;RG=0;",
 		"RV=1;AT=0;PR=0;PR=1;RG=0;", "RV=1;AT=0;PR=0;RG=0;ER=1000;",
@@ -30340,6 +31727,15 @@ TEST(handicap_rides_the_slot_entry_and_full_health_leaves_the_string_unchanged)
 	AsciiString atNative = picked;
 	atNative.concat( RecorderClass::replayLogicRateField( NATIVE_GAME_SPEED_PERCENT ) );
 	CHECK_EQ( RecorderClass::takeReplayGameSpeed( atNative ), (Int)NATIVE_GAME_SPEED_PERCENT );
+	AsciiString truceRecorded = picked;
+	truceRecorded.concat(RecorderClass::replayLogicRateField(100));
+	truceRecorded.concat(RecorderClass::replayPeaceTimeField(GAME_SKIRMISH, 10));
+	CHECK(!ParseAsciiStringToGameInfo(&guest, truceRecorded));
+	CHECK_EQ(RecorderClass::takeReplayPeaceTime(truceRecorded), 10);
+	CHECK_EQ(RecorderClass::takeReplayGameSpeed(truceRecorded), 100);
+	CHECK_EQ(RecorderClass::takeReplayLogicRate(truceRecorded), (Int)LOGICFRAMES_PER_SECOND);
+	CHECK_STR(truceRecorded.str(), picked.str());
+	CHECK(ParseAsciiStringToGameInfo(&guest, truceRecorded));
 
 	/* A network room's game speed rides as SP=, written only when the host moved it off the room
 	   kind's own, so a room left at its default sends and records the string it always did.  A replay
@@ -30359,6 +31755,22 @@ TEST(handicap_rides_the_slot_entry_and_full_health_leaves_the_string_unchanged)
 	CHECK_EQ( RecorderClass::takeReplayGameSpeed( spedRecorded ), 200 );
 	CHECK_EQ( RecorderClass::takeReplayLogicRate( spedRecorded ), (Int)LOGICFRAMES_PER_SECOND );
 	CHECK_STR( spedRecorded.str(), sped.str() );
+	// Half speed is available to a local preset or replay, never negotiated in a network room.
+	host.setGameSpeedPercent(50);
+	const AsciiString halfSpeed = GameInfoOptionsString(&host, mapPath, 0);
+	host.setGameSpeedPercent(host.getDefaultGameSpeedPercent());
+	GameSpyStagingRoom room;
+	room.init();
+	room.setGameSpeedPercent(50);
+	CHECK_EQ(room.getGameSpeedPercent(), 100);
+	CHECK(!ParseAsciiStringToGameInfo(&room, halfSpeed));
+	ReplayGameInfo replay;
+	replay.init();
+	CHECK(ParseAsciiStringToGameInfo(&replay, halfSpeed));
+	CHECK_EQ(replay.getGameSpeedPercent(), 50);
+	CHECK(ParseAsciiStringToGameInfo(&guest, halfSpeed));
+	CHECK_EQ(guest.getGameSpeedPercent(), 50);
+	CHECK(ParseAsciiStringToGameInfo(&guest, picked));
 	// a speed no build offers refuses the string rather than playing a neighbour of the host's
 	std::string oddSpeed = odd.str();
 	oddSpeed.insert( oddSpeed.find( ";S=H" ) + 1, "SP=130;" );
@@ -30801,6 +32213,38 @@ TEST(lobby_list_reads_a_host_with_a_small_account_id_as_the_host)
 	TheWritableGlobalData = savedData;
 }
 
+extern void DebugRetirePreviousLog(const char *previous, const char *crash);
+TEST(debug_log_keeps_the_last_crash_across_normal_restarts)
+{
+	namespace fs = std::filesystem;
+	const auto previous = fs::temp_directory_path() / "zh_rotate_prev.txt";
+	const auto kept = fs::temp_directory_path() / "zh_rotate_crash.txt";
+	const auto rotate = [&](const std::string &log) {
+		std::ofstream(previous, std::ios::binary) << log;
+		DebugRetirePreviousLog(previous.string().c_str(), kept.string().c_str());
+		CHECK(!fs::exists(previous));
+	};
+	const auto contents = [&]() {
+		std::ifstream file(kept, std::ios::binary);
+		return std::string(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
+	};
+	fs::remove(kept);
+	rotate("Log opened\nRelease Crash at start of a mission\nLog closed\n");
+	CHECK(!fs::exists(kept));
+	const std::string windows = std::string(160 * 1024, 'x') + "\r\nRelease Crash at Sat Dec 19 23:31:02 2026\r\n; Reason first\r\n";
+	rotate(windows);
+	CHECK(contents() == windows);
+	rotate("Log opened\nLog closed\n");
+	CHECK(contents() == windows);
+	const std::string linuxLog = "Log opened\nRelease Crash at Sun Dec 20 23:22:01 2026\n; Reason second\n";
+	rotate(linuxLog);
+	CHECK(contents() == linuxLog);
+	std::ofstream(kept, std::ios::binary) << "unrelated file";
+	rotate(windows);
+	CHECK(contents() == "unrelated file");
+	fs::remove(kept);
+}
+
 // The debug log's cap: the head and the last whole lines survive, in one file still open for writing.
 TEST(debug_log_cut_keeps_the_head_and_the_last_whole_lines)
 {
@@ -30926,6 +32370,19 @@ TEST(classic_online_map_cli_rejects_retired_modes_before_service_start)
 
 /* The Reforged archives go into the tree each over the ones before it, base art first, then the
 	 model batches by name, case ignored. A rebuilt bridge's texture beats the base upscale. */
+TEST(required_archive_checks_only_the_selected_mounts_final_component)
+{
+	CHECK(ArchiveFileSystem::archiveNameMatches("gensecZH.big", "genseczh.big"));
+	CHECK(ArchiveFileSystem::archiveNameMatches("C:\\mods\\one\\GENSECzh.BIG", "genseczh.big"));
+	CHECK(ArchiveFileSystem::archiveNameMatches("/data/mods/gensecZH.big", "genseczh.big"));
+	CHECK(ArchiveFileSystem::archiveNameMatches("root\\mod/MusicZH.big", "musiczh.big"));
+	CHECK(!ArchiveFileSystem::archiveNameMatches("", "genseczh.big"));
+	CHECK(!ArchiveFileSystem::archiveNameMatches("genseczh.big/other.big", "genseczh.big"));
+	CHECK(!ArchiveFileSystem::archiveNameMatches("mod/notgenseczh.big", "genseczh.big"));
+	CHECK(!ArchiveFileSystem::archiveNameMatches("mod/genseczh.big.bak", "genseczh.big"));
+	CHECK(!ArchiveFileSystem::archiveNameMatches("mod/MusicZH.big/", "musiczh.big"));
+}
+
 TEST(reforged_archives_mount_base_art_first_then_batches_by_name)
 {
 	const char *const names[] = { "ReforgedUSA.big", "reforgedterrain.big", "ReforgedNeutral.big", "ReforgedTextures.big",
@@ -31899,7 +33356,7 @@ TEST(original_generals_briefing_voice_respects_empty_muted_and_cancelled_loads)
 		CHECK_EQ(audio.plays, 0);
 	}
 	playback.reset(); playback.cancel();
-	playback.update(audio, voice, 0, 0, TRUE); // focus loss/quit must not start a fallback voice
+	playback.update(audio, voice, 0, 0, TRUE); // skip/quit must not start a fallback voice
 	CHECK_EQ(audio.plays, 0);
 	playback.reset(); playback.update(audio, voice, 0, 0, TRUE);
 	CHECK_EQ(audio.plays, 1);
@@ -32619,7 +34076,7 @@ public:
 	Bool visual = TRUE;
 	const FXList *nested = NULL;
 	virtual Bool isVisual() const { return visual; }
-	virtual void doFXPos(const Coord3D *, const Matrix3D *, Real, const Coord3D *, Real) const
+	void doFXPos(const Coord3D *, const Matrix3D *, Real, const Coord3D *, FXRadii) const override
 	{
 		if (count) ++*count;
 		if (nested) FXList::doFXObj(nested, NULL);
@@ -32964,6 +34421,23 @@ TEST(skirmish_start_spots_keep_each_team_in_its_own_corner)
 
 #include "GameLogic/DirectStrikeStats.h"
 
+TEST(auto_building_and_repeat_production_migrate_only_local_lobby_preferences)
+{
+  CHECK(bootOnce());
+  UserPreferences prefs;
+  CHECK_EQ(prefs.getEnhancedRules(), 0u);
+  prefs.setInt("EnhancedRules", MATCH_RULE_REPEAT_PRODUCTION | MATCH_RULE_CASH_TRANSFER);
+  const UnsignedInt both = MATCH_RULE_AUTO_BUILDING | MATCH_RULE_REPEAT_PRODUCTION;
+  CHECK_EQ(prefs.getEnhancedRules(), both | MATCH_RULE_CASH_TRANSFER);
+  prefs.setInt("Custom1EnhancedRules", MATCH_RULE_REPEAT_PRODUCTION);
+  CHECK_EQ(prefs.getEnhancedRules("Custom1EnhancedRules"), both);
+  prefs.setEnhancedRules(MATCH_RULE_REPEAT_PRODUCTION);
+  CHECK_EQ(prefs.getEnhancedRules(), (UnsignedInt)MATCH_RULE_REPEAT_PRODUCTION);
+  prefs.setEnhancedRules(MATCH_RULE_AUTO_BUILDING, "Custom1EnhancedRules");
+  CHECK_EQ(prefs.getEnhancedRules("Custom1EnhancedRules"), (UnsignedInt)MATCH_RULE_AUTO_BUILDING);
+  CHECK_EQ(prefs.getEnhancedRules(), (UnsignedInt)MATCH_RULE_REPEAT_PRODUCTION);
+}
+
 // This exercises the actual peer/world entry point, with identical inert worlds. No tunnel,
 // supply or combat action is needed before a different recorded rule becomes detectable.
 TEST(world_crc_includes_recorded_rules_before_their_first_use)
@@ -32999,10 +34473,13 @@ TEST(world_crc_includes_recorded_rules_before_their_first_use)
   TheGameLogic->initializeMatchRules(&rules, GAME_SKIRMISH);
   const UnsignedInt classic = TheGameLogic->getCRC(CRC_RECALC);
   CHECK_EQ(TheGameLogic->getCRC(CRC_RECALC), classic);
-  for (UnsignedInt bit = 1; bit <= (UnsignedInt)MATCH_RULE_ENHANCED_AIRCRAFT_FLIGHT; bit <<= 1)
+  CHECK(!TheGameLogic->isRepeatProductionAllowed());
+  for (UnsignedInt bit = 1; bit <= MATCH_RULE_SUPPORTED_MASK; bit <<= 1)
   {
     rules.setEnhancedRulesMask(bit);
     TheGameLogic->initializeMatchRules(&rules, GAME_SKIRMISH);
+    CHECK_EQ(TheGameLogic->isRepeatProductionAllowed(), bit == MATCH_RULE_REPEAT_PRODUCTION);
+    CHECK_EQ(TheGameLogic->isMatchRuleEnabled(MATCH_RULE_AUTO_BUILDING), bit == MATCH_RULE_AUTO_BUILDING);
     CHECK_NE(TheGameLogic->getCRC(CRC_RECALC), classic);
     rules.setEnhancedRulesMask(0);
   }
@@ -33032,7 +34509,12 @@ TEST(world_crc_includes_recorded_rules_before_their_first_use)
   TheGameLogic->initializeMatchRules(&rules, GAME_SKIRMISH);
   CHECK(!TheGameLogic->isProRules());
   CHECK_EQ(TheGameLogic->getCRC(CRC_RECALC), legacy);
+  CHECK(TheGameLogic->isRepeatProductionAllowed());
+  rules.setEnhancedRulesMask(0);
   rules.setMatchRulesVersion(1);
+  TheGameLogic->initializeMatchRules(&rules, GAME_SKIRMISH);
+  CHECK(TheGameLogic->isRepeatProductionAllowed());
+  CHECK_EQ(TheGameLogic->getEnhancedRulesMask(), 0u);
   TheGameLogic->initializeMatchRules(&rules, GAME_SINGLE_PLAYER);
   CHECK(!TheGameLogic->isProRules());
   delete TheGameLogic;
@@ -33054,6 +34536,203 @@ TEST(world_crc_includes_recorded_rules_before_their_first_use)
 
 #include "test_classic_gameplay.inc"
 
+TEST(skirmish_timing_scales_each_tick_independently_of_the_pacer)
+{
+	CHECK(bootOnce());
+	ClassicGameplayWorld world;
+	RankInfoStore ranks;
+	LatchRestore<RankInfoStore *> rankBinding(TheRankInfoStore, &ranks);
+	PlayerList players;
+	LatchRestore<PlayerList *> playerBinding(ThePlayerList, &players);
+	LatchRestore<GameSpeedState> timing(TheGameSpeed, TheGameSpeed);
+	const VelocityPerFrame velocity = VelocityPerFrame::fromRaw(30.0f);
+	const DurationFrames duration = DurationFrames::fromRaw(10000);
+	const RetailFrames delay = RetailFrames::fromRaw(300);
+	SkirmishGameInfo lobby;
+	lobby.init();
+	for (Int percent : {50, 100, 125, 150, 200})
+	{
+		lobby.setGameSpeedPercent(percent);
+		CHECK_EQ(lobby.getGameSpeedPercent(), percent);
+		for (Int rate = 15; rate <= 60; ++rate)
+		{
+			GameMessage *msg = newInstance(GameMessage)(GameMessage::MSG_NEW_GAME);
+			MemoryPoolObjectHolder hold(msg);
+			msg->appendIntegerArgument(GAME_SKIRMISH);
+			msg->appendIntegerArgument(DIFFICULTY_NORMAL);
+			msg->appendIntegerArgument(0);
+			GameEngine_appendNewGameRates(msg, lobby.getGameSpeedPercent(), rate);
+			CHECK_EQ(msg->getArgumentCount(), 6);
+			CHECK_EQ(msg->getArgument(3)->integer, rate);
+			CHECK_EQ(msg->getArgument(4)->integer, percent);
+			CHECK_EQ(msg->getArgument(5)->integer, rate);
+			GameSpeed_set(msg->getArgument(4)->integer, msg->getArgument(5)->integer);
+			CHECK(LOGICFRAMES_PER_GAME_SECOND > 0 && LOGICFRAMES_PER_GAME_SECOND <= MAX_LOGICFRAMES_PER_GAME_SECOND);
+			CHECK_NEAR(rate * GAME_MSEC_PER_LOGICFRAME_REAL, percent * 10.0f, 0.001f);
+			CHECK_EQ(DayNight_cycleFrames(), (UnsignedInt)(DAYNIGHT_CYCLE_SECONDS * rate * 100 / percent));
+			CHECK_NEAR(rate * (Real)velocity, 30.0f * percent / 100, 0.0001f);
+			CHECK_NEAR(rate * rate * ConvertAccelerationInSecsToFrames(16.0f),
+				16.0f * percent * percent / 10000, 0.0001f);
+			CHECK_EQ((UnsignedInt)delay, (UnsignedInt)((rate * 1000 + percent / 2) / percent));
+			CHECK_EQ((UnsignedInt)duration, (UnsignedInt)((rate * 1000 + percent - 1) / percent));
+			Real damping = 1.0f;
+			const Real perTick = ConvertRetailPerFrameFactor(0.98f);
+			for (Int t = 0; t < rate; ++t) damping *= perTick;
+			CHECK_NEAR(damping, powf(0.98f, 30.0f * percent / 100), 0.0001f);
+		}
+	}
+	GameSpeed_set(100, 60);
+	CHECK_EQ((UnsignedInt)duration, 600u);
+	CHECK_EQ(ConvertRetailFrames(30), 60);
+	CHECK_EQ(SpeedConvertReal<SPEED_RETAIL_BURST_DELAY>(0.0f), 1.0f);
+	CHECK_EQ(ConvertFramesToRetail(60u), 30u);
+	GameSpeed_set(50, 60);
+	CHECK_EQ((UnsignedInt)duration, 1200u);
+	CHECK_EQ(ConvertRetailFrames(INT_MAX / 2), INT_MAX);
+	CHECK_EQ(ConvertRetailFrames(UINT_MAX / 2), UINT_MAX);
+	GameSpeed_set(100);
+	CHECK_EQ((UnsignedInt)duration, 300u);
+	CHECK_EQ(SIMULATION_TICK_RATE, 30);
+}
+
+TEST(dragon_jet_survives_fast_ticks_without_changing_normal_or_classic_bursts)
+{
+	CHECK(bootOnce());
+	ClassicGameplayWorld world;
+	LatchRestore<GameSpeedState> timing(TheGameSpeed, TheGameSpeed);
+	LatchRestore<GameClient *> client(TheGameClient, getTestGameClient());
+	TestParticleSystemManager mgr;
+	LatchRestore<ParticleSystemManager *> manager(TheParticleSystemManager, &mgr);
+	struct Jet : ParticleSystemTemplate
+	{
+		explicit Jet(const char *name) : ParticleSystemTemplate(AsciiString(name))
+		{
+			m_fireLook = TRUE;
+			m_initialDelay.raw().setRange(1.f, 1.f);
+			m_lifetime.raw().setRange(7.f, 7.f);
+			m_burstCount.setRange(3.f, 4.f);
+		}
+	};
+
+	for (const char *name : {"FlameThrowerTrail02", "FlameThrowerTrail02Upgraded", "FlameThrowerTrail01"})
+	{
+		Jet jet(name);
+		for (Bool classic : {FALSE, TRUE})
+		for (Int speed : {50, 100, 125, 150, 200})
+		for (Int hz = SKIRMISH_MIN_TICK_RATE; hz <= SKIRMISH_MAX_TICK_RATE; ++hz)
+		{
+			GameSpeed_set(speed, hz);
+			TheWritableGlobalData->m_classicGraphics = classic;
+			ParticleSystem *sys = mgr.createParticleSystem(&jet, FALSE);
+			MemoryPoolObjectHolder hold(sys);
+			if (!classic && speed * 30 > hz * 100 && strcmp(name, "FlameThrowerTrail01") != 0)
+			{
+				CHECK_EQ(sys->getInitialDelayLeft(), 0u);
+				CHECK(sys->m_burstCount.getMinimumValue() > 3.f);
+				CHECK(sys->m_burstCount.getMaximumValue() <= 24.f);
+				// Exclude the birth update and the frame that has faded to zero.
+				const int visibleTicks = int(sys->m_lifetime.getMinimumValue()) - 2;
+				CHECK(visibleTicks >= (speed * 30 > hz * 200 ? 3 : 2));
+			}
+			else
+			{
+				CHECK_EQ(sys->getInitialDelayLeft(), (UnsignedInt)ConvertRetailFrames(1.f));
+				CHECK_EQ(sys->m_burstCount.getMinimumValue(), 3.f);
+				CHECK_EQ(sys->m_burstCount.getMaximumValue(), 4.f);
+				CHECK_EQ(sys->m_lifetime.raw().getMinimumValue(), 7.f);
+			}
+		}
+	}
+}
+
+TEST(skirmish_timing_save_and_replay_preserve_both_inputs)
+{
+	CHECK(bootOnce());
+	ClassicGameplayWorld world;
+	CampaignManager campaigns;
+	LatchRestore<CampaignManager *> campaignBinding(TheCampaignManager, &campaigns);
+	LatchRestore<GameSpeedState> timing(TheGameSpeed, TheGameSpeed);
+	LatchRestore<GameEngine *> engineBinding(TheGameEngine, NULL);
+	struct Header : GameState { using GameState::xfer; };
+	const char *path = "test_skirmish_timing.bin";
+	for (Int rate : {30, 60, 23})
+	for (Int percent : {50, 100, 125, 150, 200})
+	{
+		TheWritableGlobalData->m_framesPerSecondLimit = rate;
+		GameSpeed_set(percent, rate);
+		Header writer;
+		XferSave save;
+		save.open(AsciiString(path));
+		writer.xfer(&save);
+		save.close();
+		GameSpeed_set(100);
+		Header reader;
+		XferLoad load;
+		load.setOptions(XO_NO_POST_PROCESSING);
+		load.open(AsciiString(path));
+		reader.xfer(&load);
+		load.close();
+		SaveGameInfo &info = *reader.getSaveGameInfo();
+		CHECK(info.isLoadable());
+		CHECK_EQ(info.simulationTickRate, rate);
+		CHECK_EQ(info.framesPerSecond, rate);
+		CHECK_EQ(info.gameSpeedPercent(), percent);
+		CHECK_EQ(info.version, rate == 30 && percent != 50 ? 6 : 8);
+		if (info.version == 8)
+		{
+			info.simulationTickRate = 61;
+			CHECK(!info.isLoadable());
+			info.simulationTickRate = rate;
+			info.speedPercent = 0;
+			CHECK(!info.isLoadable());
+		}
+		AsciiString options("TR=1;");
+		options.concat(RecorderClass::replayLogicRateField(percent, rate));
+		CHECK_EQ(RecorderClass::takeReplayGameSpeed(options), percent);
+		CHECK_EQ(RecorderClass::takeReplayLogicRate(options), 30);
+		CHECK_EQ(RecorderClass::takeReplayTickRate(options), rate);
+		CHECK_STR(options.str(), "TR=1;");
+	}
+	remove(path);
+	SaveGameInfo legacy;
+	legacy.version = 6;
+	legacy.framesPerSecond = 60;
+	legacy.logicFramesPerSecond = 30;
+	CHECK_EQ(legacy.simulationTickRate, 30);
+	CHECK_EQ(legacy.gameSpeedPercent(), 100);
+}
+
+TEST(save_load_restores_cinematic_input_hold_only_in_campaign)
+{
+	CHECK(bootOnce());
+	CameraInputFixture fixture;
+	CountdownTestEngine script;
+	LatchRestore<ScriptEngine *> binding(TheScriptEngine, &script);
+	const Int oldMode = TheGameLogic->getGameMode();
+	fixture.global->m_assetPreloading = FALSE;
+	fixture.ui->setInputEnabled(TRUE);
+	fixture.mouse.setVisibility(TRUE);
+	TheGameLogic->setGameMode(GAME_SINGLE_PLAYER);
+	// The camera fixture overrides getInputEnabled for its own event routing.
+	TheGameLogic->finishSaveLoadScreen();
+	CHECK(fixture.ui->InGameUI::getInputEnabled());
+	CHECK(fixture.mouse.getVisibility());
+
+	script.setInputHeldByScript(TRUE);
+	TheGameLogic->finishSaveLoadScreen();
+	CHECK(!fixture.ui->InGameUI::getInputEnabled());
+	CHECK(!fixture.mouse.getVisibility());
+	CHECK(script.isInputHeldByScript());
+
+	fixture.ui->setInputEnabled(TRUE);
+	fixture.mouse.setVisibility(TRUE);
+	TheGameLogic->setGameMode(GAME_SKIRMISH);
+	TheGameLogic->finishSaveLoadScreen();
+	CHECK(fixture.ui->InGameUI::getInputEnabled());
+	CHECK(fixture.mouse.getVisibility());
+	TheGameLogic->setGameMode(oldMode);
+}
+
 TEST(save_load_preloads_the_restored_shortcut_images_once_before_play)
 {
 	CHECK(bootOnce());
@@ -33061,7 +34740,10 @@ TEST(save_load_preloads_the_restored_shortcut_images_once_before_play)
 	struct ShortcutDisplay : CinematicCameraDisplay
 	{
 		std::vector<AsciiString> images;
-		void preloadImageTexture(AsciiString name) override { images.push_back(name); }
+		void preloadImageTexture(AsciiString name, Bool upload) override {
+			CHECK(upload);
+			images.push_back(name);
+		}
 	} display;
 	RankInfoStore ranks;
 	PlayerTemplateStore templates;
@@ -33101,6 +34783,44 @@ TEST(save_load_preloads_the_restored_shortcut_images_once_before_play)
 	CHECK_EQ(display.images.size(), 2u);
 	CHECK_EQ(std::count(display.images.begin(), display.images.end(), AsciiString("SAUserInterface512_005.tga")), 1);
 	CHECK_EQ(std::count(display.images.begin(), display.images.end(), AsciiString("SAUserInterface512_004.tga")), 1);
+}
+
+TEST(map_previews_accept_virtual_paths_with_either_separator)
+{
+    CHECK(bootOnce());
+    GlobalData globals;
+    GameState state;
+    MapCache maps;
+    ImageCollection images;
+    LatchRestore<GlobalData *> globalBinding(TheWritableGlobalData, &globals);
+    LatchRestore<GameState *> stateBinding(TheGameState, &state);
+    LatchRestore<MapCache *> mapBinding(TheMapCache, &maps);
+    LatchRestore<ImageCollection *> imageBinding(TheMappedImageCollection, &images);
+    Image *picture=newInstance(Image);
+    picture->setName("maps_preview test_preview test");
+    images.addImage(picture);
+    CHECK(getMapPreviewImage("Maps\\Preview Test\\Preview Test.map")==picture);
+    CHECK(getMapPreviewImage("Maps/Preview Test/Preview Test.map")==picture);
+    CHECK(getMapPreviewImage("Maps\\Preview Test/Preview Test.MAP")==picture);
+    Image *userPicture=newInstance(Image);
+    userPicture->setName("userdata_maps_preview test_preview test");
+    images.addImage(userPicture);
+    AsciiString userMap=globals.getPath_UserData();
+    userMap.concat("Maps\\Preview Test\\Preview Test.map");
+    CHECK(getMapPreviewImage(userMap)==userPicture);
+    std::string forwardUser(userMap.str());
+    std::replace(forwardUser.begin(),forwardUser.end(),'\\','/');
+    CHECK(getMapPreviewImage(forwardUser.c_str())==userPicture);
+    Image *savePicture=newInstance(Image);
+    savePicture->setName("save_preview test");
+    images.addImage(savePicture);
+    AsciiString savedMap=globals.getPath_UserData();
+    savedMap.concat("Save\\Preview Test.map");
+    CHECK(getMapPreviewImage(savedMap)==savePicture);
+    CHECK(getMapPreviewImage("Maps/No Preview Test/No Preview Test.map")==NULL);
+    CHECK(getMapPreviewImage(AsciiString::TheEmptyString)==NULL);
+    CHECK(getMapPreviewImage(".map")==NULL);
+    CHECK(getMapPreviewImage("Maps/Preview Test/Preview Test.txt")==NULL);
 }
 
 namespace {
@@ -33154,6 +34874,66 @@ Image *portraitTestImage(ImageCollection &collection, const char *name)
     Region2D uv; uv.lo.x=.25f; uv.lo.y=.5f; uv.hi.x=.5f; uv.hi.y=.75f; image->setUV(&uv);
     collection.addImage(image); return image;
 }
+}
+
+TEST(classic_hud_fourfold_artwork_keeps_logical_sizes_and_skips_mods_or_missing_sheets)
+{
+    CHECK(bootOnce());
+    static const char *const paths[] = {"Art\\Textures\\HudTest.tga", NULL};
+    MountOrderFileSystem fs;
+    fs.mountRetail(new ListingOnlyArchive(paths), "TexturesZH.big", FALSE);
+    ArchiveFileSystem *saved = TheArchiveFileSystem;
+    TheArchiveFileSystem = &fs;
+    TheFileSystem->reset();
+    const std::string profile = Mods::profileOverride();
+    {
+        struct HudImages : ImageCollection { using ImageCollection::bindClassicHudArtwork; } images;
+        GlobalData globals;
+        LatchRestore<GlobalData *> globalBinding(TheWritableGlobalData, &globals);
+        globals.m_hudLayout = HUD_LAYOUT_RETAIL;
+        globals.m_hudPlacement = HUD_PLACEMENT_CENTERED;
+        Image *key = portraitTestImage(images, "SAGeneral");
+        Image *hd = portraitTestImage(images, "Classic4x_SAGeneral");
+        ICoord2D size = {20, 16};
+        hd->setImageSize(&size);
+        hd->setFilename("HudTest.tga");
+        hd->setTextureWidth(4096);
+        hd->setTextureHeight(1024);
+        Region2D uv = {{.5f,.25f},{.75f,.5f}};
+        hd->setUV(&uv);
+        strcpy(Mods::profileOverride(), "test-profile/");
+        images.bindClassicHudArtwork();
+        CHECK(images.resolveForDisplay(key) == key);
+        Mods::profileOverride()[0] = 0;
+        hd->setFilename("AbsentHudTest.tga");
+        images.bindClassicHudArtwork();
+        CHECK(images.resolveForDisplay(key) == key);
+        hd->setFilename("HudTest.tga");
+        size.x = 19;
+        hd->setImageSize(&size);
+        images.bindClassicHudArtwork();
+        CHECK(images.resolveForDisplay(key) == key);
+        size.x = 20;
+        hd->setImageSize(&size);
+        images.bindClassicHudArtwork();
+        CHECK(images.findImageByName("SAGeneral") == key);
+        CHECK(images.resolveForDisplay(key) == hd);
+        CHECK(key->getFilename().compareNoCase("OriginalAtlas.tga") == 0);
+        CHECK_EQ(hd->getImageWidth(), key->getImageWidth());
+        CHECK_EQ(hd->getImageHeight(), key->getImageHeight());
+        CHECK_EQ(hd->getTextureSize()->x, 4096);
+        CHECK_EQ(hd->getTextureSize()->y, 1024);
+        CHECK_NEAR(hd->getUV()->lo.x, .5f, 0.f);
+        CHECK_NEAR(hd->getUV()->hi.y, .5f, 0.f);
+        globals.m_hudPlacement = HUD_PLACEMENT_UNIFIED;
+        CHECK(images.resolveForDisplay(key) == key);
+        globals.m_hudPlacement = HUD_PLACEMENT_SPLIT;
+        CHECK(images.resolveForDisplay(key) == hd);
+        CHECK(images.resolveForDisplay(NULL) == NULL);
+    }
+    strcpy(Mods::profileOverride(), profile.c_str());
+    TheFileSystem->reset();
+    TheArchiveFileSystem = saved;
 }
 
 TEST(hd_portrait_archive_is_private_and_never_a_root_or_loose_overlay)
@@ -33392,4 +35172,49 @@ TEST(hd_portrait_jpeg_invalid_payloads_and_wrong_framing_fall_back)
         CHECK_EQ(archive->opens,0); // reject before BIG/RAMFile can allocate the claimed payload
     }
     delete TheWritableGlobalData; TheWritableGlobalData=savedData; TheArchiveFileSystem=savedFS;
+}
+
+#include "WW3D2/textureloader.h"
+
+TEST(texture_mip_tables_cover_large_logos_and_reject_invalid_layouts)
+{
+	CHECK(TextureLoader::Valid_Mip_Count(2048, 2048, 12));
+	CHECK(TextureLoader::Valid_Mip_Count(2560, 512, 12));
+	CHECK(TextureLoader::Valid_Mip_Count(4096, 512, 13));
+	CHECK(TextureLoader::Valid_Mip_Count(512, 4096, 13));
+	CHECK(TextureLoader::Valid_Mip_Count(4096, 4096, 7));
+	CHECK(TextureLoader::Valid_Mip_Count(16384, 1, 15));
+	CHECK(!TextureLoader::Valid_Mip_Count(4096, 512, 14));
+	CHECK(!TextureLoader::Valid_Mip_Count(4096, 4096, 0));
+	CHECK(!TextureLoader::Valid_Mip_Count(0, 512, 1));
+	CHECK(!TextureLoader::Valid_Mip_Count(~0u, 1, MIP_LEVELS_MAX + 1));
+	CHECK(TextureLoader::Valid_Mip_Pitch(4096, WW3D_FORMAT_A8R8G8B8, 16384));
+	CHECK(!TextureLoader::Valid_Mip_Pitch(4096, WW3D_FORMAT_A8R8G8B8, 16383));
+	CHECK(!TextureLoader::Valid_Mip_Pitch(2, WW3D_FORMAT_R5G6B5, -1));
+	CHECK(TextureLoader::Valid_Mip_Pitch(1, WW3D_FORMAT_DXT1, 8));
+	CHECK(!TextureLoader::Valid_Mip_Pitch(5, WW3D_FORMAT_DXT5, 16));
+}
+
+#include "WW3D2/bitmaphandler.h"
+
+TEST(rectangular_mip_tail_copies_both_axes_and_respects_pitch)
+{
+	const auto format = WW3D_FORMAT_A8R8G8B8;
+	unsigned row[4] = {0x20202020, 0x60606060, 0x10101010, 0x30303030};
+	unsigned copy[5] = {0, 0, 0, 0, 0x1234};
+	BitmapHandlerClass::Copy_Image((unsigned char *)copy, 4, 1, 20, format,
+		(unsigned char *)row, 4, 1, 16, format, NULL, 0, true);
+	CHECK_EQ(copy[3], 0x30303030u);
+	CHECK_EQ(copy[4], 0x1234u);
+	CHECK_EQ(row[0], 0x40404040u);
+	CHECK_EQ(row[1], 0x20202020u);
+
+	unsigned col[4] = {row[0], 0, row[1], 0};
+	unsigned next[2] = {0, 0x1234};
+	BitmapHandlerClass::Copy_Image_Generate_Mipmap(1, 2, (unsigned char *)copy, 8, format,
+		(unsigned char *)col, 8, format, (unsigned char *)next, 8);
+	CHECK_EQ(copy[0], row[0]);
+	CHECK_EQ(copy[2], row[1]);
+	CHECK_EQ(next[0], 0x30303030u);
+	CHECK_EQ(next[1], 0x1234u);
 }

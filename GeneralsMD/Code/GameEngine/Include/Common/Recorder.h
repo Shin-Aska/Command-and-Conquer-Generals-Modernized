@@ -30,6 +30,7 @@
 #include <list>
 #include <vector>
 #include "Common/MessageStream.h"
+#include "Common/ModProfile.h"
 #include "GameNetwork/GameInfo.h"
 #include "Common/WallClock.h"
 
@@ -43,6 +44,7 @@ private:
 	GameSlot m_ReplaySlot[MAX_SLOTS];
 
 public:
+	Bool supportsHalfSpeed() const override { return TRUE; }
 	ReplayGameInfo()
 	{
 		for (Int i = 0; i< MAX_SLOTS; ++i)
@@ -149,8 +151,8 @@ public:
 	// Methods dealing with playback.
 	void updatePlayback();														///< The update function for playing back a file.
 	Bool playbackFile(AsciiString filename);					///< Starts playback of the specified file.
-	enum class PlaybackCheck { Compatible, CompatibilityWarning, Unreadable };
-	PlaybackCheck checkPlayback(AsciiString filename);
+	enum class PlaybackCheck { Compatible, CompatibilityWarning, ModMismatch, Unreadable };
+	PlaybackCheck checkPlayback(AsciiString filename, UnicodeString &reason);
 	AsciiString getCurrentReplayFilename( void );			///< valid during playback only
 	UnsignedInt getPlaybackFrameDuration( void );			///< the replay's length in logic frames, from its header; 0 when not playing back
 
@@ -165,8 +167,10 @@ public:
 	PlaybackCursor getPlaybackCursor( void );
 	Bool hasPlaybackLeft( void ) { return m_mode == RECORDERMODETYPE_PLAYBACK && m_file != NULL; }	///< FALSE once the last command is read
 	Bool usesLegacyEffectPlanePlacement() const { return m_mode == RECORDERMODETYPE_PLAYBACK && m_legacyEffectPlanePlacement; }
+	Bool usesLegacyInfantryTurning() const { return m_mode == RECORDERMODETYPE_PLAYBACK && m_legacyInfantryTurning; }
 	Bool resumePlayback( AsciiString filename, const PlaybackCursor &cursor );	///< FALSE when the replay will not open again
 	Int getPlaybackFramesPerSecond( void );						///< the logic rate the game was played at, 0 when it was not recorded
+	Int getReplayPeaceTime() const;							///< local skirmish's recorded truce in minutes, -1 for legacy/other modes
 	void stopPlayback();															///< Stops playback.  Its fine to call this even if not playing back a file.
 
 	/// -rejoin: the replay a seat still in the match keeps writing, read beside our own recording up to
@@ -218,6 +222,7 @@ public:
 	{
 		AsciiString filename;
 		Bool forPlayback;
+		Mods::RecordedMod recordedMod;
 		UnicodeString replayName;
 		WallClockTime timeVal;
 		UnicodeString versionString;
@@ -233,16 +238,21 @@ public:
 		Bool playerDiscons[MAX_SLOTS];
 		AsciiString gameOptions;
 		Int localPlayerIndex;
+		Int simulationTickRate;			///< "TICK=", default 30 for legacy replays
 		Int gameSpeedPercent;			///< "GS=", the match's game speed; 0 when the replay wrote none
+		Int peaceTime;					///< "PTM=", local skirmish's effective truce; -1 when absent
 
 		Bool needsCompatibilityWarning(UnsignedInt currentVersion, UnsignedInt currentIniCRC) const;
 		UnicodeString getDisplayVersion(UnsignedInt currentIniCRC) const;
 	};
 	Bool readReplayHeader( ReplayHeader& header );
 
-	static AsciiString replayLogicRateField( Int gameSpeedPercent );	///< "HZ=<logic rate>;GS=<game speed>;", appended to the recorded slot list
+	static AsciiString replayLogicRateField( Int gameSpeedPercent, Int tickRate = LOGICFRAMES_PER_SECOND );	///< "HZ=<logic rate>;GS=<game speed>;", appended to the recorded slot list
 	static Int takeReplayLogicRate( AsciiString& options );		///< cuts that field off the options and returns its rate, 60 when absent
+	static Int takeReplayTickRate( AsciiString& options );
 	static Int takeReplayGameSpeed( AsciiString& options );		///< cuts "GS=<percent>;" off the options and returns it, 0 when absent; take it before the rate
+	static AsciiString replayPeaceTimeField(Int originalGameMode, Int peaceTime);
+	static Int takeReplayPeaceTime(AsciiString& options);	///< removes PTM=; -1 absent, -2 malformed
 
 	RecorderModeType getMode();												///< Returns the current operating mode.
 	void initControls();															///< Show or Hide the Replay controls
@@ -264,7 +274,7 @@ public:
 
 	void stopRecording();															///< Stop recording and close m_file.
 protected:
-	void startRecording(GameDifficulty diff, Int originalGameMode, Int rankPoints, Int maxFPS, Int gameSpeedPercent);					///< Start recording to m_file.
+	void startRecording(GameDifficulty diff, Int originalGameMode, Int rankPoints, Int maxFPS, Int gameSpeedPercent, Int tickRate);					///< Start recording to m_file.
 	void writeToFile(GameMessage *msg);								///< Write this GameMessage to m_file.
 	void archiveReplay(const AsciiString& fileName);	///< Copy the given replay to the archive directory under a timestamped name.
 
@@ -273,7 +283,7 @@ protected:
 
 	AsciiString readAsciiString();										///< Read the next string from m_file using ascii characters.
 	UnicodeString readUnicodeString();								///< Read the next string from m_file using unicode characters.
-	Bool openPlayback(AsciiString filename, Int &difficulty, Int &rankPoints, Int &maxFPS, Int &gameSpeedPercent);	///< Open a replay and read up to its first command.
+	Bool openPlayback(AsciiString filename, Int &difficulty, Int &rankPoints, Int &maxFPS, Int &gameSpeedPercent, Int &tickRate);	///< Open a replay and read up to its first command.
 	void readNextFrame();															///< Read the next frame number to execute a command on.
 	void appendNextCommand();													///< Read the next GameMessage and append it to TheCommandList.
 	void writeArgument(GameMessageArgumentDataType type, const GameMessageArgumentType arg);
@@ -288,8 +298,10 @@ protected:
 	AsciiString m_currentReplayFilename;							///< valid during playback only
 	UnsignedInt m_playbackFrameDuration;							///< valid during playback only
 	Int m_playbackFramesPerSecond;										///< valid during playback only
+	Int m_playbackPeaceTime;
 
 	Bool m_legacyEffectPlanePlacement = FALSE;
+	Bool m_legacyInfantryTurning = FALSE;
 	ReplayGameInfo m_gameInfo;
 	Bool m_wasDesync;
 

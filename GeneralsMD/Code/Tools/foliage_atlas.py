@@ -285,6 +285,15 @@ def leaf_poly(cx, cy, length, width, ang, n=10):
     return [((cx + x[i] * ca - y[i] * sa) * SS, (cy + x[i] * sa + y[i] * ca) * SS) for i in range(n)]
 
 
+def leaflet(dr, cx, cy, length, width, angle, col):
+    """At card scale a fold and a narrow rib survive better than side veins."""
+    outline = leaf_poly(cx, cy, length, width, angle)
+    light = 0.15 * np.cos(angle + 0.65)
+    dr.polygon(outline[:6], fill=rgba(col * (1 - light)))
+    dr.polygon(outline[5:] + outline[:1], fill=rgba(col * (1 + light)))
+    dr.line([outline[5], outline[0]], fill=rgba(col * [1.29, 1.23, 1.08]), width=2)
+
+
 def stroke(dr, pts, w0, w1, col, offset=(0.0, 0.0)):
     """Polyline in final px, width tapering w0 -> w1, round joints."""
     pts = np.asarray(pts, float) + offset
@@ -345,7 +354,7 @@ def paint_bush(rng, n_leaves, width, height, leaf_len, palettes, berries=0):
         x, y = np.clip(x, lo, hi), max(y, lo)
         if kind == 'leaf':
             col, ln, wd, ang = p
-            dr.polygon(leaf_poly(x, y, ln, wd, ang), fill=rgba(col))
+            leaflet(dr, x, y, ln, wd, ang, col)
         else:
             rr = 2.4 * SS
             c = hexc('#9c2426') * p
@@ -391,7 +400,7 @@ def paint_scrub(rng):
         q = root + (q - root) * s
         pal = SCRUB_LEAF if rng.uniform() < 0.7 else STRAW
         col = lerp3(pal, rng.uniform(0.35, 0.95)) * shade * rng.normal(1, 0.05, 3)
-        dr.polygon(leaf_poly(q[0], q[1], rng.uniform(4.5, 6.5), 2.8, ang, 8), fill=rgba(col))
+        leaflet(dr, q[0], q[1], rng.uniform(4.5, 6.5), 2.8, ang, col)
     return np.asarray(img, float) / 255.0
 
 
@@ -711,7 +720,7 @@ def paint_canopy(rng, dry=False):
         items.append((z + rng.normal(0, 0.05), x, y, ln, max(2.6, ln * 0.48), rng.uniform(0, np.pi), col))
     lo, hi = MARGIN + 7, CELL - MARGIN - 7
     for z, x, y, ln, wd, ang, col in sorted(items, key=lambda i: i[0]):
-        dr.polygon(leaf_poly(np.clip(x, lo, hi), np.clip(y, lo, hi), ln, wd, ang), fill=rgba(col))
+        leaflet(dr, np.clip(x, lo, hi), np.clip(y, lo, hi), ln, wd, ang, col)
     return np.asarray(img, float) / 255.0
 
 
@@ -749,7 +758,7 @@ def paint_fern(rng):
                 d = np.array([np.cos(pa), np.sin(pa)])
                 col = lerp3(FERN, np.clip(0.3 + 0.6 * t + (0.12 if side < 0 else -0.05), 0, 1)) * shade
                 q = pts[i] + d * size / 2
-                dr.polygon(leaf_poly(q[0], q[1], size, max(2.6, size * 0.32), pa), fill=rgba(col * rng.normal(1, 0.04)))
+                leaflet(dr, q[0], q[1], size, max(2.6, size * 0.32), pa, col * rng.normal(1, 0.04))
     return np.asarray(img, float) / 255.0
 
 
@@ -1128,6 +1137,15 @@ ROWS = 8
 UNUSED = (25, 26, 27, 28, 29)   # reserved, fully transparent
 
 
+def plant_pigment(cell, idx):
+    """Keep colour variation attached to the plant as its cards sway."""
+    rng = np.random.default_rng(SEED + 2000 + idx)
+    warmth = soft_noise(rng, 11)
+    grain = soft_noise(rng, 2)
+    tint = 1 + .066 * grain[..., None] + warmth[..., None] * [.092, .047, -.029]
+    cell[..., :3] = np.clip(cell[..., :3] * tint, 0, 1)
+
+
 def build():
     rng = np.random.default_rng(SEED)
     atlas = np.zeros((CELL * ROWS, CELL * 4, 4))
@@ -1135,6 +1153,8 @@ def build():
         if idx >= 8:
             cell = (paint_extra(idx) if idx < 16 else paint_forest(idx) if idx < 24
                     else paint_row6(idx) if idx < 28 else paint_row7(idx))
+            if idx in (8, 9, 10, 16, 17, 18, 19, 30, 31):
+                plant_pigment(cell, idx)
             m = MARGIN
             a = cell[..., 3]
             assert a[:m].max() == 0 and a[-m:].max() == 0 and a[:, :m].max() == 0 and a[:, -m:].max() == 0, idx
@@ -1148,6 +1168,7 @@ def build():
         n = rng.normal(0, 1, (CELL // 4, CELL // 4)).astype(np.float32)
         n = np.asarray(Image.fromarray(n).resize((CELL, CELL), Image.BICUBIC))
         cell[..., :3] = np.clip(cell[..., :3] * (1 + 0.05 * n[..., None]), 0, 1)
+        plant_pigment(cell, idx)
         a = cell[..., 3]
         m = MARGIN
         assert a[:m].max() == 0 and a[-m:].max() == 0 and a[:, :m].max() == 0 and a[:, -m:].max() == 0, idx

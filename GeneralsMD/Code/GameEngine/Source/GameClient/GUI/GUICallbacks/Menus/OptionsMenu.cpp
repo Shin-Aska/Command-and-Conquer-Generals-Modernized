@@ -44,6 +44,8 @@
 #include "Common/Monitors.h"
 #include "Common/EarlyOptions.h"
 #include "Common/OptionsCatalog.h"
+#include "Platform/GraphicsAdapters.h"
+#include "Lib/WideCharFns.h"
 #include "Platform/RenderEffects.h"
 #include "Platform/RenderPost.h"
 #include "Platform/RenderTeamGlow.h"
@@ -72,6 +74,7 @@
 #include "GameClient/Mouse.h"
 #include "GameClient/GameText.h"
 #include "GameClient/Display.h"
+#include "GameClient/ClassicHudLayout.h"
 #include "GameClient/DisplayStringManager.h"
 #include "GameClient/GameFont.h"
 #include "GameClient/IMEManager.h"
@@ -88,6 +91,11 @@
 #include "Platform/ModernWaterBuild.h"
 #include "Platform/RendererCapabilities.h"
 #include "Platform/RenderScale.h"
+#if defined(ZH_RENDERER_SDL_VULKAN)
+#include "Platform/RenderWarmup.h"
+#include "Platform/ShaderCache.h"
+#include "GameClient/MapPipelineCatalog.h"
+#endif
 #include "Platform/WaterScreenReflection.h"
 #if defined(__linux__) || defined(ZH_RENDERER_SDL_VULKAN)
 #include "Platform/HardwareRaySun.h"
@@ -123,13 +131,14 @@ static GameWindow *   comboBoxResolution       = NULL;
 
 static NameKeyType    comboBoxMonitorID         = NAMEKEY_INVALID;
 static GameWindow *   comboBoxMonitor          = NULL;
+static GameWindow *   comboBoxGraphicsAdapter  = NULL;
 
 // What the two display lists hold, entry for entry: the monitors on the desktop, and the sizes the
 // monitor picked in the first list offers.  Filled when the menu opens and, for the sizes, again
 // whenever another monitor is picked.
 static MonitorEntry			menuMonitors[MAX_MONITOR_ENTRIES];
 static Int							menuMonitorCount = 0;
-static DisplayModeEntry	menuModes[MAX_DISPLAY_MODE_ENTRIES];
+static DisplayModeEntry	menuModes[MAX_DISPLAY_MODE_ENTRIES + 1]; // plus a custom window size
 static Int							menuModeCount = 0;
 
 static NameKeyType    comboBoxDetailID      = NAMEKEY_INVALID;
@@ -242,6 +251,9 @@ static GameWindow *   radioLow   = NULL;
 //Added By Saad for the resolution confirmation dialog box
 DisplaySettings oldDispSettings, newDispSettings;
 Bool dispChanged = FALSE;
+// Only an intact Modern High or Ultra follows a resolution change.
+static Int resolutionPresetStep = -1;
+static void updateResolutionSampling();
 extern Int timer;
 extern void DoResolutionDialog();
 
@@ -314,6 +326,7 @@ static Bool optionsMoreShown[OPTIONS_PAGE_COUNT] = { FALSE };
 // Capability and match locks are distinct from dependencies on another pending setting.
 static std::set<GameWindow *> lockedOptionsControls;
 static std::vector<Int> pendingModernValues;
+static Bool pendingModernUltra = FALSE;
 static Bool optionsLocksBuilt = FALSE;
 static Bool firewallTested = FALSE;
 static Bool pendingFirewallRefresh = FALSE;
@@ -336,6 +349,139 @@ Bool OptionsHotkeysSystem( UnsignedInt msg, GameWindow *control, WindowMsgData r
 Bool OptionsHotkeysKey( UnsignedByte key, Int state );
 void OptionsHotkeysSave( void );
 void OptionsHotkeysClose( void );
+
+#if defined(ZH_RENDERER_SDL_VULKAN)
+namespace {
+enum class ShaderStep { Idle, Open, Scan, Start, Shaders, Prepare, Pipelines };
+struct ShaderBuild {
+	ShaderStep step = ShaderStep::Idle;
+	bool rebuild = false;
+	GameWindow *window = nullptr;
+	MapPipelineCatalog maps;
+	ShaderCache::Progress shaders{};
+	unsigned queued = 0, failed = 0;
+} shaderBuild;
+
+void openShaderCache()
+{
+	const UnicodeString title = TheGameText->fetch("GUI:ShaderCacheTitle");
+	if (!ShaderCache::Available() || !TheDisplay) {
+		MessageBoxOk(title, TheGameText->fetch("GUI:ShaderCacheError"), nullptr);
+		return;
+	}
+	const auto cache = ShaderCache::Inspect();
+	const auto stats = ShaderCache::Stats();
+	UnicodeString body;
+	body.format(TheGameText->fetch("GUI:ShaderCacheStatus"), int(cache.Files), int((cache.Bytes + 1023) / 1024),
+		int(stats.Hits), int(stats.Compiled));
+	// The message box closes after the callback. Open the progress box on the next UI tick.
+	MessageBoxActions(title, body, TheGameText->fetch("GUI:ShaderCacheCompile"),
+		[] { shaderBuild.step = ShaderStep::Open; }, TheGameText->fetch("GUI:ShaderCacheRebuild"),
+		[] { shaderBuild.step = ShaderStep::Open; shaderBuild.rebuild = true; });
+}
+
+void cancelShaderBuild()
+{
+	if (shaderBuild.step == ShaderStep::Pipelines && TheDisplay)
+		TheDisplay->preloadRenderPipelines(RenderWarmupPhase::CancelMaps, &shaderBuild.maps.batch);
+	ShaderCache::Cancel();
+	shaderBuild = {};
+}
+
+void finishShaderBuild(const UnicodeString &body)
+{
+	TheWindowManager->winDestroy(shaderBuild.window);
+	shaderBuild = {};
+	MessageBoxOk(TheGameText->fetch("GUI:ShaderCacheTitle"), body, nullptr);
+}
+
+void updateShaderCache()
+{
+	if (shaderBuild.step == ShaderStep::Idle) return;
+	UnicodeString body;
+	auto &maps = shaderBuild.maps;
+	auto &shaders = shaderBuild.shaders;
+	const auto &stats = maps.batch.Stats;
+	switch (shaderBuild.step) {
+	case ShaderStep::Open:
+		shaderBuild.window = MessageBoxCancel(TheGameText->fetch("GUI:ShaderCacheTitle"),
+			TheGameText->fetch("GUI:ShaderCachePreparing"), cancelShaderBuild);
+		if (!shaderBuild.window) { cancelShaderBuild(); return; }
+		if (!shaderBuild.rebuild) maps.begin();
+		shaderBuild.step = shaderBuild.rebuild ? ShaderStep::Start : ShaderStep::Scan;
+		return;
+	case ShaderStep::Scan:
+		if (maps.scan()) shaderBuild.step = ShaderStep::Start;
+		body.format(TheGameText->fetch("GUI:ShaderCacheScan"), int(maps.scanned), int(maps.paths.size()));
+		MessageBoxSetStatus(shaderBuild.window, body);
+		return;
+	case ShaderStep::Start:
+		if (!TheDisplay->preloadRenderPipelines(RenderWarmupPhase::CollectShaders) || !ShaderCache::Start(shaderBuild.rebuild)) {
+			finishShaderBuild(TheGameText->fetch("GUI:ShaderCacheError"));
+			return;
+		}
+		shaderBuild.step = ShaderStep::Shaders;
+		break;
+	case ShaderStep::Shaders:
+		break;
+	case ShaderStep::Prepare:
+		if (!TheDisplay->preloadRenderPipelines(RenderWarmupPhase::PrepareMaps, &maps.batch)) {
+			finishShaderBuild(TheGameText->fetch("GUI:ShaderCacheError"));
+			return;
+		}
+		shaderBuild.queued = stats.Pending;
+		shaderBuild.failed = stats.Failed;
+		shaderBuild.step = ShaderStep::Pipelines;
+		return;
+	case ShaderStep::Pipelines:
+		TheDisplay->preloadRenderPipelines(RenderWarmupPhase::PollMaps, &maps.batch);
+		shaderBuild.failed += stats.Failed;
+		if (stats.Pending) {
+			body.format(TheGameText->fetch("GUI:ShaderCachePipelines"), int(shaderBuild.queued - stats.Pending), int(shaderBuild.queued));
+			MessageBoxSetStatus(shaderBuild.window, body);
+			return;
+		}
+		DEBUG_LOG(("ShaderCache: manual pipelines queued %u, failed %u, maps %u, skipped %u\n",
+			shaderBuild.queued, shaderBuild.failed, maps.scanned - maps.skipped, maps.skipped));
+		break;
+	case ShaderStep::Idle:
+		return;
+	}
+	if (shaderBuild.step == ShaderStep::Shaders) {
+		shaders = ShaderCache::Poll();
+		if (shaders.Running) {
+			body.format(TheGameText->fetch("GUI:ShaderCacheProgress"), int(shaders.Done), int(shaders.Total));
+			MessageBoxSetStatus(shaderBuild.window, body);
+			return;
+		}
+		if (!shaderBuild.rebuild) {
+			shaderBuild.step = ShaderStep::Prepare;
+			MessageBoxSetStatus(shaderBuild.window, TheGameText->fetch("GUI:ShaderCacheQueue"));
+			return;
+		}
+	}
+	const auto cache = ShaderCache::Inspect();
+	const unsigned reused = shaders.Total - shaders.Compiled - shaders.Failed;
+	DEBUG_LOG(("ShaderCache: manual build saved %u, reused %u, failed %u\n", shaders.Compiled, reused, shaders.Failed));
+	body.format(TheGameText->fetch("GUI:ShaderCacheResult"), int(shaders.Compiled), int(reused),
+		int(shaders.Failed), int(cache.Files), int((cache.Bytes + 1023) / 1024));
+	if (!shaderBuild.rebuild) {
+		UnicodeString result;
+		result.format(TheGameText->fetch("GUI:ShaderCacheMaps"), int(maps.scanned - maps.skipped), int(maps.skipped));
+		body.concat(result);
+		if (shaderBuild.failed) {
+			body.concat(TheGameText->fetch("GUI:ShaderCachePipelineError"));
+		} else if (shaderBuild.queued) {
+			result.format(TheGameText->fetch("GUI:ShaderCachePipelineSaved"), int(shaderBuild.queued));
+			body.concat(result);
+		} else {
+			body.concat(TheGameText->fetch("GUI:ShaderCachePipelineCurrent"));
+		}
+	}
+	finishShaderBuild(body);
+}
+}
+#endif
 
 // The wave and reflection controls require the SDL Modern water backend.
 static Bool modernWaterSettingsSupported( void )
@@ -509,6 +655,12 @@ enum Detail
 	DETAIL,
 };
 
+
+/** The GameLOD level behind a preset entry of the detail box, which lists them Ultra first. */
+static StaticGameLODLevel detailLevel( Int index )
+{
+	return (StaticGameLODLevel)( STATIC_GAME_LOD_ULTRA - index );
+}
 
 OptionPreferences::OptionPreferences( void )
 {
@@ -1148,7 +1300,7 @@ static void setDefaults( void )
  	// Texture resolution slider
 	//
 
-	if ((TheGameLogic->isInGame() == FALSE) || (TheGameLogic->isInShellGame() == TRUE))
+	if( comboBoxDetail->winGetEnabled() )
 	{	
 		Int	txtFact=TheGameLODManager->getRecommendedTextureReduction();
 
@@ -1226,6 +1378,14 @@ static GameWindow *findOptionWidget( const OptionDef& def )
 		NULL, TheNameKeyGenerator->nameToKey( AsciiString( def.widgetName ) ) );
 }
 
+// A two-way choice such as Classic/Modern can keep its yes/no Options.ini key.
+static OptionKind catalogWidgetKind( const OptionDef& def, GameWindow *widget )
+{
+	if( def.kind == OPTION_BOOL && BitTest( widget->winGetStyle(), GWS_COMBO_BOX ) )
+		return OPTION_ENUM;
+	return def.kind;
+}
+
 #if defined(__linux__) || defined(ZH_RENDERER_SDL_VULKAN)
 // Probe only a pending enable. Success remains cached on the actual device; Cancel
 // leaves the saved/live opt-in unchanged. Unsupported adapters remain clickable.
@@ -1263,6 +1423,7 @@ static Bool nativeRendererOptionAvailable(const OptionDef &def, Bool &supported)
         {"StructureCollapse", RendererFeature::BuildingCollapse},
         {"GroundFoliage", RendererFeature::GroundFoliage},
         {"EnhancedGrass", RendererFeature::GroundFoliage},
+        {"InteractiveVegetation", RendererFeature::InteractiveVegetation},
         {"EnhancedTrees", RendererFeature::GroundFoliage},
         {"LeafLightingMotion", RendererFeature::GroundFoliage},
         {"TerrainRelief", RendererFeature::TerrainRelief},
@@ -1296,6 +1457,7 @@ static void fillCatalogWidgets( void )
 	const Color entryColor = GameMakeColor( 255, 255, 255, 255 );
 
 	pendingModernValues.clear();
+	pendingModernUltra = FALSE;
 	const Bool waterSettingsSupported = modernWaterSettingsSupported();
 
 	for( Int i = 0; i < TheOptionCatalogCount; ++i )
@@ -1324,6 +1486,8 @@ static void fillCatalogWidgets( void )
 			widget->winEnable(FALSE);
 #endif
 		}
+		else if (strcmp(def.iniKey, "HudScale") == 0)
+			GadgetSliderSetStep(widget, 1); // One stop per 5%, including the step from Auto to 20%.
 
 		if (isModernWaterOption(def))
 		{
@@ -1364,7 +1528,7 @@ static void fillCatalogWidgets( void )
 			strcmp(def.iniKey, "UseOriginalMainMenu") == 0 && !OriginalMainMenuAvailable() ? 0 :
 			clampOptionValue( def, isHDPortraitChoice(def) ? getEarlyHDPortraitsEnabled() : def.get() );
 
-		switch( def.kind )
+		switch( catalogWidgetKind( def, widget ) )
 		{
 			case OPTION_BOOL:
 				GadgetCheckBoxSetChecked( widget, value != 0 );
@@ -1399,12 +1563,11 @@ void ShowOptionsRestartNotice()
 		return;
 
 	UnicodeString list, message;
-	for( const OptionDef *option : changes )
+	for( const char *label : changes )
 	{
 		if( !list.isEmpty() ) list.concat( u"\n" );
 		list.concat( u"\u2022 " );
-		list.concat( TheGameText->fetch( strcmp( option->iniKey, "Smoke" ) == 0
-			? "GUI:OptionsRestartSmoke" : option->labelKey ) );
+		list.concat( TheGameText->fetch(label) );
 	}
 	message.format( TheGameText->fetch( "GUI:OptionsRestartMessage" ), list.str() );
 	MessageBoxOk( TheGameText->fetch( "GUI:OptionsRestartTitle" ), message, NULL );
@@ -1423,7 +1586,8 @@ void ShowOptionsRestartNotice()
 static Bool readCatalogWidgets( OptionPreferences &out )
 {
 	const Bool wasClassic = TheGlobalData->m_classicGraphics;
-	const Bool classic = GadgetCheckBoxIsChecked( classicGraphicsCheckBox() );
+	const Bool detailLocked = !comboBoxDetail->winGetEnabled();
+	const Bool classic = detailLocked ? wasClassic : GadgetCheckBoxIsChecked( classicGraphicsCheckBox() );
 	Bool rendererChanged = FALSE;
 	const auto saveValue = [&]( const OptionDef &def, Int value )
 	{
@@ -1432,9 +1596,11 @@ static Bool readCatalogWidgets( OptionPreferences &out )
 		const Bool portraits = isHDPortraitChoice( def );
 		const Int previous = portraits ? getEarlyHDPortraitsEnabled() : def.get();
 		restartNotice.record( def, previous, value );
-		// A restored effect may have been turned off again while its live Classic value was already off.
-		if( value == previous && !(wasClassic && classicGraphicsValue(def) >= 0 &&
-			savedOptionValue(out, def, previous) != value) ) return;
+		if( value == previous )
+		{
+			if( !wasClassic || classicGraphicsValue(def) < 0 || savedModernOptionValue(out, def, wasClassic) == value )
+				return;
+		}
 		if( def.apply == APPLY_RENDERER ) rendererChanged = TRUE;
 		if( !portraits ) def.set( value );
 		out[ AsciiString( def.iniKey ) ] = formatOptionValue( def, value );
@@ -1445,15 +1611,22 @@ static Bool readCatalogWidgets( OptionPreferences &out )
 	for( Int i = 0; i < TheOptionCatalogCount; ++i )
 	{
 		const OptionDef& def = TheOptionCatalog[ i ];
+		// Cloud shadows are read by hand. A missing widget must not give
+		// Defaults a second way to change a locked setting.
+		if( strcmp(def.iniKey, "UseCloudMap") == 0 ) continue;
+		if( detailLocked && graphicsOptionLockedInMatch(def) ) continue;
+		// Pin the first accepted choice, including a pending Modern choice.
+		// Otherwise selecting High then unchecking can re-enable it on restart.
+		const Bool firstChoice = inheritedQualityRow(def) && out.find(def.iniKey) == out.end();
 		// Disabled controls show Classic values. Save any edits made before the switch
 		// without activating them or replacing an untouched Modern preference.
 		if( classic && classicGraphicsValue(def) >= 0 )
 		{
 			if( optionsControlLocked(findOptionWidget(def)) ) continue;
 			const Int pending = pendingModernValues.empty() ? -1 : pendingModernValues[i];
-			if( pending >= 0 && pending != savedOptionValue(out, def, def.get()) )
+			if( pending >= 0 && (firstChoice || pending != savedModernOptionValue(out, def, wasClassic)) )
 				out[ AsciiString(def.iniKey) ] = formatOptionValue(def, pending);
-			else if( defaultsPressed && pending < 0 )
+			else if( defaultsPressed && !detailLocked && pending < 0 )
 				out[ AsciiString(def.iniKey) ] = formatOptionValue(def, optionDefaultValue(def));
 			continue;
 		}
@@ -1483,7 +1656,7 @@ static Bool readCatalogWidgets( OptionPreferences &out )
 #endif
 
 		Int value;
-		switch( def.kind )
+		switch( catalogWidgetKind( def, widget ) )
 		{
 			case OPTION_BOOL:
 				value = GadgetCheckBoxIsChecked( widget ) ? 1 : 0;
@@ -1514,8 +1687,11 @@ static Bool readCatalogWidgets( OptionPreferences &out )
 #endif
 
 		// These valid, supported controls may still have legacy keys on disk even when
-		// their selected values have not changed. Preserve every other row's dirty-only save.
+		// their selected values have not changed.
 		saveAcceptedWaterPreference( out, def, value );
+		// Replace the old checkbox word even if the player changed only interaction.
+		if( firstChoice || strcmp(def.iniKey, "EnhancedGrass") == 0 )
+			out[def.iniKey] = formatOptionValue( def, value );
 		if( strcmp( def.iniKey, "HeatHaze" ) == 0 && out.erase( AsciiString( "HeatEffects" ) ) )
 			out[ AsciiString( def.iniKey ) ] = formatOptionValue( def, value );
 
@@ -1543,6 +1719,59 @@ static Bool readCatalogWidgets( OptionPreferences &out )
 
 static const Color MENU_ENTRY_COLOR = GameMakeColor( 255, 255, 255, 255 );
 
+// Unlike the monitor, the adapter is chosen before the first window is drawn.
+// The list shows the next launch's choice. The note always describes this run.
+static UnicodeString adapterName( const std::string &name )
+{
+	std::vector<WideChar> text(name.size() + 1);
+	WideCharFromUtf8(name.c_str(), text.data(), text.size());
+	return UnicodeString(text.data());
+}
+
+static void fillGraphicsAdapterList()
+{
+	const auto &adapters = GraphicsAdapters::current();
+	GameWindow *combo = comboBoxGraphicsAdapter;
+	GameWindow *note = TheWindowManager->winGetWindowFromId(NULL, NAMEKEY("OptionsMenu.wnd:GraphicsAdapterNote"));
+	if( !combo ) return;
+	GadgetComboBoxReset(combo);
+	GadgetComboBoxAddEntry(combo, TheGameText->fetch("GUI:GraphicsAdapterAuto"), MENU_ENTRY_COLOR);
+	for( const auto &device : adapters.devices )
+		GadgetComboBoxAddEntry(combo, adapterName(adapters.label(device)), MENU_ENTRY_COLOR);
+	Int selected = adapters.indexOf(pref->getAsciiString("GraphicsAdapter", "").str());
+	if( selected < 0 )
+	{
+		// Keep the preference for a disconnected card until the user picks a replacement.
+		selected = GadgetComboBoxAddEntry(combo, TheGameText->fetch("GUI:GraphicsAdapterUnavailable"), MENU_ENTRY_COLOR);
+	}
+	GadgetComboBoxSetSelectedPos(combo, selected);
+	combo->winEnable(!adapters.devices.empty() || selected > 0);
+	if( note && !adapters.activeName.empty() )
+	{
+		UnicodeString text;
+		const UnicodeString name = adapterName(adapters.activeLabel());
+		text.format(TheGameText->fetch("GUI:GraphicsAdapterNote0"), name.str());
+		GadgetStaticTextSetText(note, text);
+	}
+}
+
+static void saveGraphicsAdapter( OptionPreferences &out )
+{
+	if( !comboBoxGraphicsAdapter || !comboBoxGraphicsAdapter->winGetEnabled() ) return;
+	Int index = -1;
+	GadgetComboBoxGetSelectedPos(comboBoxGraphicsAdapter, &index);
+	const auto &adapters = GraphicsAdapters::current();
+	if( index < 0 || index > (Int)adapters.devices.size() ) return;
+	const std::string selected = index == 0 ? "" : adapters.devices[index - 1].id;
+	const std::string previous = out.getAsciiString("GraphicsAdapter", "").str();
+	if( selected == previous ) return;
+	restartNotice.recordAdapter(adapters.preferred, previous, selected);
+	if( selected.empty() )
+		out.erase(AsciiString("GraphicsAdapter"));
+	else
+		out["GraphicsAdapter"] = selected.c_str();
+}
+
 //-------------------------------------------------------------------------------------------------
 /** The monitor picked in the monitor list. */
 //-------------------------------------------------------------------------------------------------
@@ -1560,7 +1789,8 @@ static MonitorEntry selectedMonitor( void )
 	* monitor that does not have it gets its own desktop size instead, which is the one size every
 	* monitor is sure to show well. */
 //-------------------------------------------------------------------------------------------------
-static void fillResolutionList( const MonitorEntry &monitor, Int wantedWidth, Int wantedHeight )
+static void fillResolutionList( const MonitorEntry &monitor, Int wantedWidth, Int wantedHeight,
+	Bool keepCurrentWindow = FALSE )
 {
 	const Int desktopWidth = monitor.rect.right - monitor.rect.left;
 	const Int desktopHeight = monitor.rect.bottom - monitor.rect.top;
@@ -1581,6 +1811,16 @@ static void fillResolutionList( const MonitorEntry &monitor, Int wantedWidth, In
 			wanted = index;
 		if( mode.width == desktopWidth && mode.height == desktopHeight )
 			desktop = index;
+	}
+	// A manually resized window need not match a monitor mode. Keep that
+	// size for the HUD preview and for Accept when only the UI is changed.
+	if( wanted < 0 && keepCurrentWindow && wantedWidth > 0 && wantedHeight > 0 )
+	{
+		wanted = menuModeCount++;
+		menuModes[wanted] = { wantedWidth, wantedHeight };
+		UnicodeString text;
+		text.format( u"%d x %d", wantedWidth, wantedHeight );
+		GadgetComboBoxAddEntry( comboBoxResolution, text, MENU_ENTRY_COLOR );
 	}
 	GadgetComboBoxSetSelectedPos( comboBoxResolution, wanted >= 0 ? wanted : desktop );
 }
@@ -1637,14 +1877,12 @@ static void updateResolutionEnabled( void )
 		comboBoxResolution->winEnable( selectedWindowMode() != WINDOW_MODE_BORDERLESS );
 }
 
-// Preview the pending settings without reallocating render targets during a drag.
-static void updateRenderScaleNote( void )
+// Use the pending monitor and resolution for both scale previews.
+static void pendingDisplaySize( Int &width, Int &height )
 {
-	GameWindow *note = TheWindowManager->winGetWindowFromId( NULL, NAMEKEY("OptionsMenu.wnd:RenderScaleNote") );
-	GameWindow *slider = findOptionWidget( *findOptionDef("RenderScale") );
-	if( !note || !slider || !comboBoxResolution || !comboBoxMonitor ) return;
-
-	Int width = TheDisplay->getWidth(), height = TheDisplay->getHeight();
+	width = TheDisplay->getWidth();
+	height = TheDisplay->getHeight();
+	if( !comboBoxResolution || !comboBoxMonitor ) return;
 	if( selectedWindowMode() == WINDOW_MODE_BORDERLESS )
 	{
 		const MonitorEntry monitor = selectedMonitor();
@@ -1661,11 +1899,44 @@ static void updateRenderScaleNote( void )
 			height = menuModes[index].height;
 		}
 	}
+}
+
+// Preview the pending settings without reallocating render targets during a drag.
+static void updateRenderScaleNote( void )
+{
+	GameWindow *note = TheWindowManager->winGetWindowFromId( NULL, NAMEKEY("OptionsMenu.wnd:RenderScaleNote") );
+	GameWindow *slider = findOptionWidget( *findOptionDef("RenderScale") );
+	if( !note || !slider || !comboBoxResolution || !comboBoxMonitor ) return;
+	Int width, height;
+	pendingDisplaySize( width, height );
 	const Int percent = GadgetSliderGetPosition(slider);
 	UnicodeString text;
 	text.format( TheGameText->fetch("GUI:RenderScaleNote0"),
 		(Int)RenderScale::Dimension(width, percent), (Int)RenderScale::Dimension(height, percent) );
 	GadgetStaticTextSetText( note, text );
+}
+
+static void updateHudScaleLabel( void )
+{
+	GameWindow *label = TheWindowManager->winGetWindowFromId( NULL, NAMEKEY("OptionsMenu.wnd:LabelHudScale") );
+	GameWindow *slider = findOptionWidget( *findOptionDef("HudScale") );
+	if( !label || !slider ) return;
+	const Int position = GadgetSliderGetPosition( slider );
+	UnicodeString text = TheGameText->fetch( "GUI:HudScale" );
+	if( hudScalePercent( position ) > 100 )
+	{
+		Int width, height;
+		pendingDisplaySize( width, height );
+		Int placement = TheGlobalData->m_hudPlacement, hudWidth = TheGlobalData->m_hudWidth;
+		if( GameWindow *control = findOptionWidget( *findOptionDef("HudPlacement") ) )
+			GadgetComboBoxGetSelectedPos( control, &placement );
+		if( GameWindow *control = findOptionWidget( *findOptionDef("HudWidth") ) )
+			GadgetComboBoxGetSelectedPos( control, &hudWidth );
+		const ClassicHudLayout hud = ClassicHudLayoutForSettings( width, height, placement, hudWidth, position );
+		if( hud.fittedPercent < hudScalePercent( position ) )
+			text.format( TheGameText->fetch( "GUI:HudScaleFitted" ), hud.fittedPercent );
+	}
+	GadgetStaticTextSetText( label, text );
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -1839,6 +2110,27 @@ static void saveAudioOutputOptions( OptionPreferences &out )
 	}
 }
 
+// The confirmation dialog outlives the menu widgets. Keep only the values the
+// accepted preset would have applied at the old size, skipping locked controls.
+static GraphicsPresetSampling oldResolutionSampling = { -1, -1 };
+
+Bool RestoreResolutionSampling( UserPreferences &out )
+{
+	Bool rendererChanged = FALSE;
+	const auto restore = [&]( const char *key, Int value )
+	{
+		if( value < 0 ) return;
+		const OptionDef &def = *findOptionDef(key);
+		if( def.get() == value ) return;
+		def.set(value);
+		out[def.iniKey] = formatOptionValue(def, value);
+		if( def.apply == APPLY_RENDERER ) rendererChanged = TRUE;
+	};
+	restore("WaterShadingResolution", oldResolutionSampling.waterShading);
+	restore("MSAA", oldResolutionSampling.msaaLevel);
+	return rendererChanged;
+}
+
 static void saveOptions( void )
 {
 	Int index;
@@ -1853,7 +2145,8 @@ static void saveOptions( void )
 	//-------------------------------------------------------------------------------------------------
 	// The catalog's controls, read back into GlobalData and onto Options.ini where the player changed
 	// them.  The monitor goes in with them, because a borderless window takes its size from it.
-	const Bool rendererChanged = readCatalogWidgets( *pref );
+	Bool rendererChanged = readCatalogWidgets( *pref );
+	saveGraphicsAdapter( *pref );
 	const MonitorEntry monitor = selectedMonitor();
 	TheWritableGlobalData->m_monitor = monitor.device;
 
@@ -1902,108 +2195,66 @@ static void saveOptions( void )
 	}
 
 	//-------------------------------------------------------------------------------------------------
-	// Cloud shadows are no preset's (GameLODManager::applyStaticLODLevel leaves them), and a preset
-	// picked here still shows its step's value in the box, so the box is saved whatever the preset.
-	TheWritableGlobalData->m_useCloudMap = GadgetCheckBoxIsChecked( checkCloudShadows );
-	(*pref)["UseCloudMap"] = TheGlobalData->m_useCloudMap ? AsciiString("yes") : AsciiString("no");
+	// GameLOD leaves cloud shadows to this checkbox at every detail level.
+	if( checkCloudShadows->winGetEnabled() )
+	{
+		TheWritableGlobalData->m_useCloudMap = GadgetCheckBoxIsChecked( checkCloudShadows );
+		(*pref)["UseCloudMap"] = TheGlobalData->m_useCloudMap ? AsciiString("yes") : AsciiString("no");
+	}
 
 	// no preset has an opinion on the behind-buildings marker, so neither does the detail box
 	TheWritableGlobalData->m_enableBehindBuildingMarkers = GadgetCheckBoxIsChecked( checkBuildingOcclusion );
 	(*pref)["BuildingOcclusion"] = TheWritableGlobalData->m_enableBehindBuildingMarkers ? AsciiString("yes") : AsciiString("no");
 
 	//-------------------------------------------------------------------------------------------------
-	// Custom game detail settings.
+	// The match locks the detail controls and the active LOD, but an edit to
+	// a live graphics option still changes the player's saved selection.
 	GadgetComboBoxGetSelectedPos( comboBoxDetail, &index );
-	if (index == CUSTOMDETAIL)
+	const Bool detailLocked = !comboBoxDetail->winGetEnabled();
+	if( index == CUSTOMDETAIL )
 	{
- 		//-------------------------------------------------------------------------------------------------
- 		// Texture resolution slider
+		if( !detailLocked )
 		{
-				AsciiString prefString;
+			const Int reduction = 2 - GadgetSliderGetPosition( sliderTextureResolution );
+			if( TheGlobalData->m_textureReductionFactor != reduction )
+				TheGameClient->adjustLOD( reduction - TheGlobalData->m_textureReductionFactor );
 
-		 		val = GadgetSliderGetPosition(sliderTextureResolution);
-				val = 2-val;
-
-				prefString.format("%d",val);
-				(*pref)["TextureReduction"] = prefString;
-
-				if (TheGlobalData->m_textureReductionFactor != val)
-				{
-					TheGameClient->adjustLOD(val-TheGlobalData->m_textureReductionFactor);	//apply the new setting
-				}
+			TheWritableGlobalData->m_useShadowVolumes = GadgetCheckBoxIsChecked( check3DShadows );
+			TheWritableGlobalData->m_useShadowDecals = GadgetCheckBoxIsChecked( check2DShadows );
+			TheWritableGlobalData->m_useLightMap = GadgetCheckBoxIsChecked( checkGroundLighting );
+			TheWritableGlobalData->m_showSoftWaterEdge = GadgetCheckBoxIsChecked( checkSmoothWater );
+			TheWritableGlobalData->m_useDrawModuleLOD = !GadgetCheckBoxIsChecked( checkExtraAnimations );
+			TheWritableGlobalData->m_useTreeSway = checkTreeSway ? GadgetCheckBoxIsChecked( checkTreeSway ) : !TheGlobalData->m_useDrawModuleLOD;
+			TheWritableGlobalData->m_enableDynamicLOD = !GadgetCheckBoxIsChecked( checkNoDynamicLod );
+			TheWritableGlobalData->m_useTrees = GadgetCheckBoxIsChecked( checkProps );
+			TheWritableGlobalData->m_maxParticleCount = GadgetSliderGetPosition( sliderParticleCap );
 		}
 
-		TheWritableGlobalData->m_useShadowVolumes = GadgetCheckBoxIsChecked( check3DShadows );
-		(*pref)["UseShadowVolumes"] = TheWritableGlobalData->m_useShadowVolumes ? AsciiString("yes") : AsciiString("no");
-
-		TheWritableGlobalData->m_useShadowDecals = GadgetCheckBoxIsChecked( check2DShadows );
-		(*pref)["UseShadowDecals"] = TheWritableGlobalData->m_useShadowDecals ? AsciiString("yes") : AsciiString("no");
-
-		TheWritableGlobalData->m_useLightMap = GadgetCheckBoxIsChecked( checkGroundLighting );
-		(*pref)["UseLightMap"] = TheGlobalData->m_useLightMap ? AsciiString("yes") : AsciiString("no");
-
-		TheWritableGlobalData->m_showSoftWaterEdge = GadgetCheckBoxIsChecked( checkSmoothWater );
-		(*pref)["ShowSoftWaterEdge"] = TheGlobalData->m_showSoftWaterEdge ? AsciiString("yes") : AsciiString("no");
-
-		TheWritableGlobalData->m_useDrawModuleLOD = !GadgetCheckBoxIsChecked( checkExtraAnimations );
-		(*pref)["ExtraAnimations"] = TheGlobalData->m_useDrawModuleLOD ? AsciiString("no") : AsciiString("yes");
-
-		// without the fork's box the trees sway with the extra animations, as retail decided it
-		TheWritableGlobalData->m_useTreeSway = checkTreeSway ? GadgetCheckBoxIsChecked( checkTreeSway ) : !TheGlobalData->m_useDrawModuleLOD;
-		(*pref)["TreeSway"] = TheGlobalData->m_useTreeSway ? AsciiString("yes") : AsciiString("no");
-
-		TheWritableGlobalData->m_enableDynamicLOD = !GadgetCheckBoxIsChecked( checkNoDynamicLod );
-		(*pref)["DynamicLOD"] = TheGlobalData->m_enableDynamicLOD ? AsciiString("yes") : AsciiString("no");
-
-		// Never write this out
-		//TheWritableGlobalData->m_useFpsLimit = !GadgetCheckBoxIsChecked( checkUnlockFps );
-		//(*pref)["FPSLimit"] = TheGlobalData->m_useFpsLimit ? AsciiString("yes") : AsciiString("no");
-
-		TheWritableGlobalData->m_useTrees = GadgetCheckBoxIsChecked( checkProps);
-		(*pref)["ShowTrees"] = TheWritableGlobalData->m_useTrees ? AsciiString("yes") : AsciiString("no");
-
- 		//-------------------------------------------------------------------------------------------------
-		// Particle Cap slider
-		{
-				AsciiString prefString;
-
-		 		val = GadgetSliderGetPosition(sliderParticleCap);
-
-				prefString.format("%d",val);
-				(*pref)["MaxParticleCount"] = prefString;
-
-				TheWritableGlobalData->m_maxParticleCount = val;
-		}
+		// Copy the preset's locked values on the first edit. A later in-match
+		// Accept must leave an existing Custom profile's locked choices intact.
+		if( !detailLocked || pref->getStaticGameDetail() != STATIC_GAME_LOD_CUSTOM )
+			saveCustomDetailPreferences( *pref );
+		if( !detailLocked )
+			TheGameLODManager->setStaticLODLevel( STATIC_GAME_LOD_CUSTOM );
 	}
-
-	//-------------------------------------------------------------------------------------------------
-	// LOD
-	Bool levelChanged=FALSE;
-	GadgetComboBoxGetSelectedPos( comboBoxDetail, &index );
-	//The levels stored by the LOD Manager are inverted compared to GUI so find correct one:
-	switch (index) {
-	case ULTRADETAIL:
-		levelChanged=TheGameLODManager->setStaticLODLevel(STATIC_GAME_LOD_ULTRA);
-		break;
-	case HIGHDETAIL:
-		levelChanged=TheGameLODManager->setStaticLODLevel(STATIC_GAME_LOD_HIGH);
-		break;
-	case MEDIUMDETAIL:
-		levelChanged=TheGameLODManager->setStaticLODLevel(STATIC_GAME_LOD_MEDIUM);
-		break;
-	case LOWDETAIL:
-		levelChanged=TheGameLODManager->setStaticLODLevel(STATIC_GAME_LOD_LOW);
-		break;
-	case CUSTOMDETAIL:
-		levelChanged=TheGameLODManager->setStaticLODLevel(STATIC_GAME_LOD_CUSTOM);
-		break;
-	default:
+	else if( index >= ULTRADETAIL && index < CUSTOMDETAIL )
+	{
+		if( !detailLocked )
+		{
+			// Reselecting the original preset after an in-match edit can leave
+			// the active LOD unchanged while replacing a saved Custom profile.
+			const Bool changed = TheGameLODManager->setStaticLODLevel( detailLevel(index) );
+			const StaticGameLODLevel active = TheGameLODManager->getStaticLODLevel();
+			if( changed || pref->getStaticGameDetail() != active )
+				(*pref)["StaticGameLOD"] = TheGameLODManager->getStaticGameLODLevelName(active);
+		}
+		if( !TheGlobalData->m_classicGraphics && (index == HIGHDETAIL || index == ULTRADETAIL) )
+			markGraphicsPresetCurrent(*pref);
+	}
+	else
+	{
 		DEBUG_ASSERTCRASH(FALSE,("LOD passed in was %d, %d is not a supported LOD",index,index));
-		break;
 	}
-
-	if (levelChanged)
-	        (*pref)["StaticGameLOD"] = TheGameLODManager->getStaticGameLODLevelName(TheGameLODManager->getStaticLODLevel());
 
 	//-------------------------------------------------------------------------------------------------
 	// Resolution and window mode.
@@ -2039,6 +2290,16 @@ static void saveOptions( void )
 	const Bool monitorChanged = ( ::strcasecmp( oldMonitor.device, monitor.device ) != 0 );
 	const Bool scalingChanged = ( oldScaling != TheGlobalData->m_fullscreenScaling );
 
+	oldResolutionSampling = { -1, -1 };
+	if( sizeChanged && resolutionPresetStep >= 0 )
+	{
+		oldResolutionSampling = graphicsPresetSampling( resolutionPresetStep, oldDispSettings.xRes, oldDispSettings.yRes, FALSE );
+		if( optionsControlLocked(findOptionWidget(*findOptionDef("MSAA"))) )
+			oldResolutionSampling.msaaLevel = -1;
+		if( optionsControlLocked(findOptionWidget(*findOptionDef("WaterShadingResolution"))) )
+			oldResolutionSampling.waterShading = -1;
+	}
+
 	if( sizeChanged || modeChanged || vsyncChanged || monitorChanged || scalingChanged )
 	{
 		if( !TheDisplay->setDisplayMode( xres, yres, bitDepth, TheGlobalData->m_windowed ) )
@@ -2046,6 +2307,7 @@ static void saveOptions( void )
 			// the game is still where it was, so the window's next move must not go anywhere else
 			TheWritableGlobalData->m_monitor = oldMonitor.device;
 			applyWindowMode();
+			if( RestoreResolutionSampling(*pref) ) rendererChanged = TRUE;
 		}
 		else
 		{
@@ -2436,6 +2698,7 @@ void ResolutionDrillApply( Int xres, Int yres )
 																				dropDownButton->winGetWindowId() );
 
 	GadgetComboBoxSetSelectedPos( comboBoxResolution, modeIndex );
+	updateResolutionSampling();
 
 	GameWindow *parent = TheWindowManager->winGetWindowFromId(
 		NULL, TheNameKeyGenerator->nameToKey( AsciiString( "OptionsMenu.wnd:OptionsMenuParent" ) ) );
@@ -2551,12 +2814,6 @@ static Bool isGraphicsDetailControl( const GameWindow *control )
 //-------------------------------------------------------------------------------------------------
 static const char *const TheDetailCaptions[ DETAIL ] = { "GUI:Ultra", "GUI:High", "GUI:Medium", "GUI:Low", "GUI:Custom" };
 
-/** The GameLOD level behind a preset entry of the detail box, which lists them Ultra first. */
-static StaticGameLODLevel detailLevel( Int index )
-{
-	return (StaticGameLODLevel)( STATIC_GAME_LOD_ULTRA - index );
-}
-
 /** The detail box's entry for a step of the slider: the preset on that step, otherwise Custom. */
 static Int detailIndexAtStep( Int step )
 {
@@ -2593,6 +2850,24 @@ static GameWindow *classicGraphicsCheckBox( void )
 	return findOptionWidget( *findOptionDef( "ClassicGraphics" ) );
 }
 
+// Changing graphics mode only limits the choices. Preserve the shared settings
+// of an existing Ultra setup as Custom until the player picks another preset.
+static void updateGraphicsQualityLimits( void )
+{
+	const Bool classic = GadgetCheckBoxIsChecked( classicGraphicsCheckBox() );
+	const Int lastStep = maxGraphicsQualityStep( classic );
+	GameWindow *slider = graphicsQualitySlider();
+	if( GadgetSliderGetPosition( slider ) > lastStep )
+		GadgetSliderSetPosition( slider, lastStep );
+
+	Int index = CUSTOMDETAIL;
+	GadgetComboBoxGetSelectedPos( comboBoxDetail, &index );
+	if( classic && index == ULTRADETAIL )
+		GadgetComboBoxSetSelectedPos( comboBoxDetail, CUSTOMDETAIL );
+	const char *caption = classic ? "GUI:UltraRequiresModern" : TheDetailCaptions[ULTRADETAIL];
+	GadgetComboBoxSetEntry( comboBoxDetail, ULTRADETAIL, TheGameText->fetch( caption ), MENU_ENTRY_COLOR, !classic );
+}
+
 /** Presets skip unavailable controls and Modern effects while Classic graphics is selected. */
 static GameWindow *graphicsQualityDrivenWidget( const GraphicsQualityRow &row )
 {
@@ -2622,10 +2897,17 @@ static Int graphicsQualityShownValue( GameWindow *control )
 	return GadgetSliderGetPosition( control );
 }
 
-// Use the same device limits when applying a preset and when recognizing it on reopen.
-static Int graphicsQualityValue( const GraphicsQualityRow &row, Int step )
+static GraphicsPresetSampling pendingSampling( Int step )
 {
-	const Int value = row.values[step];
+	Int width, height;
+	pendingDisplaySize( width, height );
+	return graphicsPresetSampling( step, width, height, GadgetCheckBoxIsChecked(classicGraphicsCheckBox()) );
+}
+
+// Use the same resolution and device limits when applying and recognizing a preset.
+static Int graphicsQualityValue( const GraphicsQualityRow &row, Int step, const GraphicsPresetSampling &sampling )
+{
+	const Int value = sampling.valueFor(row, step);
 	if (value == SHADOW_QUALITY_RAY_TRACED && strcmp(row.control, "ComboBoxShadowQuality") == 0
 		&& rayTracedShadowsHidden(*findOptionDef("ShadowQuality")))
 		return SHADOW_QUALITY_HIGH;
@@ -2644,13 +2926,14 @@ static Int graphicsQualityValue( const GraphicsQualityRow &row, Int step )
 /** Whether every control the slider sets shows this step's value. */
 static Bool graphicsQualityStepShown( Int step )
 {
-	if (step == TheGraphicsQualityAnchors[STATIC_GAME_LOD_ULTRA] && GadgetCheckBoxIsChecked(classicGraphicsCheckBox())) return FALSE;
+	if( step > maxGraphicsQualityStep(GadgetCheckBoxIsChecked(classicGraphicsCheckBox())) ) return FALSE;
+	const auto sampling = pendingSampling(step);
 	for( Int row = 0; row < TheGraphicsQualityTableCount; ++row )
 	{
 		const GraphicsQualityRow &quality = TheGraphicsQualityTable[row];
 		GameWindow *control = graphicsQualityDrivenWidget(quality);
 		if (!control) continue;
-		const Int value = graphicsQualityValue(quality, step);
+		const Int value = graphicsQualityValue(quality, step, sampling);
 		if (value >= 0 && graphicsQualityShownValue(control) != value) return FALSE;
 	}
 
@@ -2664,6 +2947,7 @@ static Bool graphicsQualityStepShown( Int step )
 enum SliderReadoutKind
 {
 	READOUT_NUMBER,			///< the slider's own position
+	READOUT_HUD_SCALE,
 	READOUT_PERCENT,		///< a 0..100 position with a percent sign
 	READOUT_TEXTURE,		///< 0..2, low to high texture resolution
 	READOUT_ANISOTROPY,	///< samples, where 0 is whatever the card offers
@@ -2694,6 +2978,7 @@ static const SliderReadout TheSliderReadouts[] =
 	{ "OptionsMenu.wnd:SliderZoomSpeed",		"OptionsMenu.wnd:ValueZoomSpeed",					READOUT_PERCENT },
 	{ "OptionsMenu.wnd:SliderDragTolerance",	"OptionsMenu.wnd:ValueDragTolerance",			READOUT_NUMBER },
 	{ "OptionsMenu.wnd:SliderMenuTransitionSpeed",	"OptionsMenu.wnd:ValueMenuTransitionSpeed",	READOUT_PERCENT },
+	{ "OptionsMenu.wnd:SliderHudScale", "OptionsMenu.wnd:ValueHudScale", READOUT_HUD_SCALE },
 	{ "OptionsMenu.wnd:SliderMinimapSize",	"OptionsMenu.wnd:ValueMinimapSize",				READOUT_PERCENT },
 };
 
@@ -2715,6 +3000,13 @@ static void updateSliderReadouts( void )
 		UnicodeString text;
 		switch( readout.kind )
 		{
+			case READOUT_HUD_SCALE:
+				if( position == 0 )
+					text = TheGameText->fetch( "GUI:HudScaleAuto" );
+				else
+					text.format( u"%d%%", hudScalePercent( position ) );
+				break;
+
 			case READOUT_PERCENT:
 				text.format( u"%d%%", position );
 				break;
@@ -2749,6 +3041,7 @@ static void updateSliderReadouts( void )
 		GadgetStaticTextSetText( value, text );
 	}
 	updateRenderScaleNote();
+	updateHudScaleLabel();
 }
 
 static void updateDetailNote( void );
@@ -2764,34 +3057,52 @@ static void setGraphicsQualityControl( GameWindow *control, Int value )
 		GadgetSliderSetPosition( control, value );
 }
 
+static void trackResolutionPreset( Int index )
+{
+	resolutionPresetStep = (index == HIGHDETAIL || index == ULTRADETAIL) && !GadgetCheckBoxIsChecked(classicGraphicsCheckBox())
+		? TheGraphicsQualityAnchors[detailLevel(index)] : -1;
+}
+
+static void updateResolutionSampling()
+{
+	if( resolutionPresetStep < 0 ) return;
+	const auto sampling = pendingSampling(resolutionPresetStep);
+	ignoreSelected = TRUE;
+	for( const char *name : { "ComboBoxMSAA", "ComboBoxWaterShadingResolution" } )
+	{
+		const auto &row = *findGraphicsQualityRow(name);
+		if( GameWindow *control = graphicsQualityDrivenWidget(row) )
+			setGraphicsQualityControl(control, graphicsQualityValue(row, resolutionPresetStep, sampling));
+	}
+	ignoreSelected = FALSE;
+	updateDetailNote();
+}
+
 /** Put one step of the quality slider in every control TheGraphicsQualityTable names, and the detail
 	* box on the preset that step is, or on Custom between two of them.  A control the slider leaves
 	* (graphicsQualityDrivenWidget) keeps what it shows, and so Accept leaves its setting alone. */
-static void showGraphicsQualityStep( Int step, Bool explicitChoice = TRUE )
+static void showGraphicsQualityStep( Int step )
 {
+	pendingModernUltra = FALSE;
 	ignoreSelected = TRUE;
-	// Only a deliberate trip to Ultra opts into Modern. Loading preferences
-	// or resetting defaults must keep the player's graphics mode.
-	if (explicitChoice && step == TheGraphicsQualityAnchors[STATIC_GAME_LOD_ULTRA]
-		&& !optionsControlLocked(classicGraphicsCheckBox()) && GadgetCheckBoxIsChecked(classicGraphicsCheckBox()))
-	{
-		GadgetCheckBoxSetChecked(classicGraphicsCheckBox(), FALSE);
-		// Restore choices outside the preset, including water shading resolution.
-		showClassicGraphicsChoice();
-		ignoreSelected = TRUE;
-	}
+	// The slider and the preset list must agree, including a drag to the far right.
+	step = min( step, maxGraphicsQualityStep(GadgetCheckBoxIsChecked(classicGraphicsCheckBox())) );
+	GadgetSliderSetPosition( graphicsQualitySlider(), step );
+	const auto sampling = pendingSampling(step);
 	for( Int row = 0; row < TheGraphicsQualityTableCount; ++row )
 	{
 		const GraphicsQualityRow &quality = TheGraphicsQualityTable[row];
 		GameWindow *control = graphicsQualityDrivenWidget(quality);
 		if (!control) continue;
-		const Int value = graphicsQualityValue(quality, step);
+		const Int value = graphicsQualityValue(quality, step, sampling);
 		if (value >= 0) setGraphicsQualityControl(control, value);
 	}
 	// trees are no step's: a preset gives them whenever the memory test passed, as applyStaticLODLevel does
-	if( detailIndexAtStep( step ) != CUSTOMDETAIL && checkProps->winGetEnabled() )
+	const Int index = detailIndexAtStep( step );
+	if( index != CUSTOMDETAIL && checkProps->winGetEnabled() )
 		GadgetCheckBoxSetChecked( checkProps, TheGameLODManager->didMemPass() );
-	GadgetComboBoxSetSelectedPos( comboBoxDetail, detailIndexAtStep( step ) );
+	GadgetComboBoxSetSelectedPos( comboBoxDetail, index );
+	trackResolutionPreset( index );
 	ignoreSelected = FALSE;
 
 	updateSliderReadouts();
@@ -2801,16 +3112,15 @@ static void showGraphicsQualityStep( Int step, Bool explicitChoice = TRUE )
 
 /** A preset picked in the detail box: the quality slider moves to its step and the controls show
 	* that step.  Custom leaves both where they are. */
-static void showDetailPreset( Int index, Bool explicitChoice = TRUE )
+static void showDetailPreset( Int index )
 {
-	if( index == CUSTOMDETAIL )
+	if( index < ULTRADETAIL || index >= CUSTOMDETAIL )
+	{
+		resolutionPresetStep = -1;
 		return;
+	}
 
-	const Int step = TheGraphicsQualityAnchors[ detailLevel( index ) ];
-	ignoreSelected = TRUE;
-	GadgetSliderSetPosition( graphicsQualitySlider(), step );
-	ignoreSelected = FALSE;
-	showGraphicsQualityStep( step, explicitChoice );
+	showGraphicsQualityStep( TheGraphicsQualityAnchors[detailLevel(index)] );
 }
 
 // Changing modes must not replace a custom Modern setup with a preset. Keep pending edits
@@ -2818,9 +3128,17 @@ static void showDetailPreset( Int index, Bool explicitChoice = TRUE )
 static void showClassicGraphicsChoice( void )
 {
 	const Bool classic = GadgetCheckBoxIsChecked( classicGraphicsCheckBox() );
-	if( classic ) pendingModernValues.assign( TheOptionCatalogCount, -1 );
+	if( classic )
+	{
+		// Classic temporarily caps the slider and labels Ultra as Custom.
+		Int selected = CUSTOMDETAIL;
+		GadgetComboBoxGetSelectedPos( comboBoxDetail, &selected );
+		pendingModernUltra = selected == ULTRADETAIL;
+		pendingModernValues.assign( TheOptionCatalogCount, -1 );
+	}
 	Bool restored = FALSE;
 	ignoreSelected = TRUE;
+	updateGraphicsQualityLimits();
 	for( Int i = 0; i < TheOptionCatalogCount; ++i )
 	{
 		const OptionDef &def = TheOptionCatalog[i];
@@ -2838,34 +3156,47 @@ static void showClassicGraphicsChoice( void )
 			Int value = pendingModernValues.empty() ? -1 : pendingModernValues[i];
 			if( value < 0 && !defaultsPressed ) value = savedOptionValue( *pref, def, -1 );
 			if( value >= 0 ) restored = TRUE;
+			else if( const auto *row = inheritedQualityRow(def) )
+				value = row->values[GadgetSliderGetPosition(graphicsQualitySlider())];
 			else value = isModernWaterOption(def) && !defaultsPressed ? def.get() : optionDefaultValue(def);
 			if( rayTracedShadowsHidden(def) ) value = min( value, (Int)SHADOW_QUALITY_HIGH );
 			setGraphicsQualityControl( control, value );
 		}
 	}
+	Int index = CUSTOMDETAIL;
+	GadgetComboBoxGetSelectedPos( comboBoxDetail, &index );
 	if( !classic && !restored && comboBoxDetail->winGetEnabled() )
 	{
-		// First switch to Modern. Start its effects at High without changing any shared
-		// preference such as Heat Haze, texture filtering or anti-aliasing.
-		const Int high = TheGraphicsQualityAnchors[STATIC_GAME_LOD_HIGH];
+		// On the first switch, honor the selected quality even when the player chose
+		// Low before leaving Classic. Keep shared controls such as render scale intact.
+		const Int step = GadgetSliderGetPosition( graphicsQualitySlider() );
+		const auto sampling = pendingSampling(step);
 		for( Int row = 0; row < TheGraphicsQualityTableCount; ++row )
 		{
 			const GraphicsQualityRow &quality = TheGraphicsQualityTable[row];
-			if( !graphicsQualityRowIsReforged(quality) ) continue;
+			if( !graphicsQualityRowIsReforged(quality) &&
+				!(index == HIGHDETAIL && strcmp(quality.control, "ComboBoxMSAA") == 0) ) continue;
 			GameWindow *control = graphicsQualityDrivenWidget(quality);
-			if( control ) setGraphicsQualityControl( control, graphicsQualityValue(quality, high) );
+			if( control ) setGraphicsQualityControl( control, graphicsQualityValue(quality, step, sampling) );
 		}
 	}
-	ignoreSelected = FALSE;
-	Int index = CUSTOMDETAIL;
-	GadgetComboBoxGetSelectedPos( comboBoxDetail, &index );
-	if( index >= ULTRADETAIL && index < CUSTOMDETAIL &&
+	// Restore the label and slider only. Reapplying the preset would discard
+	// edits to shared controls made while Classic was selected.
+	if( !classic && pendingModernUltra && index == CUSTOMDETAIL &&
+		graphicsQualityStepShown(TheGraphicsQualityAnchors[STATIC_GAME_LOD_ULTRA]) )
+	{
+		index = ULTRADETAIL;
+		GadgetComboBoxSetSelectedPos( comboBoxDetail, index );
+		GadgetSliderSetPosition( graphicsQualitySlider(), TheGraphicsQualityAnchors[STATIC_GAME_LOD_ULTRA] );
+	}
+	else if( index >= ULTRADETAIL && index < CUSTOMDETAIL &&
 		!graphicsQualityStepShown(TheGraphicsQualityAnchors[detailLevel(index)]) )
 	{
-		ignoreSelected = TRUE;
-		GadgetComboBoxSetSelectedPos( comboBoxDetail, CUSTOMDETAIL );
-		ignoreSelected = FALSE;
+		index = CUSTOMDETAIL;
+		GadgetComboBoxSetSelectedPos( comboBoxDetail, index );
 	}
+	ignoreSelected = FALSE;
+	trackResolutionPreset(index);
 	updateDetailNote();
 	updateSliderReadouts();
 	refreshOptionsDependencies();
@@ -2886,11 +3217,18 @@ static Bool defaultsKeepsRow( const OptionDef& def )
 /** Defaults restores Classic and the machine's detail preset, respecting permanent locks. */
 static void showClassicDefaults( void )
 {
+	const Bool detailLocked = !comboBoxDetail->winGetEnabled();
+	Bool editedPreset = FALSE;
 	pendingModernValues.clear();
-	if( comboBoxDetail->winGetEnabled() )
+	pendingModernUltra = FALSE;
+	if( !detailLocked )
 	{
+		resolutionPresetStep = -1;
+		ignoreSelected = TRUE;
 		GadgetCheckBoxSetChecked( classicGraphicsCheckBox(), TRUE );
-		showDetailPreset( STATIC_GAME_LOD_ULTRA - TheGameLODManager->findStaticLODLevel(), FALSE );
+		updateGraphicsQualityLimits();
+		const Int index = STATIC_GAME_LOD_ULTRA - TheGameLODManager->findStaticLODLevel();
+		showDetailPreset( index == ULTRADETAIL ? HIGHDETAIL : index );
 	}
 
 	ignoreSelected = TRUE;
@@ -2901,14 +3239,25 @@ static void showClassicDefaults( void )
 		if( control != NULL && !defaultsKeepsRow( def ) && !optionsControlLocked( control ) )
 		{
 			const Int off = classicGraphicsValue( def );
-			setGraphicsQualityControl( control, off >= 0 ? off : optionDefaultValue( def ) );
+			if( detailLocked && TheGlobalData->m_classicGraphics && off >= 0 ) continue;
+			const Int value = off >= 0 ? off : optionDefaultValue( def );
+			if( detailLocked && graphicsQualityShownValue(control) != value && isGraphicsQualityControl(control) )
+				editedPreset = TRUE;
+			setGraphicsQualityControl( control, value );
 		}
 	}
-	GadgetCheckBoxSetChecked( checkCloudShadows, optionDefaultValue( *findOptionDef( "UseCloudMap" ) ) != 0 );
+	if( !optionsControlLocked(checkCloudShadows) )
+		GadgetCheckBoxSetChecked( checkCloudShadows, optionDefaultValue( *findOptionDef( "UseCloudMap" ) ) != 0 );
+	if( editedPreset )
+	{
+		resolutionPresetStep = -1;
+		GadgetComboBoxSetSelectedPos( comboBoxDetail, CUSTOMDETAIL );
+	}
 	ignoreSelected = FALSE;
 
 	defaultsPressed = TRUE;
 	updateSliderReadouts();
+	updateDetailNote();
 	refreshOptionsDependencies();
 }
 
@@ -2928,17 +3277,33 @@ static void updateDetailNote( void )
 
 	AsciiString key;
 	key.format( "GUI:DetailNote%d", index );
-	GadgetStaticTextSetText( note, TheGameText->fetch( key ) );
+	UnicodeString text = TheGameText->fetch( key );
+	if( (index == HIGHDETAIL || index == ULTRADETAIL) && !GadgetCheckBoxIsChecked(classicGraphicsCheckBox()) )
+	{
+		GameWindow *aa = findOptionWidget(*findOptionDef("MSAA"));
+		GameWindow *water = findOptionWidget(*findOptionDef("WaterShadingResolution"));
+		if( !optionsControlLocked(aa) && !optionsControlLocked(water) )
+		{
+			text.concat(u"\nMSAA ");
+			text.concat(GadgetComboBoxGetText(aa));
+			text.concat(u"  \u00b7  ");
+			text.concat(TheGameText->fetch("GUI:WaterShadingResolution"));
+			text.concat(u" ");
+			text.concat(GadgetComboBoxGetText(water));
+		}
+	}
+	GadgetStaticTextSetText( note, text );
 }
 
-/** A detail control was touched, so what the page shows is nobody's preset any more.  In a match the
-	* box is greyed and keeps its preset: what can still change there (glow, the live effects) is the
-	* catalog's to save, and Custom would be saved over the preset for it. */
+/** The lock prevents selecting a different preset. It still lets the menu
+	* report that the player changed a setting belonging to the current preset. */
 static void markDetailCustom( void )
 {
+	pendingModernUltra = FALSE;
+	resolutionPresetStep = -1;
 	Int index = CUSTOMDETAIL;
 	GadgetComboBoxGetSelectedPos( comboBoxDetail, &index );
-	if( index == CUSTOMDETAIL || !comboBoxDetail->winGetEnabled() )
+	if( index == CUSTOMDETAIL )
 		return;
 
 	ignoreSelected = TRUE;
@@ -2961,10 +3326,14 @@ static void buildOptionsLocks( void )
 {
 	lockedOptionsControls.clear();
 	optionsLocksBuilt = FALSE;
+	const Bool detailLocked = !comboBoxDetail->winGetEnabled();
 	for( Int i = 0; i < TheOptionCatalogCount; ++i )
 	{
-		GameWindow *control = findOptionWidget( TheOptionCatalog[i] );
+		const OptionDef &def = TheOptionCatalog[i];
+		GameWindow *control = findOptionWidget(def);
 		if( control == NULL ) continue;
+		// Apply match locks last so renderer capability checks cannot re-enable them.
+		if( detailLocked && graphicsOptionLockedInMatch(def) ) control->winEnable(FALSE);
 		if( optionsControlLocked(control) ) lockedOptionsControls.insert( control );
 	}
 	for( Int row = 0; row < TheGraphicsQualityTableCount; ++row )
@@ -3047,6 +3416,7 @@ static void cancelFirewallRefresh( void )
 
 static void forgetOptionsControls( void )
 {
+	comboBoxGraphicsAdapter = NULL;
 	cancelFirewallRefresh();
 	lockedOptionsControls.clear();
 	optionsLocksBuilt = FALSE;
@@ -3061,7 +3431,7 @@ static void forgetOptionsControls( void )
 
 #if !defined(ZH_RENDERER_SDL_GPU)
 static const char *const TheDirect3D11OnlyRows[] = { "MapLight", "TeamGlow", "WaterFoam", "GroundMarks", "Firelight", "HemiAmbient",
-	"AmbientOcclusion", "InternalHdr", "Weather", "WaterSplashes", "Atmosphere", "StructureCollapse", "GroundFoliage", "EnhancedGrass", "EnhancedTrees", "LeafLightingMotion", "SunShafts", "TerrainRelief" };
+	"AmbientOcclusion", "InternalHdr", "Weather", "WaterSplashes", "Atmosphere", "StructureCollapse", "GroundFoliage", "EnhancedGrass", "InteractiveVegetation", "EnhancedTrees", "LeafLightingMotion", "SunShafts", "TerrainRelief" };
 #endif
 
 //-------------------------------------------------------------------------------------------------
@@ -3104,6 +3474,7 @@ void OptionsMenuInit( WindowLayout *layout, void *userData )
 	comboBoxResolution     = TheWindowManager->winGetWindowFromId( NULL, comboBoxResolutionID );
 	comboBoxMonitorID      = TheNameKeyGenerator->nameToKey( AsciiString( "OptionsMenu.wnd:ComboBoxMonitor" ) );
 	comboBoxMonitor        = TheWindowManager->winGetWindowFromId( NULL, comboBoxMonitorID );
+	comboBoxGraphicsAdapter = TheWindowManager->winGetWindowFromId(NULL, NAMEKEY("OptionsMenu.wnd:ComboBoxGraphicsAdapter"));
 	comboBoxDetailID			 = TheNameKeyGenerator->nameToKey( AsciiString( "OptionsMenu.wnd:ComboBoxDetail" ) );
 	comboBoxDetail		   = TheWindowManager->winGetWindowFromId( NULL, comboBoxDetailID );
 
@@ -3328,7 +3699,9 @@ void OptionsMenuInit( WindowLayout *layout, void *userData )
 
 	// the monitor the game is on, and the size it is showing there
 	fillMonitorList();
-	fillResolutionList( selectedMonitor(), TheDisplay->getWidth(), TheDisplay->getHeight() );
+	fillGraphicsAdapterList();
+	fillResolutionList( selectedMonitor(), TheDisplay->getWidth(), TheDisplay->getHeight(),
+		TheGlobalData->m_windowMode == WINDOW_MODE_WINDOWED );
 	fillAudioOutputLists();
 
 	// set the display detail
@@ -3340,7 +3713,10 @@ void OptionsMenuInit( WindowLayout *layout, void *userData )
 	if (TheGameLODManager->getStaticLODLevel() == STATIC_GAME_LOD_UNKNOWN)
 		TheGameLODManager->setStaticLODLevel(TheGameLODManager->findStaticLODLevel());
 
-	switch (TheGameLODManager->getStaticLODLevel())
+	// An accepted in-match edit saves Custom without rebuilding the active LOD.
+	const StaticGameLODLevel selection = pref->getStaticGameDetail() == STATIC_GAME_LOD_CUSTOM
+		? STATIC_GAME_LOD_CUSTOM : TheGameLODManager->getStaticLODLevel();
+	switch (selection)
 	{
 	case STATIC_GAME_LOD_LOW:
 		GadgetComboBoxSetSelectedPos(comboBoxDetail, LOWDETAIL);
@@ -3498,6 +3874,13 @@ void OptionsMenuInit( WindowLayout *layout, void *userData )
 	fillCatalogWidgets();
 	OptionsHotkeysInit();
 	OptionsModsInit();
+	if (GameWindow *cache = TheWindowManager->winGetWindowFromId(NULL, NAMEKEY("OptionsMenu.wnd:ButtonShaderCache"))) {
+#if defined(ZH_RENDERER_SDL_VULKAN)
+		cache->winEnable((!TheGameLogic->isInGame() || TheGameLogic->isInShellGame()) && !TheGameSpyInfo);
+#else
+		cache->winHide(TRUE);
+#endif
+	}
 	// Reset last opening's match locks before applying the current context below.
 	comboBoxLANIP->winEnable(TRUE);
 	if( comboBoxOnlineIP ) comboBoxOnlineIP->winEnable(TRUE);
@@ -3537,6 +3920,8 @@ void OptionsMenuInit( WindowLayout *layout, void *userData )
 		checkSendDelay->winEnable(FALSE);
 		buttonFirewallRefresh->winEnable(FALSE);
 
+		if( comboBoxGraphicsAdapter )
+			comboBoxGraphicsAdapter->winEnable(FALSE);
 		if (comboBoxDetail)
 			comboBoxDetail->winEnable(FALSE);
 		graphicsQualitySlider()->winEnable(FALSE);
@@ -3600,13 +3985,17 @@ void OptionsMenuInit( WindowLayout *layout, void *userData )
 	// A preset is its own step on the quality slider, whatever step Options.ini kept from a Custom mix,
 	// as long as the boxes show that step.  An Options.ini from before the slider can hold a preset
 	// with boxes ticked by hand beside it, and then the page is the Custom mix it really is.  Run after
-	// the greying above, which decides what the slider sets; in a match the box keeps its preset.
+	// the greying above, which decides what the slider sets. Locked controls can omit preset rows.
+	updateGraphicsQualityLimits();
 	Int detailIndex = CUSTOMDETAIL;
 	GadgetComboBoxGetSelectedPos( comboBoxDetail, &detailIndex );
+	resolutionPresetStep = -1;
 	if( detailIndex != CUSTOMDETAIL )
 	{
 		const Int step = TheGraphicsQualityAnchors[ detailLevel( detailIndex ) ];
-		if( !comboBoxDetail->winGetEnabled() || graphicsQualityStepShown( step ) )
+		const Bool matches = graphicsQualityStepShown( step );
+		if( matches ) trackResolutionPreset(detailIndex);
+		if( !comboBoxDetail->winGetEnabled() || matches )
 			GadgetSliderSetPosition( graphicsQualitySlider(), step );
 		else
 			GadgetComboBoxSetSelectedPos( comboBoxDetail, CUSTOMDETAIL );
@@ -3629,6 +4018,10 @@ void OptionsMenuInit( WindowLayout *layout, void *userData )
 //-------------------------------------------------------------------------------------------------
 void OptionsMenuShutdown( WindowLayout *layout, void *userData )
 {
+#if defined(ZH_RENDERER_SDL_VULKAN)
+	if (shaderBuild.window) TheWindowManager->winDestroy(shaderBuild.window);
+	cancelShaderBuild();
+#endif
 	OptionsModsClose();
     releaseOptionsInput();
 /* moved into the back button stuff
@@ -3656,6 +4049,9 @@ void OptionsMenuShutdown( WindowLayout *layout, void *userData )
 void OptionsMenuUpdate( WindowLayout *layout, void *userData )
 {
 	OptionsModsUpdate();
+#if defined(ZH_RENDERER_SDL_VULKAN)
+	updateShaderCache();
+#endif
 
 }  // end OptionsMenuUpdate
 
@@ -3775,6 +4171,7 @@ WindowMsgHandledType OptionsMenuSystem( GameWindow *window, UnsignedInt msg,
 
 				if (controlID == comboBoxDetailID)
 				{
+					pendingModernUltra = FALSE;
 					Int index = CUSTOMDETAIL;
 					GadgetComboBoxGetSelectedPos( comboBoxDetail, &index );
 					showDetailPreset( index );
@@ -3795,10 +4192,15 @@ WindowMsgHandledType OptionsMenuSystem( GameWindow *window, UnsignedInt msg,
 					markDetailCustom();
 				}
 
+				if( controlID == comboBoxMonitorID || controlID == comboBoxResolutionID ||
+					control == findOptionWidget(*findOptionDef("WindowMode")) )
+					updateResolutionSampling();
+
 				// picking borderless greys the resolution list out, the other two hand it back
 				updateResolutionEnabled();
 				updateResolutionNote();
 				updateRenderScaleNote();
+				updateHudScaleLabel();
 				// a choice another row waits on: window mode, water style
 				refreshOptionsDependencies();
 			break;
@@ -3838,6 +4240,12 @@ WindowMsgHandledType OptionsMenuSystem( GameWindow *window, UnsignedInt msg,
 			GameWindow *control = (GameWindow *)mData1;
 			Int controlID = control->winGetWindowId();
 
+#if defined(ZH_RENDERER_SDL_VULKAN)
+			if (controlID == NAMEKEY("OptionsMenu.wnd:ButtonShaderCache") && control->winGetEnabled()) {
+				openShaderCache();
+				return MSG_HANDLED;
+			}
+#endif
 			for( Int page = 0; page < OPTIONS_PAGE_COUNT; ++page )
 				if( controlID == optionsTabID[ page ] )
 				{

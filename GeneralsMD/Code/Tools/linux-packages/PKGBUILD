@@ -13,7 +13,7 @@ arch=('x86_64')
 url="https://github.com/Shin-Aska/Command-and-Conquer-Generals-Modernized"
 # the game, then what is built into it (usr/share/licenses/generals-modernized has each text)
 license=('GPL-3.0-or-later' 'LGPL-2.1-or-later' 'GPL-2.0-or-later' 'Zlib' 'BSD-3-Clause' 'BSD-2-Clause' 'MIT'
-	'Apache-2.0' 'Unlicense OR MIT-0' 'CC0-1.0' 'LicenseRef-LZH-Light')
+	'Apache-2.0' 'Unlicense OR MIT-0' 'CC0-1.0' '0BSD' 'bzip2-1.0.6' 'LicenseRef-LZH-Light')
 depends=('glibc' 'fontconfig')
 optdepends=('vulkan-icd-loader: drawing, through Vulkan'
 	'vulkan-driver: drawing (mesa for AMD and Intel, nvidia-utils, or lavapipe in vulkan-swrast)'

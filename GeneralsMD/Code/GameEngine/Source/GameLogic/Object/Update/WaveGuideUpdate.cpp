@@ -36,6 +36,7 @@
 #include "Common/ThingTemplate.h"
 #include "Common/Xfer.h"
 #include "GameClient/Drawable.h"
+#include "GameClient/WaterInteractions.h"
 #include "GameClient/ParticleSys.h"
 #include "GameClient/TerrainVisual.h"
 #include "GameLogic/GameLogic.h"
@@ -663,7 +664,7 @@ void WaveGuideUpdate::doDamage( void )
 					Drawable *draw = obj->getDrawable();
 					if( draw )
 					{
-
+						WaterInteractions::flooded(*obj);
 						draw->setModelConditionState( MODELCONDITION_FLOODED );
 						draw->setShadowsEnabled( FALSE );
 

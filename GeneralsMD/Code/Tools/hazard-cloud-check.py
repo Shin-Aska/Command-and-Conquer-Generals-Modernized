@@ -53,7 +53,7 @@ def load_fixture(templates, overlap=False, successive=False):
     return "\n".join(lines) + "\n"
 
 
-def tractor_case(palette, template, gamma=False, move=False):
+def tractor_case(palette, template, gamma=False, move=False, hz=60, speed=100):
     # Exercise the player's Contaminate weapon command, not a hand-spawned
     # lingering field. The chemical general starts with beta; gamma is researched
     # through its real Palace queue, including the retail 60-second build time.
@@ -67,15 +67,22 @@ def tractor_case(palette, template, gamma=False, move=False):
     release = f"move 0 {template} 950 640" if move else f"stop 0 {template}"
     fixture += (f"{start} weaponat 0 {template} 640 640 secondary\n"
                 f"{stopped} {release}\n")
-    # Scenario actions use 30 Hz; diagnostic/screenshot/CRC frames use 60 Hz.
-    return dict(map=FLAT_MAP, camera=(640, 640), shot=stopped * 2 + 120,
-                stop=stopped * 2 + 240, palettes=[palette], fixture=fixture,
-                tractor=dict(template=template, start=start * 2, stopped=stopped * 2,
+    # Actions and their log use retail frames. Cloud reports and captures use match ticks.
+    def tick(frame):
+        return round(frame * hz * 100 / (30 * speed))
+
+    # Lingering owners report every 30 ticks. Leave a full reporting interval
+    # after the spray clears, even at fewer than 15 ticks per game second.
+    cleared = tick(stopped + 60)
+    return dict(map=FLAT_MAP, camera=(640, 640), shot=cleared,
+                stop=max(tick(stopped + 120), cleared + 31), palettes=[palette], fixture=fixture, hz=hz, speed=speed,
+                tractor=dict(template=template, start=start, stopped=stopped,
+                             steady=tick(start + 90), end=tick(stopped), cleared=cleared,
                              release="move" if move else "stop"),
                 effects=[dict(template={0: "ToxinPuddleContinuous", 2: "AnthraxPuddleContinuous",
                                         3: "AnthraxGammaPuddleContinuous"}[palette],
-                              source="attached", near=(640, 640), start=start * 2 + 60,
-                              before=stopped * 2, absent_after=stopped * 2 + 220,
+                              source="attached", near=(640, 640), start=tick(start + 30),
+                              before=tick(stopped), absent_after=tick(stopped + 110),
                               stable=True)])
 
 
@@ -99,9 +106,12 @@ def toxin_attack_case(palette, template, particle, gamma=False):
 
 CASES = {
     "tractor-green": tractor_case(0, "GLAVehicleToxinTruck"),
+    "tractor-green-retail": tractor_case(0, "GLAVehicleToxinTruck", hz=30),
+    "tractor-green-fractional": tractor_case(0, "GLAVehicleToxinTruck", hz=17, speed=200),
     "tractor-green-move": tractor_case(0, "GLAVehicleToxinTruck", move=True),
     "tractor-beta": tractor_case(2, "Chem_GLAVehicleToxinTruck"),
     "tractor-gamma": tractor_case(3, "Chem_GLAVehicleToxinTruck", gamma=True),
+    "tractor-gamma-fast": tractor_case(3, "Chem_GLAVehicleToxinTruck", gamma=True, hz=30, speed=200),
     "tractor-attack-green": toxin_attack_case(0, "GLAVehicleToxinTruck", "ToxinPuddle"),
     "rebel-attack-beta": toxin_attack_case(2, "Chem_GLAInfantryRebel", "AnthraxPuddle"),
     "rebel-attack-gamma": toxin_attack_case(3, "Chem_GLAInfantryRebel", "GC_Chem_ToxinPuddle", gamma=True),
@@ -372,8 +382,10 @@ def prepare(args, name, case, style=1, live=False, user=None, load=None):
     elif (args.overlay / "Maps").exists():
         (overlay / "Maps").symlink_to(args.overlay / "Maps", target_is_directory=True)
     prefix = log_prefix(name)
+    # Fixture actions are in retail frames. Most diagnostic windows use 60 Hz.
     command = [str(args.generals), "-root", str(args.root), "-overlay", str(overlay),
                "-offscreen", "-multiInstance", "-noaudio", "-win", "-xres", "1280", "-yres", "800",
+               "-fps", str(case.get("hz", 60)), "-gamespeed", str(case.get("speed", 100)),
                "-msaa", "0", "-quickstart", "-noshellmap", "-nologo", "-novideo", "-noFPSLimit", "-noshroud",
                "-camera", *map(str, case["camera"]), "-logPrefix", prefix]
     if load:
@@ -552,16 +564,16 @@ def assert_clouds(check, manifest, case, style):
         template = re.escape(tractor["template"])
         actions = "\n".join(manifest["scenario_actions"])
         check("one real Tractor received the Contaminate ability command", bool(re.search(
-            rf"frame {tractor['start'] // 2} weaponat slot 0 '{template}' x1 secondary at \(640,640\)", actions)))
+            rf"frame {tractor['start']} weaponat slot 0 '{template}' x1 secondary at \(640,640\)", actions)))
         check(f"one real Tractor received the {tractor['release']} command", bool(re.search(
-            rf"frame {tractor['stopped'] // 2} {tractor['release']} slot 0 '{template}' x1", actions)))
+            rf"frame {tractor['stopped']} {tractor['release']} slot 0 '{template}' x1", actions)))
         rendered = [r for r in rows if r["fallback"] == (style == 0) and r.get("palette") in expected
                     and (style != 0 or r.get("reason") == "classic")]
         check("Contaminate renders the expected palette while the Tractor is spraying", any(
-            tractor["start"] + 60 <= r["frame"] < tractor["stopped"]
+            tractor["steady"] <= r["frame"] < tractor["end"]
             and r.get("owner") == 0 and (style == 0 or r.get("density", 0) > .1) for r in rendered))
         check("Contaminate retains a bound lingering field after the Tractor stops spraying", any(
-            tractor["stopped"] + 60 <= r["frame"] <= case["stop"]
+            tractor["cleared"] <= r["frame"] <= case["stop"]
             and r.get("owner", 0) != 0 and (style == 0 or r.get("density", 0) > .1) for r in rendered))
     if style == 0:
         check("Classic emits no volumetric draws", not active)
@@ -572,6 +584,35 @@ def assert_clouds(check, manifest, case, style):
         check("Classic retains the original hazard path", expected <= classic_palettes)
         return
     check("all requested palettes reached the production renderer", expected <= {r.get("palette") for r in active})
+    check("only the decorative tank leak can extend beyond its source radius", all(
+        r.get("fringe") == 0 or r.get("template") == "ToxinTankPuddle" for r in active))
+    if case.get("tractor"):
+        pulses = [r for r in active if r.get("template", "").endswith("PuddleLarge")]
+        fields = [r for r in active if r.get("owner")]
+        check("Contaminate pulses use the secondary damage radius", bool(pulses)
+              and all(r["radius"] == 75 for r in pulses))
+        # Four nozzle impacts measured on this flat map at 30 Hz and 100% speed.
+        centres = [(678.82, 597.92), (678.82, 682.06), (593.98, 682.05), (593.98, 597.95)]
+        visible = {}
+        impacts = set()
+        for r in pulses:
+            nozzle = next((i for i, (x, y) in enumerate(centres)
+                           if math.hypot(r["x"] - x, r["y"] - y) < .1), None)
+            impacts.add(nozzle)
+            if nozzle is not None and r["density"] >= .95 and r["formation"] >= .95:
+                visible.setdefault(r["frame"], set()).add(nozzle)
+        check("Contaminate lands on the retail footprint", impacts == set(range(4)))
+        check("all four clouds stay visible between sweeps", all(
+            len(visible.get(frame, ())) == 4 for frame in range(tractor["steady"], tractor["end"])))
+        check("spent spray clouds clear the lingering field's perimeter", not any(
+            r["frame"] >= tractor["cleared"] and r["density"] > 0 for r in pulses))
+        check("lingering contamination uses the field weapon radius", bool(fields)
+              and all(r["radius"] == 80 for r in fields))
+    if any(effect.get("grouped") for effect in case.get("effects", [])):
+        check("direct toxin hits use the shot radius", bool(active) and all(r["radius"] == 10 for r in active))
+    if manifest["case"] == "palettes":
+        check("medium radiation and toxin match their field weapons", bool(active)
+              and all(r["radius"] == (50 if r["palette"] == 1 else 80) for r in active))
     check("fields are finite and bounded", bool(active) and all(
         all(math.isfinite(r.get(k, math.nan)) for k in ("radius", "fringe", "age", "left", "density", "formation"))
         and r["radius"] > 0 and r["fringe"] >= 0 and 0 <= r["density"] <= 1 and 0 <= r["formation"] <= 1
@@ -842,7 +883,7 @@ def main():
         parser.add_argument("--" + name, type=Path, required=True)
     parser.add_argument("--case", choices=list(CASES), action="append", help="repeat to select cases; default all")
     parser.add_argument("--live", action="store_true", help="also test live Classic switching and save/reload")
-    parser.add_argument("--crc-pair", action="store_true", help="repeat palettes and selected toxin-effect cases in Classic and require equal game-state CRC")
+    parser.add_argument("--crc-pair", action="store_true", help="repeat palettes and selected nuclear and toxin-effect cases in Classic and require equal game-state CRC")
     parser.add_argument("--gpu-debug", action="store_true")
     parser.add_argument("--timing", action="store_true", help="retain whole-engine CSV/statistics for 128-owner and primary toxin-attack cases")
     parser.add_argument("--prepare-only", action="store_true")
@@ -864,7 +905,7 @@ def main():
     for name in dict.fromkeys(args.case or CASES):
         results.append(run_case(args, name, CASES[name]))
     if args.crc_pair:
-        paired = [r for r in results if r["case"] == "palettes" or CASES[r["case"]].get("effects")]
+        paired = [r for r in results if r["case"] in ("palettes", "nuclear") or CASES[r["case"]].get("effects")]
         if not any(r["case"] == "palettes" for r in paired):
             palettes = run_case(args, "palettes", CASES["palettes"])
             paired.append(palettes)

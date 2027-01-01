@@ -32,6 +32,7 @@
 #include "PreRTS.h"	// This must go first in EVERY cpp file int the GameEngine
 
 #include "Common/GlobalData.h"
+#include "Common/ClassicContent.h"
 #include "Common/MessageStream.h"
 #include "Common/MultiplayerSettings.h"
 #include "Common/Player.h"
@@ -277,23 +278,36 @@ static void showMoneyToSend( Int row )
 }
 
 /// direction +1 or -1, one step of moneyStep, kept between nothing and all the local player holds
+static Bool eligibleMoneyRecipient(Int row);
+
 static void adjustMoneyToSend( Int row, Int direction )
 {
+	if (!eligibleMoneyRecipient(row)) return;
 	Int &amount = moneyToSend[slotNumInRow[row]];
-	const Int held = (Int)ThePlayerList->getLocalPlayer()->getMoney()->countMoney();
-	amount += direction * moneyStep();
-	if (amount > held)
-		amount = held;
-	if (amount < 0)
-		amount = 0;
+	const Int held = (Int)min((UnsignedInt)0x7fffffff, ThePlayerList->getLocalPlayer()->getMoney()->countMoney());
+	amount = max(0, min(amount, held));
+	if (direction > 0) amount += min(moneyStep(), held-amount);
+	else amount = max(0, amount-moneyStep());
 	showMoneyToSend(row);
+}
+
+static Bool eligibleMoneyRecipient(Int row)
+{
+  if (row < 0 || row >= MAX_SLOTS || slotNumInRow[row] < 0 || !TheGameLogic ||
+      !TheGameLogic->isMatchRuleEnabled(MATCH_RULE_CASH_TRANSFER) || TheGameLogic->isInReplayGame()) return FALSE;
+  Player *local = ThePlayerList->getLocalPlayer();
+  Player *recipient = playerInSlot(slotNumInRow[row]);
+  return local && recipient && local != recipient && local->isPlayableSide() && local->isPlayerActive() &&
+      recipient->isPlayableSide() && recipient->isPlayerActive() &&
+      local->getRelationship(recipient->getDefaultTeam()) == ALLIES &&
+      recipient->getRelationship(local->getDefaultTeam()) == ALLIES;
 }
 
 static void sendMoney( Int row )
 {
-	if (!TheGameLogic->isMatchRuleEnabled(MATCH_RULE_CASH_TRANSFER)) return;
+	if (!eligibleMoneyRecipient(row)) return;
 	Int &amount = moneyToSend[slotNumInRow[row]];
-	if (amount <= 0)
+	if (amount <= 0 || (UnsignedInt)amount > ThePlayerList->getLocalPlayer()->getMoney()->countMoney())
 		return;
 	GameMessage *msg = TheMessageStream->appendMessage(GameMessage::MSG_TRANSFER_MONEY);
 	msg->appendIntegerArgument(playerInSlot(slotNumInRow[row])->getPlayerIndex());
@@ -354,7 +368,7 @@ static void updateFunc( WindowLayout *layout, void *param )
 
 	// the metrics arrive twice a second; twice a second is as often as the numbers can change
 	if (theWindow && !theWindow->winIsHidden() && TheGameClient->getFrame() % (LOGICFRAMES_PER_SECOND / 2) == 0)
-		updateNetColumns();
+		PopulateInGameDiplomacyPopup();
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -578,6 +592,28 @@ void ShowDiplomacy( Bool immediate )
 	{
 		theLayout = TheWindowManager->winCreateLayout( "Diplomacy.wnd" );
 		theWindow = theLayout->getFirstWindow();
+    // Mod Tab screens commonly omit the money column. Only a match which permits
+    // transfers uses our packaged fallback; the mod's ordinary Tab remains intact.
+    if (TheGameLogic->isMatchRuleEnabled(MATCH_RULE_CASH_TRANSFER) && TheRecorder->isMultiplayer())
+    {
+      Bool complete = TRUE;
+      for (Int row = 0; row < CLASSIC_MAX_PLAYERS; ++row)
+      {
+        const char *names[] = { "ButtonMoneyMinus", "StaticTextMoney", "ButtonMoneyPlus", "ButtonMoneySend" };
+        for (Int c = 0; c < 4; ++c)
+        {
+          AsciiString name; name.format("Diplomacy.wnd:%s%d", names[c], row);
+          if (!TheWindowManager->winGetWindowFromId(theWindow, NAMEKEY(name))) complete = FALSE;
+        }
+      }
+      if (!complete)
+      {
+        theLayout->destroyWindows();
+        theLayout->deleteInstance();
+        theLayout = TheWindowManager->winCreateLayout("DiplomacyTransfer.wnd");
+        theWindow = theLayout->getFirstWindow();
+      }
+    }
 		theLayout->setUpdate(updateFunc);
 		theAnimateWindowManager = NEW AnimateWindowManager;
 		radioButtonInGameID = TheNameKeyGenerator->nameToKey("Diplomacy.wnd:RadioButtonInGame");
@@ -690,6 +726,9 @@ void ResetDiplomacy( void )
 	if (theAnimateWindowManager)
 		delete theAnimateWindowManager;
 	theAnimateWindowManager = NULL;
+	theDefaultDraw = NULL;
+	for (Int i = 0; i < MAX_SLOTS; ++i) moneyToSend[i] = 0;
+	releaseWindowPointers();
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -899,7 +938,9 @@ void PopulateInGameDiplomacyPopup( void )
 	if (!TheGameInfo)
 		return;
 
-	const Bool mayGive = TheGameLogic->isMatchRuleEnabled(MATCH_RULE_CASH_TRANSFER) && !TheGameLogic->isInReplayGame() && ThePlayerList->getLocalPlayer()->isPlayerActive();
+	Player *localPlayer = ThePlayerList->getLocalPlayer();
+	const Bool mayGive = TheGameLogic->isMatchRuleEnabled(MATCH_RULE_CASH_TRANSFER) && !TheGameLogic->isInReplayGame()
+      && localPlayer && localPlayer->isPlayableSide() && localPlayer->isPlayerActive();
 	if (staticTextMoneyTitle)
 		staticTextMoneyTitle->winHide(!mayGive);
 
@@ -922,6 +963,7 @@ void PopulateInGameDiplomacyPopup( void )
 			AsciiString playerName;
 			playerName.format("player%d", slotNum);
 			Player *player = ThePlayerList->findPlayerWithNameKey(NAMEKEY(playerName));
+			if (!player) continue;
 			Bool isAlive = !TheVictoryConditions->hasSinglePlayerBeenDefeated(player);
 			Bool isObserver = player->isPlayerObserver();
 

@@ -1857,7 +1857,7 @@ Real ThingTemplate::calcMaxHealth( Bool asBuilt ) const
 //-------------------------------------------------------------------------------------------------
 Int ThingTemplate::calcTimeToBuild( const Player* player) const
 {
-	Int buildTime = getBuildTime() * LOGICFRAMES_PER_GAME_SECOND;
+	Int buildTime = getBuildTime() * LOGICFRAMES_PER_GAME_SECOND_REAL;
 	buildTime *= player->getHandicap()->getHandicap(Handicap::BUILDTIME, this);
 
 	Real factionModifier = 1 + player->getProductionTimeChangePercent( getNameKey() );

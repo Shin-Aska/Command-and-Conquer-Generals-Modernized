@@ -228,6 +228,7 @@ KEYS = ["GUI:SPChallengeTitle", "GUI:SPChooseGeneral", "GUI:SPSideUSA", "GUI:SPS
         "GUI:SPLegendMissionStart", "GUI:SPLegendOlder", "GUI:SPDone", "GUI:SPThisSave", "GUI:SPAhead",
         "GUI:SPMissionOf", "GUI:SPSavedByYou", "GUI:SPLoads", "GUI:SPLoadsYes", "GUI:SPLoadsNo", "GUI:SPPlayedFor",
         "GUI:SPFile", "GUI:SPCampaignZH", "GUI:SPCampaignGenerals", "GUI:SPCampaignChallenge", "GUI:SPSkirmish",
+        "GUI:SPMod", "GUI:SPNeedsVersion", "GUI:SPNeedsVanilla", "GUI:SPNeedsGameData", "GUI:SPBadModStamp",
         "GUI:SPWontLoad", "GUI:SPNoPreview", "GUI:SPNewSave", "GUI:SPSaveLoad", "GUI:SPHintEscEnterSaves"]
 
 

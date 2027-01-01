@@ -950,7 +950,7 @@ public:
 		if( ! rb )
 			return FALSE;
 
-		if ( rb->hasEverBeenHitched() )// two of us can't pull you
+		if ( !rb->canBeHitched() )
 			return FALSE;
 
 		// must be our ally (well, maybe)
@@ -973,6 +973,30 @@ void RailroadBehavior::createCarriages( void )
 		return;
 	}
 
+	// Saves already contain the complete chain, including the last car's
+	// INVALID_ID. Only the track pointer needs rebuilding. A proximity search
+	// here can hitch the last car back to its engine on a bend.
+	if (m_carriagesCreated)
+	{
+		static NameKeyType key = NAMEKEY("RailroadBehavior");
+		RailroadBehavior *front = this;
+		while (front->m_trailerID != INVALID_ID)
+		{
+			Object *trailer = TheGameLogic->findObjectByID(front->m_trailerID);
+			RailroadBehavior *car = trailer ? (RailroadBehavior*)trailer->findUpdateModule(key) : NULL;
+			// A car already on a track would close a loop or join two trains.
+			if (!car || car->m_isLocomotive || car->m_track)
+			{
+				front->m_trailerID = INVALID_ID;
+				break;
+			}
+			car->m_track = m_track;
+			m_track->incReference();
+			front = car;
+		}
+		return;
+	}
+
 	const RailroadBehaviorModuleData* md = getRailroadBehaviorModuleData();
 	Object *self = getObject();
 
@@ -990,19 +1014,8 @@ void RailroadBehavior::createCarriages( void )
 	PartitionFilter *filters[] = { &pfivc, 0 };
 
 
-	Object* xferCarriage = NULL;
-	Object *closeCarriage = NULL;
+	Object *closeCarriage = ThePartitionManager->getClosestObject( &myHitchLoc, maxRadius, FROM_CENTER_2D, filters);
 	Object *firstCarriage = NULL;
-
-	if ( m_trailerID != INVALID_ID )
-	{
-		xferCarriage = TheGameLogic->findObjectByID( m_trailerID );
-	}
-
-	if (xferCarriage != NULL)
-		closeCarriage = xferCarriage;
-	else
-		closeCarriage = ThePartitionManager->getClosestObject( &myHitchLoc, maxRadius, FROM_CENTER_2D, filters);
 
 		TemplateNameList list = md->m_carriageTemplateNameData;
 		TemplateNameIterator iter = list.begin();
@@ -1149,17 +1162,7 @@ void RailroadBehavior::hitchNewCarriagebyProximity( ObjectID locoID, TrainTrack 
 	PartitionFilterIsValidCarriage pfivc(self, md);
 	PartitionFilter *filters[] = { &pfivc, 0 };
 
-	Object* xferCarriage = NULL;
-	Object *closeCarriage = NULL;
-	
-	if ( m_trailerID != INVALID_ID )
-	{
-		xferCarriage = TheGameLogic->findObjectByID( m_trailerID );
-	}
-	if (xferCarriage != NULL)
-		closeCarriage = xferCarriage;
-	else
-		closeCarriage = ThePartitionManager->getClosestObject( &myHitchLoc, maxRadius, FROM_CENTER_2D, filters);
+	Object *closeCarriage = ThePartitionManager->getClosestObject( &myHitchLoc, maxRadius, FROM_CENTER_2D, filters);
 
 	
 	if ( closeCarriage )

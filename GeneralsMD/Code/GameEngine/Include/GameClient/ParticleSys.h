@@ -140,6 +140,7 @@ class ParticleInfo : public Snapshot
 public:
 
 	ParticleInfo( void );
+	static UnsignedInt lifetimeFrames( Real value );
 
 	Coord3D m_vel;															///< initial velocity
 	Coord3D m_pos;															///< initial position
@@ -201,6 +202,7 @@ public:
 	inline Real getAngle( void ) { return m_angleZ; }
 	inline Real getAlpha( void ) { return m_alpha; }
 	inline UnsignedInt getLifetimeLeft( void ) const { return m_lifetimeLeft; }
+	void restoreSubframeLifetime( Real minimum );
 	inline const RGBColor *getColor( void ) { return &m_color; }
 	inline void setColor( RGBColor *color ) { m_color = *color; }
 
@@ -810,6 +812,9 @@ public:
 	void takeAttachForUpdate( Int localPlayerIndex );
 	const Coord3D *getWindOriginOffset( void ) const { return m_attachWindOffsetSet ? &m_attachWindOffset : NULL; }
 	ObjectID getAttachedDrawableObjectForDraw( void ) const { return m_attachedDrawableObjectForDraw; }
+	DrawableID getAttachedObjectDrawableForDraw( void ) const { return m_attachedObjectDrawableForDraw; }
+	ObjectID getFireWallLauncher() const { return m_fireWallLauncher; }
+	Real getWaterFireDepth() const { return m_waterFireDepth; }
 	void updateParticlesMark( void );			///< job-safe: integrate every particle and mark the ones that die
 	Bool reapAndFinishUpdate( void );			///< remove the marked particles and finish; return false if the system is done
 	/// Exact survivor bounds gathered by the independent particle update. False after list changes,
@@ -827,8 +832,12 @@ public:
 	void setAircraftSurfaceEffect();
 	void setRotorWaterSpray(const AircraftSurfacePolicy::RotorSpray &spray) { m_rotorWaterSpray = spray; }
 	Bool isAircraftSurfaceEffect() const { return m_aircraftSurfaceEffect; }
+	Bool isWaterImpactSpray() const { return m_aircraftWaterImpact && !m_aircraftSurfaceEffect; }
+	/// Water splashes and foam already carry the lighting sampled at impact.
+	void applyWaterLighting(Real brightness, Bool steam = FALSE);
+	Bool usesSmokeTint() const { return m_shaderType == ALPHA && !m_template->isEmissive() && !m_waterSplashLit; }
 
-	/// Only aircraft crash spray opts in: inherit world velocity and end each drop at water return.
+	/// Crash and impact spray inherit world velocity and end each drop at water return.
 	/// Birth-time clipping works identically on CPU/GPU particles, without a per-frame collision path.
 	void setAircraftWaterImpact(Real level, const Coord3D &velocity)
 	{ m_aircraftWaterImpact = TRUE; m_aircraftWaterLevel = level; m_aircraftWaterVelocity = velocity; snapshotAircraftWaterScreenBasis(); }
@@ -928,6 +937,10 @@ public:
 
 	inline ObjectID getAttachedObject( void ) { return m_attachedToObjectID; }
 	inline DrawableID getAttachedDrawable( void ) { return m_attachedToDrawableID; }
+
+	// Visual footprint supplied at detonation, independent of the particle emission volume.
+	void setHazardRadius(Real radius) { m_hazardRadius = radius; }
+	Real getHazardRadius() const { return m_hazardRadius; }
 
 	// Access to dynamically changing part of a particle system.
 	void setEmissionVolumeSphereRadius( Real newRadius ) { if (m_emissionVolumeType == SPHERE) m_emissionVolume.sphere.radius = newRadius; }
@@ -1055,6 +1068,9 @@ protected:
 	Coord3D						m_attachPos;
 	Coord3D						m_attachWindOffset;							///< what Particle::doWindMotion adds to the system's place
 	ObjectID					m_attachedDrawableObjectForDraw;	///< the attached drawable's object, for the frame view's owner
+	ObjectID m_fireWallLauncher = INVALID_ID;	///< visual source captured before the projectile disappears
+	Real m_hazardRadius = 0.f;
+	Real m_waterFireDepth = 0.f;	///< keep the last flame cards quenched even after the field detaches
 
 	Matrix3D					m_localTransform;								///< local orientation & position of system
 	Matrix3D					m_transform;										///< composite transform of parent Drawable and local
@@ -1071,7 +1087,8 @@ protected:
 
 	Bool m_aircraftSurfaceEffect;	///< cosmetic ownership, never inferred from shared particle names
 	AircraftSurfacePolicy::RotorSpray m_rotorWaterSpray; ///< transient, never xfered; cleared on first viable birth
-	Bool m_aircraftWaterImpact;	///< transient, non-saveable crash spray only
+	Bool m_aircraftWaterImpact;	///< transient, non-saveable ballistic spray
+	Bool m_waterSplashLit = FALSE;	///< transient, per emitter even when aircraft use the same template
 	Real m_aircraftWaterLevel;
 	Real m_aircraftWaterFoamRadius;
 	UnsignedInt m_aircraftWaterFoamFrame;
@@ -1137,8 +1154,7 @@ public:
 	ParticleSystemManager( void );
 	virtual ~ParticleSystemManager();
 
-	/** A multiply over the colour of every smoke and dust particle drawn (ALPHA, not emissive), white
-		  for none: the Apocalypse map's red air.  Client only, read as the particles are drawn. */
+	/// Client-side colour multiplier for smoke and dust. White leaves the colour unchanged.
 	void setSmokeTint( const RGBColor &tint ) { m_smokeTint = tint; }
 	const RGBColor &getSmokeTint( void ) const { return m_smokeTint; }
 

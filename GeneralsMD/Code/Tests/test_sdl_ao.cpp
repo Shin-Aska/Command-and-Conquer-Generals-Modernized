@@ -205,6 +205,21 @@ static int gpu()
         beforePost=inputs(*frame,scene,late,SdlSceneCapturePhase::BeforePost);
         CHECK(finish(&beforePost)==earlyChain);
 
+        // Water replaces the terrain colour without replacing the opaque depth.
+        // Shade the contact once, then leave the new surface free of silhouettes.
+        prepare(settings("ao"));depth(*frame,early,w,h,.4f,.5f);
+        opaque=inputs(*frame,scene,early,SdlSceneCapturePhase::OpaqueScene);
+        beforePost=inputs(*frame,scene,early,SdlSceneCapturePhase::BeforePost);
+        CHECK(!post.Apply_Chain_AO(*frame,scene,beforePost));
+        CHECK(post.Needs_BeforePost_Depth());
+        CHECK(post.Apply_Chain_AO(*frame,scene,opaque));
+        CHECK(read(*frame,scene)==earlyChain);
+        CHECK(!post.Needs_BeforePost_Depth());
+        fill_scene(*frame,scene);
+        transparent=inputs(*frame,scene,early,SdlSceneCapturePhase::BeforeTransparent);
+        CHECK(!post.Apply_Chain_AO(*frame,scene,transparent));
+        CHECK(finish(&beforePost)==plain);
+
         // No early success: the final filter must use NEW BeforePost depth, not the earlier flat image.
         prepare(settings("ao"));depth(*frame,early,w,h,1,1);depth(*frame,late,w,h,.4f,.5f);
         beforePost=inputs(*frame,scene,late,SdlSceneCapturePhase::BeforePost);CHECK(post.Needs_BeforePost_Depth());

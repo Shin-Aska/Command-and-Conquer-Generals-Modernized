@@ -7,9 +7,8 @@
 #include "Platform/WaterHardwareReflectionShader.h"
 #include "Platform/WaterHardwarePathTracingShader.h"
 #include "SdlHardwareRayTracing.h"
-#if defined(ZH_SDL_GPU_VULKAN_SIDECAR)
-#include "SDL_gpu_vulkan_rayquery.h"
-#endif
+#include "SdlGpuBackend.h"
+#include "Backend/SdlWaterPathResources.h"
 #include "sdl3shadercompile.h"
 #include <SDL3/SDL.h>
 #include <algorithm>
@@ -18,97 +17,6 @@
 #include <cstring>
 #include <sstream>
 #include <cstdlib>
-
-struct SdlGpuFrame::PathResources {
-    WaterPathTracing::Scene Scene;
-    uint64_t Fingerprint = 0;
-    uint64_t Revision = 0, MaterialFingerprint = 0;
-    uint64_t PackedGeometryEpoch = 0, HardwareGeometryEpoch = 0, HardwarePathGeometryEpoch = 0;
-    size_t SourceStaticTriangleCount = 0;
-    const WaterPathTracing::PrimaryMaterialPacket *MaterialSource = nullptr;
-    std::vector<WaterPathTracing::Float4> MaterialPixels;
-    bool MaterialPixelsUploaded = false;
-    std::vector<WaterPathTracing::Float4> MaterialAttributes, UploadedRows[4];
-    WaterPathTracing::PrimaryMaterialValidation MaterialValidation;
-    uint64_t StaticNativePackSkips = 0, StaticAttributeSkips = 0;
-    bool UploadSnapshotValid[4]{};
-    bool UploadsNeedRefresh = false;
-    uint64_t TextureUploadRows = 0, TextureUploadSkips = 0, TextureReallocations = 0;
-    const void *Source = nullptr;
-    WaterPathTracing::Uniforms LastView{};
-    SDL_GPUTexture *Nodes = nullptr, *Triangles = nullptr, *History[2]{};
-    SDL_GPUTexture *Materials = nullptr, *Texels = nullptr;
-    SDL_GPUTransferBuffer *Uploads[4]{};
-    unsigned UploadBytes[4]{}, DataHeights[4]{};
-    SDL_GPUSampler *Point = nullptr, *Linear = nullptr;
-    SDL_GPUShader *Vertex = nullptr, *Pixel = nullptr;
-    SDL_GPUGraphicsPipeline *Pipeline = nullptr;
-    unsigned Size = 0, Samples = 0, Current = 0, Builds = 0, Refits = 0, SinceBuild = 0, LinearPacks = 0;
-    WaterPathTracing::MotionRecovery Motion;
-    bool Ready = false, UsingHardware = false, UsingHardwarePath = false;
-#if defined(ZH_SDL_GPU_VULKAN_SIDECAR)
-    ZHR_SDLRayScene *HardwareScene = nullptr, *HardwarePathScene = nullptr;
-#endif
-    SDL_GPUTexture *HardwareHits = nullptr, *HardwareTransport = nullptr;
-    SDL_GPUShader *HardwarePixel = nullptr, *HardwarePathPixel = nullptr;
-    SDL_GPUGraphicsPipeline *HardwarePipeline = nullptr, *HardwarePathPipeline = nullptr;
-    SDL_GPUFence *HardwareFence = nullptr;
-    unsigned HardwareSize = 0, HardwareBuilds = 0, HardwarePathBuilds = 0;
-    unsigned HardwareCreates = 0, HardwarePathCreates = 0, HardwareUpdates = 0, HardwarePathUpdates = 0;
-    unsigned HardwareSkips = 0, HardwarePathSkips = 0;
-    std::vector<float> NativePositions;
-    std::vector<uint32_t> NativeIndices;
-    struct NativeMesh {
-        std::vector<float> Positions;
-        std::vector<uint32_t> Indices;
-        bool Pack(const std::vector<WaterPathTracing::Triangle> &triangles, size_t first, size_t count) {
-            bool changed = Positions.size() != count * 9;
-            if (!changed) {
-                size_t i = 0;
-                for (size_t t = first; t < first + count && !changed; ++t)
-                    for (WaterPathTracing::Vec3 v : {triangles[t].a, triangles[t].b, triangles[t].c}) {
-                        changed |= Positions[i] != v.x || Positions[i+1] != v.y || Positions[i+2] != v.z;
-                        i += 3;
-                    }
-            }
-            if (!changed) return false;
-            Positions.resize(count * 9);
-            size_t i = 0;
-            for (size_t t = first; t < first + count; ++t)
-                for (WaterPathTracing::Vec3 v : {triangles[t].a, triangles[t].b, triangles[t].c}) {
-                    Positions[i++] = v.x; Positions[i++] = v.y; Positions[i++] = v.z;
-                }
-            if (Indices.size() != count * 3) {
-                Indices.resize(count * 3);
-                for (size_t j = 0; j < Indices.size(); ++j) Indices[j] = uint32_t(j);
-            }
-            return true;
-        }
-    } StaticMesh, DynamicMesh;
-    unsigned StaticBuilds = 0, DynamicBuilds = 0, StaticReuses = 0, DynamicReuses = 0;
-    struct Performance {
-        uint64_t Calls = 0, NoWork = 0, FenceWaits = 0, NativeCreates = 0, NativeUpdates = 0, GeometrySkips = 0;
-        double FenceMs = 0, ScenePackMs = 0, NativePackMs = 0, NativeCreateMs = 0, NativeUpdateMs = 0;
-        uint64_t RetainedPacks = 0, AlbedoPacks = 0, FullPacks = 0;
-        double RetainedPackMs = 0, AlbedoPackMs = 0, FullPackMs = 0;
-        void Report(const char *mode) const {
-            std::fprintf(stderr, "[water-hardware-profile] mode=%s calls=%llu no_work=%llu fence_waits=%llu fence_wait_cpu_ms=%.4f scene_pack_cpu_ms=%.4f native_pack_cpu_ms=%.4f native_creates=%llu native_create_cpu_ms=%.4f native_updates=%llu native_update_cpu_ms=%.4f unchanged_geometry_skips=%llu\n",
-                mode, (unsigned long long)Calls, (unsigned long long)NoWork, (unsigned long long)FenceWaits,
-                FenceMs, ScenePackMs, NativePackMs, (unsigned long long)NativeCreates, NativeCreateMs,
-                (unsigned long long)NativeUpdates, NativeUpdateMs, (unsigned long long)GeometrySkips);
-            std::fprintf(stderr,"[water-hardware-pack-profile] retained=%llu retained_cpu_ms=%.4f albedo=%llu albedo_cpu_ms=%.4f full=%llu full_cpu_ms=%.4f\n",
-                (unsigned long long)RetainedPacks,RetainedPackMs,(unsigned long long)AlbedoPacks,AlbedoPackMs,
-                (unsigned long long)FullPacks,FullPackMs);
-        }
-    } Profile;
-    std::string HardwareFailure, HardwarePathFailure;
-    uint64_t HardwareFailureGeneration = 0, HardwarePathFailureGeneration = 0;
-    bool HardwareCapabilityFailure = false, HardwarePathCapabilityFailure = false, HardwareDeviceLost = false;
-    std::vector<unsigned char> HardwareSpirv, HardwarePathSpirv;
-    bool HardwareLogged = false;
-    double BuildMs = 0;
-    std::string Failure;
-};
 
 bool SdlGpuFrame::Clear_Water_Path()
 {
@@ -123,22 +31,16 @@ bool SdlGpuFrame::Clear_Water_Path()
         WaterPath->Revision = 0;
         return false;
     }
-#if defined(ZH_SDL_GPU_VULKAN_SIDECAR)
-    if ((WaterPath->HardwareScene || WaterPath->HardwarePathScene || WaterPath->HardwareFence)
-        && ZHR_SDLRayWaitForRetirement(GpuDevice) == ZHR_SDLRAY_RETIRE_REFUSED) {
+    if (!WaterPath->RetireHardware(GpuDevice)) {
         // No ownership changes on an ordinary idle refusal. Later CPU packets
         // cannot sample a capture whose native state has become uncertain.
         WaterPath->Ready = false;
         return false;
     }
-#endif
     std::fprintf(stderr, "%s\n", Water_Path_Report().c_str());
     if (std::getenv("ZH_WATER_PROFILE") || std::getenv("ZH_HARDWARE_WATER_PROFILE"))
         WaterPath->Profile.Report("teardown");
-#if defined(ZH_SDL_GPU_VULKAN_SIDECAR)
-    if (WaterPath->HardwareScene) ZHR_SDLRayDestroySceneAfterRetirement(WaterPath->HardwareScene);
-    if (WaterPath->HardwarePathScene) ZHR_SDLRayDestroySceneAfterRetirement(WaterPath->HardwarePathScene);
-#endif
+    WaterPath->DestroyHardwareScenes();
     if (WaterPath->HardwareFence) SDL_ReleaseGPUFence(GpuDevice, WaterPath->HardwareFence);
     if (WaterPath->HardwareHits) SDL_ReleaseGPUTexture(GpuDevice, WaterPath->HardwareHits);
     if (WaterPath->HardwarePipeline) SDL_ReleaseGPUGraphicsPipeline(GpuDevice, WaterPath->HardwarePipeline);
@@ -207,31 +109,14 @@ bool SdlGpuFrame::Prepare_Water_Path(const std::vector<WaterPathTracing::Triangl
         if (!hardware || capabilityFailure || failureGeneration == requestGeneration) return false;
         failureGeneration = requestGeneration; // consume before any flush or idle refusal
         if (Has_Pending_Work() && !Flush()) return false;
-#if defined(ZH_SDL_GPU_VULKAN_SIDECAR)
-        ZHR_SDLRayScene *&retired = hardwarePath ? p.HardwarePathScene : p.HardwareScene;
-        if (retired || p.HardwareFence) {
-            const auto retirement = ZHR_SDLRayWaitForRetirement(GpuDevice);
-            if (retirement == ZHR_SDLRAY_RETIRE_REFUSED) return false;
-            if (p.HardwareFence) { SDL_ReleaseGPUFence(GpuDevice, p.HardwareFence); p.HardwareFence = nullptr; }
-            ZHR_SDLRayDestroySceneAfterRetirement(retired); retired = nullptr;
-            (hardwarePath ? p.HardwarePathGeometryEpoch : p.HardwareGeometryEpoch) = 0;
-            if (retirement == ZHR_SDLRAY_RETIRE_DEVICE_LOST) {
-                p.HardwareDeviceLost = true;
-                return false;
-            }
-        }
-#endif
+        if (!p.RetryHardware(GpuDevice, hardwarePath)) return false;
         failure.clear();
     }
     if (hardwarePath && staticTriangleCount > triangles.size()) return fail("invalid static triangle partition");
-#if defined(ZH_SDL_GPU_VULKAN_SIDECAR)
     if (hardware) {
         char diagnostic[1024] = {};
-        if (!ZHR_SDLRayQuerySupported(GpuDevice, diagnostic, sizeof(diagnostic))) return fail(diagnostic, true);
+        if (!SdlGpuBackend::RayQueriesSupported(GpuDevice, diagnostic, sizeof(diagnostic))) return fail(diagnostic, true);
     }
-#else
-    if (hardware) return fail("hardware water reflection requires Linux Vulkan", true);
-#endif
     // A sticky hardware refusal must not disturb an already accumulating software capture.
     if (p.UsingHardware != hardware || p.UsingHardwarePath != hardwarePath) { p.Ready = false; p.Samples = 0; }
     p.UsingHardware = hardware; p.UsingHardwarePath = hardwarePath;
@@ -384,94 +269,11 @@ bool SdlGpuFrame::Prepare_Water_Path(const std::vector<WaterPathTracing::Triangl
         if (profile) p.Profile.ScenePackMs += p.BuildMs;
         if (++p.PackedGeometryEpoch == 0) ++p.PackedGeometryEpoch;
     }
-#if defined(ZH_SDL_GPU_VULKAN_SIDECAR)
-    ZHR_SDLRayScene *&nativeScene = hardwarePath ? p.HardwarePathScene : p.HardwareScene;
-    uint64_t &nativeEpoch = hardwarePath ? p.HardwarePathGeometryEpoch : p.HardwareGeometryEpoch;
-    std::vector<unsigned char> &nativeSpirv = hardwarePath ? p.HardwarePathSpirv : p.HardwareSpirv;
-    unsigned &nativeBuilds = hardwarePath ? p.HardwarePathBuilds : p.HardwareBuilds;
-    unsigned &nativeCreates = hardwarePath ? p.HardwarePathCreates : p.HardwareCreates;
-    unsigned &nativeUpdates = hardwarePath ? p.HardwarePathUpdates : p.HardwareUpdates;
-    unsigned &nativeSkips = hardwarePath ? p.HardwarePathSkips : p.HardwareSkips;
-    if (hardware && (!nativeScene || nativeEpoch != p.PackedGeometryEpoch)) {
-        if (p.Scene.triangles.empty()) {
-            // No capture is published for degenerate-only geometry. Retain the native
-            // pipeline/AS allocation for a later valid packet without a device-wide idle.
-            nativeEpoch = 0;
-            p.Ready = false; p.Samples = 0;
-            return false;
-        }
-        const Uint64 packingStart = profile ? SDL_GetTicksNS() : 0;
-        auto &positions = p.NativePositions;
-        auto &indices = p.NativeIndices;
-        bool staticChanged = false, dynamicChanged = false;
-        ZHR_SDLRayMeshView staticMesh{}, dynamicMesh{};
-        if (hardwarePath) {
-            // PackLinear drops degenerates while preserving source order. The TLAS
-            // dynamic base is this packed count, never the original source count.
-            const size_t staticCount = p.Scene.LinearStaticTriangleCount();
-            if (nativeScene && nativeEpoch && p.Scene.LinearStaticGeometryReused()
-                && p.StaticMesh.Indices.size()==staticCount*3) ++p.StaticNativePackSkips;
-            else staticChanged = p.StaticMesh.Pack(p.Scene.triangles, 0, staticCount);
-            dynamicChanged = p.DynamicMesh.Pack(p.Scene.triangles, staticCount, p.Scene.triangles.size() - staticCount);
-            const auto meshView = [](const PathResources::NativeMesh &mesh) {
-                return ZHR_SDLRayMeshView{mesh.Positions.data(), Uint32(mesh.Indices.size()),
-                    mesh.Indices.data(), Uint32(mesh.Indices.size())};
-            };
-            staticMesh = meshView(p.StaticMesh); dynamicMesh = meshView(p.DynamicMesh);
-        } else {
-            positions.clear(); positions.reserve(p.Scene.triangles.size() * 9);
-            const size_t indexCount = p.Scene.triangles.size() * 3;
-            if (indices.size() != indexCount) {
-                indices.resize(indexCount);
-                for (size_t i = 0; i < indexCount; ++i) indices[i] = uint32_t(i);
-            }
-            for (const Triangle &triangle : p.Scene.triangles) for (Vec3 vertex : {triangle.a, triangle.b, triangle.c})
-                positions.insert(positions.end(), {vertex.x, vertex.y, vertex.z});
-        }
-        if (profile) p.Profile.NativePackMs += double(SDL_GetTicksNS() - packingStart) * 1e-6;
+    if (hardware) {
         std::string error;
-        bool changed = true;
-        if (!nativeScene) {
-            if (nativeSpirv.empty() &&
-                !SDL3_Compile_Ray_Query_GLSL(hardwarePath ? HardwarePathQuerySource() : HardwareQuerySource(), nativeSpirv, error)) return fail(error);
-            const Uint64 start = profile ? SDL_GetTicksNS() : 0;
-            nativeScene = hardwarePath
-                ? ZHR_SDLRayCreateWaterPathSplitScene(GpuDevice, &staticMesh, &dynamicMesh,
-                    nativeSpirv.data(), nativeSpirv.size())
-                : ZHR_SDLRayCreateWaterScene(GpuDevice, positions.data(), uint32_t(indices.size()),
-                    indices.data(), uint32_t(indices.size()), nativeSpirv.data(), nativeSpirv.size());
-            if (profile) { ++p.Profile.NativeCreates; p.Profile.NativeCreateMs += double(SDL_GetTicksNS() - start) * 1e-6; }
-            if (!nativeScene) return fail(SDL_GetError());
-            ++nativeCreates;
-            staticChanged = !p.StaticMesh.Indices.empty();
-            dynamicChanged = !p.DynamicMesh.Indices.empty();
-        } else {
-            const Uint64 start = profile ? SDL_GetTicksNS() : 0;
-            const bool updated = hardwarePath
-                ? ZHR_SDLRayUpdateWaterPathSplitScene(nativeScene,
-                    staticChanged ? &staticMesh : nullptr, dynamicChanged ? &dynamicMesh : nullptr,
-                    &staticChanged, &dynamicChanged)
-                : ZHR_SDLRayUpdateScene(nativeScene, positions.data(), uint32_t(indices.size()),
-                    indices.data(), uint32_t(indices.size()), &changed);
-            if (profile) { ++p.Profile.NativeUpdates; p.Profile.NativeUpdateMs += double(SDL_GetTicksNS() - start) * 1e-6; }
-            if (!updated) return fail(SDL_GetError()); // Native scene is retired only by safe teardown.
-            ++nativeUpdates;
-            if (hardwarePath) changed = staticChanged || dynamicChanged;
-            if (!changed) { ++nativeSkips; if (profile) ++p.Profile.GeometrySkips; }
-        }
-        if (hardwarePath) {
-            if (staticChanged && !p.StaticMesh.Indices.empty()) ++p.StaticBuilds;
-            else if (!staticChanged && !p.StaticMesh.Indices.empty()) ++p.StaticReuses;
-            if (dynamicChanged && !p.DynamicMesh.Indices.empty()) ++p.DynamicBuilds;
-            else if (!dynamicChanged && !p.DynamicMesh.Indices.empty()) ++p.DynamicReuses;
-        }
-        nativeEpoch = p.PackedGeometryEpoch;
-        if (changed) ++nativeBuilds;
-        p.HardwareLogged = false;
-        std::fprintf(stderr, "%s: revision=%llu packed-triangles=%zu AS-builds=%u native-pipeline-creates=%u updates=%u unchanged-skips=%u %s\n",
-            hardwarePath ? "HardwareWaterPathTracing" : "HardwareWaterReflections",
-            (unsigned long long)revision, p.Scene.triangles.size(), nativeBuilds, nativeCreates, nativeUpdates, nativeSkips,
-            hardwarePath ? "primary+sun+continuation queries" : "one-bounce, no shadow rays");
+        const auto result = p.PrepareHardwareScene(GpuDevice, hardwarePath, revision, profile, error);
+        if (result == PathResources::SceneResult::Empty) return false;
+        if (result == PathResources::SceneResult::Failed) return fail(error);
     }
     if (hardware && (!p.HardwareHits || p.HardwareSize != captureSize)) {
         SDL_GPUTexture *hits = texture(captureSize, captureSize, SDL_GPU_TEXTUREFORMAT_R32G32B32A32_FLOAT,
@@ -487,7 +289,6 @@ bool SdlGpuFrame::Prepare_Water_Path(const std::vector<WaterPathTracing::Triangl
             SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_WRITE | SDL_GPU_TEXTUREUSAGE_SAMPLER);
         if (!p.HardwareTransport) return fail(SDL_GetError());
     }
-#endif
     SDL_GPUCommandBuffer *commands = SDL_AcquireGPUCommandBuffer(GpuDevice);
     if (!commands) return fail(SDL_GetError());
     const auto abandon = [&](const std::string &why) {
@@ -602,33 +403,9 @@ bool SdlGpuFrame::Prepare_Water_Path(const std::vector<WaterPathTracing::Triangl
             }
         }
     }
-#if defined(ZH_SDL_GPU_VULKAN_SIDECAR)
     if (hardware) {
-        if (hardwarePath) {
-            ZHR_SDLRayWaterPathParams params = {};
-            static_assert(sizeof(params) == 112, "water path-query push constant ABI");
-            std::memcpy(params.OriginWater, &constants.originWater, 4 * sizeof(float));
-            std::memcpy(params.RayTopLeft, &constants.rayTopLeft, 4 * sizeof(float));
-            std::memcpy(params.RayDx, &constants.rayDx, 4 * sizeof(float));
-            std::memcpy(params.RayDy, &constants.rayDy, 4 * sizeof(float));
-            std::memcpy(params.SunDirection, &constants.sunDirection, 4 * sizeof(float));
-            params.SunDirection[3] = view.sunRadiance.x > 0 || view.sunRadiance.y > 0 || view.sunRadiance.z > 0;
-            params.maxDistance = view.maxDistance; params.shadowDistance = view.shadowDistance;
-            params.secondaryDistance = view.secondaryDistance; params.epsilon = constants.output.z;
-            params.sampleIndex = p.Samples;
-            if (!ZHR_SDLRayRecordWaterPath(p.HardwarePathScene, commands, p.Triangles,
-                p.HardwareHits, p.HardwareTransport, captureSize, captureSize, &params)) return abandon(SDL_GetError());
-        } else {
-            ZHR_SDLRayWaterParams params = {};
-            static_assert(sizeof(params) == 80, "water ray-query push constant ABI");
-            std::memcpy(params.OriginWater, &constants.originWater, 4 * sizeof(float));
-            std::memcpy(params.RayTopLeft, &constants.rayTopLeft, 4 * sizeof(float));
-            std::memcpy(params.RayDx, &constants.rayDx, 4 * sizeof(float));
-            std::memcpy(params.RayDy, &constants.rayDy, 4 * sizeof(float));
-            params.maxDistance = view.maxDistance;
-            if (!ZHR_SDLRayRecordWater(p.HardwareScene, commands, p.HardwareHits, captureSize, captureSize, &params))
-                return abandon(SDL_GetError());
-        }
+        if (!p.RecordHardware(commands, hardwarePath, constants, view, captureSize))
+            return abandon(SDL_GetError());
         // Every successful native build/query record must be submitted. Keep the shading in a
         // separate SDL command buffer, ordered on the same queue, so later pass failures cannot
         // cancel a recorded first build and leave the native scene in a falsely built state.
@@ -637,7 +414,6 @@ bool SdlGpuFrame::Prepare_Water_Path(const std::vector<WaterPathTracing::Triangl
         commands = SDL_AcquireGPUCommandBuffer(GpuDevice);
         if (!commands) return fail(SDL_GetError());
     }
-#endif
     if (!p.Samples) {
         // Even an unused previous sample has a defined value on the first dispatch.
         SDL_GPUColorTargetInfo clear{}; clear.texture = p.History[p.Current];
@@ -692,7 +468,6 @@ SDL_GPUTexture *SdlGpuFrame::Water_Path_Texture() const
 }
 bool SdlGpuFrame::Water_Hardware_Available(bool pathTracing) const
 {
-#if defined(ZH_SDL_GPU_VULKAN_SIDECAR)
     if (WaterPath) {
         if (WaterPath->HardwareDeviceLost) return false;
         const bool permanent = pathTracing ? WaterPath->HardwarePathCapabilityFailure : WaterPath->HardwareCapabilityFailure;
@@ -700,11 +475,7 @@ bool SdlGpuFrame::Water_Hardware_Available(bool pathTracing) const
         if (!(pathTracing ? WaterPath->HardwarePathFailure : WaterPath->HardwareFailure).empty()
             && (permanent || failedGeneration == HardwareRayTracing::RequestGeneration())) return false;
     }
-    char diagnostic[1024] = {};
-    return ZHR_SDLRayQuerySupported(GpuDevice, diagnostic, sizeof(diagnostic));
-#else
-    return false;
-#endif
+    return SdlGpuBackend::RayQueriesSupported(GpuDevice);
 }
 SDL_GPUTexture *SdlGpuFrame::Water_Hardware_Hits() const
 {
@@ -742,29 +513,7 @@ std::string SdlGpuFrame::Water_Path_Report() const
         << ", material records reused=" << WaterPath->MaterialValidation.ReusedMaterials
         << ", atlas texels checked=" << WaterPath->MaterialValidation.CheckedTexels
         << ", atlas texels reused=" << WaterPath->MaterialValidation.ReusedTexels;
-#if defined(ZH_SDL_GPU_VULKAN_SIDECAR)
-    ZHR_SDLRayScene *nativeScene = WaterPath->UsingHardwarePath ? WaterPath->HardwarePathScene : WaterPath->HardwareScene;
-    if (WaterPath->UsingHardware && nativeScene) {
-        ZHR_SDLRayWaterStorageStats storage{};
-        if (ZHR_SDLRayGetWaterStorageStats(nativeScene, &storage)) {
-            report << ", geometry allocations=" << storage.dynamicAllocations
-                << ", geometry count reuses=" << storage.dynamicCountReuses
-                << ", geometry reserve fallbacks=" << storage.reserveFallbacks
-                << ", geometry active triangles=" << storage.activePrimitives
-                << ", geometry triangle capacity=" << storage.primitiveCapacity
-                << ", geometry allocation bytes=" << storage.allocationBytes;
-            if (WaterPath->UsingHardwarePath)
-                report << ", dynamic AS builds=" << storage.dynamicFullBuilds
-                    << ", dynamic AS refits=" << storage.dynamicRefits
-                    << ", dynamic periodic builds=" << storage.dynamicPeriodicBuilds
-                    << ", dynamic pressure builds=" << storage.dynamicPressureBuilds
-                    << ", dynamic refit ineligible=" << storage.refitIneligibleFallbacks
-                    << ", dynamic refit allocation fallbacks=" << storage.refitAllocationFallbacks
-                    << ", dynamic refit enabled=" << storage.dynamicRefitEnabled
-                    << ", dynamic refit age=" << storage.dynamicRefitAge;
-        }
-    }
-#endif
+    WaterPath->AppendHardwareStats(report);
     if (!WaterPath->Failure.empty()) report << "; unavailable: " << WaterPath->Failure;
     if (!WaterPath->HardwareFailure.empty()) report << "; hardware unavailable: " << WaterPath->HardwareFailure;
     if (!WaterPath->HardwarePathFailure.empty()) report << "; hardware path unavailable: " << WaterPath->HardwarePathFailure;

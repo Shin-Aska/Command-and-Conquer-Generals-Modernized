@@ -5,7 +5,7 @@
 #include <stdexcept>
 
 namespace Mods::Package {
-// Canonical Huffman codes for LZX and RAR 3.x. Missing codes (including an
+// Canonical Huffman codes for LZX and Deflate64. Missing codes (including an
 // empty secondary alphabet) are only valid if never used.
 template<unsigned N> class ArchiveCodes {
     unsigned first[17]{}, count[17]{}, start[17]{};
@@ -26,6 +26,13 @@ public:
         }
         for (unsigned i = 0; i < N; ++i)
             if (lengths[i]) symbols[next[lengths[i]]++] = uint16_t(i);
+    }
+    // Deflate requires a complete tree except for a single one-bit code
+    // or an unused distance alphabet. Other formats allow missing codes.
+    bool complete(bool allowTrivial = false) const
+    {
+        const unsigned used = first[16]+count[16];
+        return used == (1u<<16) || (allowTrivial && used == (count[1]<<15));
     }
     template<class Bits> unsigned read(Bits &bits) const
     {

@@ -38,6 +38,7 @@
 #define DEFINE_LOCO_APPEARANCE_NAMES
 
 #include "Common/INI.h"
+#include "Common/Recorder.h"
 #include "GameLogic/GameLogic.h"
 #include "GameLogic/PartitionManager.h"
 #include "GameLogic/Locomotor.h"
@@ -63,6 +64,11 @@ static Bool enhancedProjectileFlight()
 static Bool enhancedAircraftFlight()
 {
 	return TheGameLogic != NULL && TheGameLogic->isMatchRuleEnabled(MATCH_RULE_ENHANCED_AIRCRAFT_FLIGHT);
+}
+
+static Bool legacyInfantryTurning()
+{
+	return TheRecorder && TheRecorder->usesLegacyInfantryTurning();
 }
 
 static const Real DONUT_TIME_DELAY_SECONDS=2.5f;
@@ -393,7 +399,7 @@ static void calcDirectionToApplyThrust(
 		direction comes out, so nothing has to go back.  Left per logic frame, gravity and the thrust
 		counted half as much against the speed as they did in 2003.
 	*/
-	const Real RETAIL_VEL = (Real)LOGICFRAMES_PER_GAME_SECOND / (Real)RETAIL_LOGICFRAMES_PER_SECOND;	// logic frames per retail frame of game time
+	const Real RETAIL_VEL = LOGICFRAMES_PER_GAME_SECOND_REAL / (Real)RETAIL_LOGICFRAMES_PER_SECOND;	// logic frames per retail frame of game time
 	const Real RETAIL_ACCEL = RETAIL_VEL * RETAIL_VEL;
 	Vector3 curVel(physics->getVelocity()->x, physics->getVelocity()->y, physics->getVelocity()->z);
 	curVel *= RETAIL_VEL;
@@ -1179,8 +1185,7 @@ void Locomotor::locoUpdate_moveTowardsAngle(Object* obj, Real goalAngle)
 			m_yawRate = 0.0f;	// this turn is rotateTowardsPosition's, which parking needs to stop dead on the heading
 		}
 		// a soldier turning to aim may still be walking off the end of his approach
-		if (TheGameLogic && TheGameLogic->isMatchRuleEnabled(MATCH_RULE_ENHANCED_GROUP_STEERING)
-			&& m_template->m_appearance == LOCO_LEGS_TWO)
+		if (m_template->m_appearance == LOCO_LEGS_TWO && !legacyInfantryTurning())
 			brakeLegs(obj, physics);
 		handleBehaviorZ(obj, physics, *obj->getPosition());
 	}
@@ -1912,7 +1917,7 @@ void Locomotor::moveTowardsPositionWheels(Object* obj, PhysicsBehavior *physics,
 /// the hardest a vehicle brakes: its Braking, or whatever stops it from top speed in VEHICLE_STOP_SECONDS
 Real Locomotor::getVehicleStopDecel(BodyDamageType condition) const
 {
-	Real decel = getMaxSpeedForCondition(condition) / (VEHICLE_STOP_SECONDS * LOGICFRAMES_PER_GAME_SECOND);
+	Real decel = getMaxSpeedForCondition(condition) / (VEHICLE_STOP_SECONDS * LOGICFRAMES_PER_GAME_SECOND_REAL);
 	if (decel < getBraking())
 		decel = getBraking();
 	return decel;
@@ -2300,7 +2305,7 @@ Bool Locomotor::fixInvalidPosition(Object* obj, PhysicsBehavior *physics)
 
 		if (dot<0) {
 			// EA's push is the root of the retail speed into the bad ground, applied every frame
-			dot = ConvertRetailPerFrameSquared(sqrt(-dot * ((Real)LOGICFRAMES_PER_GAME_SECOND / (Real)RETAIL_LOGICFRAMES_PER_SECOND)));
+			dot = ConvertRetailPerFrameSquared(sqrt(-dot * (LOGICFRAMES_PER_GAME_SECOND_REAL / (Real)RETAIL_LOGICFRAMES_PER_SECOND)));
 			correctionNormalized.x *= dot*physics->getMass();
 			correctionNormalized.y *= dot*physics->getMass();
 			physics->applyMotiveForce(&correctionNormalized);
@@ -2445,7 +2450,7 @@ static Bool isJetTurningHome( const Object *obj )
 //-------------------------------------------------------------------------------------------------
 void Locomotor::moveTowardsPositionLegs(Object* obj, PhysicsBehavior *physics, const Coord3D& goalPos, Real onPathDistToGoal, Real desiredSpeed)
 {
-	if (!TheGameLogic || !TheGameLogic->isMatchRuleEnabled(MATCH_RULE_ENHANCED_GROUP_STEERING))
+	if (legacyInfantryTurning())
 	{
 		if (getIsDownhillOnly() && obj->getPosition()->z < goalPos.z)
 		{
@@ -4144,14 +4149,16 @@ void Locomotor::maintainCurrentPositionHover(Object* obj, PhysicsBehavior *physi
 /// a soldier with nowhere to go comes to a stop; TRUE while he still moves
 Bool Locomotor::maintainCurrentPositionLegs(Object* obj, PhysicsBehavior *physics)
 {
-	if (!TheGameLogic || !TheGameLogic->isMatchRuleEnabled(MATCH_RULE_ENHANCED_GROUP_STEERING))
-	{
-		physics->setTurning(TURN_NONE);
-		physics->scrubVelocity2D(0.0f);
-		return FALSE;
-	}
 	physics->setTurning(TURN_NONE);
-	return brakeLegs(obj, physics);
+	// Climbers share this stop routine but have their own drive and descent rules.
+	const Bool brake = m_template->m_appearance == LOCO_CLIMBER
+		? TheGameLogic && TheGameLogic->isMatchRuleEnabled(MATCH_RULE_ENHANCED_GROUP_STEERING)
+		: !legacyInfantryTurning();
+	if (brake)
+		return brakeLegs(obj, physics);
+
+	physics->scrubVelocity2D(0.0f);
+	return FALSE;
 }
 
 //-------------------------------------------------------------------------------------------------

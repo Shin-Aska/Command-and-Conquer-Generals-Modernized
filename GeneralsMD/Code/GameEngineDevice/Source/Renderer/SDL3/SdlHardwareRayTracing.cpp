@@ -1,6 +1,7 @@
 // Project-owned global hardware RT gate and actual current-device probe.
 #include "SdlHardwareSunShadow.h"
 #include "SdlGpuFrame.h"
+#include "SdlGpuBackend.h"
 #include "SdlHardwareRayTracing.h"
 #include <SDL3/SDL.h>
 #include <set>
@@ -12,18 +13,15 @@ namespace { bool enabled = false; uint64_t requestGeneration = 1; }
 bool Requested() { return enabled; }
 void SetRequested(bool value) { if (enabled != value) { enabled = value; ++requestGeneration; } }
 uint64_t RequestGeneration() { return requestGeneration; }
-}
-#if defined(ZH_SDL_GPU_VULKAN_SIDECAR)
-#include "SDL_gpu_vulkan_rayquery.h"
 
-namespace HardwareRayTracing {
 bool Probe(SdlGpuFrame *frame, std::string &error)
 {
+    if (!SdlGpuBackend::Features.RayQueries) { error="hardware ray tracing requires the SDL Vulkan device"; return false; }
     if (!frame) { error="no active SDL GPU device"; return false; }
     static std::set<uint64_t> successfulDevices;
     if (successfulDevices.count(frame->Device_Generation())) { error.clear(); return true; }
     char diagnostic[1024] = {};
-    if (!ZHR_SDLRayQuerySupported(frame->Device(),diagnostic,sizeof(diagnostic))) {
+    if (!SdlGpuBackend::RayQueriesSupported(frame->Device(),diagnostic,sizeof(diagnostic))) {
         error=diagnostic; return false;
     }
     // The left sample is blocked and the right sample is sunny. Both must be
@@ -83,12 +81,3 @@ bool Probe(SdlGpuFrame *frame, std::string &error)
 }
 bool Available(SdlGpuFrame *frame) { std::string error; return Probe(frame,error); }
 }
-
-#else
-
-namespace HardwareRayTracing {
-bool Probe(SdlGpuFrame *,std::string &error) { error="hardware ray tracing requires the SDL Vulkan device"; return false; }
-bool Available(SdlGpuFrame *) { return false; }
-}
-
-#endif

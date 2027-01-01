@@ -1,6 +1,7 @@
 #include "LegacyRenderDispatch.h"
 #include "Common/Errors.h"
 #include "Platform/OptionalAllocation.h"
+#include "Platform/RenderScale.h"
 #include "Platform/RigidOrderedRanges.h"
 #include "SdlLegacyPipeline.h"
 #include "PosixResources9.h"
@@ -9,9 +10,7 @@
 #include "SdlGpuFrame.h"
 #include "SdlHardwareSunShadow.h"
 #include "Platform/HardwareRaySun.h"
-#if defined(ZH_SDL_GPU_VULKAN_SIDECAR)
-#include "SDL_gpu_vulkan_rayquery.h"
-#endif
+#include "SdlGpuBackend.h"
 #include "SdlPostProcess.h"
 #include "SdlPostAtmosphere.h"
 #include "SdlPostDistortion.h"
@@ -56,6 +55,14 @@ bool supports_ao(IDirect3DDevice9 *device) {
             SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER)) return false;
     return true;
 }
+bool supports_interactive_vegetation(IDirect3DDevice9 *device) {
+    auto *frame = provider_frame(device);
+    return frame && frame->Supports_Scene_Depth() && SDL_GPUTextureSupportsFormat(frame->Device(),
+        SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTURETYPE_2D,
+        SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER);
+}
+const bool InteractiveVegetationRegistered = PosixRenderer_Register_Feature_Provider(
+    RendererFeature::InteractiveVegetation, supports_interactive_vegetation);
 const bool ModelsRegistered = PosixRenderer_Register_Feature_Provider(RendererFeature::ModelEffects, supports_post);
 const bool TeamRegistered = PosixRenderer_Register_Feature_Provider(RendererFeature::TeamGlow, supports_hdr);
 const bool SoftRegistered = PosixRenderer_Register_Feature_Provider(RendererFeature::SoftParticles, supports_depth_capture);
@@ -74,11 +81,7 @@ bool supports_shroud(IDirect3DDevice9 *device) {
         SDL_GPU_TEXTURETYPE_2D,SDL_GPU_TEXTUREUSAGE_COLOR_TARGET|SDL_GPU_TEXTUREUSAGE_SAMPLER);
 }
 bool supports_shafts(IDirect3DDevice9 *device) {
-#if defined(ZH_SDL_GPU_VULKAN_SIDECAR)
-    return supports_environment(device) && supports_ao(device);
-#else
-    return false;
-#endif
+    return SdlGpuBackend::Features.LightShafts && supports_environment(device) && supports_ao(device);
 }
 const bool ShaftsRegistered = PosixRenderer_Register_Feature_Provider(RendererFeature::SunShafts, supports_shafts);
 const bool ShroudRegistered = PosixRenderer_Register_Feature_Provider(RendererFeature::SoftShroud, supports_shroud);
@@ -241,21 +244,26 @@ void PosixDevice9::Prewarm_Post(const RenderWarmupOptions &options)
     PostSession &s = *Post;
     if (s.Routed || s.Scaled || s.InView) return;
     if (options.SmokeShadows) Gpu->Prewarm_Sun_Smoke();
-#if defined(ZH_SDL_GPU_VULKAN_SIDECAR)
     if (options.ShadowMap && (HardwareRaySun::Requested() || HardwareRayTracing::Requested()) &&
-        ZHR_SDLRayQuerySupported(Gpu->Device(), nullptr, 0)) {
+        SdlGpuBackend::RayQueriesSupported(Gpu->Device())) {
         SdlRecordedDraw merge = {};
         std::string error;
         Gpu->Prepare_Sun_Merge(SDL_GPU_TEXTUREFORMAT_D32_FLOAT, merge, error);
     }
-#endif
     SdlTarget scene = Gpu->Scene_Target();
     if (options.HdrScene) scene.ColourFormat = SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT;
+    if (options.Phase == RenderWarmupPhase::PrepareMaps && supports_environment(this))
+        s.Atmosphere.Prewarm(*Gpu, SdlGpuFrame::Target_Colour_Format(scene));
     if (supports_shroud(this))
         s.SceneEffects.Prewarm(*Gpu, SdlGpuFrame::Target_Colour_Format(scene), options.SunShafts && supports_shafts(this),
             options.ShroudWidth, options.ShroudHeight);
-    if (options.Heat && supports_environment(this) && supports_hdr(this))
+    if (options.Heat && supports_environment(this) && supports_hdr(this)) {
+        // During loading the active target can still be the native window.
+        // Size heat images for the next scene without switching targets here.
+        scene.Width = RenderScale::Dimension(Gpu->Width(), options.RenderScalePercent);
+        scene.Height = RenderScale::Dimension(Gpu->Height(), options.RenderScalePercent);
         s.Distortion.Prewarm_Heat(*Gpu, scene);
+    }
 }
 
 void PosixDevice9::Begin_Post(const RenderPost::Settings &settings)
@@ -501,10 +509,15 @@ void PosixDevice9::Post_Opaque(bool allowWorldAO)
     // Warm haze still composes later, but its surface recorder must be ready
     // before the first water draw, including with sky and AO both disabled.
     if (haze && !Post->EnvironmentReady) Post_Sky(false);
-    if (!worldAO && !weather) return;
+    // Water blends over opaque colour but keeps the depth of the terrain
+    // and submerged objects. Compose the chain's contact shading under the
+    // water too. The later hooks still handle views without this capture.
+    const bool chainAO = !worldAO && Post->Processor.Needs_BeforePost_Depth();
+    if (!worldAO && !chainAO && !weather) return;
     SdlPostSceneInputs inputs;
     if (Post->inputs(*this, *Gpu, SdlSceneCapturePhase::OpaqueScene, inputs)) {
         if (worldAO) Post->Processor.Apply_World_AO(*Gpu, Post->Scene, inputs);
+        else if (chainAO) Post->Processor.Apply_Chain_AO(*Gpu, Post->Scene, inputs);
         if (weather && Post->EnvironmentReady) Post->Atmosphere.Apply_Ground_Haze(*Gpu, Post->Scene, inputs);
     }
 }
@@ -633,11 +646,11 @@ void PosixDevice9::Invalidate_Post_Route()
 
 bool PosixDevice9::Hardware_Sun_Available() const
 {
-#if defined(ZH_SDL_GPU_VULKAN_SIDECAR)
+    if (!SdlGpuBackend::Features.RayQueries) return false;
     const bool available = (HardwareRaySun::Requested() || (HardwareRayTracing::Requested()
         && HardwareRayTracing::Available(const_cast<PosixDevice9 *>(this)))) && Gpu && Post && !Post->Classic && Post->InView &&
         Post->CurrentView.Pass == SdlSceneView::Main && SunSceneDepth == 1 && !SunSceneExclusions &&
-        ZHR_SDLRayQuerySupported(Gpu->Device(), nullptr, 0);
+        SdlGpuBackend::RayQueriesSupported(Gpu->Device());
     if (!SunActive && Post) {
         // A failed late preparation must not expose the previous frame's scene.
         Post->SunPreflightValid=false;
@@ -654,9 +667,6 @@ bool PosixDevice9::Hardware_Sun_Available() const
     Post->SunPreflightScene=SunSceneGeneration;
     Post->SunPreflightValid=true;
     return true;
-#else
-    return false;
-#endif
 }
 
 bool PosixDevice9::Prepare_Hardware_Sun(const float *positions, uint32_t vertexCount, uint64_t revision,
@@ -783,15 +793,7 @@ bool PosixDevice9::Merge_Hardware_Sun_Depth(const SdlTarget &target,const float 
 }
 
 namespace HardwareRaySun {
-bool Requested()
-{
-#if defined(ZH_SDL_GPU_VULKAN_SIDECAR)
-    const char *value = std::getenv("ZH_HARDWARE_SUN_SHADOW");
-    return value && std::strcmp(value, "1") == 0;
-#else
-    return false;
-#endif
-}
+bool Requested() { return SdlGpuBackend::HardwareSunRequested(); }
 bool Available(IDirect3DDevice9 *device) { return device && static_cast<PosixDevice9 *>(device)->Hardware_Sun_Available(); }
 bool PrepareScene(IDirect3DDevice9 *device, const float *positions, uint32_t vertexCount,
     uint64_t revision, const float towardsSun[3], float strength,
@@ -914,7 +916,8 @@ bool PosixDevice9::Effect_Main_View(SdlMainViewSnapshot &view)
 bool PosixDevice9::Takes_Model_Effect(unsigned effect)
 {
     SdlMainViewSnapshot main;
-    if (!Model_Effects_Available() || effect == DRAW_EFFECT_NONE || effect >= DRAW_EFFECT_CLOAK_SHADOW ||
+    if (!Model_Effects_Available() || effect == DRAW_EFFECT_NONE ||
+        (effect >= DRAW_EFFECT_CLOAK_SHADOW && effect != DRAW_EFFECT_LOD) ||
         !Effect_Main_View(main)) return false;
     if (effect != DRAW_EFFECT_CLOAK) return true;
     if (Post->ModelColourRefusedKey == main.ViewKey) return false;
@@ -926,7 +929,7 @@ bool PosixDevice9::Takes_Model_Effect(unsigned effect)
 void PosixDevice9::Set_Model_Effect(unsigned effect, const float parameters[4])
 {
     if (SunActive) return; // caster coverage has its separate, already validated metadata
-    if ((effect >= DRAW_EFFECT_CLOAK_SHADOW && !Is_Tree_Draw(effect)) || (effect && !parameters))
+    if ((effect >= DRAW_EFFECT_CLOAK_SHADOW && effect != DRAW_EFFECT_LOD && !Is_Tree_Draw(effect)) || (effect && !parameters))
         effect = DRAW_EFFECT_NONE;
     for (unsigned i = 0; effect && i < 4; ++i) if (!std::isfinite(parameters[i])) effect = DRAW_EFFECT_NONE;
     ModelEffect = effect;
@@ -1149,14 +1152,14 @@ bool PosixDevice9::Validate_Ordered_Rigid(const RigidOrderedRanges::Shared &shar
         || shared.IndexSize != (indices->format() == D3DFMT_INDEX32 ? 4u : 2u)) {
         return false;
     }
-    if (range.BaseVertex < 0 || !range.VertexCount || range.VertexCount > 65535
-        || range.MinVertex > 65535 || range.FirstIndex > 65535 || !range.IndexCount
-        || range.IndexCount % 3 || range.IndexCount / 3 > 65535) {
+    if (range.BaseVertex < 0 || !range.VertexCount || !range.IndexCount || range.IndexCount % 3) {
         return false;
     }
+    // Index width limits each stored vertex reference, not the number or offset of indices.
     if (uint64_t(range.FirstIndex) + range.IndexCount > shared.IndexBytes / shared.IndexSize
-        || uint64_t(shared.StreamOffset)
-            + (uint64_t(range.BaseVertex) + range.MinVertex + range.VertexCount) * shared.Stride > shared.VertexBytes) {
+        || shared.StreamOffset > shared.VertexBytes
+        || uint64_t(range.BaseVertex) + range.MinVertex + range.VertexCount
+            > (shared.VertexBytes - shared.StreamOffset) / shared.Stride) {
         return false;
     }
     const uint8_t *data = indices->storage().bytes() + uint64_t(range.FirstIndex) * shared.IndexSize;

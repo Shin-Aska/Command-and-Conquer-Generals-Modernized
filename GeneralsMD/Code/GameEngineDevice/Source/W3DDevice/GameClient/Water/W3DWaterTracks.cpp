@@ -54,7 +54,11 @@
 #include "GameClient/InGameUI.h"
 #include "GameClient/Water.h"
 #include "GameLogic/TerrainLogic.h"
+#include "GameLogic/GameLogic.h"
+#include "GameClient/WaterInteractions.h"
 #include "Common/GlobalData.h"
+#include "Common/GameState.h"
+#include "GameClient/MapUtil.h"
 #include "Common/GameEngine.h"
 #include "Common/UnicodeString.h"
 #include "Common/file.h"
@@ -120,6 +124,12 @@ Int wakTrackCount(Int fileSize, Int claimed)
 	if (claimed < 0)
 		return 0;
 	return claimed < held ? claimed : held;
+}
+
+Int wakWavePhase(Int64 matchMs, Int offsetMs, Int cycleMs)
+{
+	if (cycleMs<=0) return 0;
+	return Int(((matchMs>0 ? matchMs%cycleMs : 0) + (offsetMs>0 ? offsetMs : 0)) % cycleMs);
 }
 
 struct waveInfo
@@ -985,7 +995,16 @@ void WaterTracksRenderSystem::takeReadsForRender(void)
 		TheWaterTransparency->m_transparentWaterDepth==0) return;
 	if (TheGlobalData->m_usingWaterTrackEditor) TestWaterUpdate();
 	update();
+	// Reconstruct each authored crest from the saved simulation frame.
+	// Keep ambient waves at their normal real-time speed, interpolating
+	// between ticks. Leave the shell map, editor and transient tracks alone.
+	const bool matchSurf=WaterInteractions::enabled() && !TheGlobalData->m_usingWaterTrackEditor &&
+		TheGameLogic && TheGameLogic->isInGame() && !TheGameLogic->isInShellGame();
+	const Int64 matchMs=matchSurf ? Int64((double(TheGameLogic->getFrame()) - 1.0 +
+		GameEngine_logicTickFraction()) * 1000.0 / SIMULATION_TICK_RATE) : 0;
 	for (WaterTracksObj *mod=m_usedModules;mod;mod=mod->m_nextSystem) {
+		if (matchSurf && mod->m_authoredSource)
+			mod->m_elapsedMs=wakWavePhase(matchMs,mod->m_initTimeOffset,mod->m_totalMs);
 		mod->waveForDraw(mod->m_drawnWaveTail,mod->m_drawnWaveFront,mod->m_drawnWaveAlpha,mod->m_drawnWaveWidth);
 		mod->m_drawnWaterHeight=0.0f;
 		mod->m_drawnHasWater=TheTerrainLogic->getWaterHandle(mod->m_drawnWaveTail.X,mod->m_drawnWaveTail.Y)!=NULL;
@@ -1161,7 +1180,22 @@ void WaterTracksRenderSystem::loadTracks(void)
 	if (!TheTerrainLogic)
 		return;
 
+	// Saves extract only the .map into Save. The authored surf still lives
+	// alongside the original map in the active game, mod or user map folder.
 	AsciiString fileName=TheTerrainLogic->getSourceFilename();
+	if (TheGameState && TheMapCache && TheGameState->isInSaveDirectory(fileName))
+	{
+		const AsciiString original = TheGameState->getPristineMapName();
+		AsciiString maps = TheMapCache->getMapDir(), userMaps = TheMapCache->getUserMapDir();
+		maps.concat("\\");
+		userMaps.concat("\\");
+		const Int prefix = original.startsWithNoCase(maps) ? maps.getLength() :
+			original.startsWithNoCase(userMaps) ? userMaps.getLength() : 0;
+		if (prefix &&
+			!strstr(original.str(), "\\..\\") && !strchr(original.str()+prefix, '/') &&
+			!TheGameState->getMapLeafName(original).compareNoCase(TheGameState->getMapLeafName(fileName)))
+			fileName = original;
+	}
 	char path[_MAX_PATH];
 
 	Int len=fileName.getLength();
@@ -1172,6 +1206,7 @@ void WaterTracksRenderSystem::loadTracks(void)
 	strcpy(path+len-4,".wak");
 
 	File *file = TheFileSystem->openFile(path, File::READ | File::BINARY);
+	if (getenv("ZH_WATER_SHORE_TRACE")) fprintf(stderr,"water-tracks: %s found=%d\n",path,int(file!=NULL));
 	WaterTracksObj *umod;
 	Int trackCount=0;
 	Int flipU=0;

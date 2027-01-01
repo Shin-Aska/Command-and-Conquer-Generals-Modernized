@@ -241,24 +241,10 @@ public:
  *=============================================================================================*/
 WW3DErrorType MeshModelClass::Load_W3D(ChunkLoadClass & cload)
 {
-	MeshLoadContextClass * context = NULL;
-
-	/*
-	**	Open the first chunk, it should be the mesh header
-	*/
-	cload.Open_Chunk();
-	
-	if (cload.Cur_Chunk_ID() != W3D_CHUNK_MESH_HEADER3) {
-		WWDEBUG_SAY(("Old format mesh mesh, no longer supported.\n"));
+	MeshLoadContextClass * context = W3DNEW MeshLoadContextClass;
+	if (!read_mesh_header(cload,context->Header)) {
 		goto Error;
 	}
-	
-	context = W3DNEW MeshLoadContextClass;
-
-	if (cload.Read(&(context->Header),sizeof(W3dMeshHeader3Struct)) != sizeof(W3dMeshHeader3Struct)) {
-		goto Error;
-	}
-	cload.Close_Chunk();
 
 	/*
 	** Process the header
@@ -383,7 +369,12 @@ WW3DErrorType MeshModelClass::Load_W3D(ChunkLoadClass & cload)
 		// Else this mesh has no prelighting.
 	}
 
-	read_chunks(cload,context);
+	if (read_chunks(cload,context) != WW3D_ERROR_OK) {
+		goto Error;
+	}
+	// Some exporters set the skin flag without supplying vertex influences.
+	// Use the same rigid fallback as mesh registration, including for shadows.
+	if (Get_Flag(SKIN) && !get_bone_links(false)) Set_Flag(SKIN,false);
 
 	/*
 	** If this is a pre-3.0 mesh and it has vertex influences,
@@ -426,7 +417,7 @@ WW3DErrorType MeshModelClass::Load_W3D(ChunkLoadClass & cload)
 	return WW3D_ERROR_OK;
 
 Error:
-
+	delete context;
 	return WW3D_ERROR_LOAD_FAILED;
 }
 
@@ -549,7 +540,7 @@ WW3DErrorType MeshModelClass::read_chunks(ChunkLoadClass & cload,MeshLoadContext
 			case W3D_CHUNK_PRELIT_VERTEX:
 			case W3D_CHUNK_PRELIT_LIGHTMAP_MULTI_PASS:
 			case W3D_CHUNK_PRELIT_LIGHTMAP_MULTI_TEXTURE:
-					read_prelit_material (cload, context);
+					error = read_prelit_material (cload, context);
 					break;
 			
 			case W3D_CHUNK_AABTREE:
@@ -929,6 +920,9 @@ WW3DErrorType MeshModelClass::read_material_info(ChunkLoadClass & cload,MeshLoad
 	if (cload.Read(&(context->MatInfo),sizeof(W3dMaterialInfoStruct)) != sizeof(W3dMaterialInfoStruct)) {
 		return WW3D_ERROR_LOAD_FAILED;
 	}
+	if (context->MatInfo.PassCount > MeshMatDescClass::MAX_PASSES) {
+		return WW3D_ERROR_LOAD_FAILED;
+	}
 	Set_Pass_Count(context->MatInfo.PassCount);
 	return WW3D_ERROR_OK;
 }
@@ -1036,6 +1030,9 @@ WW3DErrorType MeshModelClass::read_textures(ChunkLoadClass & cload,MeshLoadConte
  *=============================================================================================*/
 WW3DErrorType MeshModelClass::read_material_pass(ChunkLoadClass & cload,MeshLoadContextClass * context)
 {
+	if (context->CurPass >= MeshMatDescClass::MAX_PASSES) {
+		return WW3D_ERROR_LOAD_FAILED;
+	}
 	context->CurTexStage = 0;
 
 	while (cload.Open_Chunk()) {

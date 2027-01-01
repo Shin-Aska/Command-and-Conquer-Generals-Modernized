@@ -1,5 +1,6 @@
 /* Copyright 2026. SPDX-License-Identifier: GPL-3.0-or-later */
 #pragma once
+#include "Platform/ModernWaterBuild.h"
 #pragma push_macro("min")
 #pragma push_macro("max")
 #undef min
@@ -59,7 +60,9 @@ inline double LegacyTravelAngle(double wind) {
     return NormalizeAngle((std::max)(-180.,(std::min)(180.,wind))+180);
 }
 inline bool Enabled() {
-#if defined(__linux__) || defined(ZH_RENDERER_SDL_VULKAN)
+    // The SDL GPU library and the game use different Vulkan build defines.
+    // Both must read the same settings when constructing a spectrum.
+#if ZH_VULKAN_WATER
     static const bool enabled=[] {
         const char *clean=std::getenv("ZH_WATER_CLEAN"), *tune=std::getenv("ZH_WATER_TUNING");
         return !(clean && std::strcmp(clean,"0")==0) && tune && std::strcmp(tune,"1")==0;
@@ -204,7 +207,7 @@ class Watcher {
     unsigned publishedMap=~0u;
 public:
     void Poll(const char *userData,std::chrono::steady_clock::time_point now=std::chrono::steady_clock::now()) {
-#if defined(__linux__) || defined(ZH_RENDERER_SDL_VULKAN)
+#if ZH_VULKAN_WATER
         if(now<next)return;
         next=now+std::chrono::milliseconds(500);
         if(!started) {

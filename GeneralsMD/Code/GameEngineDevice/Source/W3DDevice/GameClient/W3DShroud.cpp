@@ -384,11 +384,14 @@ void W3DShroud::setShroudLevel(Int x, Int y, W3DShroudLevel level, Bool textureO
 			level = TheGlobalData->m_shroudAlpha;
 
 		m_cellsWritten = TRUE;
-		// logic writes the cells its partition covers, and the ring starts past them (fillBorderRamp)
-		if (x >= m_logicCellsX)
-			m_logicCellsX = x + 1;
-		if (y >= m_logicCellsY)
-			m_logicCellsY = y + 1;
+		// Only partition writes define the playable extent. Fading old cells cannot extend it.
+		if (!textureOnly)
+		{
+			if (x >= m_logicCellsX)
+				m_logicCellsX = x + 1;
+			if (y >= m_logicCellsY)
+				m_logicCellsY = y + 1;
+		}
 
 #if defined(_DEBUG) || defined(_INTERNAL)
 		if (TheGlobalData && TheGlobalData->m_fogOfWarOn)
@@ -497,6 +500,10 @@ void W3DShroud::fillShroudData(W3DShroudLevel level)
 		pixel=( ((bluepixel&0xf8) >> 3) | ((greenpixel&0xfc)<<3) | ((redpixel&0xf8)<<8));
 	}
 
+	// A mission can shrink its boundary after a cinematic. The next partition refresh
+	// writes only the new rectangle, so rebuild the extent used by fillBorderRamp too.
+	m_logicCellsX = 0;
+	m_logicCellsY = 0;
 	m_cellsWritten = TRUE;
 	m_fogCellCount = (pixel == 0xFFFF) ? 0 : m_numCellsX*m_numCellsY;
 	UnsignedShort *ptr=(UnsignedShort *)m_srcTextureData;
@@ -516,7 +523,7 @@ void W3DShroud::fillShroudData(W3DShroudLevel level)
 	{
 		for (x=0; x<m_numCellsX; x++)
 			cptr[x]=level;
-		ptr	+= pitch;
+		cptr += pitch;
 	}
 #endif
 }

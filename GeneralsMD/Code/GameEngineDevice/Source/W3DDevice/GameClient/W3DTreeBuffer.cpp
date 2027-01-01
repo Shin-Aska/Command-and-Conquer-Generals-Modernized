@@ -63,12 +63,18 @@ enum
 #include "W3DDevice/GameClient/FoliagePlacement.h"
 #include "W3DDevice/GameClient/W3DWater.h"
 
+#include <algorithm>
+#include <cstdlib>
+#include <cstdio>
+#include <climits>
 #include <stdio.h>
 #include <string.h>
 #include <assetmgr.h>
 #include <texture.h>
 #include "Common/MapReaderWriterInfo.h"
 #include "Common/TerrainTypes.h"
+#include "Common/ThingFactory.h"
+#include "Common/ThingTemplate.h"
 #include "W3DDevice/GameClient/BaseHeightMap.h"
 #include "Common/FileSystem.h" 
 #include "Common/file.h"
@@ -147,20 +153,20 @@ W3DTreeBuffer::W3DTreeTextureClass::W3DTreeTextureClass(unsigned width, unsigned
 
 // Classify each mesh once while the CPU still has the top mip of the atlas.
 // Tree instances reuse the mask on refills, including live option changes.
-static void markLeafCards(TTreeType &tree, const D3DLOCKED_RECT &atlas, int width, int height)
+static void markLeafCards(TTreeType &tree, MeshModelClass *model, std::vector<unsigned char> &mask,
+	const D3DLOCKED_RECT &atlas, int width, int height)
 {
 	using namespace FoliagePlacement;
-	tree.m_leafMask.clear();
-	if (!tree.m_mesh || tree.m_tileWidth <= 0 || nameHas(tree.m_data->m_modelName.str(), "bush")) return;
+	mask.clear();
+	if (!model || tree.m_tileWidth <= 0 || nameHas(tree.m_data->m_modelName.str(), "bush")) return;
 	const int size = tree.m_tileWidth*TILE_PIXEL_EXTENT / (tree.m_halfTile ? 2 : 1);
 	const int x = tree.m_textureOrigin.x, y = tree.m_textureOrigin.y + (tree.m_halfTile ? TILE_PIXEL_EXTENT/2 : 0);
 	if (x < 0 || y < 0 || x+size > width || y+size > height) return;
-	auto *model = tree.m_mesh->Peek_Model();
 	const Vector3 *vertices = model->Get_Vertex_Array();
 	const Vector2 *uv = model->Get_UV_Array_By_Index(0);
 	const TriIndex *tris = model->Get_Polygon_Array();
 	if (!vertices || !uv || !tris) return;
-	tree.m_leafMask.resize(model->Get_Vertex_Count(),0);
+	mask.resize(model->Get_Vertex_Count(),0);
 	const auto corner = [&](unsigned i) -> Leaves::Corner {
 		return {WWMath::Clamp(uv[i].U,0.f,1.f),WWMath::Clamp(uv[i].V,0.f,1.f),
 			(vertices[i].Z-tree.m_minZ)*tree.m_invHeight};
@@ -172,9 +178,9 @@ static void markLeafCards(TTreeType &tree, const D3DLOCKED_RECT &atlas, int widt
 	};
 	for (int i=0; i<model->Get_Polygon_Count(); ++i) {
 		const unsigned a=tris[i].I, b=tris[i].J, c=tris[i].K;
-		if (a>=tree.m_leafMask.size() || b>=tree.m_leafMask.size() || c>=tree.m_leafMask.size()) continue;
+		if (a>=mask.size() || b>=mask.size() || c>=mask.size()) continue;
 		if (Leaves::cutout(corner(a),corner(b),corner(c),gap))
-			tree.m_leafMask[a]=tree.m_leafMask[b]=tree.m_leafMask[c]=1;
+			mask[a]=mask[b]=mask[c]=1;
 	}
 }
 
@@ -248,8 +254,24 @@ int W3DTreeBuffer::W3DTreeTextureClass::update(W3DTreeBuffer *buffer)
 
 		// The tile data goes away after upload. Inspect it once now so even a
 		// mid-match toggle can reuse the mask without a GPU readback.
-		for (int type=0; type<buffer->m_numTreeTypes; ++type)
-			markLeafCards(buffer->m_treeTypes[type],locked_rect,surface_desc.Width,surface_desc.Height);
+		for (int type=0; type<buffer->m_numTreeTypes; ++type) {
+			auto &tree=buffer->m_treeTypes[type];
+			if (!tree.m_mesh) continue;
+			markLeafCards(tree,tree.m_mesh->Peek_Model(),tree.m_leafMask,locked_rect,surface_desc.Width,surface_desc.Height);
+			if (!tree.m_canopy && !tree.m_leafMask.empty() && !buffer->m_alwaysVisible) {
+				tree.m_canopy=tree.m_mesh->Build_Tree_Canopy(tree.m_data->m_modelName.str(),tree.m_leafMask.data());
+				if (tree.m_canopy) {
+					// Keep gameplay bounds unchanged. Only the view needs room for projecting branches.
+					const auto *v=tree.m_canopy->Get_Vertex_Array();
+					for (int i=0; i<tree.m_canopy->Get_Vertex_Count(); ++i) {
+						const float extra=(v[i]+tree.m_offset-tree.m_bounds.Center).Length()-tree.m_bounds.Radius;
+						tree.m_canopyExtraRadius=max(tree.m_canopyExtraRadius,extra);
+					}
+				}
+			}
+			if (tree.m_canopy)
+				markLeafCards(tree,tree.m_canopy,tree.m_canopyLeafMask,locked_rect,surface_desc.Width,surface_desc.Height);
+		}
 	}
 	DX8_ErrorCode(surface_level->UnlockRect());
 	surface_level->Release();
@@ -500,8 +522,8 @@ void W3DTreeBuffer::cull(const CameraClass * camera, const CameraClass *sunCamer
 		 trees are counted first and the box only adds what the room left over holds.
 		 ponytail: one whole buffer is kept spare for what each buffer's last break wastes; an exact
 		 packing would have to fill the screen's trees first, which the fill loop does not do. */
-	Int roomVertices = 0;
-	Int roomIndices = 0;
+	long long roomVertices = 0;
+	long long roomIndices = 0;
 	if (sunCamera) {
 		m_sunCasterTrees = 0;
 		roomVertices = (MAX_BUFFERS - 1) * MAX_TREE_VERTEX;
@@ -510,6 +532,7 @@ void W3DTreeBuffer::cull(const CameraClass * camera, const CameraClass *sunCamer
 			const Int type = m_trees[curTree].treeType;
 			if (type < 0 || m_treeTypes[type].m_mesh == 0)
 				continue;
+			if (m_trees[curTree].flood == FloodPhysics::TreeState::Gone) continue;
 			const SphereClass bounds = cullBounds(m_trees[curTree]);
 			if (camera->Cull_Sphere(bounds) && !(castsSilhouette && shadowCanReachView(camera->Get_Frustum(),
 					bounds, m_trees[curTree].location.Z, stretchX, stretchY)))
@@ -519,6 +542,11 @@ void W3DTreeBuffer::cull(const CameraClass * camera, const CameraClass *sunCamer
 		}
 	}
 	for (curTree=0; curTree<m_numTrees; curTree++) {
+		if (m_trees[curTree].flood == FloodPhysics::TreeState::Gone) {
+			if (m_trees[curTree].visible) m_anythingChanged = true;
+			m_trees[curTree].visible = false;
+			continue;
+		}
 		Bool doKey = false;	// We calculate the key when a tree becomes visible.
 		const Int type = m_trees[curTree].treeType;
 		const SphereClass bounds = cullBounds(m_trees[curTree]);
@@ -528,6 +556,7 @@ void W3DTreeBuffer::cull(const CameraClass * camera, const CameraClass *sunCamer
 				stretchX, stretchY);
 		// Keep one shared buffer for both views. A tree outside the screen can still
 		// cast onto it; reculling to just the screen would also rebuild it twice a frame.
+		m_trees[curTree].sunOnly = !visible;
 		if (!visible && sunCamera && type >= 0 && m_treeTypes[type].m_mesh != 0
 			&& !sunCamera->Cull_Sphere(bounds)) {
 			const Int vertices = m_treeTypes[type].m_mesh->Peek_Model()->Get_Vertex_Count();
@@ -952,19 +981,38 @@ round every drawn size grows by the jitter's share of the radius and of the midd
 the foot.  Off, the bounds as they always were. */
 SphereClass W3DTreeBuffer::cullBounds(const TTree &tree) const
 {
+	SphereClass base=tree.bounds;
+	if (tree.treeType>=0 && TheGlobalData->m_enhancedTrees && !TheGlobalData->m_classicGraphics)
+		base.Radius+=m_treeTypes[tree.treeType].m_canopyExtraRadius*tree.scale;
+	if (tree.flood == FloodPhysics::TreeState::Floating) {
+		if (const auto *pose = FloodPhysics::treePose(tree.drawableID)) {
+			SphereClass bounds = base;
+			bounds.Center = pose->Get_Translation();
+			bounds.Radius = (base.Radius + (base.Center-tree.location).Length()) * 1.62f;
+			return bounds;
+		}
+	}
+#if defined(ZH_RENDERER_SDL_GPU)
+	if (const auto *pose = reaction(tree); pose && pose->start >= 0) {
+		SphereClass bounds = base;
+		bounds.Center = tree.location;
+		bounds.Radius = (base.Radius + (base.Center-tree.location).Length()) * 1.62f;
+		return bounds;
+	}
+#endif
 	// Culling precedes the refill. Use the requested geometry when an option change
 	// invalidates the buffers, including when the sun pass is first this frame.
 	if (!W3DGrassBuffer::wanted()) {
-		return tree.bounds;
+		return base;
 	}
 	// Across, the size alone: 0.8 to 1.2 about the foot.  Up, the size and the height together: 0.64
 	// to 1.62 about the foot, so the middle goes up to 1.13 of its height over the foot.  Round that
 	// middle every drawn point lies within the radius times the largest stretch (1.62, up) plus how
 	// far the stretches can move the sphere's own middle: 0.2 of its offset across, 0.49 of it up.
-	const Vector3 offset = tree.bounds.Center - tree.location;
-	SphereClass grown = tree.bounds;
+	const Vector3 offset = base.Center - tree.location;
+	SphereClass grown = base;
 	grown.Center.Z = tree.location.Z + offset.Z * 1.13f;
-	grown.Radius = tree.bounds.Radius * 1.62f
+	grown.Radius = base.Radius * 1.62f
 		+ sqrtf(0.04f * (offset.X * offset.X + offset.Y * offset.Y) + 0.2401f * offset.Z * offset.Z);
 	return grown;
 }
@@ -1017,6 +1065,12 @@ Bool W3DTreeBuffer::getTreeForFoliage(Int i, Vector3 *location, Bool *conifer) c
 	return TRUE;
 }
 
+// One choice per filled slot, shared by colour, shadows, reflections and in-place motion.
+static MeshModelClass *treeDrawModel(const TTree &tree, const TTreeType &type)
+{
+	return tree.compact ? type.m_canopy : type.m_mesh->Peek_Model();
+}
+
 //=============================================================================
 // W3DTreeBuffer::loadTreesInVertexAndIndexBuffers
 //=============================================================================
@@ -1051,12 +1105,72 @@ void W3DTreeBuffer::loadTreesInVertexAndIndexBuffers(RefRenderObjListIterator *p
 	Int curTree=0;
 	Int bNdx;
 	for (bNdx=0; bNdx<MAX_BUFFERS; ++bNdx) m_shadowRanges[bNdx].clear();
-	// A slot is only a tree's while this fill gives it one: updateVertexBuffer writes a moved tree
-	// into its slot alone, and a slot left over from an older fill now holds some other tree.
-	// The fill writes every tree it takes in as it stands, so nothing moved is left to write.
-	for (curTree=0; curTree<m_numTrees; curTree++) {
-		m_trees[curTree].bufferNdx = -1;
-		m_trees[curTree].moved = false;
+	// Reserve all admitted source trees first, including shadow casters.
+	// Leave the same buffer of slack as cull() for partially filled tails.
+	long long vertices=(MAX_BUFFERS-1)*MAX_TREE_VERTEX, indices=(MAX_BUFFERS-1)*MAX_TREE_INDEX;
+	struct Candidate { TTree *tree; Int extraVertices, extraIndices; };
+	std::vector<Candidate> candidates;
+	long long wantedVertices=0, wantedIndices=0;
+	for (curTree=0; curTree<m_numTrees; ++curTree) {
+		// A stale slot would let a moved tree overwrite another tree's vertices.
+		auto &tree=m_trees[curTree];
+		tree.bufferNdx=-1;
+		tree.moved=false;
+		tree.compact=false;
+		if (!m_enhancedTreesBaked || m_alwaysVisible || !tree.visible || tree.treeType<0) continue;
+		const auto &type=m_treeTypes[tree.treeType];
+		if (!type.m_mesh) continue;
+		auto *source=type.m_mesh->Peek_Model();
+		vertices-=source->Get_Vertex_Count();
+		indices-=3*source->Get_Polygon_Count();
+		if (type.m_canopy) {
+			Int dv=type.m_canopy->Get_Vertex_Count()-source->Get_Vertex_Count();
+			Int di=3*(type.m_canopy->Get_Polygon_Count()-source->Get_Polygon_Count());
+			if (dv<=0 && di<=0) {
+				tree.compact=true;
+				vertices-=dv;
+				indices-=di;
+			} else {
+				candidates.push_back({&tree,dv,di});
+				wantedVertices+=max(0,dv);
+				wantedIndices+=max(0,di);
+			}
+		}
+	}
+	if (wantedVertices>vertices || wantedIndices>indices) {
+		std::sort(candidates.begin(),candidates.end(),[](const Candidate &first,const Candidate &second) {
+			const auto *a=first.tree, *b=second.tree;
+			if (a->sunOnly!=b->sunOnly) return !a->sunOnly;
+			return a->sortKey==b->sortKey ? a<b : a->sortKey<b->sortKey;
+		});
+	}
+	for (const auto &c : candidates) {
+		if (c.extraVertices<=vertices && c.extraIndices<=indices) {
+			c.tree->compact=true;
+			vertices-=c.extraVertices;
+			indices-=c.extraIndices;
+		}
+	}
+	// Unusually large mod meshes can waste more than one buffer between
+	// batches. Verify exact packing before expanding any tree in a busy view.
+	if (!candidates.empty() && (vertices<MAX_TREE_VERTEX || indices<MAX_TREE_INDEX)) {
+		Int buffers=1, usedVertices=0, usedIndices=0;
+		for (int i=0; i<m_numTrees; ++i) {
+			const auto &t=m_trees[i];
+			if (!t.visible || t.treeType<0 || !m_treeTypes[t.treeType].m_mesh) continue;
+			const auto *model=treeDrawModel(t,m_treeTypes[t.treeType]);
+			const Int nv=model->Get_Vertex_Count(), ni=3*model->Get_Polygon_Count();
+			if (nv+2>=MAX_TREE_VERTEX || ni+6>=MAX_TREE_INDEX) continue;
+			if (usedVertices+nv+2>=MAX_TREE_VERTEX || usedIndices+ni+6>=MAX_TREE_INDEX) {
+				if (++buffers>MAX_BUFFERS) {
+					for (const auto &c : candidates) c.tree->compact=false;
+					break;
+				}
+				usedVertices=usedIndices=0;
+			}
+			usedVertices+=nv;
+			usedIndices+=ni;
+		}
 	}
 	m_movedTrees.clear();
 	curTree = 0;
@@ -1104,6 +1218,11 @@ void W3DTreeBuffer::loadTreesInVertexAndIndexBuffers(RefRenderObjListIterator *p
 			}
 			if (!m_trees[curTree].visible) continue;
 			Real scale = m_trees[curTree].scale * varietyScale(m_trees[curTree]);	// the drawn size only: tree.scale is saved
+#if defined(ZH_RENDERER_SDL_GPU)
+			const auto *pose = reaction(m_trees[curTree]);
+#endif
+			const auto *drift = m_trees[curTree].flood == FloodPhysics::TreeState::Floating
+				? FloodPhysics::treePose(m_trees[curTree].drawableID) : nullptr;
 			const Bool snowy = m_varietyBaked && standsOnSnow(m_trees[curTree]);
 			const Real treeTop = m_treeTypes[m_trees[curTree].treeType].m_bounds.Center.Z
 				+ m_treeTypes[m_trees[curTree].treeType].m_bounds.Radius;
@@ -1143,19 +1262,23 @@ void W3DTreeBuffer::loadTreesInVertexAndIndexBuffers(RefRenderObjListIterator *p
 
 			Int startVertex = m_curNumTreeVertices[bNdx];
 			Int i;
-			Int numVertex = m_treeTypes[type].m_mesh->Peek_Model()->Get_Vertex_Count();
-			Vector3 *pVert = m_treeTypes[type].m_mesh->Peek_Model()->Get_Vertex_Array();
+			auto *model=treeDrawModel(m_trees[curTree],m_treeTypes[type]);
+			Int numVertex = model->Get_Vertex_Count();
+			Vector3 *pVert = model->Get_Vertex_Array();
 
 
 
-			// If we happen to have too many trees, stop.
+			// A tree that cannot fit even an empty buffer must not block all following trees.
+			Int numIndex = model->Get_Polygon_Count();
+			if (numVertex+2 >= MAX_TREE_VERTEX || 3*numIndex+6 >= MAX_TREE_INDEX) {
+				continue;
+			}
 			if (m_curNumTreeVertices[bNdx]+numVertex+2>= MAX_TREE_VERTEX) {
 				DEBUG_LOG(("TREEBUDGET buffer %d full at %d vertices, tree %d of %d\n",
 					bNdx, m_curNumTreeVertices[bNdx], curTree, m_numTrees));
 				break;
 			}
-			Int numIndex = m_treeTypes[type].m_mesh->Peek_Model()->Get_Polygon_Count();
-			const TriIndex *pPoly = m_treeTypes[type].m_mesh->Peek_Model()->Get_Polygon_Array();
+			const TriIndex *pPoly = model->Get_Polygon_Array();
 			if (m_curNumTreeIndices[bNdx]+3*numIndex+6 >= MAX_TREE_INDEX) {
 				DEBUG_LOG(("TREEBUDGET buffer %d full at %d indices, tree %d of %d\n",
 					bNdx, m_curNumTreeIndices[bNdx], curTree, m_numTrees));
@@ -1164,13 +1287,13 @@ void W3DTreeBuffer::loadTreesInVertexAndIndexBuffers(RefRenderObjListIterator *p
 			m_trees[curTree].firstIndex = startVertex;
 			m_trees[curTree].bufferNdx = bNdx;
 
-			const Vector2*uvs=m_treeTypes[type].m_mesh->Peek_Model()->Get_UV_Array_By_Index(0);
-			const auto &leafMask = m_treeTypes[type].m_leafMask;
+			const Vector2*uvs=model->Get_UV_Array_By_Index(0);
+			const auto &leafMask = m_trees[curTree].compact ? m_treeTypes[type].m_canopyLeafMask : m_treeTypes[type].m_leafMask;
 			const bool leaves = m_leavesBaked && leafMask.size() == (size_t)numVertex;
 			const bool needles = leaves && FoliagePlacement::coniferName(m_treeTypes[type].m_data->m_modelName.str());
 			
-			const Vector3*normals = m_treeTypes[type].m_mesh->Peek_Model()->Get_Vertex_Normal_Array();
-			const unsigned *vecDiffuse = m_treeTypes[type].m_mesh->Peek_Model()->Get_Color_Array(0, false);
+			const Vector3*normals = model->Get_Vertex_Normal_Array();
+			const unsigned *vecDiffuse = model->Get_Color_Array(0, false);
 
 			UnsignedInt diffuse = 0;
 			Real sunExposure = 0;
@@ -1285,7 +1408,15 @@ void W3DTreeBuffer::loadTreesInVertexAndIndexBuffers(RefRenderObjListIterator *p
 				vLoc.Z = pVert[i].Z*scale*varietyHeight(m_trees[curTree]);
 				vLoc.Z += m_treeTypes[type].m_offset.Z;
 
-				if (m_trees[curTree].m_toppleState != TOPPLE_UPRIGHT) {
+#if defined(ZH_RENDERER_SDL_GPU)
+				if (pose) {
+					const auto bent = pose->rotate({vLoc.X,vLoc.Y,vLoc.Z});
+					vLoc.Set(bent.x,bent.y,bent.z);
+				}
+#endif
+				if (drift) {
+					Matrix3D::Transform_Vector(*drift,vLoc,&vLoc);
+				} else if (m_trees[curTree].m_toppleState != TOPPLE_UPRIGHT) {
 					Matrix3D::Transform_Vector(m_trees[curTree].m_mtx, vLoc, &vLoc);
 				} else {
 					if (m_trees[curTree].pushAside>0.0f) {
@@ -1301,10 +1432,16 @@ void W3DTreeBuffer::loadTreesInVertexAndIndexBuffers(RefRenderObjListIterator *p
 				curVb->x = vLoc.X;
 				curVb->y = vLoc.Y;
 				curVb->z = vLoc.Z;
-				curVb->nx = TreeWaterSway::pack(m_trees[curTree].swayType,
+				curVb->nx = drift ? 0.f : TreeWaterSway::pack(m_trees[curTree].swayType,
 					m_trees[curTree].hasWaterForDraw, vLoc.Z, m_trees[curTree].waterHeightForDraw);
 				curVb->ny = 1.0f - m_treeTypes[type].m_data->m_darkening*m_trees[curTree].pushAside;
-				curVb->nz = loc.Z;
+#if defined(ZH_RENDERER_SDL_GPU)
+				if (pose) {
+					curVb->ny *= pose->shade;
+					if (pose->consumed>=0) curVb->nx=0;
+				}
+#endif
+				curVb->nz = drift ? drift->Get_Translation().Z : loc.Z;
 				if (doVertexLighting) {
 					Vector3 normal(0.0f, 0.0f, 1.0f);
 					if (normals) {
@@ -1354,6 +1491,17 @@ void W3DTreeBuffer::loadTreesInVertexAndIndexBuffers(RefRenderObjListIterator *p
 			}
 		}
 	}
+	static const bool profile=std::getenv("ZH_TREE_PROFILE")!=nullptr;
+	if (profile) {
+		int visible=0, drawn=0, compact=0;
+		for (int i=0; i<m_numTrees; ++i) {
+			const auto &tree=m_trees[i];
+			if (!tree.visible || tree.treeType<0) continue;
+			++visible;
+			if (tree.bufferNdx>=0) { ++drawn; compact+=tree.compact; }
+		}
+		std::fprintf(stderr,"[tree-buffer] visible=%d drawn=%d compact=%d\n",visible,drawn,compact);
+	}
 }
 //=============================================================================
 // W3DTreeBuffer::updateVertexBuffer
@@ -1385,7 +1533,7 @@ void W3DTreeBuffer::updateVertexBuffer(void)
 			tree.moved = false;
 			continue;
 		}
-		const Int end = tree.firstIndex + m_treeTypes[tree.treeType].m_mesh->Peek_Model()->Get_Vertex_Count();
+		const Int end = tree.firstIndex + treeDrawModel(tree,m_treeTypes[tree.treeType])->Get_Vertex_Count();
 		if (tree.firstIndex < lo[tree.bufferNdx]) lo[tree.bufferNdx] = tree.firstIndex;
 		if (end > hi[tree.bufferNdx]) hi[tree.bufferNdx] = end;
 		m_movedTrees[kept++] = m_movedTrees[n];
@@ -1410,10 +1558,16 @@ void W3DTreeBuffer::updateVertexBuffer(void)
 			}
 			tree.moved = false;
 			const Int type = tree.treeType;
-			const Int numVertex = m_treeTypes[type].m_mesh->Peek_Model()->Get_Vertex_Count();
-			const Vector3 *pVert = m_treeTypes[type].m_mesh->Peek_Model()->Get_Vertex_Array();
+			auto *model=treeDrawModel(tree,m_treeTypes[type]);
+			const Int numVertex = model->Get_Vertex_Count();
+			const Vector3 *pVert = model->Get_Vertex_Array();
 			VertexFormatXYZNDUV1 *curVb = vb + (tree.firstIndex - lo[bNdx]);
 
+#if defined(ZH_RENDERER_SDL_GPU)
+			const auto *pose = reaction(tree);
+#endif
+			const auto *drift = tree.flood == FloodPhysics::TreeState::Floating
+				? FloodPhysics::treePose(tree.drawableID) : nullptr;
 			const Real scale = tree.scale * varietyScale(tree);	// as the fill drew it
 			const Vector3 loc = tree.location;
 			const Real theSin = tree.sin;
@@ -1430,7 +1584,15 @@ void W3DTreeBuffer::updateVertexBuffer(void)
 				vLoc.Z = pVert[i].Z*scale*varietyHeight(tree);
 				vLoc.Z += m_treeTypes[type].m_offset.Z;
 
-				if (tree.m_toppleState != TOPPLE_UPRIGHT) {
+#if defined(ZH_RENDERER_SDL_GPU)
+				if (pose) {
+					const auto bent = pose->rotate({vLoc.X,vLoc.Y,vLoc.Z});
+					vLoc.Set(bent.x,bent.y,bent.z);
+				}
+#endif
+				if (drift) {
+					Matrix3D::Transform_Vector(*drift,vLoc,&vLoc);
+				} else if (tree.m_toppleState != TOPPLE_UPRIGHT) {
 					tree.m_mtx.Transform_Vector(tree.m_mtx, vLoc, &vLoc);
 				} else {
 					if (tree.pushAside>0.0f) {
@@ -1445,9 +1607,16 @@ void W3DTreeBuffer::updateVertexBuffer(void)
 				curVb->x = vLoc.X;
 				curVb->y = vLoc.Y;
 				curVb->z = vLoc.Z;
-				curVb->nx = TreeWaterSway::pack(tree.swayType, tree.hasWaterForDraw,
+				curVb->nx = drift ? 0.f : TreeWaterSway::pack(tree.swayType, tree.hasWaterForDraw,
 					vLoc.Z, tree.waterHeightForDraw);
 				curVb->ny = 1.0f - m_treeTypes[type].m_data->m_darkening*tree.pushAside;
+#if defined(ZH_RENDERER_SDL_GPU)
+				if (pose) {
+					curVb->ny *= pose->shade;
+					if (pose->consumed>=0) curVb->nx=0;
+				}
+#endif
+				curVb->nz = drift ? drift->Get_Translation().Z : loc.Z;
 				curVb++;
 			}
 		}
@@ -1478,6 +1647,8 @@ W3DTreeBuffer::~W3DTreeBuffer(void)
 	REF_PTR_RELEASE(m_treeTexture);
 	Int i;
 	for (i=0; i<MAX_TYPES; i++) {
+		REF_PTR_RELEASE(m_treeTypes[i].m_canopy);
+		m_treeTypes[i].m_canopyExtraRadius=0;
 		REF_PTR_RELEASE(m_treeTypes[i].m_mesh);
 	}
 	if (m_shadow) {
@@ -1515,7 +1686,7 @@ W3DTreeBuffer::W3DTreeBuffer(void)
 	allocateTreeBuffers();
 	m_initialized = true;
 	m_curSwayVersion = -1;
-	m_curSwayPeriod = 1;
+	m_curSwayPeriod = 0;	// no displacement table until the first real breeze sample
 	m_lastSwayFrame = 0xffffffff;	// so the first drawTrees always steps
 	m_lastTreeStepFrame = 0xffffffff;
 
@@ -1683,6 +1854,12 @@ void W3DTreeBuffer::allocateTreeBuffers(void)
 //=============================================================================
 void W3DTreeBuffer::clearAllTrees(void)
 {
+#if defined(ZH_RENDERER_SDL_GPU)
+	m_reactions.clear();
+	m_reactionFrame = -1;
+	m_ashVersion = 0;
+	m_animatingReactions = false;
+#endif
 	Int j;
 	for (j=0; j<m_numModelShadows; j++) {
 		Int k;
@@ -1710,6 +1887,8 @@ void W3DTreeBuffer::clearAllTrees(void)
 	m_anythingChanged = true;
 	Int i;
 	for (i=0; i<MAX_TYPES; i++) {
+		REF_PTR_RELEASE(m_treeTypes[i].m_canopy);
+		m_treeTypes[i].m_canopyExtraRadius=0;
 		REF_PTR_RELEASE(m_treeTypes[i].m_mesh);
 	}
 	for (i=0; i<PARTITION_WIDTH_HEIGHT*PARTITION_WIDTH_HEIGHT; i++) {
@@ -1725,6 +1904,9 @@ void W3DTreeBuffer::clearAllTrees(void)
 //=============================================================================
 void W3DTreeBuffer::removeTree(DrawableID id)
 {
+#if defined(ZH_RENDERER_SDL_GPU)
+	m_reactions.erase((uint32_t)id);
+#endif
 	Int i;
 	for (i=0; i<m_numTrees; i++) {
 		if (m_trees[i].drawableID == id) {
@@ -1973,9 +2155,12 @@ Int W3DTreeBuffer::insertTree(DrawableID id, Coord3D location, Real scale, Real 
 	m_trees[m_numTrees].visible = false;
 	m_trees[m_numTrees].drawableID = id;
 
+	m_trees[m_numTrees].sunOnly = false;
+	m_trees[m_numTrees].compact = false;
 	m_trees[m_numTrees].firstIndex = 0;
 	m_trees[m_numTrees].bufferNdx = -1;
 	m_trees[m_numTrees].moved = false;
+	m_trees[m_numTrees].flood = FloodPhysics::TreeState::Standing;
 	m_trees[m_numTrees].swayType = swayType;
 	m_trees[m_numTrees].hasWaterForDraw = FALSE;
 	m_trees[m_numTrees].waterHeightForDraw = 0.0f;
@@ -2208,6 +2393,7 @@ Int W3DTreeBuffer::drawModelShadowCasters(RenderInfoClass &sunInfo, const SunSha
 	Int drawn = 0;
 	for (Int i=0; i<m_numModelShadows; ++i) {
 		TModelShadow &model = m_modelShadows[i];
+		if (FloodPhysics::masksSource(model.drawableID)) continue;
 		Bool cast = FALSE;
 		for (Int k=0; k<model.numMesh; ++k) {
 			MeshClass *mesh = model.mesh[k];
@@ -2233,6 +2419,7 @@ void W3DTreeBuffer::drawModelShadows(CameraClass *camera, Real stretchX, Real st
 	for (i=0; i<m_numModelShadows; i++) {
 		TModelShadow &ms = m_modelShadows[i];
 		ms.visible = false;
+		if (FloodPhysics::masksSource(ms.drawableID)) continue;
 		ms.baseZ = 0.0f;
 		Int k;
 		for (k=0; k<ms.numMesh; k++) {
@@ -2279,9 +2466,9 @@ void W3DTreeBuffer::drawModelShadows(CameraClass *camera, Real stretchX, Real st
 	DX8Wrapper::Set_Texture(1, NULL);
 
 	for (t=0; t<m_numShadowTextures; t++) {
-		//two passes over the list: the dynamic buffers have to be asked for an exact size
+		// Keep the existing per-texture vertex budget. Dense meshes can need more
+		// than one dynamic index buffer even when their vertices fit comfortably.
 		Int numVertex = 0;
-		Int numIndex = 0;
 		for (i=0; i<m_numModelShadows; i++) {
 			if (!m_modelShadows[i].visible) {
 				continue;
@@ -2291,33 +2478,31 @@ void W3DTreeBuffer::drawModelShadows(CameraClass *camera, Real stretchX, Real st
 				if (m_modelShadows[i].texNdx[k] != t) {
 					continue;
 				}
-				MeshModelClass *model = m_modelShadows[i].mesh[k]->Peek_Model();
+				MeshModelClass *model = m_modelShadows[i].mesh[k]->Peek_Draw_Model();
 				if (numVertex + model->Get_Vertex_Count() > MAX_SHADOW_BATCH_VERTEX) {
 					continue;
 				}
 				numVertex += model->Get_Vertex_Count();
-				numIndex += 3*model->Get_Polygon_Count();
 			}
 		}
-		if (numVertex == 0 || numIndex == 0) {
+		if (numVertex == 0) {
 			continue;
 		}
 
 		//DynamicVBAccessClass hands out one format and one only, and asserts on it in a debug build;
 		//in Release a mismatch is silent and every vertex comes out of the buffer at the wrong stride
 		DynamicVBAccessClass vbAccess(BUFFER_TYPE_DYNAMIC_DX8, DX8_FVF_XYZNDUV2, numVertex);
-		DynamicIBAccessClass ibAccess(BUFFER_TYPE_DYNAMIC_DX8, numIndex);
+		MeshModelClass *parts[MAX_SHADOW_BATCH_VERTEX / 3];
+		Int partCount = 0;
+		unsigned long long remaining = 0;
 		{
 			DynamicVBAccessClass::WriteLockClass vbLock(&vbAccess);
-			DynamicIBAccessClass::WriteLockClass ibLock(&ibAccess);
 			VertexFormatXYZNDUV2 *vb = vbLock.Get_Formatted_Vertex_Array();
-			UnsignedShort *ib = ibLock.Get_Index_Array();
-			if (vb == NULL || ib == NULL) {
+			if (vb == NULL) {
 				continue;
 			}
 
 			Int curVertex = 0;
-			Int curIndex = 0;
 			for (i=0; i<m_numModelShadows; i++) {
 				if (!m_modelShadows[i].visible) {
 					continue;
@@ -2327,10 +2512,10 @@ void W3DTreeBuffer::drawModelShadows(CameraClass *camera, Real stretchX, Real st
 					if (m_modelShadows[i].texNdx[k] != t) {
 						continue;
 					}
-					MeshModelClass *model = m_modelShadows[i].mesh[k]->Peek_Model();
+					MeshModelClass *model = m_modelShadows[i].mesh[k]->Peek_Draw_Model();
 					Int meshVerts = model->Get_Vertex_Count();
 					Int meshPolys = model->Get_Polygon_Count();
-					if (curVertex + meshVerts > numVertex || curIndex + 3*meshPolys > numIndex) {
+					if (meshVerts < 3 || meshPolys <= 0 || curVertex + meshVerts > numVertex) {
 						continue;
 					}
 					const Vector3 *pVert = model->Get_Vertex_Array();
@@ -2343,7 +2528,6 @@ void W3DTreeBuffer::drawModelShadows(CameraClass *camera, Real stretchX, Real st
 					Real baseZ = m_modelShadows[i].baseZ;
 
 					Int v;
-					Int startVertex = curVertex;
 					for (v=0; v<meshVerts; v++) {
 						Vector3 world;
 						Matrix3D::Transform_Vector(xform, pVert[v], &world);
@@ -2375,24 +2559,49 @@ void W3DTreeBuffer::drawModelShadows(CameraClass *camera, Real stretchX, Real st
 						vb[curVertex].v2 = 0.0f;
 						curVertex++;
 					}
-					for (v=0; v<meshPolys; v++) {
-						ib[curIndex++] = startVertex + pPoly[v].I;
-						ib[curIndex++] = startVertex + pPoly[v].J;
-						ib[curIndex++] = startVertex + pPoly[v].K;
-					}
+					parts[partCount++] = model;
+					remaining += meshPolys;
 				}
 			}
 			numVertex = curVertex;
-			numIndex = curIndex;
 		}
-		if (numIndex == 0) {
+		if (!remaining) {
 			continue;
 		}
 
 		DX8Wrapper::Set_Texture(0, m_shadowTextures[t]);
-		DX8Wrapper::Set_Index_Buffer(ibAccess, 0);
 		DX8Wrapper::Set_Vertex_Buffer(vbAccess);
-		DX8Wrapper::Draw_Triangles(0, numIndex/3, 0, numVertex);
+		Int part = 0, face = 0, startVertex = 0;
+		while (remaining) {
+			const Int triangles = (Int)(std::min)(remaining, USHRT_MAX / 3ull);
+			DynamicIBAccessClass ibAccess(BUFFER_TYPE_DYNAMIC_DX8, (UnsignedShort)(3 * triangles));
+			{
+				DynamicIBAccessClass::WriteLockClass ibLock(&ibAccess);
+				UnsignedShort *ib = ibLock.Get_Index_Array();
+				if (!ib) break;
+				Int left = triangles;
+				while (left) {
+					auto *model = parts[part];
+					const Int count = (std::min)(left, model->Get_Polygon_Count() - face);
+					const TriIndex *polys = model->Get_Polygon_Array() + face;
+					for (Int p=0; p<count; ++p) {
+						*ib++ = startVertex + polys[p].I;
+						*ib++ = startVertex + polys[p].J;
+						*ib++ = startVertex + polys[p].K;
+					}
+					left -= count;
+					face += count;
+					if (face == model->Get_Polygon_Count()) {
+						startVertex += model->Get_Vertex_Count();
+						++part;
+						face = 0;
+					}
+				}
+			}
+			DX8Wrapper::Set_Index_Buffer(ibAccess, 0);
+			DX8Wrapper::Draw_Triangles(0, triangles, 0, numVertex);
+			remaining -= triangles;
+		}
 	}
 
 	DX8Wrapper::Invalidate_Cached_Render_States();
@@ -2485,6 +2694,175 @@ DECLARE_PERF_TIMER(Tree_Render)
 	point rather than from drawTrees: a toppling tree asks the partition whether the drawn player sees
 	its cell, and its bounce plays an effect (LOGIC-THREAD.md phase 3). */
 //-------------------------------------------------------------------------------------------------
+#if defined(ZH_RENDERER_SDL_GPU)
+const veg::TreeReaction *W3DTreeBuffer::reaction(const TTree &tree) const
+{
+	if (tree.flood != FloodPhysics::TreeState::Standing || tree.m_toppleState != TOPPLE_UPRIGHT || m_reactions.empty()) return nullptr;
+	const auto found = m_reactions.find((uint32_t)tree.drawableID);
+	return found == m_reactions.end() ? nullptr : &found->second;
+}
+
+void W3DTreeBuffer::captureReactions(veg::Motion &motion) const
+{
+	if (motion.observer!=m_observer) return;
+	for (const auto &entry:m_reactions) {
+		// Permanent ash restores fully consumed trees, even in older saves.
+		if (!entry.second.gone(motion.tick)) motion.trees.push_back(entry);
+	}
+	std::sort(motion.trees.begin(),motion.trees.end(),
+		[](const auto &a,const auto &b) { return a.first<b.first; });
+}
+
+// Effects that have already passed the viewer's shroud check. A real fallen
+// tree, its sink timing, sound, particles and snapshot are always left alone.
+void W3DTreeBuffer::reactToVegetation(veg::Battlefield *field,const veg::Motion *resume)
+{
+	if (!field || resume || field->observer != m_observer || field->tick < m_reactionFrame) {
+		if (!m_reactions.empty()) m_anythingChanged = true;
+		m_reactions.clear();
+		m_reactionFrame = -1;
+		m_ashVersion = 0;
+		m_animatingReactions = false;
+		if (!field) return;
+		m_observer = field->observer;
+	}
+	const int now = field->tick;
+	const auto clock = field->clock;
+	if (now == m_reactionFrame) return;
+	field->treeFires.clear();
+	const int previous = resume ? resume->tick : m_reactionFrame;
+	m_reactionFrame = now;
+	const auto previousAsh = m_ashVersion;
+	const bool newAsh = previousAsh != field->surface.ashVersion;
+	if (!resume && !field->hasWaves() && field->contacts.empty() && !newAsh && !m_animatingReactions) return;
+	m_ashVersion = field->surface.ashVersion;
+	m_animatingReactions = false;
+	for (Int i=0; i<m_numTrees; ++i) {
+		TTree &tree = m_trees[i];
+		if (tree.treeType < 0 || tree.drawableID == INVALID_DRAWABLE_ID) continue;
+		const auto id = (uint32_t)tree.drawableID;
+		if (tree.m_toppleState != TOPPLE_UPRIGHT) {
+			m_reactions.erase(id);
+			continue;
+		}
+		if (resume) {
+			// Buffer slots change when trees are sorted or recreated on load.
+			// Rebuild the pose only on the surviving, upright drawable.
+			const auto it = std::lower_bound(resume->trees.begin(),resume->trees.end(),id,
+				[](const auto &entry,unsigned key) { return entry.first<key; });
+			if (it!=resume->trees.end() && it->first==id) {
+				auto &pose=m_reactions[id];
+				pose=it->second;
+				pose.step(previous,clock);
+				m_anythingChanged=true;
+			}
+		}
+		const veg::Vec root{tree.location.X,tree.location.Y,tree.location.Z};
+		if (newAsh && !tree.hasWaterForDraw && field->surface.consumesTree(root)) {
+			auto &pose = m_reactions[id];
+			if (pose.consumed<0)
+				pose.consumed = previous<0 || resume ? now : field->treeConsumptionTick(root,previousAsh);
+		}
+		const auto visible = [&]() {
+			Coord3D pos;
+			pos.set(root.x,root.y,root.z);
+			return ThePartitionManager && !tree.hasWaterForDraw &&
+				ThePartitionManager->getShroudStatusForPlayer(m_observer,&pos)==CELLSHROUD_CLEAR;
+		};
+		for (const auto &fire : field->contacts) {
+			const veg::Vec d = root-fire.center;
+			if (veg::dot(d,d) <= fire.radius*fire.radius && visible()) {
+				auto &state = m_reactions[id];
+				if (state.scorched < 0) ++field->singed;
+				// An older radiation pulse must not rewind newer fire damage.
+				state.scorched = (std::max)(state.scorched,fire.tick);
+				if (state.scorched==now) break;
+			}
+		}
+		const float height = std::clamp(tree.bounds.Radius*1.7f,8.f,70.f);
+		Int arrival;
+		veg::Vec direction;
+		if (field->hasWaves() && field->treeHit(root,previous,arrival,direction) && visible()) {
+			auto &pose = m_reactions[id];
+			if (pose.start<0 || arrival-pose.start>=clock.ticks(600)) {
+				pose.start = arrival;
+				++field->toppled;
+				pose.direction = direction;
+				const veg::Vec tip = root+pose.direction*height;
+				const Real floor = TheTerrainRenderObject->getDrawnHeight(tip.x,tip.y);
+				pose.rest = 1.48f - std::clamp(atan2f(floor-root.z,height),-.5f,.65f);
+			}
+		}
+		auto state = m_reactions.find(id);
+		if (state==m_reactions.end()) continue;
+		auto &pose = state->second;
+		const bool settled = pose.down;
+		const bool changed = pose.step(now,clock);
+		// Lift the live flame into the shrinking crown. Old ash, radiation
+		// and incidental particle flashes cannot light a tree on their own.
+		if (pose.consumed>now && !pose.down && field->treeFires.size()<32) {
+			const auto fire = field->flameAt(root);
+			if (VegetationEffects::flame(fire) && visible()) {
+				const auto crown = root+pose.rotate({0,0,height*.45f});
+				const float radius = (std::min)(10.f,height*.24f)*pose.growth;
+				field->treeFires.push_back({crown,radius,false,fire==VegetationEffects::Effect::BlueFlame,false,0.f,id});
+			}
+		}
+		if (!settled && pose.down && !pose.gone(now)) {
+			const float length = height*.45f;
+			field->surface.add({veg::Surface::Trunk,root+pose.direction*length,pose.direction,3,length,
+				clock.frame(pose.start)+24});
+		}
+		if (pose.expired(now,clock)) m_reactions.erase(state);
+		else if (!pose.gone(now)) m_animatingReactions = true;
+		if (changed) {
+			if (!tree.moved) {
+				tree.moved = true;
+				m_movedTrees.push_back(i);
+			}
+			m_anyPushChanged = true;
+		}
+	}
+	field->contacts.clear();
+}
+#endif
+
+#if ZH_VULKAN_WATER
+// Keep batched trees in their usual atlas and vertex buffers. Their original
+// positions, topple state, collision partition and saved transforms stay put.
+void W3DTreeBuffer::stepFloodTrees(const FloodPhysics::Surface &water, bool rebind)
+{
+	using FloodPhysics::TreeState;
+	for (int i=0; i<m_numTrees; ++i) {
+		auto &t=m_trees[i];
+		if (t.treeType<0 || t.drawableID==INVALID_DRAWABLE_ID) continue;
+		TreeState state=TreeState::Standing;
+		// After a reload the crest may already have receded below the roots.
+		// Only a new uprooting needs water at the original tree location.
+		const bool submerged=t.hasWaterForDraw && t.waterHeightForDraw>t.location.Z+1.f &&
+			t.m_toppleState==TOPPLE_UPRIGHT;
+		const bool restored=rebind && (FloodPhysics::treePose(t.drawableID) || FloodPhysics::masksSource(t.drawableID));
+		if (water.field && (t.flood!=TreeState::Standing || submerged || restored)) {
+			const auto &type=m_treeTypes[t.treeType];
+			const char *name=type.m_data ? type.m_data->m_modelName.str() : nullptr;
+			const float height=(type.m_bounds.Center.Z+type.m_bounds.Radius)*t.scale;
+			if (FoliagePlacement::floodCanLift(name,type.m_data && type.m_data->m_doTopple,height)) {
+				state=FloodPhysics::tree(water,t.drawableID,t.location.X,t.location.Y,t.location.Z,height);
+			}
+		}
+		if (state==t.flood && state!=TreeState::Floating) continue;
+		if (t.flood==TreeState::Gone || state==TreeState::Gone) m_anythingChanged=true;
+		t.flood=state;
+		if (!t.moved) {
+			t.moved=true;
+			m_movedTrees.push_back(i);
+		}
+		m_anyPushChanged=m_movedSinceCull=m_updateAllKeys=true;
+		m_sunCullValid=false;
+	}
+}
+#endif
+
 void W3DTreeBuffer::stepTrees( void )
 {
 	Bool pause = TheScriptEngine->isTimeFrozenScript() || TheScriptEngine->isTimeFrozenDebug();
@@ -2579,11 +2957,10 @@ void W3DTreeBuffer::drawTrees(CameraClass * camera, RefRenderObjListIterator *pD
 	const BreezeInfo& info = m_breezeForDraw;
 	Bool pause = m_pauseForDraw;
 	Int i;
-	if (!pause) {
-		if (info.m_breezeVersion != m_curSwayVersion) 
-		{
+	const bool hasBreeze = info.m_breezePeriod > 0;
+	if (!pause && hasBreeze) {
+		if (WeatherBreezeMath::needsSwayTable(m_curSwayPeriod,m_curSwayVersion,info.m_breezePeriod,info.m_breezeVersion))
 			updateSway(info);
-		}		
 		if (TheSnowManager != NULL && TheSnowManager->isWeatherOn() && TheSnowManager->isVisible()
 			&& TheSnowManager->getWeatherGust() > 0.0f)
 		{
@@ -2604,18 +2981,20 @@ void W3DTreeBuffer::drawTrees(CameraClass * camera, RefRenderObjListIterator *pD
 	// the logic frame changed; the interpolation below still runs every render frame.
 	//
 	UnsignedInt swayNow = TheGameClient ? TheGameClient->getFrame() : 0;
-	Bool stepSway = !pause && (swayNow != m_lastSwayFrame);
+	Bool stepSway = !pause && hasBreeze && (swayNow != m_lastSwayFrame);
 	if (stepSway) {
 		m_lastSwayFrame = swayNow;
 	}
 
 	Vector3 swayFactor[MAX_SWAY_TYPES];
 	for (i=0; i<MAX_SWAY_TYPES; i++) {
+		// A load or a paused first frame may precede stepTrees. Zero is
+		// the neutral displacement in both the camera and sun passes.
+		swayFactor[i].Set(0,0,0);
+		if (!hasBreeze || m_curSwayPeriod <= 0) continue;
 		if (stepSway) {
-			m_curSwayOffset[i] += WeatherBreezeMath::step(m_curSwayStep[i],m_curSwayPeriod,info.m_breezePeriod);
-			if (m_curSwayOffset[i] > NUM_SWAY_ENTRIES-1) {
-				m_curSwayOffset[i] -= NUM_SWAY_ENTRIES-1;
-			}
+			const Real increment = WeatherBreezeMath::step(m_curSwayStep[i],m_curSwayPeriod,info.m_breezePeriod);
+			m_curSwayOffset[i] = WeatherBreezeMath::advanceSway(m_curSwayOffset[i],increment,NUM_SWAY_ENTRIES);
 		}
 		Int minOffset = REAL_TO_INT_FLOOR(m_curSwayOffset[i]);
 		if (minOffset>=0 && minOffset+1<NUM_SWAY_ENTRIES) {
@@ -2642,7 +3021,7 @@ void W3DTreeBuffer::drawTrees(CameraClass * camera, RefRenderObjListIterator *pD
 	// A tree that came or went since the last cull drops the sun pass's key, whichever pass sees the
 	// change first.  A moved one only matters to a cull asked to redo the sort keys: a sinking tree's
 	// key follows its height.
-	// Either live toggle invalidates the baked colours. Only Ground Foliage changes bounds.
+	// Ground foliage and enhanced crowns can both change the visible bounds.
 	if (m_varietyBaked != W3DGrassBuffer::wanted() ||
 			m_enhancedTreesBaked != (TheGlobalData->m_enhancedTrees && !TheGlobalData->m_classicGraphics) ||
 			m_leavesBaked != (TheGlobalData->m_leafLightingMotion && !TheGlobalData->m_classicGraphics)) {
@@ -2674,7 +3053,7 @@ void W3DTreeBuffer::drawTrees(CameraClass * camera, RefRenderObjListIterator *pD
 			//DoShadow is the tree type's own say, and 27 of the game's 128 tree types never name it at
 			//all - the module data defaults it to false, so those stood on clean ground.  With
 			//ShadowsForProps on, every tree gets the blob and the flag only decides it when that is off.
-			if (!m_trees[curTree].visible ||
+			if (!m_trees[curTree].visible || m_trees[curTree].flood != FloodPhysics::TreeState::Standing ||
 				(!m_treeTypes[type].m_doShadow && !TheGlobalData->m_shadowsForProps)) {
 				continue;
 			}
@@ -2683,6 +3062,9 @@ void W3DTreeBuffer::drawTrees(CameraClass * camera, RefRenderObjListIterator *pD
 					m_trees[curTree].m_toppleState == TOPPLE_DOWN) {
 				continue;
 			}
+#if defined(ZH_RENDERER_SDL_GPU)
+			if (const auto *pose = reaction(m_trees[curTree]); pose && pose->down) continue;
+#endif
 			m_shadow->setSize(m_treeTypes[type].m_shadowSize, -m_treeTypes[type].m_shadowSize*factor);
 			m_shadow->setPosition(m_trees[curTree].location.X, m_trees[curTree].location.Y, m_trees[curTree].location.Z);
 			TheW3DProjectedShadowManager->queueDecal(m_shadow);
@@ -3116,6 +3498,26 @@ void W3DTreeBuffer::crc( Xfer *xfer )
 	// empty. jba [8/11/2003]	
 }  // end CRC
 
+// A fallen tree may have spawned a stump that the pristine map never drew.
+// Resolve such models from the current mod's draw modules. addTree will cache
+// the type for the remaining instances without creating a gameplay object.
+static const W3DTreeDrawModuleData *savedTreeModule(const AsciiString &model, const AsciiString &texture)
+{
+	if (!TheThingFactory || model.isEmpty())
+		return NULL;
+	for (const ThingTemplate *t = TheThingFactory->firstTemplate(); t; t = t->friend_getNextTemplate()) {
+		const ModuleInfo &draw = finalOverrideOf(t)->getDrawModuleInfo();
+		for (Int i = 0; i < draw.getCount(); ++i) {
+			const ModuleData *module = draw.getNthData(i);
+			const W3DTreeDrawModuleData *tree = module ? module->getAsW3DTreeDrawModuleData() : NULL;
+			if (tree && tree->m_modelName.compareNoCase(model) == 0 &&
+				tree->m_textureName.compareNoCase(texture) == 0)
+				return tree;
+		}
+	}
+	return NULL;
+}
+
 // ------------------------------------------------------------------------------------------------
 /** Xfer
 	* Version Info:
@@ -3187,15 +3589,24 @@ void W3DTreeBuffer::xfer( Xfer *xfer )
 		xfer->xferMatrix3D(&tree.m_mtx);
 		xfer->xferUnsignedInt(&tree.m_sinkFramesLeft);	///< Toppled trees sink into the terrain & disappear, how many frames left.
 
-		if (xfer->getXferMode() == XFER_LOAD && treeType != DELETED_TREE_TYPE && treeType < m_numTreeTypes) {
+		if (xfer->getXferMode() == XFER_LOAD) {
+			const W3DTreeDrawModuleData *data = treeType >= 0 && treeType < m_numTreeTypes
+				? m_treeTypes[treeType].m_data : savedTreeModule(modelName, modelTexture);
+			if (!data)
+				continue;
 			Coord3D pos;
 			pos.set(tree.location.X, tree.location.Y, tree.location.Z);
-			Real angle = 0;
-			addTree(tree.drawableID, pos, tree.scale, angle, 0, m_treeTypes[treeType].m_data);
-			if (m_numTrees) {
-				TTree *curTree = &m_trees[m_numTrees-1];
+			const Int index = m_numTrees;
+			addTree(tree.drawableID, pos, tree.scale, 0, 0, data);
+			if (m_numTrees > index) {
+				TTree *curTree = &m_trees[index];
+				// A saved fall is relative to the tree's original orientation.
+				// Preserve the exact basis, including on repeated reloads.
+				curTree->sin = tree.sin;
+				curTree->cos = tree.cos;
 				curTree->m_angularAcceleration = tree.m_angularAcceleration;
 				curTree->m_angularVelocity = tree.m_angularVelocity;
+				curTree->m_angularAccumulation = tree.m_angularAccumulation;
 				curTree->m_toppleDirection = tree.m_toppleDirection;
 				curTree->m_toppleState = tree.m_toppleState;
 				curTree->m_options = tree.m_options;

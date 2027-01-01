@@ -30,6 +30,7 @@ struct Policies {
 };
 struct Statistics {uint64_t TextureAllocations=0,Uploads=0,UploadedBytes=0,RecordedBatches=0,CacheHits=0;uint64_t OwnedTextureBytes=0,PeakOwnedTextureBytes=0;unsigned CachedBatches=0;};
 bool Supported(SdlGpuFrame &frame);
+bool Prewarm(SdlGpuFrame &frame,unsigned format);
 // False means no native packet was appended; the caller may draw baked fallback.
 // Every resource/batch is preflighted before the atomic immutable packet commit.
 bool Draw(SdlGpuFrame &frame,const Inputs &input,const Field *fields,size_t count,const Look &look,Policies policies={});

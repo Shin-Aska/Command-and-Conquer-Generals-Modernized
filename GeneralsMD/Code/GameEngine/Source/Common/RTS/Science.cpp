@@ -278,6 +278,14 @@ Int ScienceStore::getSciencePurchaseCost(ScienceType st) const
 }
 
 //-----------------------------------------------------------------------------
+const ScienceVec &ScienceStore::getPrerequisites( ScienceType science ) const
+{
+	static const ScienceVec empty;
+	const ScienceInfo *info = findScienceInfo( science );
+	return info ? info->m_prereqSciences : empty;
+}
+
+//-----------------------------------------------------------------------------
 AsciiString ScienceStore::getGrantedUpgradeName(ScienceType st) const
 {
 	const ScienceInfo* si = findScienceInfo(st);

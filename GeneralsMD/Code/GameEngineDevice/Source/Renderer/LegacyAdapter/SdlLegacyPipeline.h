@@ -30,6 +30,11 @@ bool Sdl_Pipeline_Key(const RenderUInt32 render_states[256], D3DPRIMITIVETYPE pr
 	SDL_GPUShader *pixel_shader, const SdlVertexLayout &layout, uint32_t colour_format, uint32_t depth_format,
 	SdlPipelineKey &key, std::string &refusal);
 
+// Uses the same instanced descriptor layout as the projected-terrain draw.
+class SdlGpuFrame;
+struct VertexPipelineDescription;
+bool Sdl_Prewarm_Projected_Terrain(SdlGpuFrame &frame, const VertexPipelineDescription &vertex, SdlPipelineKey key);
+
 /// A sampler's description from D3D9's sampler states (the device's SamplerStates row).  False, with
 /// the reason, for an address mode or filter SDL3 GPU has not got.  The description is an
 /// SDL_GPUSamplerCreateInfo; void * keeps SDL's header out of this one.

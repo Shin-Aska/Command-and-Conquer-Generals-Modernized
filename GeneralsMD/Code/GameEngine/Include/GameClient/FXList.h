@@ -44,8 +44,18 @@ class Drawable;
 class FXNugget;
 class FXList;
 class FXListStore;
+struct FXDeathContext;
 class INI;
 class Object;
+
+// UseCallersRadius controls particle placement. A cloud can have a different
+// damaging radius (including secondary-only damage) even in the same FX list.
+struct FXRadii
+{
+	Real caller, hazard;
+	FXRadii(Real callerRadius = 0.f, Real hazardRadius = 0.f)
+		: caller(callerRadius), hazard(hazardRadius) {}
+};
 
 //-------------------------------------------------------------------------------------------------
 /**
@@ -109,7 +119,7 @@ public:
 		The main guts of the system: actually perform the sound and/or video effects
 		needed. Note that primary and/or secondary can be null, so you must check for this.
 	*/
-	virtual void doFXPos(const Coord3D *primary, const Matrix3D* primaryMtx = NULL, const Real primarySpeed = 0.0f, const Coord3D *secondary = NULL, const Real overrideRadius = 0.0f) const = 0;
+	virtual void doFXPos(const Coord3D *primary, const Matrix3D* primaryMtx = NULL, const Real primarySpeed = 0.0f, const Coord3D *secondary = NULL, FXRadii radii = {}) const = 0;
 
 	/**
 		the object-based version... by default, just call the location-based implementation.
@@ -185,6 +195,7 @@ public:
 		std::swap(m_markRadius, that.m_markRadius);
 		std::swap(m_splashRadius, that.m_splashRadius);
 		std::swap(m_craterRadius, that.m_craterRadius);
+		std::swap(m_pressesVegetation, that.m_pressesVegetation);
 	}
 
 	/// Battle Marks and Water Splashes: told the list's name once it is parsed, decides whether it is a blast on the ground.
@@ -194,9 +205,9 @@ public:
 	Real getSplashRadius() const { return m_splashRadius; }
 
 	/// inline convenience method to avoid having to check for null.
-	inline static void doFXPos(const FXList* fx, const Coord3D *primary, const Matrix3D* primaryMtx = NULL, const Real primarySpeed = 0.0f, const Coord3D *secondary = NULL, const Real overrideRadius = 0.0f)
+	inline static void doFXPos(const FXList* fx, const Coord3D *primary, const Matrix3D* primaryMtx = NULL, const Real primarySpeed = 0.0f, const Coord3D *secondary = NULL, FXRadii radii = {}, ObjectID source = INVALID_ID)
 	{
-		if (fx) fx->doFXPos(primary, primaryMtx, primarySpeed, secondary, overrideRadius);
+		if (fx) fx->doFXPos(primary, primaryMtx, primarySpeed, secondary, radii, FALSE, source);
 	}
 
 	/// inline convenience method to avoid having to check for null.
@@ -238,7 +249,7 @@ protected:
 		The main guts of the system: actually perform the sound and/or video effects
 		needed. Note that primary and/or secondary can be null, so you must check for this.
 	*/
-	void doFXPos(const Coord3D *primary, const Matrix3D* primaryMtx = NULL, const Real primarySpeed = 0.0f, const Coord3D *secondary = NULL, const Real overrideRadius = 0.0f, Bool aircraftCrash = FALSE) const;
+	void doFXPos(const Coord3D *primary, const Matrix3D* primaryMtx = NULL, const Real primarySpeed = 0.0f, const Coord3D *secondary = NULL, FXRadii radii = {}, Bool aircraftCrash = FALSE, ObjectID source = INVALID_ID) const;
 
 	/**
 		the object-based version... by default, just call the location-based implementation.
@@ -250,8 +261,8 @@ protected:
 private:
 
 	/// what the two above do, at once outside a tick and after it for one a tick asked for
-	void doFXPosNow(const Coord3D *primary, const Matrix3D* primaryMtx, const Real primarySpeed, const Coord3D *secondary, const Real overrideRadius, Bool aircraftCrash) const;
-	void doFXObjNow(const FXObjectView* primary, const FXObjectView* secondary, const Object* primaryObject, Bool aircraftImpact, Bool emitSplash, Bool aircraftCrash) const;
+	void doFXPosNow(const Coord3D *primary, const Matrix3D* primaryMtx, const Real primarySpeed, const Coord3D *secondary, FXRadii radii, FXDeathContext death, ObjectID source) const;
+	void doFXObjNow(const FXObjectView* primary, const FXObjectView* secondary, const Object* primaryObject, Bool aircraftImpact, Bool emitSplash, FXDeathContext death) const;
 	void leaveBlastMark(const Coord3D *at) const;
 
 	typedef std::list< FXNugget* > FXNuggetList;
@@ -259,6 +270,7 @@ private:
 	FXNuggetList m_nuggets;
 	Real m_markRadius;	///< the burn this list leaves on the ground under Battle Marks, 0 for none
 	Real m_splashRadius;	///< how wide it splashes in water under Water Splashes, 0 for not at all
+	Bool m_pressesVegetation; ///< physical blast or substantial ground scorch, never a chemical spill
 	Real m_craterRadius;	///< the dent it digs under Battle Marks, one a spot, 0 for none
 
 };  

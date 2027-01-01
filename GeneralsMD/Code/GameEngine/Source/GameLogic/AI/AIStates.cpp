@@ -1697,6 +1697,29 @@ Bool AIInternalMoveToState::computePath()
 	return true;
 }
 
+// Keep the stride through a short pause in traffic. Measure elapsed game time
+// because another move state can run while this one waits for a new path.
+Bool AI_updateWalkAnimation(const Coord3D &velocity, UnsignedInt now, UnsignedInt &lastStepFrame)
+{
+	// Physics zeroes stopped axes. Vertical settling alone is not a step.
+	if (velocity.x != 0.0f || velocity.y != 0.0f)
+	{
+		lastStepFrame = now;
+		return true;
+	}
+	return lastStepFrame != 0 && now - lastStepFrame < ConvertRetailFrames(10u);
+}
+
+static Bool shouldShowMovement(const Object *obj, UnsignedInt &lastStepFrame)
+{
+	const Locomotor *loco = obj->getAI()->getCurLocomotor();
+	if (!loco || loco->getAppearance() != LOCO_LEGS_TWO || !obj->isKindOf(KINDOF_INFANTRY))
+		return true;
+
+	const PhysicsBehavior *physics = obj->getPhysics();
+	return !physics || AI_updateWalkAnimation(*physics->getVelocity(), TheGameLogic->getFrame(), lastStepFrame);
+}
+
 /**
  * We are initiating a moveTo action.
  * Pathfind from m_goalPosition to goal.
@@ -1707,6 +1730,7 @@ StateReturnType AIInternalMoveToState::onEnter()
 	Object *obj = getMachineOwner();
 	AIUpdateInterface *ai = obj->getAI();
 	m_waitingForPath = ai->isWaitingForPath();
+	m_lastStepFrame = 0;
 
 	if( obj->testStatus( OBJECT_STATUS_IMMOBILE ) )
 	{
@@ -1736,7 +1760,8 @@ StateReturnType AIInternalMoveToState::onEnter()
 		
 		PathfindCell* cell = TheAI->pathfinder()->getCell( obj->getLayer(), cellX, cellY );
 		ModelConditionFlagType modelConditionFlag = (cell && cell->getType() != PathfindCell::CELL_CLIFF) ? MODELCONDITION_MOVING : MODELCONDITION_CLIMBING;
-		obj->setModelConditionState( modelConditionFlag );
+		if (modelConditionFlag != MODELCONDITION_MOVING || shouldShowMovement(obj, m_lastStepFrame))
+			obj->setModelConditionState( modelConditionFlag );
 	}
 	// This is a classic January 2 type of hack
 	// Since the worker can go into its attack modelcondition in AIAttack::OnEnter(), 
@@ -1873,9 +1898,14 @@ StateReturnType AIInternalMoveToState::update()
 	//	return STATE_CONTINUE;
 	//}
 
+	const Bool showMovement = shouldShowMovement(obj, m_lastStepFrame);
 	Path *thePath = ai->getPath();
 	if (m_waitingForPath) 
 	{
+		// The path request can keep returning early for the entire stop.
+		if (!showMovement)
+			obj->clearModelConditionState( MODELCONDITION_MOVING );
+
 		// bump the timer.
 		m_pathTimestamp = TheGameLogic->getFrame();
 		if (ai->isWaitingForPath()) {
@@ -1947,7 +1977,8 @@ StateReturnType AIInternalMoveToState::update()
 			obj->clearModelConditionState( MODELCONDITION_RAPPELLING );
 		}
 	}
-	if (ai->getNumFramesBlocked()>LOGICFRAMES_PER_GAME_SECOND/4) 
+	if (ai->getNumFramesBlocked() > LOGICFRAMES_PER_GAME_SECOND / 4 ||
+			(setConditionFlag == MODELCONDITION_MOVING && !showMovement))
 	{
 		obj->clearModelConditionState( MODELCONDITION_MOVING );
 	}	
@@ -6343,7 +6374,6 @@ static void holdToRetailFireCycle( Object *obj, const Weapon *fired )
 	// Ticks at every GAME_SPEED_PERCENT, not game time: the grid is the aim-fire loop's two state hops,
 	// which take two ticks whatever a tick is worth.  Retail's grid at 150 would be 1.33 ticks, which no
 	// frame count holds, and a one-tick grid would lift every weapon this state fires off its rate.
-	const UnsignedInt CYCLE = 2 * LOGICFRAMES_PER_RETAIL_FRAME;
 	const Bool shared = obj->isReloadTimeShared();
 	for( Int slot = PRIMARY_WEAPON; slot < WEAPONSLOT_COUNT; ++slot )
 	{
@@ -6355,7 +6385,7 @@ static void holdToRetailFireCycle( Object *obj, const Weapon *fired )
 		if( next >= 0x7fffffff )
 			continue;
 		const UnsignedInt wait = next > now ? next - now : 0;
-		each->setPossibleNextShotFrame( now + max( CYCLE, ( wait + CYCLE - 1 ) / CYCLE * CYCLE ) );
+		each->setPossibleNextShotFrame( now + Weapon::aimFireCycleDelay(wait) );
 	}
 }
 

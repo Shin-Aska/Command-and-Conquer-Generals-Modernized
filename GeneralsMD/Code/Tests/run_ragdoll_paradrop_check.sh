@@ -27,7 +27,9 @@ mkdir -p "$work/overlay/Scenarios" "$work/user"
 cp "$code/Data/Scenarios/ragdoll_paradrop.txt" "$work/overlay/Scenarios/"
 # Development builds write their log next to the executable. Keep it private for this run.
 ln "$generals" "$work/generals" 2>/dev/null || cp -p "$generals" "$work/generals"
-printf 'ClassicGraphics = no\nRagdoll = yes\n' > "$work/user/Options.ini"
+# Both launches share these options. Mark the manual override as Custom so
+# first-run detection cannot select High and switch ragdolls off for USA 2.
+printf 'ClassicGraphics = no\nStaticGameLOD = Custom\nRagdoll = yes\n' > "$work/user/Options.ini"
 status=0
 (
     cd "$work"

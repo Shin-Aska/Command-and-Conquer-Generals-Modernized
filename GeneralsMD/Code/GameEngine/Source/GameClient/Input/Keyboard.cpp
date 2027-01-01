@@ -71,12 +71,21 @@ void Keyboard::createStreamMessages( void )
 	if( TheMessageStream == NULL )
 		return;
 
-	KeyboardIO *key = getFirstKey();
-	GameMessage *msg = NULL;
-	while( key->key != KEY_NONE )
+	for( KeyboardIO *key = getFirstKey(); key->key != KEY_NONE; ++key )
 	{
+		// The key can still be held when a blocking movie hands input back to the UI.
+		// A fresh press also ends suppression if the release went to another window.
+		if( key->key == m_consumedKey )
+		{
+			if( BitTest( key->state, KEY_STATE_AUTOREPEAT ) )
+				continue;
+			m_consumedKey = KEY_NONE;
+			if( BitTest( key->state, KEY_STATE_UP ) )
+				continue;
+		}
 
 		// add message to stream
+		GameMessage *msg = NULL;
 		if( BitTest( key->state, KEY_STATE_DOWN ) )
 		{
 
@@ -105,10 +114,7 @@ void Keyboard::createStreamMessages( void )
 			msg->appendIntegerArgument( key->state );
 		}
 
-		// next key please
-		key++;
-
-	}  // end while
+	}  // end for
 
 }  // end createStreamMessages
 

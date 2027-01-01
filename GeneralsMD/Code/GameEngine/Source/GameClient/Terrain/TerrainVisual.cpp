@@ -31,6 +31,8 @@
 #include "PreRTS.h"	// This must go first in EVERY cpp file int the GameEngine
 #include "Common/Xfer.h"
 #include "GameClient/TerrainVisual.h"
+#include "GameClient/WaterInteractions.h"
+#include <cmath>
 
 
 #ifdef _INTERNAL
@@ -76,9 +78,69 @@ void TerrainVisual::init( void )
 void TerrainVisual::reset( void )
 {
 
+	nuclearScars.clear();
+	weaponScars.clear();
+	areaScars.clear();
+	WaterInteractions::reset();
 	m_filenameString.clear();
 
 }  // end reset
+
+void TerrainVisual::NuclearScars::xfer(Xfer *xfer)
+{
+	XferVersion version=1;
+	xfer->xferVersion(&version,1);
+	xfer->xferInt(&observer);
+	UnsignedInt count=UnsignedInt(strikes.size());
+	xfer->xferUnsignedInt(&count);
+	if (xfer->getXferMode()==XFER_LOAD) {
+		if (count>65535) throw XFER_INVALID_PARAMETERS;
+		strikes.resize(count);
+	}
+	for (auto &mark:strikes) {
+		xfer->xferReal(&mark.x);
+		xfer->xferReal(&mark.y);
+		xfer->xferReal(&mark.radius);
+		if (!std::isfinite(mark.x) || !std::isfinite(mark.y) || !(mark.radius>=100 && mark.radius<=300))
+			throw XFER_INVALID_PARAMETERS;
+	}
+}
+
+//-------------------------------------------------------------------------------------------------
+void TerrainVisual::WeaponScars::xfer(Xfer *xfer)
+{
+	// Area v2 stores the impact frame so a load between damage stages
+	// can finish the original strike. The SCUD/beam block stays at v1.
+	const XferVersion current = areaOnly ? 2 : 1;
+	XferVersion version = current;
+	xfer->xferVersion(&version, current);
+	xfer->xferInt(&observer);
+	UnsignedInt count = UnsignedInt(marks.size());
+	xfer->xferUnsignedInt(&count);
+	if (xfer->getXferMode() == XFER_LOAD) {
+		if (count > WeaponMark::MaxMarks) throw XFER_INVALID_PARAMETERS;
+		marks.resize(count);
+	}
+	for (auto &mark : marks) {
+		UnsignedByte kind = mark.kind;
+		xfer->xferUnsignedByte(&kind);
+		xfer->xferReal(&mark.x);
+		xfer->xferReal(&mark.y);
+		xfer->xferReal(&mark.radius);
+		const bool validKind = areaOnly ? (kind == WeaponMark::Heavy || kind == WeaponMark::Heat)
+		                                : kind <= WeaponMark::Beam;
+		if (!validKind || !std::isfinite(mark.x) || !std::isfinite(mark.y) ||
+			!(mark.radius >= 4 && mark.radius <= 96)) throw XFER_INVALID_PARAMETERS;
+		mark.kind = WeaponMark::Kind(kind);
+		const bool hasOwner = !areaOnly && mark.kind != WeaponMark::Demolition;
+		if (hasOwner) xfer->xferUnsignedInt(&mark.owner);
+		if (hasOwner || (areaOnly && version >= 2)) {
+			xfer->xferInt(&mark.tick);
+			if (mark.tick < 0) throw XFER_INVALID_PARAMETERS;
+		}
+		if (mark.kind == WeaponMark::Beam) xfer->xferUnsignedInt(&mark.launcher);
+	}
+}
 
 //-------------------------------------------------------------------------------------------------
 /** Update */

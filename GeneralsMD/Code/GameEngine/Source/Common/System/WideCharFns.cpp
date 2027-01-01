@@ -33,12 +33,7 @@
 #include <wchar.h>
 #include <wctype.h>
 
-#ifndef _WIN32
-#include <locale.h>
-#ifdef __APPLE__
-#include <xlocale.h>			// where macOS declares newlocale/uselocale
-#endif
-#endif
+#include "Lib/ScopedUtf8Ctype.h"
 
 /* Two shapes of implementation below, and the split is not the obvious one.
 
@@ -324,45 +319,6 @@ static const size_t WIDE_SCRATCH = 2048;		// UnicodeString::MAX_FORMAT_BUF_LEN
 	 more than one thread and this must not become a global setting the rest of the game can see.
 	 The locale object is created once and never freed: it lives as long as the process, and
 	 freeing it at exit would only introduce a teardown order to get wrong. */
-
-static locale_t utf8CtypeLocale( void )
-{
-	// C++11 magic statics: initialised once, thread-safely, on first use.
-	static locale_t loc = []() -> locale_t
-	{
-		static const char *const names[] = { "en_US.UTF-8", "UTF-8", "C.UTF-8" };
-		for (size_t i = 0; i < sizeof( names ) / sizeof( names[0] ); ++i)
-		{
-			locale_t l = ::newlocale( LC_CTYPE_MASK, names[i], (locale_t)0 );
-			if (l != (locale_t)0)
-				return l;
-		}
-		return (locale_t)0;
-	}();
-	return loc;
-}
-
-/** LC_CTYPE is UTF-8 for this thread for the lifetime of the object, and exactly as it was after
-	  it.  A scope guard rather than a pair of calls because WideCharFormatV has an early return. */
-class ScopedUtf8Ctype
-{
-public:
-	ScopedUtf8Ctype() : m_previous( (locale_t)0 )
-	{
-		const locale_t utf8 = utf8CtypeLocale();
-		if (utf8 != (locale_t)0)
-			m_previous = ::uselocale( utf8 );
-	}
-	~ScopedUtf8Ctype()
-	{
-		if (m_previous != (locale_t)0)
-			::uselocale( m_previous );
-	}
-private:
-	locale_t m_previous;
-	ScopedUtf8Ctype( const ScopedUtf8Ctype & );
-	ScopedUtf8Ctype &operator=( const ScopedUtf8Ctype & );
-};
 
 static size_t widenToWchar( const WideChar *in, wchar_t *out, size_t outCount )
 {

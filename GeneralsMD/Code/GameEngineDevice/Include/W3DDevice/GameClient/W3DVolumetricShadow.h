@@ -29,6 +29,7 @@
 #ifndef __W3DVOLUMETRICSHADOW_H_
 #define __W3DVOLUMETRICSHADOW_H_
 
+#include <vector>
 #include "matrix4.h"
 #include "W3DDevice/GameClient/W3DBufferManager.h"
 #include "GameClient/Shadow.h"
@@ -162,16 +163,10 @@ class W3DVolumetricShadow	: public Shadow
 		void buildSilhouette(Int meshIndex, Vector3 *lightPosWorld);
 		void addSilhouetteEdge(Int meshIndex, PolyNeighbor *visible, PolyNeighbor *hidden );
 		void addNeighborlessEdges(Int meshIndex, PolyNeighbor *us );
-		void addSilhouetteIndices(Int meshIndex, Short edgeStart, Short edgeEnd );
-		Bool allocateSilhouette(Int meshIndex, Int numVertices );  // allocate memory for sil
-		void deleteSilhouette(Int meshIndex );  // resets and frees silhouette memory
-		void resetSilhouette( Int meshIndex );  // reset silhouette to empty
+		void addSilhouetteIndices(Short edgeStart, Short edgeEnd);
 
 		// shadow volume access
 		void constructVolume( Vector3 *lightPos, Real shadowExtrudeDistance, Int volumeIndex, Int meshIndex );
-		void constructVolumeVB( Vector3 *lightPosObject,Real shadowExtrudeDistance, Int volumeIndex, Int meshIndex );
-		Bool allocateShadowVolume( Int volumeIndex, Int meshIndex );  // allocate mem
-		void deleteShadowVolume( Int volumeIndex );  // delete all volume data
 		void resetShadowVolume( Int volumeIndex, Int meshIndex );  // reset shadow volume
 
 		// this is our current geometry we will derive the shadow from
@@ -189,26 +184,17 @@ class W3DVolumetricShadow	: public Shadow
 		// casting shadows
 		//
 
-		static Geometry m_tempShadowVolume;	//scratch buffer to use by all shadows during volume construction.
 		Geometry *m_shadowVolume[ MAX_SHADOW_LIGHTS ][MAX_SHADOW_CASTER_MESHES];
 		W3DBufferManager::W3DVertexBufferSlot *m_shadowVolumeVB[ MAX_SHADOW_LIGHTS ][MAX_SHADOW_CASTER_MESHES];
 		W3DBufferManager::W3DIndexBufferSlot *m_shadowVolumeIB[ MAX_SHADOW_LIGHTS ][MAX_SHADOW_CASTER_MESHES];
 		W3DVolumetricShadowRenderTask m_shadowVolumeRenderTask[ MAX_SHADOW_LIGHTS ][MAX_SHADOW_CASTER_MESHES];
-		Int m_shadowVolumeCount[MAX_SHADOW_CASTER_MESHES];  // how man shadows are valid in m_shadowVolume
 		Vector3 m_lightPosHistory[ MAX_SHADOW_LIGHTS ][MAX_SHADOW_CASTER_MESHES];
 		Matrix4x4 m_objectXformHistory[ MAX_SHADOW_LIGHTS ][MAX_SHADOW_CASTER_MESHES];
 		UnsignedInt m_skinRebuiltOnFrame[ MAX_SHADOW_LIGHTS ][MAX_SHADOW_CASTER_MESHES];	///< render frame a skinned volume was last rebuilt on
 
-		// silhouette building space
-		Short *m_silhouetteIndex[MAX_SHADOW_CASTER_MESHES];  // silhouette vertex index list, edges occur
-									 // as disjoint pairs.  The acutal size of this
-									 // piece of memory must accomodate #vertices*2
-		Short m_numSilhouetteIndices[MAX_SHADOW_CASTER_MESHES];  // total number of edge indices in the index
-									   // array, these are pairs and therefore 
-									   // always a multiple of two
-		Short m_maxSilhouetteEntries[MAX_SHADOW_CASTER_MESHES];  // how big the silhouette index can hold max
-
-		Int	  m_numIndicesPerMesh[MAX_SHADOW_CASTER_MESHES];	///<silhouette indices from each mesh.
+		// Reused for one mesh at a time. Size follows the emitted edge pairs,
+		// independently of the source vertex count.
+		std::vector<Short> m_silhouette;
 
 };  // end class W3DVolumetricShadow
 

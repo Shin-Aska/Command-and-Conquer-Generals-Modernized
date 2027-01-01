@@ -109,9 +109,8 @@ static void Gather(Run &run, PolyRenderTaskClass *head, DX8TextureCategoryClass 
         range = {mesh->Get_Base_Vertex_Offset(), renderer->Get_Index_Offset(),
             renderer->Get_Index_Count(), renderer->Get_Min_Vertex_Index(),
             renderer->Get_Vertex_Index_Range()};
-        if (range.BaseVertex < 0 || !range.IndexCount || range.IndexCount % 3
-            || range.FirstIndex > 65535 || range.IndexCount / 3 > 65535
-            || !range.VertexCount || range.VertexCount > 65535 || range.MinVertex > 65535) {
+        // The native draw validates the range against the bound buffers and their index format.
+        if (range.BaseVertex < 0 || !range.IndexCount || range.IndexCount % 3 || !range.VertexCount) {
             break;
         }
         if (!lifetime.Append(mesh, unsigned(mesh->Num_Refs()))) {

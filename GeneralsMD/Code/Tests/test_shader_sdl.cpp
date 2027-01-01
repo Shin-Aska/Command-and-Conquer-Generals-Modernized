@@ -502,9 +502,16 @@ void checkCompiledWaterUniformLayout(const std::string &source, bool vertex,
     CHECK(reflected);
     if (!reflected) return;
 
-    const spvc_reflected_resource *block = NULL;
-    for (size_t i = 0; i < blockCount; ++i)
+    const spvc_reflected_resource *block = NULL, *ripples = NULL;
+    for (size_t i = 0; i < blockCount; ++i) {
+        const auto layout = spvc_compiler_get_type_handle(compiler, blocks[i].base_type_id);
+        size_t bytes = 0;
+        CHECK(spvc_compiler_get_declared_struct_size(compiler, layout, &bytes) == SPVC_SUCCESS);
+        CHECK(bytes <= 4096); // SDL Vulkan binds only the first 4 KiB per slot.
         if (strcmp(blocks[i].name, blockName) == 0) block = &blocks[i];
+        if (strcmp(blocks[i].name, visual ? "WaterVisualBlock2" : "WaterRippleBlock") == 0)
+            ripples = &blocks[i];
+    }
     CHECK(block != NULL);
     if (!block) return;
 
@@ -515,12 +522,27 @@ void checkCompiledWaterUniformLayout(const std::string &source, bool vertex,
     const size_t waterBytes = tuning ? (visual?sizeof(SdlWaterTunedVisualPixelConstants):sizeof(SdlWaterTunedPixelConstants))
         : (visual?sizeof(SdlWaterVisualPixelConstants):sizeof(SdlWaterPixelConstants));
     const WaterUniformMember projection = {"HeldPathProjection",waterBytes,sizeof(WaterPathTracing::ProjectionRows)};
-    const WaterUniformMember rippleHeader = {"AircraftRippleHeader",waterBytes+projection.size,
-        WaterAircraftRipple::HeaderRegisters*16};
-    const WaterUniformMember rippleEvents = {"AircraftRippleEvents",rippleHeader.offset+rippleHeader.size,
-        WaterAircraftRipple::MaxEvents*WaterAircraftRipple::EventRegisters*16};
     const bool activeRipples=!vertex && source.find("float4 AircraftRippleHeader[2];")!=std::string::npos;
-    const WaterUniformMember addresses = {"SsrRayAddresses",activeRipples?rippleEvents.offset+rippleEvents.size:waterBytes+projection.size,16};
+    if (activeRipples) {
+        CHECK(ripples != NULL);
+        if (!ripples) return;
+        const auto layout = spvc_compiler_get_type_handle(compiler, ripples->base_type_id);
+        const unsigned first = visual ? 1u : 0u;
+        CHECK_EQ(spvc_type_get_num_member_types(layout), first+2u);
+        unsigned offset = visual ? WaterHullVisualLayout::Block2Registers*16u : 0u;
+        for (unsigned i=0; i<2; ++i) {
+            const char *name = spvc_compiler_get_member_name(compiler, ripples->base_type_id, first+i);
+            CHECK(strcmp(name, i ? "AircraftRippleEvents" : "AircraftRippleHeader")==0);
+            unsigned actual = 0;
+            CHECK(spvc_compiler_type_struct_member_offset(compiler, layout, first+i, &actual)==SPVC_SUCCESS);
+            CHECK_EQ(actual, offset);
+            offset+=WaterAircraftRipple::HeaderRegisters*16;
+        }
+        size_t bytes = 0;
+        CHECK(spvc_compiler_get_declared_struct_size(compiler, layout, &bytes)==SPVC_SUCCESS);
+        CHECK_EQ(bytes, ((visual ? WaterHullVisualLayout::Block2Registers : 0u)+WaterAircraftRipple::Registers)*16u);
+    }
+    const WaterUniformMember addresses = {"SsrRayAddresses",waterBytes+projection.size,16};
     const bool rayFilter=!vertex && source.find("uint4 SsrRayAddresses;")!=std::string::npos;
     CHECK_EQ(blockSize, vertex ? waterBytes : addresses.offset+(rayFilter?addresses.size:0));
     const unsigned commonMembers = sizeof(WaterUniformMembers) / sizeof(WaterUniformMembers[0]);
@@ -535,7 +557,7 @@ void checkCompiledWaterUniformLayout(const std::string &source, bool vertex,
         {"WaterTuningHeading",sizeof(SdlWaterPixelConstants)+offsetof(SdlWaterTuningConstants,WaterTuningHeading),16}};
     const unsigned tuningCount=tuning?7:0;
     const unsigned projectionIndex = commonMembers + tuningCount + (visual ? 1u : 0u);
-    CHECK_EQ(memberCount, projectionIndex + (vertex ? 0u : 1u+(activeRipples?2u:0u)+(rayFilter?1u:0u)));
+    CHECK_EQ(memberCount, projectionIndex + (vertex ? 0u : 1u+(rayFilter?1u:0u)));
     for (unsigned i = 0; i < memberCount; ++i) {
         const WaterUniformMember metadata = { "VisualHullMeta",
             tuning?offsetof(SdlWaterTunedVisualPixelConstants,VisualHullMeta):offsetof(SdlWaterVisualPixelConstants, VisualHullMeta),
@@ -543,9 +565,7 @@ void checkCompiledWaterUniformLayout(const std::string &source, bool vertex,
         const WaterUniformMember &expected=i<commonMembers?WaterUniformMembers[i]
             : i<commonMembers+tuningCount?tuningMembers[i-commonMembers]
             : i<projectionIndex?metadata
-            : i==projectionIndex?projection
-            : activeRipples && i==projectionIndex+1?rippleHeader
-            : activeRipples && i==projectionIndex+2?rippleEvents:addresses;
+            : i==projectionIndex?projection:addresses;
         const char *name = spvc_compiler_get_member_name(compiler, block->base_type_id, i);
         unsigned offset = 0;
         size_t size = 0;
@@ -2083,9 +2103,9 @@ TEST(water_protected_sampling_source_hashes)
         add(WaterFftSampling::VertexSource(lift,shoulder,array,heading));
         for(unsigned resolution:{128u,256u})add(WaterFftSampling::PixelSource(lift,shoulder,array,WaterFftSpectrum::ForResolution(resolution),heading));
     }
-    // Every sampling variant includes the speed-dependent near wake.
-    const uint64_t expected=WaterFftSampling::SharedEnabled()?0x391916837f5323a1ull:
-        WaterFftSampling::WindRequested()?0xc0d8d2ebc7e6093full:0x55ed1cab4bb2d6c3ull;
+    // All sampling variants include the bounded displacement and the speed-dependent near wake.
+    const uint64_t expected=WaterFftSampling::SharedEnabled()?0x4cdf31cd93bb4545ull:
+        WaterFftSampling::WindRequested()?0x9001faa30ce75bffull:0x5a6d5f5f34228ec7ull;
     CHECK(hash==expected);
 }
 
@@ -2105,7 +2125,9 @@ TEST(water_clean_high_sampling_source_hash)
         for(unsigned resolution:{128u,256u})
             add(WaterFftSampling::PixelSource(lift,shoulder,array,WaterFftSpectrum::ForResolution(resolution),true,false,main));
     }
-    const uint64_t expected = 0xfae0064b0a46b389ull;
+    const std::string sample = WaterFftSampling::VertexSource(false, false, false, true, true);
+    CHECK(sample.find("tanh(clamp(d/fftDisplacementBound,-10.0,10.0))") != std::string::npos);
+    const uint64_t expected = 0x3706ead76766895dull;
     if (hash != expected) printf("Clean FFT sampling source hash: 0x%016llx\n", (unsigned long long)hash);
     CHECK(hash == expected);
 }
@@ -2220,7 +2242,7 @@ TEST(fft_heading_opt_out_preserves_original_shared_shader_text)
                     CHECK(headed.find(pixel.substr(begin, end - begin)) != std::string::npos);
                 }
             }
-    const uint64_t expected = 0xc940f44089ce7d55ull;
+    const uint64_t expected = 0xcfa2c384c44c7d6full;
     if (hash != expected) printf("Unheaded FFT sampling source hash: 0x%016llx\n", (unsigned long long)hash);
     CHECK(hash == expected);
 }
@@ -2561,12 +2583,16 @@ TEST(fft_local_water_preserves_original_swell_medium_and_compiles_numerical_fixt
 TEST(direct3d11_modern_water_source_matches_the_material_controls_baseline)
 {
 	// Both retain the optional ford field. Only rivers carry the moving bands and glints.
-	const uint64_t expected[] = {10623814707734006306ull, 2155876523977597893ull};
+	// Both programs include the shared receiver-plane correction for sun shadows.
+	const uint64_t expected[] = {2685142326808769076ull, 8843399693760812313ull};
 	unsigned index = 0;
 	for (auto program : {ENGINE_SHADER_WATER_TRAPEZOID, ENGINE_SHADER_WATER_RIVER}) {
 		PixelPipelineDescription pipeline = {}; std::string source;
 		CHECK(EngineShader_Pixel_Program(program, pipeline, source, COMBINER_SHADER_TARGET_D3D11));
 		CHECK(source.find("waterHullBowWash(local-bow,")!=std::string::npos);
+		CHECK(source.find("input.Position.xy *= waterPixelScale();")!=std::string::npos);
+		CHECK(source.find("const float minOpacity=0.02;")!=std::string::npos);
+		CHECK(source.find("if(packed.a<=minOpacity) return 0;")!=std::string::npos);
 		CHECK(source.find("direction=waterFoamRecordedDirection(")!=std::string::npos);
 		CHECK(source.find("waterFord(world.xy,baseLevel,surfaceTerrainHeight,")!=std::string::npos);
 		CHECK((source.find("riverCausticFocus(")!=std::string::npos)==(program==ENGINE_SHADER_WATER_RIVER));
@@ -2818,6 +2844,23 @@ TEST(screen_reflection_modes_are_bounded_and_selected_per_draw)
 }
 #endif
 
+TEST(sdl_authored_lod_coverage_compiles_for_the_main_view)
+{
+	CombinerDescription description = {};
+	description.StageCount = 1;
+	description.Stages[0].ColourOperation = FF_TOP_SELECTARG1;
+	description.Stages[0].AlphaOperation = FF_TOP_SELECTARG1;
+	description.Stages[0].ColourArgument1 = FF_TA_TEXTURE;
+	description.Stages[0].AlphaArgument1 = FF_TA_TEXTURE;
+	description.Stages[0].TextureBound = true;
+	description.DrawEffect = DRAW_EFFECT_LOD;
+	std::string generated, log;
+	std::vector<unsigned char> spirv;
+	CHECK(CombinerShader_Generate(description, COMBINER_SHADER_TARGET_SDL3_GPU, generated));
+	CHECK(generated.find("current = effect_lod(") != std::string::npos);
+	CHECK(SDL3_Compile_HLSL_To_SPIRV(generated, false, spirv, log));
+}
+
 TEST(sdl_cloak_caster_fits_the_eight_slot_draw_contract)
 {
 	for (unsigned textured = 0; textured < 2; ++textured) {
@@ -2871,7 +2914,7 @@ TEST(shared_cloud_programs_compile_validate_and_translate)
 		{HazardCloud::emberVertexShader(true), true},
 		{HazardCloud::emberPixelShader(true), false}
 	};
-	for (unsigned pass = 0; pass < 5; ++pass)
+	for (unsigned pass = 0; pass < unsigned(ShaderPass::Count); ++pass)
 		programs.push_back({HazardCloudShared::sharedPixelShader(static_cast<ShaderPass>(pass)), false});
 	for (const auto &program : programs) {
 		std::vector<unsigned char> spirv;

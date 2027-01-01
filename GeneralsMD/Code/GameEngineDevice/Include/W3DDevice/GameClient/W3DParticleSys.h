@@ -48,6 +48,8 @@
 #include <vector>
 
 class TextureClass;
+class AABoxClass;
+class W3DGrassBuffer;
 
 namespace FireLights { struct Light; }
 /// The Firelight option's lights the last doParticles picked: none with the option off.
@@ -69,6 +71,7 @@ public:
 	/// With fadeIn=false, fields collected on the next render appear immediately,
 	/// including while logic is paused. Later fields retain their normal fade-in.
 	void invalidateGroundFields(bool fadeIn = true);
+	static void preloadCloudResources(); // Shared shaders only, without loading particle templates.
 	static void releaseCloudResources(); // Before display/device teardown or reset.
 	virtual void doParticles(RenderInfoClass &rinfo);
 	virtual void queueParticleRender();
@@ -101,13 +104,6 @@ private:
 	Bool m_readyToRender;											///< if true, it is OK to render
 
 public:
-	struct WaterClipSample
-	{
-		const Particle *particle;
-		Real height;
-		Bool wet;
-	};
-
 	/// One sorted billboard system's share of a frame's fill: reserved on the render thread, written by
 	/// one job, inserted into the sorting pool on the render thread again, in system list order.
 	struct BillboardFill
@@ -115,8 +111,8 @@ public:
 		ParticleSystem *												system;
 		PointGroupClass::SortingBillboardRange	range;
 		PointGroupClass::SortingBillboardRange	overflow;
-		const WaterClipSample *waterClips;
-		Int waterClipCount, rangeCapacity, quads;
+		FireWaterEffects::ClipCursor waterClips;
+		Int rangeCapacity, quads;
 		TextureClass *													texture;
 		ShaderClass															shader;
 		Int																			capacity;					///< quads reserved: the system's particles, at most MAX_POINTS_PER_GROUP
@@ -126,7 +122,10 @@ public:
 		UnsignedInt															pastLimit;				///< written by the job: on-screen particles past capacity
 		Bool																		glow;							///< written by the job: the fire's glow is in the normals, not the colour
 		Bool																		fire;							///< the template's FireLook: each particle's age and seed go in v2
+		Bool																		blueFire;					///< Black Napalm uses the negative sign of the same packed value
 		Bool																		hardEdge;					///< ParticleSystem::isAttachedToMine: no soft particle fade (Insert_Sorted_Billboards)
+		Bool nozzleFlare, trailSmoke;
+		Coord3D nozzle;					///< resolved on the render thread before the billboard jobs
 	};
 
 	/// One particle the sun's smoke map can take, as the last particle update left it.
@@ -152,14 +151,19 @@ private:
 #endif
 	};
 
+#if defined(ZH_RENDERER_SDL_GPU)
+    void drawVegetationFire(RenderInfoClass &rinfo, const AABoxClass &bbox, const W3DGrassBuffer &grass);
+    std::vector<Real> m_fireSpriteWeights; // main-view contribution of each original particle system
+#endif
 	void refreshFrameView( void );
 	Bool frameViewCurrent( void ) const;
 	Real systemVisibility( ParticleSystem *system ) const;
 	/// Submerged flames only, sampled before logic/render overlap. Every pass and light uses
 	/// the same fade; particle simulation, emission, saved state and airborne smoke are untouched.
 	std::unordered_map<ParticleSystemID, Real> m_fireWaterFades;
-	std::vector<WaterClipSample> m_waterClipSamples;
-	std::unordered_map<ParticleSystemID, std::pair<unsigned, unsigned>> m_waterClipRanges;
+	struct WaterClipRange { unsigned first, count; FireWaterEffects::Surface emitter; };
+	std::vector<FireWaterEffects::ClipSample> m_waterClipSamples;
+	std::unordered_map<ParticleSystemID, WaterClipRange> m_waterClipRanges;
 	std::unordered_map<ParticleSystemID, FireWaterEffects::Contact> m_fireWaterContacts;
 	struct SteamContact { Coord3D position; UnsignedInt frame; Real scale; };
 	std::vector<SteamContact> m_recentSteam;

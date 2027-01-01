@@ -100,8 +100,10 @@ static void resetSmoothMotionLiveRate(void);
 #include "Platform/SleepMilliseconds.h"
 #include "Platform/RenderWarmup.h"
 #if defined(ZH_RENDERER_SDL_VULKAN)
+#include "Platform/ShaderCache.h"
 #include "Platform/WaterPerformanceSettings.h"
 #include "Platform/WaterScreenReflection.h"
+#include "Vegetation/VegetationDraw.h"
 #include "WW3D2/postprocess.h"
 #endif
 #if defined(__linux__) || defined(ZH_RENDERER_SDL_VULKAN)
@@ -109,6 +111,7 @@ static void resetSmoothMotionLiveRate(void);
 #endif
 #if defined(ZH_RENDERER_SDL_GPU)
 #include "Platform/RendererName.h"
+#include <SDL3/SDL_error.h>
 #endif
 #include "GameClient/GameText.h"
 #include "GameClient/GameConsole.h"
@@ -150,6 +153,7 @@ static void resetSmoothMotionLiveRate(void);
 #include "WWLib/registry.h"
 #endif
 #include "WW3D2/ww3d.h"
+#include "WW3D2/automeshlod.h"
 #include "WW3D2/predlod.h"
 #include "WW3D2/part_emt.h"
 #include "WW3D2/part_ldr.h"
@@ -520,6 +524,7 @@ static unsigned long long s_pacingPictures = 0;
 
 W3DDisplay::~W3DDisplay()
 {
+	AutoMeshLOD::shutdown();
 	freeModelPreviews();
 	W3DParticleSystemManager::releaseCloudResources();
 	W3DParticleSystemManager::releaseGpuResources();
@@ -560,8 +565,8 @@ W3DDisplay::~W3DDisplay()
 		unsigned long long shadedDraws = 0;
 		unsigned long long refusedDraws = 0;
 		CombinerShaderCache_Statistics( compiled, refusedDescriptions, shadedDraws, refusedDraws );
-		DEBUG_LOG(("-ffshader: %u programs compiled, %u descriptions refused; %I64u draws shaded, "
-			"%I64u left on the fixed-function path\n",
+		DEBUG_LOG(("-ffshader: %u programs compiled, %u descriptions refused; %llu draws shaded, "
+			"%llu left on the fixed-function path\n",
 			compiled, refusedDescriptions, shadedDraws, refusedDraws));
 	}
 
@@ -714,6 +719,14 @@ W3DDisplay::~W3DDisplay()
 	m_assetManager->Free_Assets();
 	delete m_assetManager;
 	WW3D::Shutdown();
+#if defined(ZH_RENDERER_SDL_VULKAN)
+	if (ShaderCache::Available()) {
+		const auto stats = ShaderCache::Stats();
+		DEBUG_LOG(("ShaderCache: %u disk hits, %u compiler calls, %u written, %u write failures\n",
+			stats.Hits, stats.Compiled, stats.Written, stats.WriteErrors));
+		ShaderCache::Close();
+	}
+#endif
 	WWMath::Shutdown();
 #if defined(_WIN32) && defined(_MSC_VER)	// the embedded ATL browser
 	if( hadDevice )
@@ -1113,6 +1126,8 @@ void W3DDisplay::init( void )
 	// with its own logic
 	//
 	Display::init();
+	if (TheGlobalData && !TheGlobalData->m_noRenderDevice)
+		AutoMeshLOD::configure(TheGlobalData->getPath_UserData().str(),TheGlobalData->m_modelDetail,false);
 
 	// handle re-entry for ourselves
 	if( m_initialized )
@@ -1190,6 +1205,11 @@ void W3DDisplay::init( void )
 #if defined(_WIN32) && defined(ZH_RENDERER_SDL_GPU)
 	// The Win32 pump still owns a hidden HWND on headless runs.
 	if (TheGlobalData->m_headless) renderWindow = nullptr;
+#endif
+#if defined(ZH_RENDERER_SDL_VULKAN)
+	if (!TheGlobalData->m_headless && !TheGlobalData->m_noRenderDevice &&
+		!ShaderCache::Open(TheGlobalData->getPath_UserData().str()))
+		DEBUG_LOG(("ShaderCache: disk cache unavailable, compiling on demand\n"));
 #endif
 	const auto initResult = WW3D::Init( renderWindow );
 	if (initResult != WW3D_ERROR_OK)
@@ -1414,7 +1434,10 @@ void W3DDisplay::init( void )
             UserPreferences preferences; preferences.load("Options.ini");
             preferences["UseHardwareRayTracing"]="no";
             preferences.write();
-            HardwareRayTracing::QueueUnavailableNotice();
+            // Ultra requests ray tracing where supported. Match the menu's quiet
+            // fallback when an updated preset first reaches the actual device.
+            if (!TheGameLODManager || TheGameLODManager->getStaticLODLevel() != STATIC_GAME_LOD_ULTRA)
+                HardwareRayTracing::QueueUnavailableNotice();
             DEBUG_LOG(("Hardware ray tracing saved enable refused: %s\n",error.c_str()));
         }
     }
@@ -2499,7 +2522,7 @@ static Int displayRefreshHz()
 		DX8Wrapper::_Get_D3D()->GetAdapterDisplayMode(WW3D::Get_Render_Device(), &mode);
 		refresh = (Int)mode.RefreshRate;
 		DEBUG_LOG(("smooth motion: the display refreshes at %d Hz, the logic ticks at %d: %s\n", refresh,
-			LOGICFRAMES_PER_SECOND, refresh > LOGICFRAMES_PER_SECOND ? "models drawn between ticks" : "no blend"));
+			SIMULATION_TICK_RATE, refresh > SIMULATION_TICK_RATE ? "models drawn between ticks" : "no blend"));
 	}
 	return refresh;
 }
@@ -2508,7 +2531,7 @@ static Bool displayOutpacesLogic()
 {
 	if (smoothMotionLiveRateRequested())
 		return s_smoothLiveRate.enabled();
-	return displayRefreshHz() > LOGICFRAMES_PER_SECOND;
+	return displayRefreshHz() > SIMULATION_TICK_RATE;
 }
 
 /* With ZH_SMOOTH_MOTION_STATS, how evenly the picture's game time follows the wall clock: per window of 120
@@ -2525,7 +2548,7 @@ static void notePacing(UnsignedInt frame)
 	// sums over the window, game time and wall time each counted from the window's start to keep them small
 	static double wallStart, wallLast, x, xx, shownStart[SHOWN], y[SHOWN], yy[SHOWN], xy[SHOWN];
 	static Int pictures = 0;
-	const double tickMs = 1000.0 / (double)LOGICFRAMES_PER_SECOND;
+	const double tickMs = 1000.0 / (double)SIMULATION_TICK_RATE;
 	const double wallMs = (double)Clock_Ticks() * 1000.0 / (double)Clock_Ticks_Per_Second();
 	const double shown[SHOWN] = { (double)frame * tickMs,
 		((double)frame - 1.0 + (double)GameEngine_logicTickFraction()) * tickMs };
@@ -2791,6 +2814,10 @@ static void takeReadsForRender( Bool renders )
 		TheWaterRenderObj->takeReadsForRender();
 #endif
 	static_cast<W3DParticleSystemManager *>( TheParticleSystemManager )->takeReadsForRender();
+#if ZH_VULKAN_WATER
+	// The particle pass has published the breach and the current observer.
+	if (TheWaterRenderObj) TheWaterRenderObj->prepareFloodForRender();
+#endif
 }
 
 CinematicAnimationClockMode CinematicCameraModeForClientUpdate()
@@ -2840,6 +2867,21 @@ void W3DDisplay::drawLoadScreen()
 
 void W3DDisplay::draw( void )
 {
+#if defined(ZH_RENDERER_SDL_GPU)
+	// SDL owns swapchain recovery. Once the device itself has failed the
+	// game loop must stop, including while paused or loading the next map.
+	if (DX8Wrapper::_Get_D3D_Device() && !DX8Wrapper::Device_Is_Ready()) {
+		if (TheGameEngine && !TheGameEngine->getQuitting()) {
+			DEBUG_LOG(("Fatal GPU error at frame %d: %s. Stopping the game.\n",
+				TheGameLogic ? TheGameLogic->getFrame() : 0, SDL_GetError()));
+			TheGameEngine->setQuitting(TRUE);
+		}
+		return;
+	}
+#endif
+	if (TheGlobalData && !TheGlobalData->m_noRenderDevice)
+		AutoMeshLOD::configure(TheGlobalData->getPath_UserData().str(), TheGlobalData->m_modelDetail,
+			TheGameLogic && TheGameLogic->isInGame() && !TheGameLogic->isInShellGame() && !TheGameLogic->isGamePaused());
 #if defined(__linux__) || defined(ZH_RENDERER_SDL_VULKAN)
     if (TheWindowManager && TheGameText && TheInGameUI && TheGlobalData &&
         !TheGlobalData->m_loadScreenRender && !std::getenv("ZH_UNATTENDED") &&
@@ -2894,7 +2936,7 @@ void W3DDisplay::draw( void )
 			const Int frame = (Int)TheGameLogic->getFrame();
 			if (frame >= TheGlobalData->m_videoStartFrame) {
 				if (!haveBase) { haveBase = TRUE; baseAngle = TheTacticalView->getAngle(); }
-				const Real seconds = (Real)(frame - TheGlobalData->m_videoStartFrame) / LOGICFRAMES_PER_SECOND;
+				const Real seconds = (Real)(frame - TheGlobalData->m_videoStartFrame) / SIMULATION_TICK_RATE;
 				const Real degrees = (yawText ? (Real)atof(yawText) : 0.0f) + (spinText ? (Real)atof(spinText) : 0.0f) * seconds;
 				TheTacticalView->setAngle(baseAngle + degrees * 3.14159265f / 180.0f);
 				// ZH_AB_CAMERA_LOOK_PIXEL="x,y": once the turned view has been drawn, centre on the terrain
@@ -3028,19 +3070,19 @@ AGAIN:
 		if (cameraRetailFrame != lastCameraRetailFrame)
 		{
 			lastCameraRetailFrame = cameraRetailFrame;
-			// a retail frame of game time is GAME_SPEED_PERCENT / 100 steps, the script's timers' clock
-			static Int cameraStepHundredths = 0;
-			cameraStepHundredths += GAME_SPEED_PERCENT;
-			while (cameraStepHundredths >= 100)
+			// Each tick advances the camera by the same fraction as script timers.
+			static Int cameraStepPhase = 0;
+			cameraStepPhase += GAME_SPEED_READ.retailStep;
+			while (cameraStepPhase >= GAME_SPEED_READ.retailPeriod)
 			{
-				cameraStepHundredths -= 100;
+				cameraStepPhase -= GAME_SPEED_READ.retailPeriod;
 				primaryW3DView->updateCameraMovements();  // Update camera motion effects.
 			}
 		}
 		// a tick's length is no whole number of milliseconds at every rate (33.3 at 30), so the remainder
 		// is carried rather than dropped
 		static Real fastRemainderMs = 0.0f;
-		fastRemainderMs += TheW3DFrameLengthInMsec * ( (Real)GAME_SPEED_PERCENT / 100.0f );	// a tick of game time, as below
+		fastRemainderMs += GAME_MSEC_PER_LOGICFRAME_REAL;	// a tick of game time, as below
 		const UnsignedInt fastStepMs = (UnsignedInt)fastRemainderMs;
 		fastRemainderMs -= (Real)fastStepMs;
 		syncTime += fastStepMs;
@@ -3125,7 +3167,7 @@ AGAIN:
 			const UnsignedInt pictureMs = GameEngine_pictureMilliseconds();
 			deltaMs = pictureMs - prevPictureMs;
 			if (pictureMs < prevPictureMs || deltaMs > MAX_SYNC_STEP_MS)
-				deltaMs = (UnsignedInt)( TheW3DFrameLengthInMsec / (Real)GameEngine_videoPictures() );	// the first recorded picture
+				deltaMs = (UnsignedInt)( 1000.0f / ( SIMULATION_TICK_RATE * GameEngine_videoPictures() ) );	// the first recorded picture
 			prevPictureMs = pictureMs;
 		}
 		// the game speed: a unit covers GAME_SPEED_PERCENT of a wall second's game time each wall second,
@@ -3570,8 +3612,12 @@ AGAIN:
 					if (lost != s_wasDeviceLost)
 					{
 						s_wasDeviceLost = lost;
+#if defined(ZH_RENDERER_SDL_GPU)
+						DEBUG_LOG(("SDL GPU frame %s at frame %d\n", lost ? "failed" : "recovered", TheGameLogic->getFrame()));
+#else
 						DEBUG_LOG(("Direct3D device %s\n",
 							lost ? "LOST - End_Render will try to reset it" : "recovered"));
+#endif
 					}
 				}
 			}
@@ -4380,7 +4426,7 @@ void W3DDisplay::drawImage( const Image *image, Int startX, Int startY,
 	if( image == NULL )
 		return;
 	if( isRecording() ) { record( [=]() { drawImage( image, startX, startY, endX, endY, color, mode ); } ); return; }
-	if (TheMappedImageCollection) image = TheMappedImageCollection->resolveHDPortrait(image);
+	if (TheMappedImageCollection) image = TheMappedImageCollection->resolveForDisplay(image);
 
 	// !!
 	// Remember to update the GUIEditDisplay::drawImage when you make
@@ -4565,7 +4611,7 @@ void W3DDisplay::drawImageWedge( const Image *image, Int startX, Int startY, Int
 	if( image == NULL || sweepDegrees == 0.0f || endX <= startX || endY <= startY )
 		return;
 	if( isRecording() ) { record( [=]() { drawImageWedge( image, startX, startY, endX, endY, fromDegrees, sweepDegrees, color ); } ); return; }
-	if (TheMappedImageCollection) image = TheMappedImageCollection->resolveHDPortrait(image);
+	if (TheMappedImageCollection) image = TheMappedImageCollection->resolveForDisplay(image);
 	if( fabs( sweepDegrees ) >= 360.0f || BitTest( image->getStatus(), IMAGE_STATUS_ROTATED_90_CLOCKWISE ) )
 	{
 		drawImage( image, startX, startY, endX, endY, color );
@@ -4746,12 +4792,13 @@ void W3DDisplay::setClipRegion( IRegion2D *region )
 }  // end setClipRegion
 
 //=============================================================================
-/* we don't really need to override this call, since we will soon be called to
-	update every shroud cell explicitly...
-*/
 void W3DDisplay::clearShroud()
 {
-	// nothing
+	// Keep the clear ahead of the partition's cell writes, even on the logic thread.
+	LOGIC_AFTER_TICK( [this]() { clearShroud(); } );
+	LOGIC_CENSUS( CENSUS_DISPLAY );
+	if (TheTerrainRenderObject && TheTerrainRenderObject->getShroud())
+		TheTerrainRenderObject->getShroud()->fillShroudData((W3DShroudLevel)TheGlobalData->m_shroudAlpha);
 }
 
 //=============================================================================
@@ -5849,7 +5896,7 @@ void W3DDisplay::prewarmMapView(unsigned maxPasses)
 	if (!TheGlobalData->m_loadScreenRender || TheGlobalData->m_headless ||
 		TheGlobalData->m_disableRender || TheGlobalData->m_breakTheMovie ||
 		!m_3DScene || !TheWaterTransparency || !TheTerrainRenderObject || !TheTerrainRenderObject->getMap() ||
-		!TheGameLogic || TheGameLogic->isInShellGame() || TheGameLogic->isInReplayGame() ||
+		!TheGameLogic || TheGameLogic->isInReplayGame() ||
 		TheGameLogic->isInMultiplayerGame() || LogicThread::isInsideWindow())
 		return;
 	auto *view = static_cast<W3DView *>(getFirstView());
@@ -5858,7 +5905,7 @@ void W3DDisplay::prewarmMapView(unsigned maxPasses)
 
 	Thing::CachePeek loadReadsLeaveNoCache;
 	const UnsignedInt start = Clock_Milliseconds();
-	const UnsignedInt tick = 1000 / LOGICFRAMES_PER_SECOND;
+	const UnsignedInt tick = 1000 / SIMULATION_TICK_RATE;
 	// Loading UI repaints do not run the normal scene setup. Capture the
 	// current water and lighting inputs without stepping the world.
 	RenderLighting::AllowTeamGlow(TheGlobalData->m_teamGlow != FALSE);
@@ -5877,6 +5924,11 @@ void W3DDisplay::prewarmMapView(unsigned maxPasses)
 		W3DShaderManager::beginMainPostScene();
 		if (WW3D::Begin_Render(true, true, Vector3(0, 0, 0), TheWaterTransparency->m_minWaterOpacity) != WW3D_ERROR_OK)
 			break;
+		// Interactive grass and impact marks start with the first simulation
+		// ticks, so the hidden view alone cannot prepare their pipelines.
+		if (!passes && TheGameLogic->isInShellGame() && TheGlobalData->m_interactiveVegetation &&
+			W3DGrassBuffer::available() && DX8Wrapper::Supports_Renderer_Feature(RendererFeature::InteractiveVegetation))
+			veg::prewarmGrass(device);
 		m_3DScene->doRender(view->get3DCamera());
 		RenderPost::FinishScene();
 		RenderPost::FinishFrame();
@@ -5902,12 +5954,20 @@ Bool W3DDisplay::isRenderPreloadingEnabled()
 //-------------------------------------------------------------------------------------------------
 /** Create common renderer programs and pipelines while the loading screen is active. */
 //-------------------------------------------------------------------------------------------------
-Bool W3DDisplay::preloadRenderPipelines(RenderWarmupPhase phase)
+Bool W3DDisplay::preloadRenderPipelines(RenderWarmupPhase phase, MapPipelineBatch *batch)
 {
-	if (!isRenderPreloadingEnabled()) return FALSE;
-	if (phase == RenderWarmupPhase::FinishMapLoad && TheInGameUI)
+	const bool collecting = phase == RenderWarmupPhase::CollectShaders;
+	if (!batch && !collecting && !isRenderPreloadingEnabled()) return FALSE;
+	const bool shellMap = TheGameLogic && TheGameLogic->isInShellGame();
+	if (phase == RenderWarmupPhase::FinishMapLoad && !shellMap && TheInGameUI)
 		static_cast<W3DInGameUI *>(TheInGameUI)->preparePlacementModels();
 #if defined(ZH_RENDERER_SDL_VULKAN)
+	if (batch && (phase == RenderWarmupPhase::PollMaps || phase == RenderWarmupPhase::CancelMaps)) {
+		RenderWarmupOptions poll;
+		poll.Phase = phase;
+		batch->Stats = Preload_Render_Pipelines(false, poll);
+		return TRUE;
+	}
 #ifdef __linux__
 	if (phase == RenderWarmupPhase::RefreshMapView) {
 		if (!TheGlobalData->m_classicGraphics) prewarmMapView(1);
@@ -5918,13 +5978,16 @@ Bool W3DDisplay::preloadRenderPipelines(RenderWarmupPhase phase)
 	const bool modernWater = modern && TheGlobalData->m_waterStyle != 0 && ModernWater::Supported();
 	RenderWarmupOptions options;
 	options.Phase = phase;
+	options.ShellMap = !batch && shellMap;
+	options.ModernEffects = modern;
+	options.DirectionalLights = TheGlobalData->m_numGlobalLights;
 	options.HemiAmbient = modern && TheGlobalData->m_hemiAmbient;
 	options.TeamGlow = modern && TheGlobalData->m_teamGlow;
 	options.ShadowMap = modern && TheGlobalData->m_shadowMap;
 	options.SmokeShadows = options.ShadowMap && TheGlobalData->m_volumetricSmokeShadows;
 	options.TerrainRelief = modern && TheGlobalData->m_terrainRelief;
 	options.TreeCanopy = modern && TheGlobalData->m_enhancedTrees;
-	options.EnhancedGrass = TheGlobalData->m_enhancedGrass && W3DGrassBuffer::available();
+	options.EnhancedGrass = TheGlobalData->m_grassQuality != GRASS_OFF && W3DGrassBuffer::available();
 	options.LeafLighting = modern && TheGlobalData->m_leafLightingMotion;
 	options.SmokeGlow = modern && TheGlobalData->m_smokeFireLighting;
 	DX11PostEffect chain[DX11_POST_CHAIN_LIMIT];
@@ -5932,6 +5995,11 @@ Bool W3DDisplay::preloadRenderPipelines(RenderWarmupPhase phase)
 	options.HdrScene = modern &&
 		DX11Post_Parse_Chain(TheGlobalData->m_direct3D11PostChain.str(), chain, count) &&
 		count && chain[0] == DX11_POST_BLOOM;
+	if (batch) {
+		options.MainLevel = options.OtherLevels = options.OpenSea = batch->Lakes;
+		options.Rivers = batch->Rivers;
+		options.FloodGrid = batch->FloodGrid;
+	}
 	if (phase == RenderWarmupPhase::FinishMapLoad) {
 		options.RefreshLoadingScreen = [] { TheGameLogic->refreshLoadScreen(); };
 		if (TheTerrainRenderObject && TheTerrainRenderObject->getMap() && !LogicThread::isInsideWindow()) {
@@ -5944,20 +6012,21 @@ Bool W3DDisplay::preloadRenderPipelines(RenderWarmupPhase phase)
 				options.ShroudHeight = shroud->getTextureHeight();
 			}
 		}
-		options.ModernEffects = modern;
+	}
+	if (batch || phase == RenderWarmupPhase::FinishMapLoad) {
 		options.Heat = modern && TheGlobalData->m_useHeatEffects;
+		options.RenderScalePercent = TheGlobalData->m_renderScale;
 		options.SunShafts = options.ShadowMap && TheGlobalData->m_sunShafts > 0;
 	}
 	auto &waterConfiguration = WaterPerformanceSettings::Applied();
 	const auto previousWaterConfiguration = waterConfiguration;
 	if (modernWater) {
 		options.MapSurfacesKnown = true;
-		if (TheWaterRenderObj)
+		if (!batch && !collecting && TheWaterRenderObj)
 			TheWaterRenderObj->describeWaterPipelines(options);
 		options.AircraftRipples = TheGlobalData->m_aircraftSurfaceEffects;
 		WaterPerformanceSettings::Apply(TheGlobalData->m_waterReflectionEnabled, TheGlobalData->m_waterFftResolution,
 			TheGlobalData->m_waterRefractionQuality, TheGlobalData->m_waterReflectionDetail, TheGlobalData->m_waterShadingResolution);
-		waterConfiguration.activeFftResolution = waterConfiguration.requestedFftResolution;
 		const auto reflection = WaterScreenReflection::ResolveRuntime(
 			TheGlobalData->m_waterReflection, waterConfiguration.sceneReflections);
 		options.ScreenSpace = WaterScreenReflection::Traces(reflection);
@@ -5967,10 +6036,28 @@ Bool W3DDisplay::preloadRenderPipelines(RenderWarmupPhase phase)
 	}
 	const RenderWarmupStats stats = Preload_Render_Pipelines(modernWater, options);
 	waterConfiguration = previousWaterConfiguration;
+	if (batch) {
+		batch->Stats = stats;
+		if (modern)
+			batch->Stats.Failed += Prewarm_Map_Effects(DX8Wrapper::_Get_D3D_Device(),
+				TheGlobalData->getEffectiveGpuParticleCapacity() > 0, options.HdrScene);
+		if (TheGlobalData->m_interactiveVegetation && W3DGrassBuffer::available() &&
+			DX8Wrapper::Supports_Renderer_Feature(RendererFeature::InteractiveVegetation) &&
+			!veg::prewarmGrass(DX8Wrapper::_Get_D3D_Device(), true, options.HdrScene))
+			++batch->Stats.Failed;
+	}
+	if (collecting) {
+		Collect_Render_Effect_Shaders();
+		return stats.Programs != 0;
+	}
+	// The shell skips the match's particle texture and model preload. Start
+	// its shared cloud shaders while the driver builds the queued pipelines.
+	if (shellMap && phase == RenderWarmupPhase::BeginMapLoad)
+		W3DParticleSystemManager::preloadCloudResources();
 	if (phase == RenderWarmupPhase::FinishMapLoad)
 		prewarmMapView(modern ? 6 : 1);
 #else
-	if (phase == RenderWarmupPhase::BeginMapLoad) return FALSE;
+	if (collecting || phase == RenderWarmupPhase::BeginMapLoad) return FALSE;
 	const RenderWarmupStats stats = Preload_Render_Pipelines(!TheGlobalData->m_classicGraphics && TheGlobalData->m_waterStyle == 1);
 #endif
 	DEBUG_LOG(("RENDER PRELOAD%s: %u programs, %u pipelines, %u attempts, %u unavailable, %u pending, %.0f ms (%.0f ms waiting)%s\n",
@@ -6016,11 +6103,18 @@ void W3DDisplay::preloadTextureAssets( AsciiString texture )
 	* Texture Quality reduction, so a 4096 wide bar painting was drawn at 2048 below the top setting.
 	* Asked for the way Render2D asks, one level, which the loader never reduces. */
 //-------------------------------------------------------------------------------------------------
-void W3DDisplay::preloadImageTexture( AsciiString texture )
+void W3DDisplay::preloadImageTexture( AsciiString texture, Bool upload )
 {
 	if( m_assetManager )
 	{
 		TextureClass *theTexture = m_assetManager->Get_Texture( texture.str(), MIP_LEVELS_1 );
+		if (!theTexture) return;
+#if defined(ZH_RENDERER_SDL_VULKAN)
+		// Get_Texture decodes the image. Queue its GPU copy with the loading
+		// frame so the first visible shortcut need not upload the whole sheet.
+		if (upload && TheGlobalData->m_loadScreenRender && !LogicThread::isInsideWindow() && isRenderPreloadingEnabled())
+			Preload_Render_Image(DX8Wrapper::_Get_D3D_Device(), theTexture->Peek_D3D_Base_Texture());
+#endif
 		theTexture->Release_Ref();
 	}
 }

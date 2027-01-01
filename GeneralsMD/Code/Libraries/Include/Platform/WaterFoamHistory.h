@@ -7,6 +7,8 @@
 #include <vector>
 
 namespace WaterFoamHistory {
+using Job=void (*)(int,void *);
+using Dispatch=void (*)(int,int,Job,void *);
 constexpr unsigned MaxSegments=1024,MaxEmitters=64,MaxAtlasSide=512;
 constexpr double DirectionWidthScale=32.0; // maximum initial lane width is30 world units
 constexpr double SampleInterval=0.25,Lifetime=24.0,MaxObservationGap=0.5;
@@ -307,22 +309,52 @@ public:
     // B the weighted initial lane width/32, A the same opacity as the first tile's R.
     // Axial moments combine opposite travel directions and lose confidence at crossings.
     bool BuildAtlas(const Mapping &map,float level,std::vector<std::uint32_t> &argb,
-        std::vector<std::uint32_t> *direction=nullptr) const {
+        std::vector<std::uint32_t> *direction=nullptr,Dispatch dispatch=nullptr) const {
         argb.clear();
         if(direction) direction->clear();
         if(!std::isfinite(map.originX)||!std::isfinite(map.originY)||!std::isfinite(map.widthWorld)||
             !std::isfinite(map.heightWorld)||map.widthWorld<=0||map.heightWorld<=0||!std::isfinite(level)||
             map.widthPixels<1||map.heightPixels<1||map.widthPixels>MaxAtlasSide||map.heightPixels>MaxAtlasSide) return false;
-        // A wake typically covers only a few hundred of the 512x512 pixels.
-        // Use the zeroed output as a one-based index until all contributions
-        // are accumulated. Each pixel still receives them in segment order.
-        struct Cell {std::uint32_t pixel;float density=0,age=0,fresh=0;};
-        struct DirectionCell {float x=0,y=0,width=0;};
         const size_t count=size_t(map.widthPixels)*map.heightPixels;
+        argb.resize(count);
+        if(direction) direction->resize(count);
+        // Interleave rows so a group of nearby wakes is shared across jobs. Each
+        // pixel has a single owner and receives all segments in the original order.
+        constexpr int stripes=8;
+        if(!dispatch || segments.size()<64 || map.heightPixels<stripes) {
+            Scratch scratch;
+            BuildRows(map,level,argb,direction,0,1,scratch);
+            return true;
+        }
+        Scratch scratch[stripes];
+        for(int i=0;i<stripes;++i) {
+            // A row contributes at most one cell per pixel. Reserve the upper
+            // bound on the caller so the workers never have to allocate.
+            const size_t capacity=map.widthPixels*((map.heightPixels+stripes-1-i)/stripes);
+            scratch[i].cells.reserve(capacity);
+            if(direction) scratch[i].directions.reserve(capacity);
+        }
+        auto build=[&](int i) { BuildRows(map,level,argb,direction,i,stripes,scratch[i]); };
+        dispatch(stripes,1,[](int i,void *context) {
+            (*static_cast<decltype(build) *>(context))(i);
+        },&build); // synchronous fork and join
+        return true;
+    }
+private:
+    struct Cell {std::uint32_t pixel;float density=0,age=0,fresh=0;};
+    struct DirectionCell {float x=0,y=0,width=0;};
+    struct alignas(64) Scratch {
         std::vector<Cell> cells;
         std::vector<DirectionCell> directions;
-        if(direction) direction->resize(count);
-        argb.resize(count);const double pixelX=map.widthWorld/map.widthPixels,pixelY=map.heightWorld/map.heightPixels;
+    };
+    void BuildRows(const Mapping &map,float level,std::vector<std::uint32_t> &argb,
+        std::vector<std::uint32_t> *direction,int stripe,int stride,Scratch &scratch) const {
+        // A wake typically covers only a few hundred of the 512x512 pixels.
+        // Use the zeroed output as a one-based index until all contributions
+        // are accumulated.
+        auto &cells=scratch.cells;
+        auto &directions=scratch.directions;
+        const double pixelX=map.widthWorld/map.widthPixels,pixelY=map.heightWorld/map.heightPixels;
         auto rasterize=[&](const Segment &segment) {
             if(segment.begin.level!=level || now-segment.end.time>=Lifetime) return;
             const double duration=segment.end.time-segment.begin.time;
@@ -347,7 +379,8 @@ public:
                 const int right=int(Clamp(std::ceil(((std::max)(a.x,b.x)+radius-map.originX)/pixelX),0,map.widthPixels));
                 const int bottom=int(Clamp(std::floor(((std::min)(a.y,b.y)-radius-map.originY)/pixelY),0,map.heightPixels));
                 const int top=int(Clamp(std::ceil(((std::max)(a.y,b.y)+radius-map.originY)/pixelY),0,map.heightPixels));
-                for(int y=bottom;y<top;++y) for(int x=left;x<right;++x) {
+                const int firstRow=bottom+(stripe+stride-bottom%stride)%stride;
+                for(int y=firstRow;y<top;y+=stride) for(int x=left;x<right;++x) {
                     const Point p={map.originX+(x+0.5)*pixelX,map.originY+(y+0.5)*pixelY};
                     const double dx=p.x-a.x,dy=p.y-a.y,along=dx*axis.x+dy*axis.y,cross=dx*axis.y-dy*axis.x;
                     const double nearest=length>1.0e-10?Clamp(along/length,0,1):0.5;
@@ -406,7 +439,6 @@ public:
                 (*direction)[i]=(r<<24)|(dx<<16)|(dy<<8)|width;
             }
         }
-        return true;
     }
 };
 } // namespace WaterFoamHistory

@@ -34,6 +34,7 @@
 #include "Common/Xfer.h"
 #include "GameClient/InGameUI.h"
 #include "GameClient/ParticleSys.h"
+#include "GameClient/WaterInteractions.h"
 #include "GameLogic/GameLogic.h"
 #include "GameLogic/Object.h"
 #include "GameLogic/PartitionManager.h"
@@ -233,6 +234,7 @@ UpdateSleepTime HeightDieUpdate::update( void )
 				ground.x = pos->x;
 				ground.y = pos->y;
 				ground.z = terrainHeightAtPos;
+				WaterInteractions::beforeGroundImpact(*getObject(), ground.z);
 				getObject()->setPosition( &ground );
 
 			}

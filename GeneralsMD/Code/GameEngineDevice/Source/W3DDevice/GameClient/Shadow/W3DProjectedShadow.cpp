@@ -1117,6 +1117,13 @@ void testShadowDecal(void)
 }
 */
 
+// A fog-of-war snapshot carries DrawableInfo but has no live Drawable.
+static Drawable *shadowDrawable(RenderObjClass *robj)
+{
+	const auto *info = static_cast<const DrawableInfo *>(robj->Get_User_Data());
+	return info ? info->m_drawable : NULL;
+}
+
 /** Whether a caster the camera does not see would be drawn if it were on the screen.  A shadow decal
 		lies where the sun puts it, and that need not be on the screen with its caster: a Scud climbing
 		off the top of the picture at full zoom-out lays its streak across the middle of it, and
@@ -1127,10 +1134,10 @@ void testShadowDecal(void)
 		that. */
 static Bool isShownOffScreen(RenderObjClass *robj)
 {
-	if (!robj->Is_Not_Hidden_At_All() || robj->Get_User_Data() == NULL)
+	if (!robj->Is_Not_Hidden_At_All())
 		return FALSE;
-	Drawable *draw = ((DrawableInfo *)robj->Get_User_Data())->m_drawable;
-	return !draw->isDrawableEffectivelyHidden() && !draw->getFullyObscuredByShroud()
+	Drawable *draw = shadowDrawable(robj);
+	return draw && !draw->isDrawableEffectivelyHidden() && !draw->getFullyObscuredByShroud()
 		&& draw->getStealthLook() != STEALTHLOOK_INVISIBLE;
 }
 
@@ -1172,9 +1179,8 @@ void W3DProjectedShadowManager::queueDecal(W3DProjectedShadow *shadow, Bool sunC
 		{
 			objPos=robj->Get_Position();
 			objXform=robj->Get_Transform();
-			if (robj->Get_User_Data())
+			if (const Drawable *draw = shadowDrawable(robj))
 			{
-				Drawable *draw=((DrawableInfo *)robj->Get_User_Data())->m_drawable;
 				// the object's layer and its height under the drawable, as the sync point took them
 				const Drawable::ObjectForDraw &forDraw = draw->getObjectForDraw();
 				if (forDraw.hasObject && forDraw.layer != LAYER_GROUND)

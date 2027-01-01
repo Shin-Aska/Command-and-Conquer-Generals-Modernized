@@ -59,23 +59,20 @@ Int GameEngine_logicCatchupMaxFrames( Int logicFps );
 	150, 30 at 100, 15 at 200). */
 Int GameEngine_framesPerSecondForSpeed( Int percent );
 
-/** The logic frames a second every match ticks at: FramesPerSecondLimit (the native tick, or what -fps
-	asked for), whatever its game speed.  The speed is how much game time a tick advances, and it goes to
-	the match on its own (GameEngine_appendNewGameRates). */
-Int GameEngine_matchFramesPerSecond( void );
+/** Select wall-clock simulation ticks. A skirmish or save may supply its
+	own rate. The command line can override it for testing. */
+Int GameEngine_matchFramesPerSecond( Int skirmishTickRate = 0 );
+Int GameEngine_getMatchSimulationTickRate( void );
 
 // A rejected unattended start survives engine teardown as a failing process result.
 void GameEngine_markFailedStart( void );
 Int GameEngine_exitStatus( void );
 
-/** MSG_NEW_GAME's last two arguments, after its mode, difficulty and rank points: the frames a second
-	(GameEngine_matchFramesPerSecond) and the game speed in percent, which GameLogicDispatch hands to
-	GameSpeed_set before the map loads.  A start that appends neither plays the native speed; a LAN or
-	custom online room passes its host's pick (RETAIL_GAME_SPEED_PERCENT and NATIVE_GAME_SPEED_PERCENT
-	unless he moved it), a Quick Match or Play vs AI match RETAIL_GAME_SPEED_PERCENT, a skirmish its
-	lobby's speed, a mission MissionGameSpeed. */
+/** After mode, difficulty and rank, pass wall pacing and game speed. A skirmish
+    may also specify the simulation tick rate used to convert game time. Older
+    messages and other game modes use the original 30 Hz time base. */
 class GameMessage;
-void GameEngine_appendNewGameRates( GameMessage *msg, Int gameSpeedPercent );
+void GameEngine_appendNewGameRates( GameMessage *msg, Int gameSpeedPercent, Int skirmishTickRate = 0 );
 
 /** A seat coming back loads its own checkpoint, or starts its match again from frame 0, in the middle of
 	a network match (Network::loadRejoinCheckpoint): the reset that comes first keeps TheNetwork, the room's
@@ -100,7 +97,7 @@ Int GameEngine_cinematicFramesPerSecond( Int maxFps, Bool cinematic );
 Bool GameEngine_isPacingCinematic( void );
 
 /** How fast a mission's, a skirmish's or a replay's logic ticks against the native wall rate: the pacer's
-	rate over LOGICFRAMES_PER_SECOND, and 1 after a pass that ran a tick a pass (fast-forward, a seek,
+	rate over SIMULATION_TICK_RATE, and 1 after a pass that ran a tick a pass (fast-forward, a seek,
 	-turbo, -headless), which keeps the wall clock.  At game speed 150 a cinematic under held input runs 20
 	ticks (0.667), one that asked for 23 runs 15 (0.5), a replay its recorded rate times its speed keys,
 	every other match 1, at any game speed.  The game speed itself is not in it, so times GAME_SPEED_PERCENT
@@ -252,6 +249,8 @@ public:
 	virtual void execute( void );											/**< The "main loop" of the game engine.
 																								 It will not return until the game exits. */
 	virtual void setFramesPerSecondLimit( Int fps );	///< Set the maximum rate engine updates are allowed to occur
+	void setMatchSimulationTickRate( Int fps );
+	Int getMatchSimulationTickRate() const { return m_matchSimulationTickRate; }
 	virtual Int  getFramesPerSecondLimit( void );			///< Get maxFPS.  Not inline since it is called from another lib.
 	Int getEffectiveFramesPerSecondLimit( void );		///< Authored cinematic pace while script input is held; retains the requested match speed.
 	virtual Int  getLogicFramesPerSecond( void );			///< logic frames the last second really ran; the rate a countdown on screen divides by
@@ -261,7 +260,15 @@ public:
 	virtual Bool isMultiplayerSession( void );
 	virtual void serviceWindowsOS(void) {};		///< service the native OS
 	virtual Bool isActive(void) {return m_isActive;}	///< returns whether app has OS focus.
-	virtual void setIsActive(Bool isActive) { m_isActive = isActive; };
+	virtual void setIsActive(Bool active)
+	{
+		if (!active && m_isActive)
+			++m_focusLosses;
+		m_isActive = active;
+	}
+	// Offscreen and hidden runs never receive window focus. They have nothing to resume.
+	Bool isInBackground() const { return !m_isActive && m_focusLosses != 0; }
+	UnsignedInt focusLosses() const { return m_focusLosses; }
 
 	/// The device's audio endpoints, for the options menu: the index-th one's id and name, FALSE past
 	/// the last.  An id is what setAudioOutputDevice takes and Options.ini keeps; "" is the default.
@@ -313,11 +320,13 @@ protected:
 	void sampleLogicRate( void );
 
 	Int m_maxFPS;																									///< Maximum frames per second allowed
+	Int m_matchSimulationTickRate;	///< Base pace before cinematic and playback overrides.
 	UnsignedInt m_logicRateSampleMs;		///< wall clock the current logic rate sample started at, 0 for none
 	UnsignedInt m_logicRateSampleFrame;	///< logic frame it started on
 	RateReading m_measuredLogicFps;			///< the rate countdowns divide by, 0 shown before there is one
   Bool m_quitting;  ///< true when we need to quit the game
 	Bool m_isActive;	///< app has OS focus.
+	UnsignedInt m_focusLosses;
 
 };
 inline void GameEngine::setQuitting( Bool quitting ) { m_quitting = quitting; }

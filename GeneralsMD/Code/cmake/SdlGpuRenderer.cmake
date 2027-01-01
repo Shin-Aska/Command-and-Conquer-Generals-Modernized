@@ -17,6 +17,8 @@
 # No engine, input, audio, video-decoder or native Direct3D target belongs here.
 include_guard(GLOBAL)
 
+option(ZH_SDL_GPU_USE_VULKAN_EXTENSIONS "Use the project's SDL Vulkan extensions when available" ON)
+
 function(zh_add_shader_generators)
   # Header-only users need native layouts/policies without building a GPU backend.
   add_library(sdlgpu_headers INTERFACE)
@@ -64,8 +66,26 @@ endfunction()
 function(zh_add_sdl_gpu_renderer)
   zh_add_sdl_gpu_dependencies()
   set(_sdl_native ${CMAKE_CURRENT_SOURCE_DIR}/GameEngineDevice/Source/Renderer/SDL3)
+  # Only the three cells used by the procedural shrubs are needed by the
+  # native renderer. The standalone preview also uses these without a VFS.
+  set(shrub_atlas "${CMAKE_CURRENT_SOURCE_DIR}/Data/Art/Textures/ReforgedFoliage.tga")
+  set(shrub_script "${CMAKE_CURRENT_SOURCE_DIR}/cmake/ShrubTiles.cmake")
+  set(shrub_tiles "${CMAKE_CURRENT_BINARY_DIR}/sdlgpu-sidecar/ShrubTiles.inc")
+  add_custom_command(OUTPUT "${shrub_tiles}"
+    COMMAND "${CMAKE_COMMAND}" "-DATLAS=${shrub_atlas}" "-DOUT=${shrub_tiles}"
+            -P "${shrub_script}"
+    DEPENDS "${shrub_atlas}" "${shrub_script}" VERBATIM)
   # This is the single native implementation source list, shared with target-only builds.
   add_library(sdlgpu STATIC
+    ${_sdl_native}/Backend/SdlGpuDevice.cpp
+    ${_sdl_native}/VegetationCover.cpp "${shrub_tiles}"
+    ${_sdl_native}/VegetationPlants.cpp
+    ${_sdl_native}/VegetationPlanting.cpp
+    ${_sdl_native}/VegetationEvents.cpp
+    ${_sdl_native}/VegetationGpu.cpp
+    ${_sdl_native}/FireVolume.cpp
+    ${_sdl_native}/VegetationTypes.cpp
+    ${_sdl_native}/VegetationSurface.cpp
     ${_sdl_native}/SdlCreationLog.cpp
     ${_sdl_native}/SdlGpuFrame.cpp
     ${_sdl_native}/SdlGpuFrameBatch.cpp
@@ -74,7 +94,6 @@ function(zh_add_sdl_gpu_renderer)
     ${_sdl_native}/SdlGpuFrameSunShadow.cpp
     ${_sdl_native}/SdlGpuStorage.cpp
     ${_sdl_native}/SdlHardwareRayTracing.cpp
-    ${_sdl_native}/SdlHardwareSunShadow.cpp
     ${_sdl_native}/SdlPipelineCache.cpp
     ${_sdl_native}/SdlPostAtmosphere.cpp
     ${_sdl_native}/SdlPostDistortion.cpp
@@ -84,7 +103,6 @@ function(zh_add_sdl_gpu_renderer)
     ${_sdl_native}/SdlPostShader.cpp
     ${_sdl_native}/SdlProgramCache.cpp
     ${_sdl_native}/SdlSceneCapture.cpp
-    ${_sdl_native}/SdlWaterRayFilter.cpp
     ${_sdl_native}/SdlWaterRayShader.cpp)
   add_library(ZH::SdlGpu ALIAS sdlgpu)
   set_target_properties(sdlgpu PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED YES)
@@ -94,19 +112,36 @@ function(zh_add_sdl_gpu_renderer)
     PRIVATE engineshader ffshader ${CMAKE_DL_LIBS})
   if(ZH_SDL_GPU_DRIVER STREQUAL "vulkan")
     target_compile_definitions(sdlgpu PRIVATE ZH_SDL_GPU_VULKAN=1)
-    if(_zh_vulkan_sidecar)
-      target_compile_definitions(sdlgpu PRIVATE ZH_SDL_GPU_VULKAN_SIDECAR=1)
-      set_property(TARGET sdlgpu PROPERTY ZH_SDL_GPU_HAS_VULKAN_SIDECAR TRUE)
-    endif()
   else()
     target_compile_definitions(sdlgpu PRIVATE ZH_SDL_GPU_METAL=1)
+  endif()
+  # The frame and adapter use the same interface for patched Vulkan, stock SDL and Metal.
+  if(_zh_vulkan_sidecar AND ZH_SDL_GPU_USE_VULKAN_EXTENSIONS)
+    set_property(TARGET sdlgpu PROPERTY ZH_SDL_GPU_HAS_VULKAN_SIDECAR TRUE)
+    target_compile_definitions(sdlgpu PRIVATE ZH_SDL_GPU_VULKAN_SIDECAR=1)
+    target_sources(sdlgpu PRIVATE
+      ${_sdl_native}/Backend/SdlVulkanExtensions.cpp
+      ${_sdl_native}/Backend/SdlVulkanWaterRays.cpp
+      ${_sdl_native}/Backend/SdlHardwareSunShadow.cpp
+      ${_sdl_native}/Backend/SdlWaterRayFilter.cpp)
+  else()
+    target_sources(sdlgpu PRIVATE ${_sdl_native}/Backend/SdlGpuFallback.cpp)
   endif()
   add_executable(sdlgpu_standalone_smoke ${CMAKE_CURRENT_SOURCE_DIR}/Tests/SdlGpuStandaloneSmoke.cpp)
   target_link_libraries(sdlgpu_standalone_smoke PRIVATE sdlgpu)
   set_target_properties(sdlgpu_standalone_smoke PROPERTIES CXX_STANDARD 17)
   add_test(NAME sdlgpu_standalone_smoke COMMAND sdlgpu_standalone_smoke)
+  add_test(NAME sdlgpu_backend_selection COMMAND sdlgpu_standalone_smoke
+    --check-extensions $<BOOL:$<TARGET_PROPERTY:sdlgpu,ZH_SDL_GPU_HAS_VULKAN_SIDECAR>>)
+  set_tests_properties(sdlgpu_backend_selection PROPERTIES ENVIRONMENT
+    "ZH_HARDWARE_SUN_SHADOW=1;ZH_HARDWARE_WATER_REFLECTIONS=0;ZH_HARDWARE_WATER_PATH_TRACING=1")
   if(ZH_PLATFORM_WINDOWS AND NOT ZH_TARGET_WINDOWS_ARM64)
     add_test(NAME sdlgpu_vulkan_device_smoke COMMAND sdlgpu_standalone_smoke --gpu)
+  endif()
+
+  # Standalone only. Also available when configuring with ZH_SDL_GPU_ONLY.
+  if(ZH_SDL_GPU_DRIVER STREQUAL "vulkan" AND (ZH_PLATFORM_LINUX OR ZH_PLATFORM_WINDOWS))
+    add_subdirectory(Tools/vegetation_gpu EXCLUDE_FROM_ALL)
   endif()
 endfunction()
 
@@ -135,7 +170,8 @@ function(zh_add_sdl_gpu_dependencies)
   if(_zh_vulkan_sidecar)
     # Only an already-patched SDL implementation consumes these optional project sidecars.
     # Vanilla SDL remains untouched and builds the ordinary Vulkan backend without them.
-    foreach(_sidecar SDL_gpu_vulkan_rayquery.h SDL_gpu_vulkan_rayquery.inc
+    foreach(_sidecar SDL_gpu_vulkan_pipeline_cache.inc SDL_gpu_vulkan_rayquery.h SDL_gpu_vulkan_rayquery.inc
+                     SDL_gpu_vulkan_particles.h SDL_gpu_vulkan_particles.inc
                      SDL_gpu_vulkan_water_ray_filter.h SDL_gpu_vulkan_water_ray_filter.inc)
       configure_file("${LIBSRC}/${_sidecar}" "${LIBSRC}/SDL3/src/gpu/vulkan/${_sidecar}" COPYONLY)
       # A narrow include root avoids Libraries/Source/debug shadowing libstdc++'s debug headers.
@@ -193,7 +229,8 @@ function(zh_add_sdl_gpu_dependencies)
   target_link_libraries(sdl3_shadercross PUBLIC SDL3::SDL3-static PRIVATE spirv-cross-c)
 
   # HLSL to SPIR-V to what a device takes, behind the one function that names the HLSL front end.
-  add_library(sdl3shadercompile STATIC ${WW}/WW3D2/sdl3shadercompile.cpp ${WW}/WW3D2/sdl3storage.cpp)
+  add_library(sdl3shadercompile STATIC ${WW}/WW3D2/sdl3shadercompile.cpp
+    ${WW}/WW3D2/sdl3shadercache.cpp ${WW}/WW3D2/sdl3storage.cpp)
   target_include_directories(sdl3shadercompile PUBLIC ${WW}/WW3D2)
   target_link_libraries(sdl3shadercompile PUBLIC SDL3::SDL3-static
     PRIVATE sdl3_shadercross glslang::glslang glslang::glslang-default-resource-limits)

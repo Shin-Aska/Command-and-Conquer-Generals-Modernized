@@ -84,7 +84,9 @@ static void setTitleOfWindow( const char *utf8Title )
 	* made until the player list exists. */
 static Bool canPostQuitMessage( void )
 {
-	return TheMessageStream != NULL && ThePlayerList != NULL && ThePlayerList->getLocalPlayer() != NULL;
+	// Blocking movies pump OS events but cannot dispatch a queued quit message.
+	return !(TheGlobalData && TheGlobalData->m_isBreakableMovie) &&
+		TheMessageStream != NULL && ThePlayerList != NULL && ThePlayerList->getLocalPlayer() != NULL;
 }
 
 // WinMain.cpp's, defined in PosixMain.cpp: the window W3DDevice draws into, and whether it is borderless.

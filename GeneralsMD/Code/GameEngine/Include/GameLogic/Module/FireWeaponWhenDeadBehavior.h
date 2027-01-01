@@ -95,6 +95,11 @@ public:
 	// DamageModuleInterface
 	virtual void onDie( const DamageInfo *damageInfo );
 
+	const WeaponTemplate *getActiveDeathWeapon() const
+	{
+		return isUpgradeActive() ? getFireWeaponWhenDeadBehaviorModuleData()->m_deathWeapon : NULL;
+	}
+
 protected:
 
 	virtual void upgradeImplementation()

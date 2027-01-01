@@ -9,6 +9,7 @@ struct Statistics {
     uint64_t BufferBytes=0, ArrayBytes=0, DeviceGeneration=0;
     unsigned Capacity=0, MaximumEvaluated=0, PipelineVariants=0;
 };
+bool Prewarm(const SdlGpuParticlesContext &context);
 bool Supported(const SdlGpuParticlesContext &context);
 using FlushHook = bool (*)(SdlGpuFrame *);
 // Optional owning flush policy; nullptr uses Frame.Flush. Empty/discarded

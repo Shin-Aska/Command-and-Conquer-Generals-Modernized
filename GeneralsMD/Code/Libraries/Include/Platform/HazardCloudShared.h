@@ -25,6 +25,7 @@ struct RendererStats {
     unsigned activeBodies = 0, interactionUploads = 0;
     float maxDisturbance = 0;
     unsigned bakes = 0, frames = 0;
+    unsigned heatPasses = 0; // this frame, including a half-resolution displacement pass
     // Active sources in the visible snapshot, unfinished material slices, and
     // the largest injection allowance actually consumed since initialization.
     unsigned bakedSources = 0, pendingSlices = 0, maxSlicesPerFrame = 0;

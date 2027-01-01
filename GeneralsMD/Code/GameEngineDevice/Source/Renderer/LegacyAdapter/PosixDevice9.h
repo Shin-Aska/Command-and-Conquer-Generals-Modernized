@@ -45,6 +45,7 @@ namespace RigidOrderedRanges {struct Shared;struct Range;}
 
 #ifndef POSIXDEVICE9_H
 #define POSIXDEVICE9_H
+#include "Platform/Skinning.h"
 
 #include "Platform/RendererCapabilities.h"
 #include "Platform/RenderLighting.h"
@@ -70,6 +71,7 @@ struct SdlGpuParticlesContext;
 class SdlGpuFrame;
 class SdlPipelineCache;
 class SdlProgramCache;
+namespace veg { class SceneRenderer; }
 class SdlResourceMirrors;
 class SdlSamplerCache;
 namespace SunShadow { struct InstancedCasterRun; }
@@ -334,6 +336,10 @@ public:
 	// Standalone preview only; injects exact sampled inputs for the currently bound target.
 	bool Inject_Water_Snapshot(const std::vector<uint8_t> &bgra, const std::vector<float> &depth);
 	SdlResourceMirrors * Get_Mirrors() const { return Mirrors; }
+	const D3DVIEWPORT9 &Raster_Viewport() const { return Viewport; }
+	std::shared_ptr<veg::SceneRenderer> Vegetation;
+	std::shared_ptr<Skinning::GpuCache> Skins;
+	Skinning::Binding SkinBinding;
 	/// Draws recorded on the GPU, and the draws refused, by reason.
 	unsigned int Draws_Recorded() const { return DrawsRecorded; }
 	unsigned int Main_Water_Draws_Recorded() const { return MainWaterDrawsRecorded; }
@@ -603,6 +609,9 @@ protected:
 	static void Capture_Report();
 	/// PERF1's timing aid (PosixDevice9Timing.cpp): ZH_GPU_TIMING="delay,count", ZH_GPU_TIMING_SYNC=1.
 	static bool Timing_Is_Asked();
+	static bool Timing_Defers_Log();
+	static void Timing_Water_Draw(bool river, bool mainLevel, bool scaled, bool events,
+		unsigned programs, unsigned pipelines);
 	void Timing_Frame_Start();
 	void Timing_Present(double present_ms, unsigned int draws);
 	static void Timing_Report();

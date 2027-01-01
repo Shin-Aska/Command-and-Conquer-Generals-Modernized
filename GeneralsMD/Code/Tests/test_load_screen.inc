@@ -26,6 +26,10 @@ TEST(load_screen_waits_for_save_snapshots_even_without_render_preloading)
 	const LoadScreenTransition shell = {TRUE, TRUE, FALSE};
 	CHECK(!screenless.deferForSave(TRUE, FALSE));
 	CHECK(!shell.deferForSave(TRUE, FALSE));
+	CHECK(!shell.refreshDuringFade(FALSE, FALSE));
+	const LoadScreenTransition title = {TRUE, TRUE, TRUE};
+	CHECK(title.refreshDuringFade(FALSE, FALSE));
+	CHECK(!title.refreshDuringFade(FALSE, TRUE));
 }
 
 TEST(load_screen_and_score_screen_call_teams_by_one_number)

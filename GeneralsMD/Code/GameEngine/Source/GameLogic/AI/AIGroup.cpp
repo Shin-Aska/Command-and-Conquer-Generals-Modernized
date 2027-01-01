@@ -35,6 +35,7 @@
 #include "Common/BuildAssistant.h"
 #include "Common/CRCDebug.h"
 #include "Common/GlobalData.h"
+#include "Common/NameKeyGenerator.h"
 #include "Common/Player.h"
 #include "Common/SpecialPower.h"
 #include "Common/ThingTemplate.h"
@@ -3833,6 +3834,15 @@ Bool AIGroup::mayPlayerSell( const Object *obj )
 		return FALSE;
 	if( obj->testScriptStatusBit( OBJECT_STATUS_SCRIPT_UNSELLABLE ) || obj->isDisabledByType( DISABLED_SUBDUED ) )
 		return FALSE;
+
+	// The stock Supply Drop Zones get Sell from the countdown panel and
+	// have no CommandSet. Respect an explicit set on a modded building.
+	if( obj->getCommandSetString().isEmpty() && obj->isKindOf( KINDOF_FS_SUPPLY_DROPZONE ) &&
+			obj->isKindOf( KINDOF_STRUCTURE ) && !obj->isKindOf( KINDOF_TECH_BUILDING ) )
+	{
+		static const NameKeyType ocl = NAMEKEY( "OCLUpdate" );
+		return obj->findUpdateModule( ocl ) != NULL;
+	}
 
 	const CommandSet *commandSet = TheCommandStore->findCommandSet( obj->getCommandSetString() );
 	if( commandSet == NULL )

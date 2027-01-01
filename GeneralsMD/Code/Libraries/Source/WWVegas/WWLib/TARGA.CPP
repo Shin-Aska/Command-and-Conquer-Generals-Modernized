@@ -1030,73 +1030,51 @@ TGA2Extension *Targa::GetExtension(void)
 ****************************************************************************/
 
 long Targa::DecodeImage()
-	{
-	char          *image;
-	char          *color;
-	unsigned char count;
-	unsigned char depth;
-	unsigned long pixel_count;
-	unsigned long size;
-	unsigned long c,i;
-	long          error = 0;
-
-	/* Initialize */
-	image = mImage;
-
-	/* Compute pixel depth in bytes. */
-	depth = TGA_BytesPerPixel(Header.PixelDepth);
-
-	/* Total number of pixels compressed in this image. */
-	pixel_count = (Header.Width * Header.Height);
-
-	while ((pixel_count > 0) && !error)
-		{
- 		/* Read count. */
-		if (File_Read(&count, 1) == 1)
-			{
-			/* If bit 8 of the count is set then we have a run of pixels,
-			 * otherwise the data is raw pixels.
-			 */
-			if (count & 0x80)
-				{
-				count &= 0x7F;
-				count++;
-
-				/* Read in run pixel. */
-				if (File_Read(image, depth) == depth)
-					{
-					color = image;
-					image += depth;
-
-					/* Repeat the pixel for the run count in the image buffer. */
-					for (c = 1; c < count; c++)
-						for (i = 0; i < depth; i++)
-							*image++ = *(color + i);
-					}
-				else
-					error = TGAERR_READ;
-				}
-			else
-				{
-				count++;
-				size = (count * depth);
-
-				/* Read in raw pixels. */
-				if ((unsigned)File_Read(image, size) == size)
-					image += size;
-				else
-					error = TGAERR_READ;
-				}
-
-			/* Adjust the pixel count. */
-			pixel_count -= count;
+{
+	// High-resolution HUD sheets contain hundreds of thousands of RLE
+	// packets. Read blocks instead of going to the file twice per packet.
+	// Load closes the file after the image, so read-ahead can include the footer.
+	char block[16 * 1024];
+	int next = 0, end = 0;
+	auto readBytes = [&](void *destination, int bytes) {
+		char *out = static_cast<char *>(destination);
+		while (bytes > 0) {
+			if (next == end) {
+				end = File_Read(block, sizeof(block));
+				if (end <= 0) return false;
+				next = 0;
 			}
-		else
-			error = TGAERR_READ;
+			const int n = bytes < end - next ? bytes : end - next;
+			memcpy(out, block + next, n);
+			out += n;
+			next += n;
+			bytes -= n;
 		}
+		return true;
+	};
 
-	return (error);
+	const int depth = TGA_BytesPerPixel(Header.PixelDepth);
+	if (depth <= 0 || Header.Width <= 0 || Header.Height <= 0) return TGAERR_READ;
+	int remaining = Header.Width * Header.Height;
+	char *image = mImage;
+	while (remaining > 0) {
+		unsigned char packet;
+		if (!readBytes(&packet, 1)) return TGAERR_READ;
+		const int count = (packet & 0x7f) + 1;
+		if (count > remaining) return TGAERR_READ;
+
+		if (packet & 0x80) {
+			if (!readBytes(image, depth)) return TGAERR_READ;
+			for (int i = 1; i < count; ++i)
+				memcpy(image + i * depth, image, depth);
+		} else if (!readBytes(image, count * depth)) {
+			return TGAERR_READ;
+		}
+		image += count * depth;
+		remaining -= count;
 	}
+	return 0;
+}
 
 
 /****************************************************************************

@@ -52,6 +52,7 @@
 #include "Common/ThingTemplate.h"
 #include "GameLogic/Object.h"
 #include "GameLogic/GameLogic.h"
+#include "GameClient/Display.h"
 #include "GameClient/Drawable.h"
 #include "GameClient/ObserverCamera.h"
 #include "GameClient/ParticleSys.h"
@@ -60,6 +61,8 @@
 #include "GameClient/View.h"
 #include "W3DDevice/GameClient/HeightMap.h"
 #include "W3DDevice/GameClient/W3DScene.h"
+#include "W3DDevice/GameClient/W3DModelLOD.h"
+#include "W3DDevice/GameClient/FloodPhysics.h"
 #include "W3DDevice/GameClient/W3DWater.h"
 #include "W3DDevice/GameClient/TerrainTex.h"
 #include "W3DDevice/GameClient/W3DInGameUI.h"
@@ -80,6 +83,7 @@
 #include "WW3D2/dx8renderer.h"
 #include "WW3D2/hlod.h"
 #include "WW3D2/mesh.h"
+#include "WW3D2/automeshlod.h"
 #include "WW3D2/meshmdl.h"
 #include "WW3D2/sortingrenderer.h"
 #include "WW3D2/dx8wrapper.h"
@@ -528,9 +532,17 @@ void RTS3DScene::Remove_Render_Object(RenderObjClass * obj)
 	SimpleSceneClass::Remove_Render_Object(obj);
 }
 
+// A map's instances share prototypes by name. Drop their measurements with the scene.
+static std::map<std::string, W3DModelLOD::Profile, std::less<> > &modelLODProfiles()
+{
+	static std::map<std::string, W3DModelLOD::Profile, std::less<> > profiles;
+	return profiles;
+}
+
 void RTS3DScene::Remove_All_Render_Objects(void)
 {
 	m_visibleObjects.clear();
+	modelLODProfiles().clear();
 	SimpleSceneClass::Remove_All_Render_Objects();
 }
 
@@ -559,82 +571,104 @@ static Bool posedPartsInView(RenderObjClass *robj, CameraClass *camera)
   * a bone lookup reads changes with the level drawn.  A single-level model, every retail one, is
   * left alone.
   *
-  * A model standing on a limit flipped as the camera only turned, so a level is left only past a
-  * margin: a coarser one is taken once the area is LOD_SCREEN_SIZE_MARGIN under its limit, and the
-  * level drawn is kept until the area is that much over the level's own, so a coarse level can
-  * draw 20% of area past the limit its art gives.  20% of the area is about 10% of the distance.  The drawn level supplies the hysteresis.
-  * An active attachment can require a finer level.
+  * To avoid flicker on camera turns, hold the drawn level within 20% of the area limit.
+  * An active attachment can require a finer level. Dense models without authored limits
+  * use their projected pixel area and each level's triangle count.
   *
-  * No level is drawn coarser than the coarsest that keeps the model whole (wholeLODFloor): a level the
-  * art kit built without the model's body would show a roof floating over the ground.  The Full Detail
-  * at Distance option draws the full model at every distance. */
+  * No level is drawn coarser than the coarsest that keeps the model whole (lowestWhole): a level the
+  * art kit built without the model's body would show a roof floating over the ground.  The Full Geometry option draws the full model at every distance. */
 //=============================================================================
-static const Real LOD_SCREEN_SIZE_MARGIN = 0.2f;
-
-static Int coarsestLODHolding(HLodClass *hlod, Int count, Real area)
+/** Count all meshes. Only rigid meshes have comparable areas and bounds in their own bone's space. */
+static W3DModelLOD::Level measureLevel(HLodClass *hlod, Int lod)
 {
-	Int lod = 0;
-	while (lod < count - 1 && hlod->Get_Max_Screen_Size(lod) < area)
-		++lod;
-	return lod;
-}
-
-/** The triangle surface of one level's rigid meshes, in their own space, which a bone's turn does not
-  * change.  A skin's vertices sit in its bones' spaces, so skins are left out of every level alike. */
-static Real lodSurface(HLodClass *hlod, Int lod)
-{
-	Real surface = 0.0f;
+	W3DModelLOD::Level level;
 	for (Int i = 0; i < hlod->Get_Lod_Model_Count(lod); ++i) {
 		RenderObjClass *part = hlod->Peek_Lod_Model(lod, i);
 		if (part == NULL || part->Class_ID() != RenderObjClass::CLASSID_MESH)
 			continue;
 		MeshModelClass *model = ((MeshClass *)part)->Peek_Model();
-		if (model == NULL || model->Get_Flag(MeshGeometryClass::SKIN) || model->Get_Vertex_Count() <= 0)
+		if (model == NULL || model->Get_Vertex_Count() <= 0 || model->Get_Polygon_Count() <= 0)
+			continue;
+		level.triangles += model->Get_Polygon_Count();
+		level.vertices += model->Get_Vertex_Count();
+		if (model->Get_Flag(MeshGeometryClass::SKIN))
 			continue;
 		const TriIndex *tris = model->Get_Polygon_Array();
 		const Vector3 *verts = model->Get_Vertex_Array();
 		const Int vertCount = model->Get_Vertex_Count();
 		if (tris == NULL || verts == NULL)
 			continue;
+		AABoxClass box;
+		model->Get_Bounding_Box(&box);
+		if (box.Extent.X * box.Extent.Y * box.Extent.Z > level.volume()) {
+			level.bodyBone = hlod->Get_Lod_Model_Bone(lod, i);
+			for (Int axis = 0; axis < 3; ++axis) {
+				level.extent[axis] = box.Extent[axis];
+				level.center[axis] = box.Center[axis];
+			}
+		}
 		for (Int t = 0; t < model->Get_Polygon_Count(); ++t) {
-			if (tris[t].I >= vertCount || tris[t].J >= vertCount || tris[t].K >= vertCount)
+			if (unsigned(tris[t].I) >= unsigned(vertCount) || unsigned(tris[t].J) >= unsigned(vertCount)
+				|| unsigned(tris[t].K) >= unsigned(vertCount))
 				continue;
 			Vector3 cross;
 			Vector3::Cross_Product(verts[tris[t].J] - verts[tris[t].I], verts[tris[t].K] - verts[tris[t].I], &cross);
-			surface += 0.5f * cross.Length();
+			level.surface += 0.5f * cross.Length();
 		}
 	}
-	return surface;
+	return level;
 }
 
 /** HLodClass::Whole_LOD_Floor for a model, measured once per model name: every copy of a name is made
   * from the one prototype, and the archives a run mounts do not change under it.  Hidden parts count
   * as the art has them, so the floor is the same for every copy.  A model with no name is one put
   * together at run time, not the art kits', and keeps every level. */
-static Int wholeLODFloor(HLodClass *hlod, Int count)
+static const W3DModelLOD::Profile &modelLODProfile(HLodClass *hlod, Int count)
 {
-	// ponytail: keyed by name, so a prototype reloaded under its name with other art keeps the old
-	// floor; no path does that within a run today
-	static std::map<std::string, Int, std::less<> > floors;
+	static const W3DModelLOD::Profile unnamed;
 	const char *name = hlod->Get_Name();
 	if (name == NULL || name[0] == 0)
-		return 0;
-	std::map<std::string, Int, std::less<> >::const_iterator found = floors.find(name);
-	if (found != floors.end())
+		return unnamed;
+	auto &profiles = modelLODProfiles();
+	const auto found = profiles.find(name);
+	if (found != profiles.end() && found->second.levelCount == count)
 		return found->second;
+	W3DModelLOD::Profile &profile = profiles[name];
+	profile = W3DModelLOD::Profile();
+	profile.levelCount = count;
+	const W3DModelLOD::Level full = measureLevel(hlod, count - 1);
 	std::vector<float> surfaces(count);
-	for (Int lod = 0; lod < count; ++lod)
-		surfaces[lod] = lodSurface(hlod, lod);
-	const Int lowest = HLodClass::Whole_LOD_Floor(&surfaces[0], count);
-	if (lowest > 0)
+	surfaces.back() = full.surface;
+	if (full.dense()) {
+		profile.triangles.resize(count);
+		profile.triangles.back() = full.triangles;
+	}
+	for (Int lod = 0; lod < count - 1; ++lod) {
+		const W3DModelLOD::Level level = measureLevel(hlod, lod);
+		surfaces[lod] = level.surface;
+		if (full.dense()) {
+			profile.triangles[lod] = level.triangles;
+			if (level.triangles == 0)
+				profile.lowest = lod + 1;
+			else if (level.keepsBody(full))
+				surfaces[lod] = full.surface;
+		}
+	}
+	profile.lowest = std::max(profile.lowest, HLodClass::Whole_LOD_Floor(surfaces.data(), count));
+	if (profile.lowest > 0)
 		DEBUG_LOG(("LOD FLOOR %s draws level %d and finer: level %d keeps %.2f of the full surface\n", name,
-			lowest, lowest - 1, surfaces[lowest - 1] / surfaces[count - 1]));
-	floors[name] = lowest;
-	return lowest;
+			profile.lowest, profile.lowest - 1, full.surface > 0 ? surfaces[profile.lowest - 1] / full.surface : 0.0f));
+	return profile;
+}
+
+int W3DModelLOD::lowestWhole(HLodClass *model)
+{
+	const Int count = model ? model->Get_LOD_Count() : 0;
+	return count > 1 ? modelLODProfile(model, count).lowest : 0;
 }
 
 /** Every pass, on every model in the scene, seen or not: no level under the floor, and the full level
-  * under Full Detail at Distance.  The sun's map and the water's mirror draw models the main camera
+  * under Full Geometry.  The sun's map and the water's mirror draw models the main camera
   * does not see, at the level they hold, and a new HLodClass holds its coarsest. */
 static void keepLODWhole(RenderObjClass *robj)
 {
@@ -644,38 +678,38 @@ static void keepLODWhole(RenderObjClass *robj)
 	const Int count = hlod->Get_LOD_Count();
 	if (count < 2)
 		return;
-	const Int lowest = TheGlobalData->m_fullDetailAtDistance ? count - 1 : wholeLODFloor(hlod, count);
+	const Int lowest = TheGlobalData->m_modelDetail == AutoMeshLOD::FullGeometry ? count - 1 : W3DModelLOD::lowestWhole(hlod);
 	const Int drawn = hlod->Get_LOD_Level();
 	const Int lod = hlod->Get_LOD_With_Required_Bone(std::max(drawn, lowest));
 	if (lod != drawn)
 		hlod->Set_LOD_Level(lod);
 }
 
-static void chooseLODByScreenSize(RenderObjClass *robj, CameraClass &camera)
+static void chooseLODByScreenSize(RenderObjClass *robj, CameraClass &camera, Real displayPixels)
 {
 	if (robj->Class_ID() != RenderObjClass::CLASSID_HLOD)
 		return;
 	HLodClass *hlod = (HLodClass *)robj;
 	const Int count = hlod->Get_LOD_Count();
-	if (count < 2)
+	if (count < 2) {
+		if (hlod->Has_Dense_Geometry()) {
+			const float radius = hlod->Get_Bounding_Sphere().Radius;
+			const float pixelsPerUnit = radius > 0 ? std::sqrt(hlod->Get_Screen_Size(camera) * displayPixels / WWMATH_PI) / radius : 0;
+			hlod->Select_Detail(pixelsPerUnit, TheGlobalData->m_modelDetail);
+		}
 		return;
-	// Options > Graphics, Full Detail at Distance: the full model at every distance
-	if (TheGlobalData->m_fullDetailAtDistance) {
+	}
+	// Options > Graphics, Full Geometry: the full model at every distance
+	if (TheGlobalData->m_modelDetail == AutoMeshLOD::FullGeometry) {
 		hlod->Set_LOD_Level(count - 1);
 		return;
 	}
-	const Int lowest = wholeLODFloor(hlod, count);
+	const W3DModelLOD::Profile &profile = modelLODProfile(hlod, count);
 	const Real area = hlod->Get_Screen_Size(camera);
 	const Int drawn = hlod->Get_LOD_Level();
-	// the coarsest level with the margin to spare, and the coarsest one still holding the area
-	// stretched by the margin; the second is never finer than the first, and neither coarser than a
-	// level that keeps the model whole
-	const Int withRoom = std::max(lowest, coarsestLODHolding(hlod, count, area / (1.0f - LOD_SCREEN_SIZE_MARGIN)));
-	const Int stretched = std::max(lowest, coarsestLODHolding(hlod, count, area / (1.0f + LOD_SCREEN_SIZE_MARGIN)));
-	const Int preferred = std::min(std::max(drawn, stretched), withRoom);	// stretched <= withRoom; C++14 has no std::clamp
-	const Int lod = hlod->Get_LOD_With_Required_Bone(preferred);
-	if (lod != drawn)
-		hlod->Set_LOD_Level(lod);
+	const Int preferred = profile.select(count, drawn, area, displayPixels,
+		[hlod](Int level) { return hlod->Get_Max_Screen_Size(level); });
+	hlod->Transition_LOD(hlod->Get_LOD_With_Required_Bone(preferred));
 }
 
 /** Visibility_Check's walk is a linked list of objects scattered over the heap, most of them off the
@@ -744,6 +778,7 @@ void RTS3DScene::Visibility_Check(CameraClass * camera)
 	const bool replaceClouds = mod.replaceCloudOverlays(
 		!TheGlobalData->m_classicGraphics && CloudMapTerrainTextureClass::tilesPerRepeat() > 1);
 	const auto replacedOverlay = [=,&mod](RenderObjClass *model) {
+		if (FloodPhysics::replaces(model)) return true;
 		if (modernWater && mod.water != Mods::WaterRendering::Preserve &&
 			TheWaterRenderObj->replacesFordReflection(model)) return true;
 		if (replaceClouds && Mods::isReduxCloudOverlay(model->Get_Name())) return true;
@@ -821,6 +856,9 @@ void RTS3DScene::Visibility_Check(CameraClass * camera)
 	}
 	else
 	{
+		MeshClass::Enable_Tree_Canopies(TheGlobalData->m_enhancedTrees && !TheGlobalData->m_classicGraphics);
+		HLodClass::Begin_Detail_View();
+		const Real displayPixels = TheDisplay ? Real(TheDisplay->getWidth()) * TheDisplay->getHeight() : 0.0f;
 		// whether this frame can draw an own unit's glass, which an enemy fading into its cloak needs too
 		Drawable::noteStealthCloakDrawn( RenderEffects::DrawEffectsAvailable()
 			&& RenderEffects::TakesDrawEffect( DRAW_EFFECT_CLOAK ) );
@@ -919,7 +957,7 @@ void RTS3DScene::Visibility_Check(CameraClass * camera)
 
 			// the main pass only: a reflection draws the level this camera chose
 			if (robj->Is_Really_Visible())
-				chooseLODByScreenSize(robj, *camera);
+				chooseLODByScreenSize(robj, *camera, displayPixels);
 		}
 	}
 
@@ -1024,10 +1062,12 @@ static unsigned chooseDrawEffect( const Drawable *draw, Bool translucentPass, fl
 	}
 	else if ( draw->getObjectForDraw().hasObject && !draw->isObjectDeadForDraw() )
 	{
-		if ( draw->getObjectForDraw().empDisabled )
-			effect = DRAW_EFFECT_EMP;
-		else if ( draw->getObjectForDraw().outage )
-			effect = DRAW_EFFECT_OUTAGE;
+		const Drawable::ObjectForDraw &state = draw->getObjectForDraw();
+		if ( state.disabledLook != Drawable::ObjectForDraw::ONLINE )
+		{
+			effect = state.disabledLook == Drawable::ObjectForDraw::EMP ? DRAW_EFFECT_EMP : DRAW_EFFECT_OUTAGE;
+			strength = state.disabledStrength;
+		}
 	}
 
 	// A frame the backend would draw the look in nowhere (a screen filter or a mirror holds the
@@ -1452,7 +1492,7 @@ void RTS3DScene::Flush(RenderInfoClass & rinfo)
 	if (m_customPassMode == SCENE_PASS_DEFAULT && Get_Extra_Pass_Polygon_Mode() == EXTRA_PASS_DISABLE && !modernFullMirror)
 	{
 		W3DGroundMarkers_drawOnWater();
-		W3DRallyMarkers_drawOnWater();		// and the rally point's (W3DRallyMarkers)
+		W3DRallyMarkers_drawAfterWater();
 	}
 
 	if (m_customPassMode == SCENE_PASS_DEFAULT && Get_Extra_Pass_Polygon_Mode() == EXTRA_PASS_DISABLE)

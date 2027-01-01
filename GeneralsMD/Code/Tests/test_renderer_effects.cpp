@@ -1,6 +1,8 @@
 // Exact shared model arithmetic, native scene-copy admission and immutable draw policy.
 #include "PosixDevice9.h"
 #include "SdlGpuFrame.h"
+#include "SdlGpuFlushPolicy.h"
+#include "SdlGpuBackend.h"
 #include "Platform/RenderEffects.h"
 #include "Platform/SunShadow.h"
 #include "ffshader.h"
@@ -9,6 +11,7 @@
 #include <SDL3/SDL.h>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <vector>
 static unsigned checks=0,failures=0;
@@ -67,8 +70,9 @@ struct Fixture {
     }
     void end(){Device->End_Post_View(Scope);Device->Finish_Post(true);CHECK(Frame->Flush());Scope=0;}
     void clear(unsigned colour){Frame->Set_Target(Target);Frame->Clear_Back_Buffer(true,true,false,colour,1,0);}
-    void mesh(unsigned effect,const float values[4],bool blend=false,unsigned colour=0xFFCC3300) {
-        set(D3DRS_ALPHABLENDENABLE,blend);set(D3DRS_SRCBLEND,D3DBLEND_SRCALPHA);set(D3DRS_DESTBLEND,D3DBLEND_INVSRCALPHA);
+    void mesh(unsigned effect,const float values[4],bool blend=false,unsigned colour=0xFFCC3300,
+              unsigned destination=D3DBLEND_INVSRCALPHA) {
+        set(D3DRS_ALPHABLENDENABLE,blend);set(D3DRS_SRCBLEND,D3DBLEND_SRCALPHA);set(D3DRS_DESTBLEND,destination);
         Device->Set_Model_Effect(effect,values);
         Vertex v[]={{-2,-2,2,0,0,1,colour,0,1},{6,-2,2,0,0,1,colour,2,1},{-2,6,2,0,0,1,colour,0,-1}};
         const auto recorded=Device->Draws_Recorded();const auto refused=Device->Draw_Refusals();
@@ -97,6 +101,14 @@ static int gpu()
     if(!SDL_Init(SDL_INIT_VIDEO))return 77;
     int result=0;{
         Fixture f;if(!f.create()){std::printf("SKIP GPU: %s\n",SDL_GetError());f.release();SDL_Quit();return 77;}
+        auto *gpu=f.Frame->Device();
+        const bool discrete=SdlGpuBackend::IsDiscrete(gpu);
+        const int vramMiB=SdlGpuBackend::DeviceLocalMemoryMiB(gpu);
+        if(SdlGpuBackend::Features.DeviceLocalMemory)CHECK(!discrete || vramMiB>0);
+        else CHECK(vramMiB==0);
+        const unsigned expectedLimit=SdlGpuFlushPolicy::Select(SDL_GetGPUDeviceDriver(gpu),discrete,
+            SDL_GetSystemRAM(),vramMiB,std::getenv("ZH_GPU_FLUSH_LIMIT"));
+        CHECK(f.Frame->Flush_Limit()==expectedLimit);
         const float numbers[4]={1,1,0.123f,CombinerShader_Pack_Stealth(20,STEALTH_FRONT_SWEEP,false,1.0f)};
         f.begin();CHECK(RenderEffects::DrawEffectsAvailable(f.Device));CHECK(f.Device->Takes_Model_Effect(DRAW_EFFECT_OUTAGE));
         f.mesh(DRAW_EFFECT_NONE,numbers);const auto plain=f.read();CHECK(plain.size()==16*16*4 && plain[(8*16+8)*4+2]==204);f.end();
@@ -104,6 +116,23 @@ static int gpu()
             f.begin();f.mesh(effect,numbers);CHECK(f.read()!=plain);f.end();
             for(unsigned fault:{4u,8u}){f.begin();f.Device->Refuse_Next_Model_For_Test(fault);f.mesh(effect,numbers);CHECK(f.read()==plain);f.end();}
         }
+        // A bright painted panel must stay brighter than grey metal. Only the additive lamp goes dark.
+        const float off[4]={1,1,0.123f,1}, pulse[4]={0.3f,1,0.123f,1}, restored[4]={0.3f,0,0.123f,1};
+        f.begin();
+        f.mesh(DRAW_EFFECT_OUTAGE,off,false,0xFF808080);const auto grey=f.read();
+        f.mesh(DRAW_EFFECT_OUTAGE,off,false,0xFFFFFFFF);const auto white=f.read();
+        CHECK(grey.size()==16*16*4 && white.size()==grey.size());
+        if(grey.size()==16*16*4 && white.size()==grey.size()) {
+            const auto green=(8*16+8)*4+1;
+            CHECK(grey[green]>32 && white[green]>grey[green] && white[green]<200);
+        }
+        f.mesh(DRAW_EFFECT_OUTAGE,pulse,false,0xFFFFFFFF);const auto lit=f.read();CHECK(lit!=white);
+        f.mesh(DRAW_EFFECT_OUTAGE,pulse,true,0xFFFFFFFF,D3DBLEND_ONE);CHECK(f.read()==lit);
+        f.mesh(DRAW_EFFECT_OUTAGE,off,false,0xFFFFFFFF);CHECK(f.read()==white);
+        for(unsigned effect:{DRAW_EFFECT_OUTAGE,DRAW_EFFECT_EMP}) {
+            f.mesh(effect,restored);CHECK(f.read()==plain);
+        }
+        f.end();
         f.begin();CHECK(f.Device->Takes_Model_Effect(DRAW_EFFECT_CLOAK)); // allocation alone must not copy old colour
         f.clear(0xFF2060A0);f.mesh(DRAW_EFFECT_CLOAK,numbers,true);const auto blue=f.read();CHECK(blue!=plain);
         CHECK(blue.size()==plain.size() && blue[(8*16+8)*4]>16);
@@ -148,7 +177,12 @@ static int gpu()
             const auto mirror=f.Device->Begin_Post_View(true,1,100,true);
             CHECK(!f.Device->Takes_Model_Effect(DRAW_EFFECT_CLOAK));f.Device->End_Post_View(mirror);
             CHECK(f.Device->Takes_Model_Effect(DRAW_EFFECT_CLOAK));
-            CHECK(SunShadow::Begin(f.Device,16));CHECK(!f.Device->Takes_Model_Effect(DRAW_EFFECT_CLOAK));CHECK(SunShadow::End(f.Device));
+            const bool shadow = SunShadow::Begin(f.Device,16);
+            CHECK(shadow == SdlGpuBackend::Features.MappedSunShadows);
+            if(shadow) {
+                CHECK(!f.Device->Takes_Model_Effect(DRAW_EFFECT_CLOAK));
+                CHECK(SunShadow::End(f.Device));
+            }
             CHECK(f.Device->Takes_Model_Effect(DRAW_EFFECT_CLOAK));
             f.Device->Post_Stand_In(nullptr,nullptr);CHECK(!f.Device->Takes_Model_Effect(DRAW_EFFECT_CLOAK)); // arbitrary/special RTT
             f.Device->Post_Stand_In(standIn,surface);f.Device->End_Post_View(f.Scope);

@@ -152,6 +152,8 @@ enum { TEXTURE_FILTER_MODE_COUNT = 3, TEXTURE_FILTER_ANISOTROPIC = 2 };
 // stores the level; the thickness each level stands for is in OptionsCatalog.cpp.
 enum { SMOKE_LEVEL_COUNT = 3 };
 
+enum { GRASS_OFF, GRASS_LOW, GRASS_MEDIUM, GRASS_HIGH, GRASS_QUALITY_COUNT };
+
 // Classic is the original surface; Modern is the SDL wave and optical surface.
 enum { WATER_STYLE_COUNT = 2 };
 
@@ -186,6 +188,9 @@ enum { SUN_SHAFTS_LEVEL_COUNT = 3 };
 // What colours a health bar: 0 the health, green through red, 1 the owner's player colour.
 enum { HEALTH_BAR_COLORS_COUNT = 2 };
 
+// Automatic follows the graphics mode. Explicit choices apply in either mode.
+enum { RALLY_POINT_AUTO, RALLY_POINT_HIGH_VISIBILITY, RALLY_POINT_THIN, RALLY_POINT_CLASSIC, RALLY_POINT_STYLE_COUNT };
+
 // The in-game interface's layout ("HudLayout", GlobalData m_hudLayout): 0 Classic, today's bar along the
 // bottom, the default; 1 the Red Alert style sidebar down the right with a command strip along the
 // bottom (docs/plans/HUD-SIDEBAR-LAYOUT.md).  HudLayoutForScreen (GameClient/Display.h) places it.
@@ -210,7 +215,25 @@ enum { HUD_LAYOUT_CLASSIC, HUD_LAYOUT_SIDEBAR, HUD_LAYOUT_RETAIL, HUD_LAYOUT_GRI
 inline Bool hudLayoutHasCommandTabs( Int layout ) { return layout != HUD_LAYOUT_RETAIL && layout != HUD_LAYOUT_GRID; }
 
 // The Classic bar's placement within the HUD area. The centered bar is the default.
-enum { HUD_PLACEMENT_CENTERED, HUD_PLACEMENT_SPLIT, HUD_PLACEMENT_COUNT };
+enum { HUD_PLACEMENT_CENTERED, HUD_PLACEMENT_SPLIT, HUD_PLACEMENT_UNIFIED, HUD_PLACEMENT_COUNT };
+
+enum { HUD_ACCENT_PLAYER, HUD_ACCENT_FACTION, HUD_ACCENT_NEUTRAL, HUD_ACCENT_COUNT };
+// Position zero is Auto. Store manual choices as percentages in Options.ini
+// so that adding steps cannot silently change an existing preference.
+enum { HUD_SCALE_MIN = 20, HUD_SCALE_MAX = 200, HUD_SCALE_STEP = 5, HUD_SCALE_COUNT = 38 };
+static_assert( HUD_SCALE_MIN + (HUD_SCALE_COUNT - 2) * HUD_SCALE_STEP == HUD_SCALE_MAX,
+	"The HUD Scale slider must include Auto and both endpoints" );
+inline Int hudScalePercent( Int position )
+{
+	return position > 0 && position < HUD_SCALE_COUNT ? HUD_SCALE_MIN + (position - 1) * HUD_SCALE_STEP : 100;
+}
+inline Int hudScalePosition( Int percent )
+{
+	if( percent <= 0 ) return 0;
+	if( percent <= HUD_SCALE_MIN ) return 1;
+	if( percent >= HUD_SCALE_MAX ) return HUD_SCALE_COUNT - 1;
+	return 1 + (percent - HUD_SCALE_MIN + HUD_SCALE_STEP / 2) / HUD_SCALE_STEP;
+}
 
 // How wide the in-game interface may spread ("HudWidth", GlobalData m_hudWidth), for either layout: 0 the
 // whole screen, the default; 1 a centred 21:9 area, 2 a centred 16:9 one, so a player on a wider screen
@@ -243,6 +266,9 @@ enum { FRAME_RATE_LIMIT_COUNT = 7 };
 /** Pictures a second for a stored FrameRateLimit level.  0 is no cap. */
 extern Int frameRateLimitForLevel( Int level );
 
+enum { BACKGROUND_FRAME_RATE_LIMIT_COUNT = 4 };
+extern Int backgroundFrameRateLimitForLevel( Int level );
+
 /** A catalog combo box's entry for a stored value and back: value minus lo, except FrameRateLimit,
 	 whose box lists the rates fastest first while its levels keep the order they were added in. */
 extern Int optionEntryForValue( const OptionDef& def, Int value );
@@ -253,21 +279,21 @@ extern Int optionValueForEntry( const OptionDef& def, Int entry );
 enum { MISSION_GAME_SPEED_COUNT = 4 };
 
 //-----------------------------------------------------------------------------
-// The Performance / Quality slider on the Graphics page.  One row per graphics setting the Graphics
-// and Effects pages carry, holding what that setting's control shows at each step of the slider:
+// The Performance / Quality slider on the Graphics page. One row per setting it drives
+// across Graphics, Effects, Display and Water, holding what the control shows at each step:
 // step 0 is the fastest picture, the last step the best looking, and a setting that costs little
 // frame time turns up at an earlier step than one that costs much.  The four detail presets are
 // steps on it (TheGraphicsQualityAnchors), so GameLODManager::init takes the presets' values for the
 // GameLOD.ini fields from here too.  A new graphics setting is one more row.
 //
-// Display setup and simulation settings stay out of the slider. Selecting Ultra also
-// switches the page to Modern. Negative entries preserve independent preferences.
+// Render scale changes only the 3D scene. Window size, HUD scale and the simulation
+// stay independent. Ultra requires Modern. Negative entries preserve preferences.
 enum { GRAPHICS_QUALITY_STEPS = 11 };
 
 struct GraphicsQualityRow
 {
 	const char	*control;		///< the control's name in OptionsMenu.wnd, without "OptionsMenu.wnd:"
-	Real				costMs;			///< Direct3D 11 GPU milliseconds a frame the row's last step costs over its first, 0 under the noise
+	Real				costMs;			///< Direct3D 11 GPU ms per frame, last step over first. Zero if unmeasured or under the noise.
 	Int					values[ GRAPHICS_QUALITY_STEPS ];	///< per step: a check box 0 or 1, a combo box its entry, a slider its position
 };
 
@@ -277,8 +303,34 @@ extern const Int TheGraphicsQualityTableCount;
 /** The slider's step for each detail preset, indexed by StaticGameLODLevel: Low, Medium, High, Ultra. */
 extern const Int TheGraphicsQualityAnchors[];
 
+/** Highest selectable slider step. Classic retains the custom steps above High. */
+extern Int maxGraphicsQualityStep( Bool classic );
+
 /** The row for this control, or NULL. */
 extern const GraphicsQualityRow *findGraphicsQualityRow( const char *control );
+/// Later additions inherit the selected preset until the first explicit choice.
+extern const GraphicsQualityRow *inheritedQualityRow( const OptionDef &def );
+
+/** Sampling values for an explicit quality selection. Manual settings are stored independently. */
+struct GraphicsPresetSampling
+{
+	Int msaaLevel;
+	Int waterShading;
+
+	Int valueFor( const GraphicsQualityRow &row, Int step ) const;
+};
+extern GraphicsPresetSampling graphicsPresetSampling( Int step, Int width, Int height, Bool classic );
+
+/** Refresh an older named Modern preset once, using the resolved startup display size.
+	* Returns TRUE when the caller should write the upgraded preferences. */
+extern Bool upgradeGraphicsPreset( UserPreferences &pref );
+extern void markGraphicsPresetCurrent( UserPreferences &pref );
+
+/** Save the live detail settings that Custom must supply in place of a named preset. */
+extern void saveCustomDetailPreferences( UserPreferences &pref );
+
+/** Graphics controls that depend on the loaded map, its drawables or particle templates. */
+extern Bool graphicsOptionLockedInMatch( const OptionDef &def );
 
 /** The effective value of a Modern effect under Classic, or -1 for a shared setting. */
 extern Int classicGraphicsValue( const OptionDef& def );
@@ -286,6 +338,9 @@ extern Bool graphicsQualityRowIsReforged( const GraphicsQualityRow &row );
 
 /** Read a previously saved choice without applying it to the running renderer. */
 extern Int savedOptionValue( const UserPreferences &pref, const OptionDef &def, Int fallback );
+
+/** The Modern choice to compare against on Accept, before Classic forced effects off. */
+extern Int savedModernOptionValue( const UserPreferences &pref, const OptionDef &def, Bool wasClassic );
 
 /** Options.ini -> TheWritableGlobalData, for every row.  A key that is absent leaves the field at
 	* whatever GlobalData's constructor put there, which is off for everything the fork added: a detail

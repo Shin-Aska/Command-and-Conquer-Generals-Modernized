@@ -5,6 +5,7 @@
 #include "PosixDevice9.h"
 #include "PosixResources9.h"
 #include "SdlGpuFrame.h"
+#include "SdlGpuBackend.h"
 #include "SdlConstants.h"
 #include "SdlLegacyPipeline.h"
 #include "SdlProgramCache.h"
@@ -125,7 +126,6 @@ bool PosixDevice9::Sun_Target(SdlTarget &target) const
     return true;
 }
 
-#if defined(ZH_SDL_GPU_VULKAN_SIDECAR)
 
 bool PosixDevice9::Prove_Redundant_Sun_Geometry(const SunShadow::InstancedCasterRun *primary, unsigned primaryCount,
     const SunShadow::InstancedCasterRun *secondary, unsigned secondaryCount, unsigned *reason)
@@ -273,7 +273,6 @@ bool PosixDevice9::Draw_Instanced_Sun_Casters(const SunShadow::InstancedCasterRu
     if (start) TimingDrawMs += double(SDL_GetTicksNS() - start) / 1.0e6;
     return true;
 }
-#endif
 
 void PosixDevice9::Update_Sun_Shadow_Matrix()
 {
@@ -681,24 +680,21 @@ CasterEffect GetCasterEffect(IDirect3DDevice9 *d) {
 void SetSmokeGlow(IDirect3DDevice9 *d,bool g) { if(d) static_cast<PosixDevice9*>(d)->Set_Smoke_Glow(g); }
 bool Begin(IDirect3DDevice9 *device, unsigned size)
 {
-#if defined(ZH_SDL_GPU_VULKAN_SIDECAR)
-    return device && static_cast<PosixDevice9 *>(device)->Begin_Sun_Shadow(size);
-#else
-    return false; // Preserve the existing macOS scene shadows.
-#endif
+    return SdlGpuBackend::Features.MappedSunShadows && device
+        && static_cast<PosixDevice9 *>(device)->Begin_Sun_Shadow(size);
 }
-#if defined(ZH_SDL_GPU_VULKAN_SIDECAR)
 bool RedundantCasterGeometry(IDirect3DDevice9 *device, const InstancedCasterRun *primary, unsigned primaryCount,
     const InstancedCasterRun *secondary, unsigned secondaryCount, unsigned *reason)
 {
-    return device && static_cast<PosixDevice9 *>(device)->Prove_Redundant_Sun_Geometry(primary, primaryCount, secondary, secondaryCount, reason);
+    return SdlGpuBackend::Features.MappedSunShadows && device
+        && static_cast<PosixDevice9 *>(device)->Prove_Redundant_Sun_Geometry(primary, primaryCount, secondary, secondaryCount, reason);
 }
 bool DrawInstancedCasters(IDirect3DDevice9 *device, const InstancedCasterRun *runs, unsigned runCount,
     const float *const *worlds, unsigned instanceCount)
 {
-    return device && static_cast<PosixDevice9 *>(device)->Draw_Instanced_Sun_Casters(runs, runCount, worlds, instanceCount);
+    return SdlGpuBackend::Features.MappedSunShadows && device
+        && static_cast<PosixDevice9 *>(device)->Draw_Instanced_Sun_Casters(runs, runCount, worlds, instanceCount);
 }
-#endif
 bool End(IDirect3DDevice9 *d) { return d && static_cast<PosixDevice9*>(d)->End_Sun_Shadow(); }
 void Clear(IDirect3DDevice9 *d) {
     // A nested view's renderShadowMap starts with Clear, even when Begin will be

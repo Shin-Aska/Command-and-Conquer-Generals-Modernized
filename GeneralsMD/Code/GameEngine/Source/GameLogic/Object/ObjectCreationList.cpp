@@ -48,6 +48,7 @@
 #include "Common/GameLOD.h"
 
 #include "GameClient/Drawable.h"
+#include "GameClient/WaterInteractions.h"
 #include "GameClient/FXList.h"
 #include "GameClient/ParticleSys.h"
 #include "GameClient/Shadow.h"
@@ -999,6 +1000,8 @@ protected:
 	) const
 	{
 		obj->setProducer(sourceObj);
+		if (sourceObj && m_nameAreObjects)
+			WaterInteractions::vesselWreck(*sourceObj,*obj);
 		// A dying aircraft may also spawn pilots, combat drones or persistent weapon fields.
 		// Only its physical debris/hulk and dedicated crash helpers own crash visuals.
 		const Bool wreckTarget = !m_nameAreObjects || obj->isKindOf(KINDOF_HULK) || Drawable::isAircraftCrashTemplate(obj->getTemplate());
@@ -1028,13 +1031,19 @@ protected:
 			// throws (LOGIC-THREAD.md M5), with the client stream's draw that picks the animation
 			Drawable *draw = obj->getDrawable();
 			const Color color = m_okToChangeModelColor ? obj->getIndicatorColor() : 0;
-			draw->doClientWork( [this, draw, modelName, color]() {
+			// Keep the debris objects, forces and random draws in lockstep. For a
+			// flooded building the current displays a few of these models instead
+			// of throwing the entire burst into the air.
+			const bool washed = BitTest(m_disposition, SEND_IT_FLYING | SEND_IT_UP | RANDOM_FORCE) &&
+				WaterInteractions::floodedStructure(sourceObj);
+			if (washed) WaterInteractions::structureDebris(sourceObj->getID(), modelName);
+			draw->doClientWork( [this, draw, modelName, color, washed]() {
 				for (DrawModule** dm = draw->getDrawModules(); *dm; ++dm)
 				{
 					DebrisDrawInterface* di = (*dm)->getDebrisDrawInterface();
 					if (di)
 					{
-						di->setModelName(modelName, color, m_shadowType);
+						if (!washed) di->setModelName(modelName, color, m_shadowType);
 						if (m_animSets.size() > 0)
 						{
 							Int which = GameClientRandomValue(0, m_animSets.size()-1);

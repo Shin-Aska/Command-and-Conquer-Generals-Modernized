@@ -106,7 +106,7 @@ MENU_CHECKS = ["CheckTreeSway"]
 # Combo boxes OptionsMenu.cpp fills in by name for the same reason: the monitors on the desktop and
 # the audio endpoints are not a range a catalog row can describe, and the speaker setup is EA's
 # SpeakerType string in Options.ini, which the audio manager reads itself.
-MENU_COMBOS = ["ComboBoxMonitor", "ComboBoxSpeakerType", "ComboBoxAudioDevice"]
+MENU_COMBOS = ["ComboBoxMonitor", "ComboBoxGraphicsAdapter", "ComboBoxSpeakerType", "ComboBoxAudioDevice"]
 
 # The catalog's shadow rows, which stood in GameData.ini with no control until the Effects page.
 SHADOW_CHECKS = ["Check3DShadows", "Check2DShadows", "CheckCloudShadows", "CheckInfantryShadows",
@@ -139,8 +139,11 @@ CHECK, LABEL, COMBO, SLIDER = "Retaliation", "DetailLabel", "ComboBoxDetail", "S
 # The fork's own controls.  Where they stand is decided below with everything else.
 #   (template, name, text key)
 NEW_CONTROLS = [
+    ("ButtonFirewallRefresh", "ButtonShaderCache", "GUI:ShaderCacheButton"),
     (LABEL,  "LabelMonitor",           "GUI:Monitor"),
     (COMBO,  "ComboBoxMonitor",        None),
+    (LABEL,  "LabelGraphicsAdapter",   "GUI:GraphicsAdapter"),
+    (COMBO,  "ComboBoxGraphicsAdapter", None),
     (LABEL,  "LabelWindowMode",        "GUI:WindowMode"),
     (COMBO,  "ComboBoxWindowMode",     None),
     (LABEL,  "LabelFullscreenScaling", "GUI:FullscreenScaling"),
@@ -150,6 +153,8 @@ NEW_CONTROLS = [
     (CHECK,  "CheckVSync",             "GUI:VSync"),
     (LABEL,  "LabelFrameRateLimit",    "GUI:FrameRateLimit"),
     (COMBO,  "ComboBoxFrameRateLimit", None),
+    (LABEL,  "LabelBackgroundFrameRateLimit", "GUI:BackgroundFrameRateLimit"),
+    (COMBO,  "ComboBoxBackgroundFrameRateLimit", None),
     (CHECK,  "CheckUseOriginalMainMenu", "GUI:UseOriginalMainMenu"),
     (CHECK,  "CheckClassicGraphics",   "GUI:ClassicGraphics"),
     (LABEL,  "LabelWaterStyle",       "GUI:WaterStyle"),
@@ -184,8 +189,11 @@ NEW_CONTROLS = [
     (LABEL,  "LabelLanguage",          "GUI:Language"),
     (COMBO,  "ComboBoxLanguage",       None),
     (CHECK,  "CheckOrderLines",        "GUI:OrderLines"),
+    (LABEL,  "LabelRallyPointStyle",   "GUI:RallyPointStyle"),
+    (COMBO,  "ComboBoxRallyPointStyle", None),
     (CHECK,  "CheckAircraftAltitudeLine", "GUI:AircraftAltitudeLine"),
-    (CHECK,  "CheckSelectionOutlines", "GUI:SelectionOutlines"),
+    (LABEL,  "LabelSelectionOutlines", "GUI:SelectionOutlines"),
+    (COMBO,  "ComboBoxSelectionOutlines", None),
     (CHECK,  "CheckNetBox",            "GUI:NetBox"),
     (CHECK,  "CheckEmptyBuildingPips", "GUI:EmptyBuildingPips"),
     (CHECK,  "CheckZoomToCursor",      "GUI:ZoomToCursor"),
@@ -235,6 +243,10 @@ NEW_CONTROLS = [
     (COMBO,  "ComboBoxHealthBarColors", None),
     (LABEL,  "LabelHudPlacement",     "GUI:HudPlacement"),
     (COMBO,  "ComboBoxHudPlacement",  None),
+    (LABEL,  "LabelHudScale",          "GUI:HudScale"),
+    (SLIDER, "SliderHudScale",         None),
+    (LABEL,  "LabelHudAccent",         "GUI:HudAccent"),
+    (COMBO,  "ComboBoxHudAccent",      None),
     (LABEL,  "LabelHudWidth",          "GUI:HudWidth"),
     (COMBO,  "ComboBoxHudWidth",       None),
     (LABEL,  "LabelHotkeyScheme",      "GUI:HotkeyScheme"),
@@ -256,12 +268,15 @@ NEW_CONTROLS = [
     (CHECK,  "CheckInternalHdr",       "GUI:InternalHdr"),
     (CHECK,  "CheckWeather",           "GUI:Weather"),
     (CHECK,  "CheckWaterSplashes",     "GUI:WaterSplashes"),
+    (CHECK,  "CheckFloodPhysics",      "GUI:FloodPhysics"),
     (CHECK,  "CheckAtmosphere",        "GUI:Atmosphere"),
     (CHECK,  "CheckStructureCollapse", "GUI:StructureCollapse"),
     (CHECK,  "CheckSmoothMotion",      "GUI:SmoothMotion"),
     (CHECK,  "CheckHeatHaze",          "GUI:HeatHaze"),
     (CHECK,  "CheckGroundFoliage",     "GUI:GroundFoliage"),
-    (CHECK,  "CheckEnhancedGrass",     "GUI:EnhancedGrass"),
+    (LABEL,  "LabelEnhancedGrass",     "GUI:EnhancedGrass"),
+    (COMBO,  "ComboBoxEnhancedGrass",  None),
+    (CHECK,  "CheckInteractiveVegetation", "GUI:InteractiveVegetation"),
     (CHECK,  "CheckEnhancedTrees",     "GUI:EnhancedTrees"),
     (CHECK,  "CheckLeafLightingMotion","GUI:LeafLightingMotion"),
     (LABEL,  "LabelGraphicsQuality",   "GUI:GraphicsQuality"),
@@ -270,7 +285,8 @@ NEW_CONTROLS = [
 
 NEW_CONTROLS += [
     (CHECK, "CheckHDPortraits", "GUI:HDPortraits"),
-    (CHECK, "CheckFullDetailAtDistance", "GUI:FullDetailAtDistance"),
+    (LABEL, "LabelModelDetail", "GUI:ModelDetail"),
+    (COMBO, "ComboBoxModelDetail", None),
     (CHECK, "CheckUseHardwareRayTracing", "GUI:UseHardwareRayTracing"),
     (LABEL, "LabelSunShafts", "GUI:SunShafts"),
     (COMBO, "ComboBoxSunShafts", None),
@@ -307,7 +323,7 @@ READOUTS = [
     "ValueRenderScale", "ValueGamma", "ValueTextureResolution", "ValueParticleCap", "ValueAnisotropy",
     "ValueMusicVolume", "ValueSFXVolume", "ValueVoiceVolume", "ValueScrollSpeed",
     "ValueDragTolerance", "ValueAmbientVolume", "ValueZoomSpeed", "ValueMenuTransitionSpeed",
-    "ValueMasterVolume", "ValueGraphicsQuality", "ValueMinimapSize",
+    "ValueMasterVolume", "ValueGraphicsQuality", "ValueMinimapSize", "ValueHudScale",
 ]
 
 # Lines of small grey text under a control that say what its current choice does, written by
@@ -316,9 +332,10 @@ READOUTS = [
 #   (name, label key whose entries 0..count-1 it shows, count)
 # The resolution's line is one short sentence, shown only when the monitor lists the picked size.
 NOTES = [("DetailNote", "GUI:DetailNote", 5), ("ResolutionNote", "GUI:ResolutionNote", 1),
-         ("RenderScaleNote", "GUI:RenderScaleNote", 1)]
+         ("RenderScaleNote", "GUI:RenderScaleNote", 1),
+         ("GraphicsAdapterNote", "GUI:GraphicsAdapterNote", 1)]
 NOTE_HEIGHT = 80
-NOTE_HEIGHTS = {"ResolutionNote": 20, "RenderScaleNote": 20}
+NOTE_HEIGHTS = {"ResolutionNote": 20, "RenderScaleNote": 20, "GraphicsAdapterNote": 60}
 
 
 def note_height(name):
@@ -334,7 +351,7 @@ NOTE_COLOR = ("ENABLED:  164 170 190 255, ENABLEDBORDER:  0 0 0 255, "
 SLIDER_RANGES = [("SliderRenderScale", 50, 100), ("SliderAnisotropy", 0, 16), ("SliderDragTolerance", 2, 50),
                  ("SliderAmbientVolume", 0, 100), ("SliderZoomSpeed", 25, 300),
                  ("SliderMenuTransitionSpeed", 25, 400), ("SliderMasterVolume", 0, 100),
-                 ("SliderGraphicsQuality", 0, 10), ("SliderMinimapSize", 100, 200)]
+                 ("SliderGraphicsQuality", 0, 10), ("SliderMinimapSize", 100, 200), ("SliderHudScale", 0, 37)]
 
 # EA's captions that do not fit the page: two popup headings written in capitals, and a check box
 # caption that ran 20 pixels past the panel's right edge once it stood in a 268 pixel column.
@@ -356,6 +373,7 @@ HEADING_TOP, CONTENT_TOP = 150, 182
 HEADING_PITCH, GROUP_GAP = CONTENT_TOP - HEADING_TOP, 16
 ROW_HEIGHT, SETTING_PITCH, CHECK_PITCH, BUTTON_PITCH = 24, 56, 28, 32
 READOUT_LEFT, READOUT_WIDTH = 144, 80
+INLINE_LABEL_WIDTH = 100
 # A static text draws its first glyph 6px inside its rectangle, so labels, headings and readouts start
 # 6px left of the edge the boxes and check glyphs share, and their text lands on it.  A readout still
 # sits a few pixels below its slider's bar - the bar is drawn in the top of the slider's rectangle -
@@ -397,11 +415,16 @@ GROUP_LAYOUT = [
             ("check", "CheckSmoothMotion"),
             # beside Classic Graphics on the Graphics page if there were room
             # the Screen column is full with the monitor and the resolution note
-            setting("LabelFrameRateLimit", "ComboBoxFrameRateLimit")]),
+            setting("LabelFrameRateLimit", "ComboBoxFrameRateLimit"),
+            setting("LabelBackgroundFrameRateLimit", "ComboBoxBackgroundFrameRateLimit")]),
+        ("GUI:OptionsGroupHardware", [
+            setting("LabelGraphicsAdapter", "ComboBoxGraphicsAdapter"),
+            ("note", "GraphicsAdapterNote")]),
         # from Interface, whose first column ran past the page once HUD took Layout and HUD Width
         ("GUI:OptionsGroupMenus", [
             setting("LabelMenuTransitionSpeed", "SliderMenuTransitionSpeed", "ValueMenuTransitionSpeed"),
-            ("check", "CheckAssetPreloading")])]),
+            ("check", "CheckAssetPreloading"),
+            ("button", "ButtonShaderCache")])]),
 
     ("PageGraphics", [
         # the particle limit went to Effects' Particles group to make room for the quality slider
@@ -435,9 +458,10 @@ GROUP_LAYOUT = [
             + [("check", name) for name in SHADOW_CHECKS]
             + [("check", "CheckVolumetricSmoke")]),
         ("GUI:OptionsGroupBattlefield", [
+            ("inline", "LabelEnhancedGrass", "ComboBoxEnhancedGrass"),
             ("check", "CheckShowProps"),
             ("check", "CheckGroundFoliage"),
-            ("check", "CheckEnhancedGrass"),
+            ("check", "CheckInteractiveVegetation"),
             ("check", "CheckEnhancedTrees"),
             ("check", "CheckLeafLightingMotion"),
             ("check", "CheckTerrainRelief"),
@@ -462,7 +486,8 @@ GROUP_LAYOUT = [
             setting("LabelWaterStyle", "ComboBoxWaterStyle"),
             ("check", "CheckSmoothWater"),
             ("check", "CheckWaterFoam"),
-            ("check", "CheckWaterSplashes")]),
+            ("check", "CheckWaterSplashes"),
+            ("check", "CheckFloodPhysics")]),
         ("GUI:OptionsGroupWaves", [
             ("check", "CheckWaterShoreWaveTurning"),
             ("check", "CheckWaterWaveFiltering"),
@@ -521,16 +546,16 @@ GROUP_LAYOUT = [
         ("GUI:OptionsGroupHud", [
             setting("LabelHudPlacement", "ComboBoxHudPlacement"),
             setting("LabelHudWidth", "ComboBoxHudWidth"),
-            setting("LabelHotkeyScheme", "ComboBoxHotkeyScheme"),
-            ("check", "CheckNetBox")]),
+            setting("LabelHudScale", "SliderHudScale", "ValueHudScale"),
+            setting("LabelHudAccent", "ComboBoxHudAccent")]),
         ("GUI:OptionsGroupMenus", [("check", "CheckUseOriginalMainMenu")]),
         ("GUI:OptionsGroupBattlefield", [
             setting("LabelHealthBars", "ComboBoxHealthBars"),
             setting("LabelHealthBarColors", "ComboBoxHealthBarColors"),
             setting("LabelPlayerColors", "ComboBoxPlayerColors"),
+            setting("LabelSelectionOutlines", "ComboBoxSelectionOutlines"),
             ("check", "CheckOrderLines"),
             ("check", "CheckAircraftAltitudeLine"),
-            ("check", "CheckSelectionOutlines"),
             ("check", "CheckEmptyBuildingPips")]),
         # after the battlefield: a combo row is taller than the box it replaced, and the first column
         # ran past the page with it there
@@ -559,7 +584,7 @@ GROUP_LAYOUT = [
 dict(GROUP_LAYOUT)["PageAudio"][1][1].append(("check", "CheckIncomeSound"))
 MORE_GROUP_LAYOUT = [
     ("PageGraphicsMore", [
-        ("GUI:OptionsGroupDetail", [("check", "CheckFullDetailAtDistance"),
+        ("GUI:OptionsGroupDetail", [setting("LabelModelDetail", "ComboBoxModelDetail"),
                                    ("check", "CheckUseHardwareRayTracing")]),
         ("GUI:OptionsGroupLighting", [setting("LabelSunShafts", "ComboBoxSunShafts")]),
         ("GUI:OptionsGroupHDArtwork", [("check", "CheckHDPortraits")])]),
@@ -568,17 +593,22 @@ MORE_GROUP_LAYOUT = [
     ("PageInterfaceMore", [
         ("GUI:OptionsGroupHud", [("check", "CheckGridKeys"), ("check", "CheckAllyViews"),
                                 setting("LabelIncomeReadout", "ComboBoxIncomeReadout"),
-                                setting("LabelMinimapSize", "SliderMinimapSize", "ValueMinimapSize")]),
-        ("GUI:OptionsGroupBattlefield", [("check", "CheckHitFlash"), ("check", "CheckDamageNumbers")]),
+                                setting("LabelMinimapSize", "SliderMinimapSize", "ValueMinimapSize"),
+                                setting("LabelHotkeyScheme", "ComboBoxHotkeyScheme"),
+                                ("check", "CheckNetBox")]),
+        ("GUI:OptionsGroupBattlefield", [("check", "CheckHitFlash"), ("check", "CheckDamageNumbers"),
+                                        setting("LabelRallyPointStyle", "ComboBoxRallyPointStyle")]),
         ("GUI:OptionsGroupMenus", [("check", "CheckSkipIntro"), ("check", "CheckSkipCutscenes")])]),
 ]
 MORE_BUTTON = (604, 66, 156, 28)
 
 
 def item_height(item):
+    if item == ("button", "ButtonShaderCache"):
+        return ROW_HEIGHT  # last row, no gap below it
     if item[0] == "note":
         return note_height(item[1]) + 4
-    return {"setting": SETTING_PITCH, "check": CHECK_PITCH, "button": BUTTON_PITCH}[item[0]]
+    return {"setting": SETTING_PITCH, "inline": ROW_HEIGHT + 4, "check": CHECK_PITCH, "button": BUTTON_PITCH}[item[0]]
 
 
 def group_height(group):
@@ -805,13 +835,13 @@ def make_list(templates, spec, columns):
 
 def build_mods_page(page, templates):
     for name, key, x, top, width in (("Library", "ModsLibrary", 40, HEADING_TOP, 366),
-                                     ("Priority", "ModsPriority", 426, HEADING_TOP, 334),
+                                     ("Priority", "ModsPriority", 426, HEADING_TOP, 180),
                                      ("Water", "ModsWater", 426, 230, 334),
                                      ("Clouds", "ModsClouds", 426, 330, 334)):
         heading = make_heading(templates, "GroupHeadingMods" + name, "GUI:" + key)
         heading.place(x - TEXT_NUDGE, top, width, ROW_HEIGHT)
         page.children.append(heading)
-    page.children.append(make_list(templates, ("ListboxMods", 40, 180, 366, 132), (65, 35)))
+    page.children.append(make_list(templates, ("ListboxMods", 40, 174, 366, 70), (65, 35)))
     for name, top in (("Priority", 174), ("Water", 254), ("Clouds", 354)):
         combo = clone(templates[COMBO], _named("ComboBoxMod" + name))
         combo.place(426, top, 334, 24)
@@ -824,28 +854,78 @@ def build_mods_page(page, templates):
     page.children.append(summary)
     for name, rect in (("ModsOrder", (426, 198, 334, 32)), ("ModsWaterHelp", (426, 298, 334, 32)),
                        ("ModsCloudHelp", (426, 378, 334, 36)),
-                       ("ModsStatus", (38, 416, 722, 38))):
+                       ("ModsStatus", (38, 426, 722, 36))):
         note = make_note(templates[LABEL], name)
         note.place(*rect)
         page.children.append(note)
-    for name, left, top, width in (("Import", 40, 346, 178), ("Folder", 228, 346, 178),
-                                    ("Remove", 40, 382, 178), ("Cancel", 228, 382, 178)):
-        button = clone(templates["ButtonFirewallRefresh"], _named("ButtonMod" + name))
-        button.children = []
-        button.place(left, top, width, 32)
-        button.put_prop("TEXT", '"GUI:Mods%s"' % name)
-        drop_prop(button, "TOOLTIPTEXT")
-        restyle(button, templates["ButtonDefaults"])
-        page.children.append(button)
-    # Delete profile takes the patch checkbox's place during removal only.
-    for name, left in (("Erase", 228), ("Update", 40), ("Patch", 228)):
+    # Profile deletion replaces both update options during removal.
+    for name, left in (("Erase", 40), ("Update", 40), ("Patch", 236)):
         check = clone(templates[CHECK], _named("CheckMod" + name))
         check.children = []
         check.put_prop("TEXT", '"GUI:Mods%s"' % name)
         drop_prop(check, "TOOLTIPTEXT")
-        check.place(left, 315, 178, 28)
+        check.place(left, 306, 366 if name == "Erase" else 170, 26)
         set_hidden(check, name == "Erase")
         page.children.append(check)
+    # Package choices share the effects pane; runtime switches their visibility.
+    # Keep all list capacities within the gadget's signed 16-bit row limit.
+    def mod_button(name, text, x, y, width, height=24, hidden=True):
+        button = clone(templates["ButtonFirewallRefresh"], _named("ButtonMod" + name))
+        button.children = []
+        button.place(x, y, width, height)
+        button.put_prop("TEXT", '"GUI:Mods%s"' % text)
+        drop_prop(button, "TOOLTIPTEXT")
+        restyle(button, templates["ButtonDefaults"])
+        if height == 24:
+            button.set_prop("FONT", 'NAME: "Arial", SIZE: 10, BOLD: 0')
+        set_hidden(button, hidden)
+        page.children.append(button)
+
+    entry_source = wndlayout.load(LAYOUT).find("TextEntryFirewallPortOverride")
+    for name, x, y, width, hidden in (("Name", 40, 248, 366, False), ("Exclude", 426, 270, 334, True)):
+        entry = clone(entry_source, _named("TextEntryMod" + name))
+        entry.place(x, y, width, 24)
+        entry.put_prop("TEXT", '""')
+        drop_prop(entry, "TOOLTIPTEXT")
+        entry.set_prop("TEXTENTRYDATA", "MAXLEN: %d, SECRETTEXT: 0, NUMERICALONLY: 0, ALPHANUMERICALONLY: 0, ASCIIONLY: 0" % (96 if name == "Name" else 240))
+        set_hidden(entry, hidden)
+        page.children.append(entry)
+    for name, x, width in (("Rename", 40, 116), ("Clone", 164, 116), ("History", 288, 118)):
+        mod_button(name, name, x, 276, width, 28, False)
+    for left, right, y in (("Import", "Folder", 334), ("Move", "Remove", 366),
+                           ("RestoreDeleted", "Reclaim", 398)):
+        mod_button(left, left, 40, y, 188, 28, False)
+        mod_button(right, right, 236, y, 170, 28, False)
+    mod_button("Cancel", "Cancel", 236, 398, 170, 28)
+    mod_button("Packages", "Packages", 620, 146, 140, 26, False)
+    parent = clone(templates[COMBO], _named("ComboBoxModParent"))
+    parent.place(426, 174, 334, 24)
+    drop_prop(parent, "TOOLTIPTEXT")
+    parent.set_prop("COMBOBOXDATA", "ISEDITABLE: 0, MAXCHARS: 96, MAXDISPLAY: 8, ASCIIONLY: 0, LETTERSANDNUMBERS: 0")
+    set_hidden(parent, True)
+    page.children.append(parent)
+    # Review actions stay beside the list, away from the opening buttons.
+    affected = make_heading(templates, "GroupHeadingModsAffected", "GUI:ModsAffected")
+    affected.place(426 - TEXT_NUDGE, HEADING_TOP, 334, ROW_HEIGHT)
+    retained = make_note(templates[LABEL], "ModsRetainedVersions")
+    retained.put_prop("TEXT", '"GUI:ModsRetainedVersions"')
+    retained.place(426, 336, 334, 56)
+    for control in (affected, retained):
+        set_hidden(control, True)
+        page.children.append(control)
+    mod_button("Confirm", "Confirm", 426, 396, 164, 30)
+    mod_button("Keep", "Keep", 596, 396, 164, 30)
+    for name, y, height in (("Parents", 200, 42), ("Sources", 348, 40), ("Affected", 174, 158)):
+        control = make_list(templates, ("ListboxMod"+name, 426, y, 334, height), (100,))
+        set_hidden(control, True)
+        page.children.append(control)
+    for name, text, x, y, width in (
+        ("ParentAdd", "ParentAdd", 426, 244, 79), ("ParentRemove", "ParentRemove", 511, 244, 79),
+        ("ParentUp", "ParentUp", 596, 244, 79), ("ParentDown", "ParentDown", 681, 244, 79),
+        ("Exclude", "Exclude", 426, 296, 334),
+        ("Preview", "Preview", 426, 322, 164), ("ApplyRules", "ApplyRules", 596, 322, 164),
+        ("SourcePrevious", "SourcePrevious", 426, 390, 164), ("SourceNext", "SourceNext", 596, 390, 164)):
+        mod_button(name, text, x, y, width)
 
 
 def build_hotkeys_page(page, templates):
@@ -962,14 +1042,18 @@ def build(layout):
                 heading = make_heading(templates, name, heading_key)
                 heading.place(left - TEXT_NUDGE, heading_top, COLUMN_WIDTH, ROW_HEIGHT)
                 pages[page_name].children.append(heading)
-                top = heading_top + HEADING_PITCH
+                top = heading_top + HEADING_PITCH - (4 if page_name == "PageInterface" and heading_key == "GUI:OptionsGroupMenus" else 0)
+                # Four dropdowns and three checkboxes fit the Interface column with
+                # four pixels less space after each row. Keep the full hit areas.
+                compact = page_name == "PageInterface" and heading_key == "GUI:OptionsGroupBattlefield"
                 # Keep the check boxes and hit areas inside the page even in
-                # the thirteen-row Battlefield column. The glyph itself is 18px.
+                # the fourteen-row Battlefield column. The glyph itself is 18px.
                 pitch = CHECK_PITCH
-                if len(stack) == 1 and items and all(item[0] == "check" for item in items):
-                    bottom = PAGE[1] + PAGE[3]
-                    top = max(heading_top + ROW_HEIGHT, min(top, bottom - len(items) * ROW_HEIGHT))
-                    pitch = max(22, min(CHECK_PITCH, (bottom - top) // len(items)))
+                checks = sum(item[0] == "check" for item in items)
+                if len(stack) == 1 and checks and all(item[0] in ("check", "inline") for item in items):
+                    bottom = PAGE[1] + PAGE[3] - sum(item_height(item) for item in items if item[0] == "inline")
+                    top = max(heading_top + ROW_HEIGHT, min(top, bottom - checks * ROW_HEIGHT))
+                    pitch = max(20, min(CHECK_PITCH, (bottom - top) // checks))
                 for item in items:
                     kind = item[0]
                     if kind == "setting":
@@ -980,6 +1064,9 @@ def build(layout):
                                 READOUT_WIDTH, ROW_HEIGHT, LABEL)
                         put(page_name, control, left, top + ROW_HEIGHT,
                             READOUT_LEFT - 8 if readout else COLUMN_WIDTH, ROW_HEIGHT)
+                    elif kind == "inline":
+                        put(page_name, item[1], left - TEXT_NUDGE, top, INLINE_LABEL_WIDTH, ROW_HEIGHT, LABEL)
+                        put(page_name, item[2], left + INLINE_LABEL_WIDTH, top, COLUMN_WIDTH - INLINE_LABEL_WIDTH, ROW_HEIGHT)
                     elif kind == "check":
                         put(page_name, item[1], left, top, COLUMN_WIDTH, min(pitch, ROW_HEIGHT), CHECK)
                     elif kind == "note":
@@ -987,9 +1074,11 @@ def build(layout):
                     elif kind == "button":
                         put(page_name, item[1], left, top, 160, ROW_HEIGHT, "ButtonDefaults")
                     top += pitch if kind == "check" else item_height(item)
+                    if compact:
+                        top -= 4
                 if top > PAGE[1] + PAGE[3]:
                     raise ValueError("%s column %d exceeds the page: %d" % (page_name, column, top))
-                heading_top = top + GROUP_GAP
+                heading_top = top + (0 if page_name == "PageInterface" and heading_key == "GUI:OptionsGroupHud" else GROUP_GAP)
     for page_name, name, column, top in HIDDEN_PARKED:
         put(page_name, name, COLUMNS[column], top, COLUMN_WIDTH, ROW_HEIGHT, hidden=True)
     build_hotkeys_page(pages["PageHotkeys"], templates)
@@ -1103,9 +1192,10 @@ def graphics_text_problems():
     data = Path(STRINGS).parent
     entries = re.compile(r'^([\w:]+)[ \t]*\n[ \t]*"(.*)"', re.MULTILINE)
     obsolete = re.compile(r'Direct\s*3D|DirectX|\b(?:D3D|DX)\s*(?:9|11)\b|SDL GPU', re.I)
-    required = ("GUI:RenderScale", "GUI:RenderScaleNote0", "TOOLTIP:RenderScale",
+    required = ("GUI:FloodPhysics", "TOOLTIP:FloodPhysics", "OPTIONTIP:FloodPhysics",
+                "GUI:RenderScale", "GUI:RenderScaleNote0", "TOOLTIP:RenderScale",
                 "TOOLTIP:Bloom", "TOOLTIP:ShadowQuality", "TOOLTIP:SunShafts",
-                "TOOLTIP:GroundFoliage", "TOOLTIP:EnhancedGrass", "TOOLTIP:EnhancedTrees", "TOOLTIP:LeafLightingMotion", "TOOLTIP:UseHardwareRayTracing",
+                "TOOLTIP:GroundFoliage", "TOOLTIP:EnhancedGrass", "TOOLTIP:InteractiveVegetation", "TOOLTIP:EnhancedTrees", "TOOLTIP:LeafLightingMotion", "TOOLTIP:UseHardwareRayTracing",
                 "ERROR:VulkanFailurePrompt", "ERROR:VulkanFailureMessage")
     for path in [Path(STRINGS), *sorted(data.glob("*/Generals.str"))]:
         name = path.relative_to(data)
@@ -1227,13 +1317,11 @@ def selfcheck():
                 problems.append("%s runs %d to %d and SLIDER_RANGES does not give %s that range"
                                 % ((row["ini"],) + bounds + (widget,)))
 
-        if row["kind"] == "OPTION_ENUM":
-            constant = row["hi"].split()[0]
-            count = enum_count(constant)
-            if count is None:
-                problems.append("%s: no header declares %s" % (row["ini"], constant))
-                continue
-            for entry in range(int(row["lo"]), count):
+        if row["kind"] == "OPTION_ENUM" or (row["kind"] == "OPTION_BOOL" and widget.startswith("ComboBox")):
+            control = layout.find(widget)
+            if control and control.prop("WINDOWTYPE") != "WINDOWTYPE = COMBOBOX;":
+                problems.append("%s must be a native combo box" % widget)
+            for entry in range(bound(row["lo"]), bound(row["hi"]) + 1):
                 if "%s%d" % (label, entry) not in keys:
                     problems.append("%s entry %s%d is not in Patch.str" % (row["ini"], label, entry))
 
@@ -1290,10 +1378,11 @@ def selfcheck():
     if {"PageEffectsMore", "ButtonMoreEffects"} & controls:
         problems.append("Effects must fit on its first page")
     for page_name, column, names in (
+        ("PageInterface", 1, ("LabelSelectionOutlines", "ComboBoxSelectionOutlines")),
         ("PageGraphics", 2, ("CheckHeatHaze", "CheckHemiAmbient", "CheckAmbientOcclusion", "CheckInternalHdr", "CheckFirelight")),
-        ("PageEffects", 1, ("CheckTerrainRelief", "CheckGroundFoliage", "CheckEnhancedGrass", "CheckEnhancedTrees", "CheckLeafLightingMotion", "CheckStructureCollapse", "CheckRagdoll")),
+        ("PageEffects", 1, ("CheckTerrainRelief", "CheckGroundFoliage", "LabelEnhancedGrass", "ComboBoxEnhancedGrass", "CheckInteractiveVegetation", "CheckEnhancedTrees", "CheckLeafLightingMotion", "CheckStructureCollapse", "CheckRagdoll")),
         ("PageEffects", 2, ("ComboBoxSmoke", "LabelCloudStyle", "ComboBoxCloudStyle", "CheckAircraftSurfaceEffects")),
-        ("PageWater", 0, ("LabelWaterStyle", "ComboBoxWaterStyle", "CheckSmoothWater", "CheckWaterFoam", "CheckWaterSplashes")),
+        ("PageWater", 0, ("LabelWaterStyle", "ComboBoxWaterStyle", "CheckSmoothWater", "CheckWaterFoam", "CheckWaterSplashes", "CheckFloodPhysics")),
         ("PageWater", 1, ("CheckWaterShoreWaveTurning", "CheckWaterWaveFiltering",
                           "LabelWaterFftResolution", "ComboBoxWaterFftResolution",
                           "LabelWaterShadingResolution", "ComboBoxWaterShadingResolution")),
@@ -1305,6 +1394,8 @@ def selfcheck():
         for name in names:
             control = layout.find(name)
             left = COLUMNS[column] - (TEXT_NUDGE if name.startswith("Label") else 0)
+            if name == "ComboBoxEnhancedGrass":
+                left += INLINE_LABEL_WIDTH
             if not page or control not in page.children or control.rect[0] != left or "HIDDEN" in (control.prop("STATUS") or ""):
                 problems.append("%s must be visible in column %d of %s" % (name, column + 1, page_name))
     water_label = layout.find("LabelWaterStyle")
@@ -1370,6 +1461,16 @@ def selfcheck():
     for key in ("GUI:OptionsMore", "GUI:OptionsLess"):
         if key not in keys:
             problems.append("%s is missing its page navigation caption" % key)
+
+    display = layout.find("PageDisplay")
+    cache = layout.find("ButtonShaderCache")
+    if not cache or cache not in display.children or cache.rect[1] < layout.find("CheckAssetPreloading").rect[3]:
+        problems.append("Shader Cache must follow Preload Assets on Display")
+    for key in ("GUI:ShaderCacheButton", "TOOLTIP:ButtonShaderCache", "GUI:ShaderCacheTitle",
+                "GUI:ShaderCacheStatus", "GUI:ShaderCacheCompile", "GUI:ShaderCacheRebuild",
+                "GUI:ShaderCachePreparing", "GUI:ShaderCacheProgress", "GUI:ShaderCacheResult", "GUI:ShaderCacheError"):
+        if key not in keys:
+            problems.append("the shader cache needs %s in Patch.str" % key)
 
     menu_page = layout.find("PageInterface")
     original_menu = layout.find("CheckUseOriginalMainMenu")

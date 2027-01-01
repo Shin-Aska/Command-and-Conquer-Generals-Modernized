@@ -187,27 +187,24 @@ static Int getListboxTopEntry( ListboxData *list )
 {
 	Int entry;
 
-	// determin which entry is at the top of the display area
-	for( entry=0; ; entry++ )
+	// Only populated rows can contribute to the visible range.
+	for( entry=0; entry < list->endPos; entry++ )
 	{
 		if( list->listData[entry].listHeight > list->displayPos )
 			return entry;
-
-		if( entry >= list->endPos )
-			return 0;
 	}
 
 	return 0;
 }
 
-// getListboxTopEntry =========================================================
+// getListboxBottomEntry ======================================================
 //=============================================================================
 static Int getListboxBottomEntry( ListboxData *list )
 {
 	Int entry;
 
-	// determin which entry is at the top of the display area
-	for( entry=list->endPos - 1; ; entry-- )
+	// An empty list has no row -1; a tall first row can also exhaust this scan.
+	for( entry=list->endPos - 1; entry >= 0; entry-- )
 	{
 		if( list->listData[entry].listHeight == list->displayPos + list->displayHeight )
 			return entry;
@@ -215,8 +212,6 @@ static Int getListboxBottomEntry( ListboxData *list )
 			return entry + 1;
 		if( list->listData[entry].listHeight < list->displayPos + list->displayHeight)
 			return entry;
-		if( entry < 0 )
-			return 0;
 	}
 
 	return 0;
@@ -228,8 +223,9 @@ static Int getListboxBottomEntry( ListboxData *list )
 //=============================================================================
 static void removeSelection( ListboxData *list, Int i )
 {
-	memcpy( &list->selections[i], &list->selections[(i+1)],
-						((list->listLength - i) * sizeof(Int)) );
+	// The ranges overlap, and the source must stop at the allocated last slot.
+	memmove( &list->selections[i], &list->selections[(i+1)],
+						((list->listLength - i - 1) * sizeof(Int)) );
 
 	// put -1 at end of list just for safety
 	list->selections[(list->listLength - 1)] = -1;
@@ -416,9 +412,7 @@ static Int moveRowsDown(ListboxData *list, Int startingRow)
 	//
 	// remove the display or links to images after the shift
 	//
-	list->listData[startingRow].cell = NULL;
-	list->listData[startingRow].height = 0;
-	list->listData[startingRow].listHeight = 0;
+	list->listData[startingRow] = ListEntryRow();
 
 	if( list->multiSelect )
 	{
@@ -599,15 +593,17 @@ WindowMsgHandledType GadgetListBoxInput( GameWindow *window, UnsignedInt msg,
 					if( BitTest( mData2, KEY_STATE_DOWN ) && list->endPos > 0 )	// an empty list has no row 0
 					{
 
+						const Int next = list->nextSelectableRow( TRUE );
+						if( next < 0 && list->selectPos != list->endPos - 1 ) break;
 						if( list->selectPos == -1 )
 						{
-							list->selectPos = 0;
+							list->selectPos = next;
 							adjustDisplay( window, 0, TRUE );
 						}
-						else if( list->selectPos < list->endPos - 1 )
+						else if( next >= 0 )
 						{
 
-							list->selectPos++;
+							list->selectPos = next;
 
 							while (1)
 							{
@@ -650,15 +646,17 @@ WindowMsgHandledType GadgetListBoxInput( GameWindow *window, UnsignedInt msg,
 					if( BitTest( mData2, KEY_STATE_DOWN ) && list->endPos > 0 )	// an empty list has no row 0
 					{
 
+						const Int next = list->nextSelectableRow( FALSE );
+						if( next < 0 && list->selectPos != 0 ) break;
 						if( list->selectPos == -1 )
 						{
-							list->selectPos = 0;
+							list->selectPos = next;
 							adjustDisplay( window, 0, TRUE );
 						}
-						else if( list->selectPos > 0 )
+						else if( next >= 0 )
 						{
 
-							list->selectPos--;
+							list->selectPos = next;
 
 							while (1)
 							{
@@ -726,6 +724,7 @@ WindowMsgHandledType GadgetListBoxInput( GameWindow *window, UnsignedInt msg,
 								// if we've reached the end of the list, start at the beginning
 								if( position >= list->endPos)
 									position = 0;
+								if( list->listData[position].disabled ) continue;
 								
 								ListEntryCell *cell = NULL;
 								// go through the columns until we find a column with text
@@ -839,6 +838,11 @@ WindowMsgHandledType GadgetListBoxInput( GameWindow *window, UnsignedInt msg,
 					break;
 			}
 			
+			if( i < list->endPos && list->listData[i].disabled )
+			{
+				list->selectPos = oldPos;
+				break;
+			}
 			//Bool dblClicked = FALSE;
 			if( list->doubleClickTime + doubleClickTime > Clock_Milliseconds() && 
 					(i == oldPos || (oldPos == -1 && ( i>=0 && i<list->endPos ) )) )
@@ -1437,6 +1441,7 @@ WindowMsgHandledType GadgetListBoxSystem( GameWindow *window, UnsignedInt msg,
 							(list->endPos - mData1 - 1) * sizeof(ListEntryRow) );
 
 			list->endPos--;
+			list->listData[list->endPos] = ListEntryRow();
 			list->insertPos = list->endPos;
 
 			if( list->multiSelect )
@@ -1670,7 +1675,7 @@ WindowMsgHandledType GadgetListBoxSystem( GameWindow *window, UnsignedInt msg,
 			else
 			{
 				// if there is no cells we shouldn't be selecting this entry
-				if( !list->listData[ selectList[0] ].cell )
+				if( !list->listData[ selectList[0] ].cell || list->listData[ selectList[0] ].disabled )
 				{
 					break;
 				}
@@ -1770,7 +1775,7 @@ WindowMsgHandledType GadgetListBoxSystem( GameWindow *window, UnsignedInt msg,
 			//
 			for(i = 0; i < (Int)mData1; i ++)
 			{
-				list->listData[list->endPos + i].cell = NULL;
+				list->listData[list->endPos + i] = ListEntryRow();
 			}
 
 
@@ -2752,7 +2757,7 @@ bool GadgetListBoxIsFull(GameWindow *window)
 	if (!window)
 		return FALSE;
 	ListboxData *listData = (ListboxData *)window->winGetUserData();
-	if (!listData)
+	if (!listData || listData->endPos <= 0)
 		return FALSE;
 
 	Int entry = getListboxBottomEntry(listData);

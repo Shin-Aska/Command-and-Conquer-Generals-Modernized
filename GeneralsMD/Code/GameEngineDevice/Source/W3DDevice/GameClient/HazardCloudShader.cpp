@@ -201,8 +201,8 @@ float volumeBillows(float2 p, float h, float erosion)
 }
 
 )HLSL" R"HLSL(
-// The hazard radius controls readable coverage. The separate soft fringe matches
-// the original renderer's textured puddles, which extend beyond their centres.
+// The stationary mask bounds both the ground veil and the moving billows.
+// Gameplay hazards have zero fringe. Decorative emitters may add particle spread.
 float volumeDensity(float3 world, float4 field, float4 shape, float4 source, float fringe, float identity)
 {
     if (field.w <= 0.001 || shape.y <= 0.00001) return 0.0;
@@ -213,7 +213,7 @@ float volumeDensity(float3 world, float4 field, float4 shape, float4 source, flo
     float2 local = world.xy - field.xy;
     float radius = length(local);
     float outerRadius = field.w + fringe;
-    if (radius >= outerRadius + FlowSettings.y) return 0.0;
+    if (radius >= outerRadius) return 0.0;
 
     float heightWeight = 1.0 - 0.65 * smoothstep(0.40, 1.0, h);
     float2 displacement = volumeInteraction(world.xy).xy;
@@ -221,19 +221,20 @@ float volumeDensity(float3 world, float4 field, float4 shape, float4 source, flo
     float2 advected = local - displacement * heightWeight;
     float movingRadius = length(advected);
 
-    // These masks are independent of procedural detail. Reject only exactly
-    // zero contributions, retaining the full veil and the original billow math.
-    float coverage = 1.0 - smoothstep(field.w, max(field.w + 1.0, outerRadius), radius);
-    float outside = smoothstep(field.w * 0.95, max(field.w + 1.0, outerRadius), radius);
+    // Fade inside the damage boundary. A wake can move detail up to the
+    // rim, but the displacement allowance is only for the simulation grid.
+    float fadeStart = field.w - min(0.12 * field.w, 12.0);
+    float coverage = 1.0 - smoothstep(fadeStart, outerRadius, radius);
+    float rim = smoothstep(field.w * 0.82, outerRadius, radius);
     float veil = 0.70 * (1.0 - smoothstep(0.18, 0.55, h));
-    float bulkEdge = 1.0 - smoothstep(field.w * 0.78, field.w + fringe * 0.68, movingRadius);
+    float bulkEdge = coverage * (1.0 - smoothstep(field.w * 0.78, field.w + fringe * 0.68, movingRadius));
     float front = field.w * lerp(0.12, 1.0, sqrt(saturate(shape.w))) + fringe * 0.68 * shape.w;
     float formation = 1.0 - smoothstep(max(0.0, front - 18.0), front + 12.0, movingRadius);
     float topFade = 1.0 - smoothstep(0.90, 1.0, h);
     bool hasBulk = bulkEdge > 0.0 && formation > 0.0 && topFade > 0.0;
     bool hasVeil = coverage > 0.0 && veil > 0.0;
     if (!hasBulk && !hasVeil) return 0.0;
-    if (!hasBulk && outside == 0.0) {
+    if (!hasBulk && rim == 0.0) {
         // Inside the footprint, the veil has no procedural modulation.
         float density = (coverage * veil) * shape.y;
         density *= smoothstep(0.0, 0.045, h);
@@ -263,7 +264,7 @@ float volumeDensity(float3 world, float4 field, float4 shape, float4 source, flo
     // A shallow continuous veil makes the whole hazard legible, even between
     // billows or while they are forming. Infantry advect the curls, not this
     // coverage mask, so their wakes cannot suggest a safe hole in the hazard.
-    coverage *= lerp(1.0, 0.20 + 0.80 * smoothstep(0.20, 0.80, detail), outside);
+    coverage *= lerp(1.0, 0.20 + 0.80 * smoothstep(0.20, 0.80, detail), rim);
 
     // Volume height is independent of the horizontal footprint. Individual
     // rolling tops replace the old ellipsoid and its shrinking ground contact.
@@ -763,8 +764,7 @@ EmberVertex main(uint vertex : SV_VertexID)
     float age = frac(Scene.x / lifetime + emberHash(seed + 19.0));
     // One anchor per equal-area radial stratum, separated by the golden angle.
     // Slight jitter breaks the spiral's regularity without random clustering.
-    // Field.w includes the cloud's visual fringe. Its whole footprint ignites
-    // together; formation controls opacity rather than moving sparks outward.
+    // The whole footprint ignites together. Formation controls opacity.
     float rotation = emberHash(Field.x * 0.21 + Field.y * 0.37 + 3.0) * 6.2831853;
     float angle = float(particle) * 2.39996323 + rotation
         + (emberHash(seed + 11.0) - 0.5) * 0.12;
@@ -791,11 +791,9 @@ EmberVertex main(uint vertex : SV_VertexID)
     float fade = smoothstep(0.0, 0.14, age) * (1.0 - smoothstep(0.58, 1.0, age));
     fade *= saturate(Shape.y * 1.6) * smoothstep(0.02, 0.28, Shape.z);
     fade *= lerp(0.58, 1.0, random) * lerp(0.55, 1.0, smoothstep(0.5, 1.1, height / Shape.x));
-    // Keep the outer annulus legible. Only the last few percent of outward
-    // drift die away, so the soft cloud fringe does not become a hard spark ring.
+    // Fade drifting sparks before they cross the radiation boundary.
     float edgeRadius = length(world.xy - Field.xy) / max(Field.w, 0.001);
-    fade *= (1.0 - 0.40 * smoothstep(0.88, 1.0, edgeRadius))
-        * (1.0 - smoothstep(1.0, 1.055, edgeRadius));
+    fade *= 1.0 - smoothstep(0.90, 1.0, edgeRadius);
     EmberVertex output;
     output.position = clip;
     output.local = local;

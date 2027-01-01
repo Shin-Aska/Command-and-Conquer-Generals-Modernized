@@ -42,8 +42,17 @@
 #include "Platform/RenderWaterFoam.h"
 #include "Platform/ModernWaterBuild.h"
 #include "GameClient/AircraftEffects.h"
+#include "GameClient/WaterInteractions.h"
 #include "GameClient/AircraftWaterSurface.h"
 #if ZH_VULKAN_WATER
+#include "Common/LogicThread.h"
+#include "Common/OptionsCatalog.h"
+#include "Platform/WaterFlood.h"
+#include "Platform/WaterReservoir.h"
+#include <future>
+#include <system_error>
+#include "W3DDevice/GameClient/FloodPhysics.h"
+#include "W3DDevice/GameClient/W3DGrassBuffer.h"
 #include "Platform/RenderTiming.h"
 #endif
 #include "Platform/WaterAircraftRipple.h"
@@ -89,9 +98,6 @@
 #include "Common/ThingTemplate.h"
 #include "Common/NameKeyGenerator.h"
 #include "GameLogic/Object.h"
-#include "GameLogic/Locomotor.h"
-#include "GameLogic/Module/AIUpdate.h"
-#include "GameLogic/Module/ContainModule.h"
 #include "GameLogic/TerrainLogic.h"
 #include "GameLogic/Module/PhysicsUpdate.h"
 #include "GameClient/Drawable.h"
@@ -138,6 +144,7 @@
 #include "GameLogic/TerrainLogic.h"
 #include "W3DDevice/GameClient/W3DShaderManager.h"
 #include "W3DDevice/GameClient/W3DDisplay.h"
+#include "W3DDevice/GameClient/W3DSmoothMotion.h"
 #include "W3DDevice/GameClient/W3DPoly.h"
 #include "W3DDevice/GameClient/W3DScene.h"
 #include "W3DDevice/GameClient/W3DCustomScene.h"
@@ -196,6 +203,26 @@ typedef VertexFormatXYZDUV2 MaterMeshVertexFormat;
 
 #if ZH_MODERN_WATER
 #if ZH_VULKAN_WATER
+// Match the displayed models between simulation samples, including captures
+// with several pictures per tick. The saved clock stays on integer ticks.
+static float waterPictureDelay()
+{
+	return TheSmoothMotionActive ? (1.0f-TheSmoothMotionAlpha)/LOGICFRAMES_PER_GAME_SECOND_REAL : 0.0f;
+}
+
+static bool impactTouchesQuad(const Vector3 points[4])
+{
+	const auto &frame=WaterInteractions::published();
+	if (!frame.crestCount) return false;
+	Real x0=points[0].X,x1=x0,y0=points[0].Y,y1=y0;
+	for (int i=1;i<4;++i) {
+		if (points[i].Z!=points[0].Z) return false;
+		x0=min(x0,points[i].X); x1=max(x1,points[i].X);
+		y0=min(y0,points[i].Y); y1=max(y1,points[i].Y);
+	}
+	return frame.intersects(points[0].Z,x0,y0,x1,y1);
+}
+
 // Projected patches are convex, including the repeated corner of an authored triangle.
 // Test actual sparse bilinear tile support, so distant tile islands cannot opt an
 // unrelated polygon into the physical payload or spend its refinement budget.
@@ -1163,32 +1190,12 @@ void WaterRenderObjClass::takeMotionReadsForRender(void)
 		(TheScriptEngine->isTimeFrozenScript() || TheScriptEngine->isTimeFrozenDebug()));
 }
 
-static WaterFoamParticlePolicy::Vessel vesselRole(const Object *object)
-{
-	using WaterFoamParticlePolicy::Vessel;
-	const auto *ai=object->getAIUpdateInterface();
-	const auto surfaces=ai ? ai->getLocomotorSet().getValidSurfaces() : NO_SURFACES;
-	// A scripted ship may have no locomotor at all. Only consider replacing
-	// its declared rings, leaving the pose and draft entirely as authored.
-	if(surfaces==NO_SURFACES) return Vessel::SurfaceShip;
-	const auto *loco=ai->getCurLocomotor();
-	if(!loco || loco->getAppearance()!=LOCO_HOVER ||
-		(loco->getBehaviorZ()!=Z_SURFACE_RELATIVE_HEIGHT && loco->getBehaviorZ()!=Z_FIXED_SURFACE_RELATIVE_HEIGHT) ||
-		!(loco->getPreferredHeight()>0 && loco->getPreferredHeight()<=WaterHullContact::MaxHoverHeight)) return Vessel::Surface;
-	// A buildable landing craft can switch between two locomotors. Its
-	// current water locomotor alone would make it look like a water-only ship.
-	const auto *contain=object->getContain();
-	return WaterFoamParticlePolicy::HoverRole(surfaces==LOCOMOTORSURFACE_WATER,
-		surfaces==(LOCOMOTORSURFACE_GROUND|LOCOMOTORSURFACE_WATER),object->isKindOf(KINDOF_BOAT),
-		object->isKindOf(KINDOF_TRANSPORT),contain ? contain->getContainMax() : 0);
-}
-
 // Read the active model's declarations at the render sync point. Waiting for
 // a live particle would miss the first frame after a load or a state change.
 static const RenderObjClass *findDeclaredHull(const Object *object, Drawable *drawable,
 	WaterFoamParticlePolicy::Vessel &effect)
 {
-	const auto role=vesselRole(object);
+	const auto role=WaterInteractions::vesselRole(*object);
 	if(role==WaterFoamParticlePolicy::Vessel::Surface) return nullptr;
 	for(DrawModule **modules=drawable->getDrawModules();modules && *modules;++modules) {
 		auto *draw=static_cast<W3DModelDraw*>((*modules)->getObjectDrawInterface());
@@ -1378,9 +1385,10 @@ void WaterRenderObjClass::applyVesselBuoyancy()
 		const ModernWaterObject& object=entry.second;
 		const bool carrier=object.effect==WaterFoamParticlePolicy::Vessel::Carrier;
 		const bool capital=carrier || object.effect==WaterFoamParticlePolicy::Vessel::Battleship;
-		if(!object.floating && !capital) continue;
+		const auto *list=WaterInteractions::published().listFor(entry.first);
+		if(!list && !object.floating && !capital) continue;
 		const Real offshore=vesselOffshore(object);
-		if(offshore<=.001f && !object.declaredHull) continue;
+		if(!list && offshore<=.001f && !object.declaredHull) continue;
 		const Real depth=WaterTerrainDepth(TheTerrainRenderObject->getMap(),object.position.X,object.position.Y,object.level);
 		const Real damping=offshore*WaterSurfaceModel::TerrainDamping(depth,offshore);
 		for(DrawModule **modules=object.drawable->getDrawModules();modules && *modules;++modules) {
@@ -1395,6 +1403,16 @@ void WaterRenderObjClass::applyVesselBuoyancy()
 			// FloatUpdate's small instance rotations are Y then X. Keep heading,
 			// scale and translation. Leave scripted sinking and capsizing alone.
 			if(horizontal<.001f || z.Z<=0 || fabsf(x.Z)>.1f*horizontal || fabsf(y.Z)>.1f*z.Z) continue;
+			if(list) {
+				// Keep the module's actual descent. Only the timed fall
+				// without a seabed impact needs a render-only drop.
+				m_vesselTransforms.push_back({model,shown});
+				shown.Rotate_Y(list->pitch);
+				shown.Rotate_X(list->roll);
+				shown.Adjust_Z_Translation(-list->drop);
+				model->Set_Transform(shown);
+				continue;
+			}
 			AABoxClass local;
 			model->Get_Obj_Space_Bounding_Box(local);
 			// Measure the level keel before the crest test. A raised hull would
@@ -1999,6 +2017,97 @@ void WaterRenderObjClass::invalidateModernWaterShore(void)
 	}
 }
 
+#if ZH_VULKAN_WATER
+static WaterReservoir::Bridges waterBridgesAt(Real level)
+{
+	WaterReservoir::Bridges bridges;
+	if (TheTerrainLogic)
+		for (Bridge *bridge = TheTerrainLogic->getFirstBridge(); bridge; bridge = bridge->getNext()) {
+			const BridgeInfo *info = bridge->peekBridgeInfo();
+			if (level >= min(info->from.z, info->to.z))
+				continue;
+			if (bridges.size() >= WaterBridgeConnections::MaxBridges)
+				break;
+			bridges.push_back({{info->from.x, info->from.y}, {info->to.x, info->to.y}, info->bridgeWidth});
+		}
+	return bridges;
+}
+
+struct WaterRenderObjClass::ReservoirWork
+{
+	std::future<std::unique_ptr<WaterReservoir::Level>> job;
+	std::unique_ptr<WaterReservoir::Level> completed;
+	TextureClass *heading = nullptr;
+
+	// Storage from the previous elevation, never a prediction or valid pixels.
+	TextureClass *spareHeading = nullptr;
+
+	~ReservoirWork() { REF_PTR_RELEASE(heading); REF_PTR_RELEASE(spareHeading); }
+
+	bool poll()
+	{
+		if (!job.valid()) return true;
+		if (job.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return false;
+		REF_PTR_RELEASE(heading);
+		completed = job.get();
+		return true;
+	}
+
+	void preloadHeading(Int side);
+};
+
+std::unique_ptr<WaterReservoir::Level> WaterRenderObjClass::prepareReservoirLevel(Real level)
+{
+	// A draw can reach here before the first client update. Snapshot the
+	// live grid and bridges only while no simulation tick is running beside us.
+	if (LogicThread::isInsideWindow()) return nullptr;
+	// Flat dam reservoirs can fall in whole map units. Only speculate on one
+	// step, and never wait for it or use a prediction to advance simulation.
+	using Level = WaterReservoir::Level;
+	if (!m_modernClean || !m_waterMovement.Current() || !WaterFftSampling::Enabled() ||
+		WaterTuning::Configured()[WaterTuning::TravelMode] || !TheGlobalData || !TheGlobalData->m_assetPreloading ||
+		!TheTerrainLogic || !TheTerrainLogic->getWaterGrid()->isMotionEnabled() ||
+		m_modernHeights.size() > Level::CellLimit || !WaterReservoir::SingleLevel(m_modernOpticalPolygons, level))
+		return nullptr;
+	std::unique_ptr<Level> ready;
+	try {
+		if (!m_reservoirWork) m_reservoirWork = std::make_unique<ReservoirWork>();
+		auto &work = *m_reservoirWork;
+		if (!work.poll()) return nullptr;
+		auto solved = std::move(work.completed);
+		if (solved && !m_modernWaveSourceReady && solved->Matches(m_modernHeightWidth, m_modernHeightHeight,
+			m_modernHeightBorder, m_modernHeights, m_modernOpticalPolygons, waterBridgesAt(level)))
+			ready = std::move(solved);
+		if (!ready) REF_PTR_RELEASE(work.heading);
+		if (level >= 1) {
+			// Initialize the shared spectrum constant on the render thread.
+			WaterWaveHeading::ReferenceWavelength();
+			auto input = std::make_unique<Level>();
+			input->width = m_modernHeightWidth;
+			input->height = m_modernHeightHeight;
+			input->border = m_modernHeightBorder;
+			input->heights = m_modernHeights;
+			input->elevation = level - 1;
+			input->polygons = m_modernOpticalPolygons;
+			for (auto &point : input->polygons.front().points) point.z = input->elevation;
+			input->bridges = waterBridgesAt(input->elevation);
+			work.job = std::async(std::launch::async, [input = std::move(input)]() mutable -> std::unique_ptr<Level> {
+				if (!input->Build(MAP_XY_FACTOR, MAP_HEIGHT_SCALE)) return nullptr;
+				return std::move(input);
+			});
+		}
+	} catch (const std::system_error &) {
+		// No worker available. The synchronous solve still applies.
+	} catch (const std::bad_alloc &) {
+		// The speculative copy or its solve could not be allocated.
+	} catch (ErrorCode error) {
+		// Engine allocations can signal exhaustion with an ErrorCode.
+		if (error != ERROR_OUT_OF_MEMORY) throw;
+	}
+	return ready;
+}
+#endif
+
 void WaterRenderObjClass::prepareModernWaterShore(void)
 {
 #if ZH_MODERN_WATER
@@ -2021,6 +2130,20 @@ void WaterRenderObjClass::prepareModernWaterShore(void)
 	prepared.levels = levels.size();
 	if (m_modernOpticalPolygonsValid && !m_modernHeights.empty()
 		&& levels.size() <= WaterShoreHistory::MaxLevels) {
+		const char *surf = getenv("ZH_WATER_SURF_GPU");
+		const bool coastal = surf && strcmp(surf, "1") == 0;
+#if ZH_VULKAN_WATER
+		if (levels.size() == 1 && !coastal) {
+			if (auto ready = prepareReservoirLevel(Real(levels.front()))) {
+				modernWaterOpticalTexture(ready->elevation, ready.get());
+				prepared.source = std::move(ready->shore);
+				prepared.topology = std::move(ready->topology);
+				prepared.result = WaterShoreHistory::BuildResult::Ready;
+				m_modernShorePreparation = std::move(prepared);
+				return;
+			}
+		}
+#endif
 		// Complete all levels before collecting pointers; the prepared payload owns
 		// its source contexts and topology and retains no optical-field pointers.
 		for (double level : levels)
@@ -2032,8 +2155,7 @@ void WaterRenderObjClass::prepareModernWaterShore(void)
 					fields.push_back({level, &field.shoreContext});
 					break;
 				}
-		const char *surf = getenv("ZH_WATER_SURF_GPU");
-		if (surf && strcmp(surf, "1") == 0 && fields.size() == levels.size()) {
+		if (coastal && fields.size() == levels.size()) {
 			prepared.coastalAttempted = TRUE;
 			prepared.coastalResult = prepared.coastal.Build(m_modernHeights.data(), m_modernHeightWidth,
 				m_modernHeightHeight,
@@ -2286,7 +2408,8 @@ void WaterRenderObjClass::bindModernWaterFoam(Real level, Bool river)
 				profile.Mark(profile.diagnostic);
 				std::vector<std::uint32_t> pixels, direction;
 				Bool atlas = TRUE;
-				if (vessel) atlas = m_modernFoamHistory.BuildAtlas(map, level, pixels, &direction);
+				if (vessel) atlas = m_modernFoamHistory.BuildAtlas(map, level, pixels, &direction,
+					JobSystem::workerCount() > 0 ? &JobSystem::parallel_for : nullptr);
 				else {
 					pixels.assign(size_t(map.widthPixels) * map.heightPixels, 0);
 					direction.assign(pixels.size(), 0);
@@ -2627,6 +2750,13 @@ void WaterRenderObjClass::ensureMapReflectionTarget(void)
 	m_reflectionReused=TRUE; // a newly allocated target must be rendered even at a stationary camera
 }
 
+#if ZH_VULKAN_WATER
+static bool usesRiverFft()
+{
+	return Mods::current().family == Mods::ModFamily::ZeroHourEnhanced;
+}
+#endif
+
 void WaterRenderObjClass::setupModernWaterShader(Bool river, Bool heightCorrection, Bool waveCage, Bool rotorHeight, Bool turnFlow)
 {
 #if ZH_MODERN_WATER
@@ -2660,7 +2790,12 @@ void WaterRenderObjClass::setupModernWaterShader(Bool river, Bool heightCorrecti
 	// Projected water has uniform opacity. Move it out of the vertex while
 	// blue/alpha carry signed current, preserving obstacle red and foam green.
 	const Real opacity=Real((m_settings[m_tod].waterDiffuse>>24)&255)/255.f;
-	const D3DXVECTOR4 light(colour.red, colour.green, colour.blue, turnFlow ? 2.f+opacity : 0.f);
+	D3DXVECTOR4 light(colour.red, colour.green, colour.blue, turnFlow ? 2.f+opacity : 0.f);
+#if ZH_VULKAN_WATER
+	// On the moving grid, alpha is the second component of the smooth
+	// gradient. Preserve the same uniform opacity as the original mesh.
+	if(m_drawingFlood) light.w=Real(((m_settings[m_tod].waterDiffuse>>24)-0x20)&255)/255.f;
+#endif
 	setModernWaterConstants(1, parameters, 1);
 	setModernWaterConstants(2, area, 1);
 	setModernWaterConstants(3, direction, 1);
@@ -2671,9 +2806,8 @@ void WaterRenderObjClass::setupModernWaterShader(Bool river, Bool heightCorrecti
 		"aircraft producer and shader packet capacities must agree");
 	float ripplePacket[WaterAircraftRipple::Registers][4] = {};
 	AircraftWaterRipple ripples[WaterAircraftRipple::MaxEvents];
-	const unsigned rippleCount = AircraftEffects_copyWaterRipples(ripples, WaterAircraftRipple::MaxEvents);
-	ripplePacket[0][0] = float(rippleCount);
-	for (unsigned i=0; i<rippleCount; ++i) {
+	const unsigned aircraftCount = AircraftEffects_copyWaterRipples(ripples, WaterAircraftRipple::MaxEvents);
+	for (unsigned i=0; i<aircraftCount; ++i) {
 		const AircraftWaterRipple &r=ripples[i];
 		const unsigned first=WaterAircraftRipple::HeaderRegisters+i*WaterAircraftRipple::EventRegisters;
 		float *a=ripplePacket[first], *b=ripplePacket[first+1], *c=ripplePacket[first+2];
@@ -2690,6 +2824,8 @@ void WaterRenderObjClass::setupModernWaterShader(Bool river, Bool heightCorrecti
 			bounds[2]=max(bounds[2],r.x+reach); bounds[3]=max(bounds[3],r.y+reach);
 		}
 	}
+	const unsigned rippleCount=WaterInteractions::published().append(ripplePacket,aircraftCount,
+		river ? nullptr : &m_modernOpticalLevel,m_modernFoamFixedGrid,waterPictureDelay());
 	setModernWaterConstants(WaterAircraftRipple::Register, &ripplePacket[0][0],
 		rippleCount ? WaterAircraftRipple::HeaderRegisters+rippleCount*WaterAircraftRipple::EventRegisters : 1);
 #endif
@@ -2698,9 +2834,13 @@ void WaterRenderObjClass::setupModernWaterShader(Bool river, Bool heightCorrecti
 		m_modernHeightSide * MAP_XY_FACTOR, 255.0f * MAP_HEIGHT_SCALE, m_modernHeightTexture ? 1.0f : 0.0f);
 	setModernWaterConstants(5, terrain, 1);
 	TextureClass *optical = river ? NULL : modernWaterOpticalTexture(m_modernOpticalLevel);
-	const D3DXVECTOR4 optics(TheWaterTransparency->m_transparentWaterDepth,
+	D3DXVECTOR4 optics(TheWaterTransparency->m_transparentWaterDepth,
 		TheWaterTransparency->m_minWaterOpacity, optical ? 1.0f : 0.0f,
 		heightCorrection && !river ? (rotorHeight ? 3.0f : 1.0f) : (rotorHeight ? -1.0f : 0.0f));
+#if ZH_VULKAN_WATER
+	// The fixed flood grid carries flow coordinates, with or without aircraft wakes.
+	if(m_drawingFlood) optics.w=rotorHeight ? -3.f : -2.f;
+#endif
 	setModernWaterConstants(6, optics, 1);
 	D3DXVECTOR4 materialColor, materialParameters, materialOptics, materialSurface;
 	getModernWaterMaterial(&materialColor.x, &materialParameters.x, &materialOptics.x, &materialSurface.x);
@@ -2726,7 +2866,7 @@ void WaterRenderObjClass::setupModernWaterShader(Bool river, Bool heightCorrecti
 #if ZH_VULKAN_WATER
 	// Request one shared current over the entire Enhanced river, even on
 	// patches that have no crossing. The backend confirms FFT availability.
-	materialOptics.w = river && Mods::current().family == Mods::ModFamily::ZeroHourEnhanced ? 1.f : 0.f;
+	materialOptics.w = river && usesRiverFft() ? 1.f : 0.f;
 #endif
 	setModernWaterConstants(ModernWaterMaterial::RegisterOptics, materialOptics, 1);
 	setModernWaterConstants(ModernWaterMaterial::RegisterSurface, materialSurface, 1);
@@ -2855,6 +2995,54 @@ Bool WaterRenderObjClass::uploadFordField(TextureClass *texture) const
 
 // Bed material detail and its mip chain are generated once and ship with the executable.
 // The terrain fallback refreshes when the map heights or dimensions change.
+#if ZH_VULKAN_WATER
+Bool WaterRenderObjClass::updateDistantWaterHeights(const UnsignedByte *heights)
+{
+	if (!m_modernHeightTexture || !m_modernOpticalPolygonsValid || m_modernFordsChanged ||
+		m_modernCoastalReady || m_modernShared || !m_modernWaveSourceReady) return FALSE;
+	std::vector<float> levels;
+	for (const auto &entry : m_modernOpticalTextures) {
+		if (!entry.texture) return FALSE;
+		levels.push_back(entry.level);
+	}
+	const Int width=m_modernHeightWidth, height=m_modernHeightHeight, side=m_modernHeightSide;
+	if (!WaterOpticalContext::DistantHeightEdit(m_modernHeights.data(), heights, width, height,
+		m_modernHeightBorder, MAP_XY_FACTOR, MAP_HEIGHT_SCALE, m_modernOpticalPolygons, levels)) return FALSE;
+
+	// The shader samples terrain even outside authored water. Keep the cage
+	// radii and support, the medium's depth and the separate ford mip intact.
+	auto patch = [&](TextureClass *texture, Bool cage) {
+		SurfaceClass *surface = texture->Get_Surface_Level();
+		if (!surface) return false;
+		Int pitch = 0;
+		void *bits = surface->Lock(&pitch);
+		const bool ready = bits && pitch >= side * 4;
+		if (ready) {
+			for (Int y=0; y<side; ++y) {
+				auto *row = (UnsignedInt *)((char *)bits+y*pitch);
+				for (Int x=0; x<side; ++x) {
+					const size_t n = size_t(min(y,height-1))*width+min(x,width-1);
+					const UnsignedInt h = heights[n];
+					if (h == m_modernHeights[n]) continue;
+					if (cage) row[x] = (row[x] & 0xff00ffffu) | (h<<16);
+					else row[x] = (h<<16) | (m_modernMediumReady ? row[x] & 0xff00u : h<<8) | h;
+				}
+			}
+		}
+		if (bits) surface->Unlock();
+		REF_PTR_RELEASE(surface);
+		return ready;
+	};
+	if (!patch(m_modernHeightTexture,FALSE)) return FALSE;
+	for (const auto &entry : m_modernOpticalTextures)
+		if (entry.waveCage && !patch(entry.waveCage,TRUE)) return FALSE;
+
+	memcpy(m_modernHeights.data(), heights, m_modernHeights.size());
+	clearModernWaterMeshCaches();
+	return TRUE;
+}
+#endif
+
 void WaterRenderObjClass::updateModernWaterTextures(void)
 {
 #if ZH_MODERN_WATER
@@ -2900,10 +3088,14 @@ void WaterRenderObjClass::updateModernWaterTextures(void)
 	}
 	const Int width = map->getXExtent(), height = map->getYExtent();
 	const size_t count = (size_t)width * height;
-	const Bool sameTerrain=map == m_modernHeightMap && map->getDataPtr() == m_modernHeightData &&
+	const Bool sameMap=map == m_modernHeightMap && map->getDataPtr() == m_modernHeightData &&
 		map->getBorderSize() == m_modernHeightBorder && width == m_modernHeightWidth && height == m_modernHeightHeight &&
-		m_modernHeights.size() == count && memcmp(m_modernHeights.data(), map->getDataPtr(), count) == 0;
+		m_modernHeights.size() == count;
+	const Bool sameTerrain=sameMap && memcmp(m_modernHeights.data(), map->getDataPtr(), count) == 0;
 	if(sameTerrain && m_modernHeightTexture && !m_modernFordsChanged) return;
+#if ZH_VULKAN_WATER
+	if (sameMap && !sameTerrain && updateDistantWaterHeights(map->getDataPtr())) return;
+#endif
 	if(!sameTerrain) invalidateModernWaterShore();
 	if(m_modernHeightMap && (m_modernHeightMap!=map || m_modernHeightData!=map->getDataPtr())) { clearModernWaterFoam();m_modernBowAdmissions.Clear(); }
 	clearModernWaterOpticalTextures();
@@ -2939,7 +3131,11 @@ void WaterRenderObjClass::updateModernWaterTextures(void)
 #if ZH_VULKAN_WATER
 void WaterRenderObjClass::describeWaterPipelines(RenderWarmupOptions &water) const
 {
-	if (water.Phase == RenderWarmupPhase::BeginMapLoad) {
+	water.RiverFft = usesRiverFft();
+	// The menu skips the match's static water pass. Read its authored
+	// polygons too, before the hidden view builds the optical masks.
+	if (water.Phase == RenderWarmupPhase::BeginMapLoad || water.ShellMap) {
+		water.FloodGrid = TheTerrainLogic && TheTerrainLogic->getWaypointByName("WaveGuide1");
 		// The map file is in memory. Optical masks, skirt seas and saved heights are settled
 		// later, so the final pass checks the exact draw list before the first gameplay frame.
 		Int firstLevel = 0;
@@ -2957,6 +3153,7 @@ void WaterRenderObjClass::describeWaterPipelines(RenderWarmupOptions &water) con
 		water.OpenSea = water.MainLevel && m_waterMovement.Current();
 		return;
 	}
+	water.FloodGrid = TheTerrainLogic && TheTerrainLogic->getWaterGrid()->isMotionEnabled();
 	water.OpenSea = m_waterMovement.Current() && std::any_of(m_modernOpticalTextures.begin(), m_modernOpticalTextures.end(),
 		[](const ModernOpticalTexture &level) { return level.localMask.Valid(); });
 	for (const auto &polygon : m_waterPolygonsForDraw) {
@@ -3033,7 +3230,38 @@ void WaterRenderObjClass::prewarmStaticMapData(void)
 		for (const auto &polygon : m_modernOpticalPolygons)
 			if (!polygon.points.empty())
 				modernWaterOpticalTexture(polygon.points[0].z);
+#if ZH_VULKAN_WATER
+	// The moving grid has a separate base elevation. It can be the first
+	// water drawn, even before an upstream reservoir starts to empty.
+	if (TheTerrainLogic && m_modernOpticalPolygonsValid &&
+		m_modernOpticalPolygons.size() < WaterOpticalContext::MaxLevels) {
+		WaterGrid *grid = TheTerrainLogic->getWaterGrid();
+		if (grid->isMotionEnabled() && grid->getMeshData()) {
+			Matrix3D transform;
+			grid->getTransform(&transform);
+			modernWaterOpticalTexture(transform.Get_Z_Translation());
+		}
+	}
+#endif
 	const double opticalDone = trace ? modernWaterProfileMilliseconds() : 0;
+#if ZH_VULKAN_WATER
+	// The initial camera can miss a second lake entirely. Its optical field,
+	// cage and heading are already decoded here, but otherwise their first
+	// GPU transfer lands in the middle of a pan. Leave view-dependent foam
+	// alone and bound speculative uploads on large maps.
+	if (m_modernOpticalTextures.size() > 1 && TheGlobalData->m_loadScreenRender &&
+		!LogicThread::isInsideWindow() && W3DDisplay::isRenderPreloadingEnabled()) {
+		size_t remaining = 16u * 1024 * 1024;
+		for (const auto &entry : m_modernOpticalTextures) {
+			for (auto *texture : {entry.texture, entry.waveCage, entry.heading}) {
+				if (!texture) continue;
+				const size_t bytes = size_t(texture->Get_Width()) * texture->Get_Height() * sizeof(uint32_t);
+				if (bytes <= remaining && Preload_Render_Image(DX8Wrapper::_Get_D3D_Device(), texture->Peek_D3D_Base_Texture()))
+					remaining -= bytes;
+			}
+		}
+	}
+#endif
 	size_t proofLevels = 0, proofReady = 0, proofBuildsBefore = 0, proofBuildsAfter = 0, proofBytes = 0,
 		proofEntries = 0;
 #if ZH_VULKAN_WATER
@@ -3098,12 +3326,11 @@ void WaterRenderObjClass::prewarmStaticMapData(void)
 #endif
 }
 
-void WaterRenderObjClass::clearModernWaterOpticalTextures(void)
+void WaterRenderObjClass::clearModernWaterMeshCaches(void)
 {
 	m_modernProjectedSamples.Clear();
 #if ZH_VULKAN_WATER
-	// The existing optical invalidation covers terrain bytes, map identity/dimensions,
-	// authored polygons/levels and device resets. Static CPU samples share that lifetime.
+	// Geometry and culling proofs depend on the exact terrain bytes.
 	m_modernTopologyCache.Clear();
     m_modernRotorSubdivision.Clear();
     m_modernRotorCollection.Clear();
@@ -3112,17 +3339,31 @@ void WaterRenderObjClass::clearModernWaterOpticalTextures(void)
 	m_modernTerrainProofCache.Clear();
 	m_modernStaticSamples.Clear();
 	m_modernCacheSettingsValid = FALSE;
+#endif
+	m_modernObstacleIndex.Clear();
+}
+
+void WaterRenderObjClass::clearModernWaterOpticalTextures(bool replacingLevel)
+{
+	clearModernWaterMeshCaches();
+#if ZH_VULKAN_WATER
 	m_modernWaveSourceReady = FALSE;
 	m_modernWaveSourcePresent = FALSE;
 	// A/B experiment only: share the static terrain/shoreline cache lifetime.
 	m_modernMediumReady = FALSE;
 	m_modernMediumDepth = WaterMediumDepth::Field{};
 	m_modernCleanDepth = WaterCleanPrecompute::Image{};
-	PosixWaterCleanClear(DX8Wrapper::_Get_D3D_Device());
+	// Invalidate bindings in either case. A consecutive reservoir level can
+	// fully rewrite the same depth and rotation textures with new revisions.
+	if (replacingLevel)
+		PosixWaterCleanBind(DX8Wrapper::_Get_D3D_Device(),nullptr,nullptr,false);
+	else {
+		PosixWaterCleanClear(DX8Wrapper::_Get_D3D_Device());
+		if (m_reservoirWork) REF_PTR_RELEASE(m_reservoirWork->spareHeading);
+	}
     if(m_modernClean)WaterTuning::SetMapDirection(0,0,false);
 	m_modernSharedField = WaterSharedField::Field{};
 #endif
-	m_modernObstacleIndex.Clear();
 	for (size_t i=0;i<m_modernOpticalTextures.size();++i) {
 		REF_PTR_RELEASE(m_modernOpticalTextures[i].texture);
 		REF_PTR_RELEASE(m_modernOpticalTextures[i].waveCage);
@@ -3154,8 +3395,35 @@ void WaterRenderObjClass::refreshModernWaterOpticalPolygons(void)
 		polygons.push_back(polygon);
 	}
 	if (valid!=m_modernOpticalPolygonsValid || !WaterOpticalContext::SamePolygons(polygons,m_modernOpticalPolygons)) {
+		bool replacingLevel = false;
+#if ZH_VULKAN_WATER
+		// A change to the reservoir cannot affect the fixed grid's empty
+		// optical mask if neither polygon set contains its level. Transfer
+		// ownership before releasing the other levels and their GPU textures.
+		ModernOpticalTexture grid = {0, NULL};
+		if (valid && m_modernOpticalPolygonsValid && m_drawnMotionEnabled &&
+			m_modernOpticalPolygons.size()==1 && polygons.size()==1 && m_modernClean) {
+			const Real z = m_drawnTransform.Get_Z_Translation();
+			const Real oldLevel = m_modernOpticalPolygons[0].points[0].z;
+			const Real newLevel = polygons[0].points[0].z;
+			if (fabsf(oldLevel-z) >= 1 && fabsf(newLevel-z) >= 1 &&
+				WaterReservoir::SingleLevel(m_modernOpticalPolygons, oldLevel) &&
+				WaterReservoir::SingleLevel(polygons, newLevel)) {
+				replacingLevel = m_reservoirWork && oldLevel == newLevel + 1 && m_modernHeightSide <= 512;
+				for (auto &entry : m_modernOpticalTextures) {
+					if (!grid.texture && entry.level == z && entry.texture && entry.heading)
+						std::swap(grid,entry);
+					else if (replacingLevel && entry.level == oldLevel && !m_reservoirWork->spareHeading)
+						std::swap(m_reservoirWork->spareHeading,entry.heading);
+				}
+			}
+		}
+#endif
 		invalidateModernWaterShore();
-		clearModernWaterOpticalTextures();
+		clearModernWaterOpticalTextures(replacingLevel);
+#if ZH_VULKAN_WATER
+		if (grid.texture) m_modernOpticalTextures.push_back(std::move(grid));
+#endif
 		if(m_modernOpticalPolygonsValid) { clearModernWaterFoam();m_modernBowAdmissions.Clear(); }
 		m_modernOpticalPolygons.swap(polygons);
 		m_modernOpticalPolygonsValid=valid;
@@ -3172,7 +3440,7 @@ template <typename WordCount>
 static TextureClass *uploadModernWaterHeading(const std::vector<uint32_t> &texels,
 	Int width, Int height, Int side, WordCount wordsPerCell,
 	const WaterMediumDepth::Field *medium = NULL, bool mediumActive = true,
-	const WaterSharedField::Field *shared = NULL)
+	const WaterSharedField::Field *shared = NULL, TextureClass **spare = nullptr)
 {
 	// A/B experiment only: append D without overwriting the cage texture's G/B radii.
 	// Clean rotation atlas (sampled RGBA): 0=U(RG),grad(BA); 1=amplitude(R),
@@ -3181,7 +3449,13 @@ static TextureClass *uploadModernWaterHeading(const std::vector<uint32_t> &texel
 	// 6=shore distance(R). Words 0-4 keep the default map-aware layout intact.
 	const bool shore = medium && WaterCleanSpectrum::Enabled() && WaterCleanShore::Enabled();
 	const WordCount stride = wordsPerCell + (medium ? 1 : 0) + (shore ? 1 : 0);
-	TextureClass *texture = NEW_REF(TextureClass,
+	TextureClass *texture = nullptr;
+	if (spare && *spare) {
+		std::swap(texture,*spare);
+		if (texture->Get_Width() != stride * side || texture->Get_Height() != side * (shared ? 3 : 1))
+			REF_PTR_RELEASE(texture);
+	}
+	if (!texture) texture = NEW_REF(TextureClass,
 		(stride * side, side * (shared ? 3 : 1), WW3D_FORMAT_A8R8G8B8, MIP_LEVELS_1));
 	SurfaceClass *surface = texture ? texture->Get_Surface_Level() : NULL;
 	Int pitch = 0;
@@ -3212,6 +3486,26 @@ static TextureClass *uploadModernWaterHeading(const std::vector<uint32_t> &texel
 	if (!uploaded)
 		REF_PTR_RELEASE(texture);
 	return texture;
+}
+
+// The first falling level can add a six MiB heading upload in the same frame
+// as the debris and spray. Only stage it on the render thread during loading,
+// if the CPU solve already finished. Never wait or touch live water history.
+void WaterRenderObjClass::ReservoirWork::preloadHeading(Int side)
+{
+	if (!job.valid() || side <= 0 || side > 512) return;
+	try {
+		if (!poll() || !completed || !completed->source ||
+			completed->width > side || completed->height > side) return;
+		heading = uploadModernWaterHeading(completed->heading.texels, completed->width, completed->height,
+			side, WaterLocalWaveField::TexelsPerCell, &completed->medium);
+		if (heading)
+			Preload_Render_Image(DX8Wrapper::_Get_D3D_Device(), heading->Peek_D3D_Base_Texture());
+	} catch (const std::bad_alloc &) {
+		// A missing image is retried through the normal path if needed.
+	} catch (ErrorCode error) {
+		if (error != ERROR_OUT_OF_MEMORY) throw;
+	}
 }
 
 struct WaterRenderObjClass::ModernWaterHeadingDiagnostics {
@@ -3250,11 +3544,15 @@ void WaterRenderObjClass::prepareModernWaterCompatibilityHeading(ModernOpticalTe
 
 // Publish eligibility only for this map's successfully prepared source medium. Optional
 // depth/rotation GPU caches can still fail soft without revoking a valid source selection.
-Bool WaterRenderObjClass::prepareModernWaterMedium(const WaterOpticalContext::Field &field, Real level)
+Bool WaterRenderObjClass::prepareModernWaterMedium(const WaterOpticalContext::Field &field, Real level,
+    WaterReservoir::Level *ready)
 {
     m_modernMediumReady = FALSE;
-    if (!m_modernOneMediumWind || !m_modernWaveSourcePresent || level != m_modernWaveSourceLevel
-        || !WaterMediumDepth::Build(m_modernHeights.data(), field.wet.data(), field.shore.data(),
+    if (!m_modernOneMediumWind || !m_modernWaveSourcePresent || level != m_modernWaveSourceLevel)
+        return FALSE;
+    if (ready)
+        m_modernMediumDepth = std::move(ready->medium);
+    else if (!WaterMediumDepth::Build(m_modernHeights.data(), field.wet.data(), field.shore.data(),
             m_modernHeightWidth, m_modernHeightHeight, MAP_XY_FACTOR, MAP_HEIGHT_SCALE,
             level, m_modernMediumDepth))
         return FALSE;
@@ -3287,29 +3585,22 @@ void WaterRenderObjClass::prepareModernWaterClean(ModernOpticalTexture &cached)
 }
 
 void WaterRenderObjClass::prepareModernWaterMapAwareHeading(ModernOpticalTexture &cached, Real level,
-	const ModernWaterHeadingDiagnostics &diagnostics)
+	const ModernWaterHeadingDiagnostics &diagnostics, WaterReservoir::Level *ready)
 {
 	WaterOpticalContext::Field &field = cached.shoreContext;
-	std::vector<WaterBridgeConnections::Bridge> bridges;
-	if (TheTerrainLogic)
-		for (Bridge *bridge = TheTerrainLogic->getFirstBridge(); bridge; bridge = bridge->getNext()) {
-			const BridgeInfo *info = bridge->peekBridgeInfo();
-			if (level >= min(info->from.z, info->to.z))
-				continue;
-			if (bridges.size() >= WaterBridgeConnections::MaxBridges)
-				break;
-			bridges.push_back({{info->from.x, info->from.y}, {info->to.x, info->to.y}, info->bridgeWidth});
-		}
+	const auto bridges = ready ? ready->bridges : waterBridgesAt(level);
 	std::vector<WaterBodyAnalysis::VisualConnection> connections;
-	WaterBridgeConnections::Build(field.wet.data(), field.links.data(), m_modernHeightWidth, m_modernHeightHeight,
-		m_modernHeightBorder, MAP_XY_FACTOR, bridges, connections);
 	WaterLocalWaveField::Field heading;
+	if (ready) heading = std::move(ready->heading);
+	if (!ready || diagnostics.enabled)
+		WaterBridgeConnections::Build(field.wet.data(), field.links.data(), m_modernHeightWidth, m_modernHeightHeight,
+			m_modernHeightBorder, MAP_XY_FACTOR, bridges, connections);
 	const bool allowSource = m_modernWaveSourcePresent && level == m_modernWaveSourceLevel;
 	const bool cleanMain = m_modernClean && modernWaterMediumApplies(level);
 	const double travelAngle = WaterTuning::EffectiveTravelAngle(WaterTuning::Configured());
 	const double radians = travelAngle * WaterFftSpectrum::Pi / 180;
 	const WaterWaveHeading::Vector travel = {float(cos(radians)), float(sin(radians))};
-	if (WaterLocalWaveField::Build(field.wet.data(), field.exposure.data(), field.links.data(),
+	if (ready || WaterLocalWaveField::Build(field.wet.data(), field.exposure.data(), field.links.data(),
 		m_modernHeightWidth, m_modernHeightHeight, m_modernHeightBorder, MAP_XY_FACTOR, heading, connections,
 		allowSource,
 		// A/B experiment only: swell travel-time speed uses the same effective depth.
@@ -3335,10 +3626,23 @@ void WaterRenderObjClass::prepareModernWaterMapAwareHeading(ModernOpticalTexture
 				fwrite(heading.analysis.direction.data(), sizeof(WaterBodyAnalysis::Direction), field.wet.size(), dump);
 				fclose(dump);
 			}
-		TextureClass *headingTexture = uploadModernWaterHeading(heading.texels, m_modernHeightWidth,
+		TextureClass *headingTexture = nullptr;
+		if (ready && cleanMain && m_reservoirWork && m_reservoirWork->heading) {
+			// Matches() has checked terrain, reservoir geometry and bridges.
+			// A change of shore packing still requires a fresh atlas.
+			const unsigned stride = WaterLocalWaveField::TexelsPerCell + 1 +
+				(WaterCleanSpectrum::Enabled() && WaterCleanShore::Enabled());
+			TextureClass *warm = m_reservoirWork->heading;
+			if (warm->Get_Width() == stride * m_modernHeightSide && warm->Get_Height() == m_modernHeightSide) {
+				headingTexture = warm;
+				m_reservoirWork->heading = nullptr;
+			}
+		}
+		if (!headingTexture) headingTexture = uploadModernWaterHeading(heading.texels, m_modernHeightWidth,
 			m_modernHeightHeight, m_modernHeightSide, WaterLocalWaveField::TexelsPerCell,
 			m_modernOneMediumWind ? &m_modernMediumDepth : NULL, modernWaterMediumApplies(level),
-			m_modernShared ? &m_modernSharedField : NULL);
+			m_modernShared ? &m_modernSharedField : NULL,
+			cleanMain && m_reservoirWork ? &m_reservoirWork->spareHeading : nullptr);
 		const Bool uploaded = headingTexture != NULL;
 		if (uploaded) {
 			REF_PTR_RELEASE(cached.heading);
@@ -3355,24 +3659,13 @@ void WaterRenderObjClass::prepareModernWaterMapAwareHeading(ModernOpticalTexture
 			cached.localStep = heading.localStep;
 			// Enable the quieter surface in enclosed regions and across a visual
 			// underpass without changing the original optical/material texture.
-			cached.waveSupport = field.exposure;
+			if (ready) cached.waveSupport = std::move(ready->support);
+			else WaterReservoir::WaveSupport(field, m_modernHeightWidth, m_modernHeightHeight, cached.waveSupport);
 			cached.localEnvelope.resize(field.wet.size());
 			for (size_t i = 0; i < field.wet.size(); ++i)
 				cached.localEnvelope[i] = heading.texels[WaterLocalWaveField::TexelsPerCell * i + 4];
 			cached.localMask = WaterOpenSeaSplit::Mask(cached.localEnvelope,
 				m_modernHeightWidth, m_modernHeightHeight);
-			for (Int y = 0; y < m_modernHeightHeight; ++y)
-				for (Int x = 0; x < m_modernHeightWidth; ++x) {
-					const int i = y * m_modernHeightWidth + x;
-					if (field.wet[i])
-						cached.waveSupport[i] = 255;
-					else
-						for (Int yy = max(0, y - 1); yy <= min(m_modernHeightHeight - 1, y + 1); ++yy)
-							for (Int xx = max(0, x - 1); xx <= min(m_modernHeightWidth - 1, x + 1); ++xx)
-								if (field.wet[yy * m_modernHeightWidth + xx]
-									&& !field.exposure[yy * m_modernHeightWidth + xx])
-									cached.waveSupport[i] = 255;
-				}
 		}
 		if (diagnostics.enabled) {
 			size_t seaCells = 0, localCells = 0, crossingCells = 0;
@@ -3402,7 +3695,7 @@ void WaterRenderObjClass::prepareModernWaterMapAwareHeading(ModernOpticalTexture
 }
 #endif
 
-TextureClass *WaterRenderObjClass::modernWaterOpticalTexture(Real level)
+TextureClass *WaterRenderObjClass::modernWaterOpticalTexture(Real level, WaterReservoir::Level *ready)
 {
 #if ZH_MODERN_WATER
 	if (!m_modernOpticalPolygonsValid) return NULL;
@@ -3433,6 +3726,13 @@ TextureClass *WaterRenderObjClass::modernWaterOpticalTexture(Real level)
 			ModernOpticalTexture winner = {0, NULL};
 			for (Real candidate : levels) {
 				ModernOpticalTexture context = {candidate, NULL};
+				if (ready) {
+					context.shoreContext = std::move(ready->optical);
+					m_modernWaveSourcePresent = ready->source;
+					if (ready->source) m_modernWaveSourceLevel = candidate;
+					m_modernOpticalTextures.push_back(std::move(context));
+					continue;
+				}
 				if (!WaterOpticalContext::Build(m_modernHeights.empty() ? NULL : m_modernHeights.data(),
 					m_modernHeightWidth, m_modernHeightHeight, m_modernHeightBorder, MAP_XY_FACTOR, MAP_HEIGHT_SCALE,
 					candidate, m_modernOpticalPolygons, context.shoreContext)) {
@@ -3468,14 +3768,15 @@ TextureClass *WaterRenderObjClass::modernWaterOpticalTexture(Real level)
 			if (m_modernOneMediumWind && m_modernWaveSourcePresent)
 				for (const auto &context : m_modernOpticalTextures) if (context.level == m_modernWaveSourceLevel) {
 					const auto &field = context.shoreContext;
-					if (prepareModernWaterMedium(field, context.level)) {
+					if (prepareModernWaterMedium(field, context.level, ready)) {
                         if(m_modernClean) {
-                            WaterCleanShore::Build(m_modernMediumDepth,field.wet.data(),MAP_XY_FACTOR);
+                            if (!ready) WaterCleanShore::Build(m_modernMediumDepth,field.wet.data(),MAP_XY_FACTOR);
                             WaterCleanPrecompute::BuildDepth(m_modernMediumDepth,m_modernHeightSide,m_modernCleanDepth);
                             // The original solve selects prevailing from near-shore exposure,
                             // including BaseHeading on symmetric/open maps. No D override.
                             WaterWaveHeading::Field sea;
-                            if(WaterWaveHeading::Build(field.wet.data(),field.exposure.data(),
+                            if (ready) sea.prevailing = ready->prevailing;
+                            if(ready || WaterWaveHeading::Build(field.wet.data(),field.exposure.data(),
                                 m_modernHeightWidth,m_modernHeightHeight,m_modernHeightBorder,MAP_XY_FACTOR,sea,nullptr,nullptr,field.links.data()))
                                 WaterTuning::SetMapDirection(atan2(sea.prevailing.y,sea.prevailing.x)*180/WaterFftSpectrum::Pi,1,true);
                         }
@@ -3578,7 +3879,7 @@ TextureClass *WaterRenderObjClass::modernWaterOpticalTexture(Real level)
 		if (!m_waterMovement.Current() && !m_modernWindRequested && !((m_modernShared || m_modernClean) && modernWaterMediumApplies(level)))
 			prepareModernWaterCompatibilityHeading(cached, level, diagnostics);
 		else
-			prepareModernWaterMapAwareHeading(cached, level, diagnostics);
+			prepareModernWaterMapAwareHeading(cached, level, diagnostics, ready);
 	}
 #endif
 	const char *waveCageOption=getenv("ZH_WATER_WAVE_CAGES");
@@ -3588,8 +3889,10 @@ TextureClass *WaterRenderObjClass::modernWaterOpticalTexture(Real level)
 #if ZH_VULKAN_WATER
 		if (!cached.waveSupport.empty())
 			waveSupport = cached.waveSupport.data();
+		if (ready && cached.heading)
+			cage = std::move(ready->cage);
 #endif
-		if (WaterWaveCage::Build(m_modernHeights.data(), m_modernHeightWidth, m_modernHeightHeight,
+		if (!cage.texels.empty() || WaterWaveCage::Build(m_modernHeights.data(), m_modernHeightWidth, m_modernHeightHeight,
 			m_modernHeightBorder, MAP_XY_FACTOR, MAP_HEIGHT_SCALE, level, field, cage, waveSupport)) {
 			TextureClass *cageTexture=NEW_REF(TextureClass,(m_modernHeightSide,m_modernHeightSide,WW3D_FORMAT_A8R8G8B8,
 				m_modernFordsReady ? MIP_LEVELS_2 : MIP_LEVELS_1));
@@ -4678,6 +4981,9 @@ void WaterRenderObjClass::updateMapOverrides(void)
 void WaterRenderObjClass::reset( void )
 {
 #if ZH_VULKAN_WATER
+	m_reservoirWork.reset();
+	m_damField.reset();
+	m_mappedFlood=FALSE;
 	m_riverWakes.Clear();
 	invalidateWaterPathCapture();
 	m_waterPathCadence = {};
@@ -4759,6 +5065,24 @@ void WaterRenderObjClass::takeGridForDraw(void)
 	grid->getTransform(&m_drawnTransform);
 	m_drawnMotionEnabled = grid->isMotionEnabled();
 	m_drawnPushed = grid->wasPushed();
+#if ZH_VULKAN_WATER
+	// Copy the authored course while logic is stopped. A draw must never follow
+	// live waypoint links, including when a map is reset behind the renderer.
+	const auto &flow=WaterInteractions::published().flow;
+	// wasPushed() is a transient flag. The saved breach and mesh also
+	// identify a settled flood after loading, when the guide has gone.
+	if(!m_drawnMotionEnabled || !m_useModernWater || !(flow.strength>0) || flow.outlet)
+		m_damField.reset();
+	else if(!m_damField) {
+		m_damField=std::make_unique<WaterFlood::Field>();
+		const Waypoint *p=TheTerrainLogic->getWaypointByName("WaveGuide1");
+		for(int i=0;p && i<64;++i) {
+			const Coord3D &v=*p->getLocation();
+			m_damField->guide.push_back({v.x,v.y});
+			p=p->getNumLinks()==1 ? p->getLink(0) : nullptr;
+		}
+	}
+#endif
 	m_drawnCellsX = grid->getCellsX();
 	m_drawnCellsY = grid->getCellsY();
 	m_drawnCellSize = grid->getCellSize();
@@ -4766,6 +5090,14 @@ void WaterRenderObjClass::takeGridForDraw(void)
 	{
 		const WaterMeshData *mesh = grid->getMeshData();
 		m_drawnMesh.assign(mesh, mesh + (m_drawnCellsX+1+2)*(m_drawnCellsY+1+2));
+#if ZH_VULKAN_WATER
+		if(m_damField && !m_drawnPushed) {
+			for(const auto &v:m_drawnMesh) if(v.preferredHeight && v.height>.05f) {
+				m_drawnPushed=TRUE;
+				break;
+			}
+		}
+#endif
 	}
 }
 
@@ -5212,13 +5544,13 @@ void WaterRenderObjClass::updateRenderTargetTextures(CameraClass *cam)
 #if ZH_VULKAN_WATER
 		if (!pTrig->isRiver()) {
 			const auto &surface=AircraftEffects_waterSurface();
-			if (surface.count) for (Int k=1;k<pTrig->getNumPoints()-1;k+=2) {
+			if (surface.count || WaterInteractions::published().crestCount) for (Int k=1;k<pTrig->getNumPoints()-1;k+=2) {
 				const Int corner[4]={k+2<pTrig->getNumPoints()?k+2:k+1,k+1,k,0};
 				Vector3 patch[4];
 				for (Int n=0;n<4;++n) {
 					const ICoord3D &p=*pTrig->getPoint(corner[n]);patch[n]=Vector3(float(p.x),float(p.y),float(p.z));
 				}
-				if (modernWaterRotorTouchesQuad(surface,patch)) {
+				if (modernWaterRotorTouchesQuad(surface,patch) || impactTouchesQuad(patch)) {
 					rotorVertical=WaterSurfaceModel::MaxDisplacement+AircraftWaterSurface::MaxDisplacement;break;
 				}
 			}
@@ -5363,7 +5695,8 @@ Bool WaterRenderObjClass::admitWaterPathCapture(CameraClass *cam, uint64_t nowMs
 			}
 			if (!flat) { reason = Result::UnknownSurface; break; }
 			const auto &rotorSurface=AircraftEffects_waterSurface();
-			const Bool rotorBounds=rotorSurface.Intersects(Real(level),Real(bounds.minX),Real(bounds.minY),Real(bounds.maxX),Real(bounds.maxY));
+			const Bool rotorBounds=rotorSurface.Intersects(Real(level),Real(bounds.minX),Real(bounds.minY),Real(bounds.maxX),Real(bounds.maxY)) ||
+				WaterInteractions::published().intersects(Real(level),Real(bounds.minX),Real(bounds.minY),Real(bounds.maxX),Real(bounds.maxY));
 			const double patchVertical=vertical+(rotorBounds?AircraftWaterSurface::MaxDisplacement:0.0f);
 			const Result area = Classify(bounds,level,planes,sameTerrain ? m_modernHeights.data() : heights,
 				width,height,border,MAP_XY_FACTOR,MAP_HEIGHT_SCALE,patchVertical,horizontal,cache,
@@ -5582,6 +5915,18 @@ void WaterRenderObjClass::renderMirror(CameraClass *cam, Real level)
 	DX8Wrapper::Set_Render_Target((IDirect3DSurface9 *)NULL);
 }
 
+#if ZH_MODERN_WATER
+static int waterPatchSplit(const Vector3 points[4])
+{
+	WaterProjectedMesh::Point polygon[4];
+	for (int i=0;i<4;++i) {
+		if (points[i].Z!=points[0].Z) return -1;
+		polygon[i]={points[i].X,points[i].Y};
+	}
+	return WaterProjectedMesh::ConcaveCorner(polygon);
+}
+#endif
+
 //-------------------------------------------------------------------------------------------------
 /** Renders (draws) the water.
 	*	Algorithm:
@@ -5718,17 +6063,20 @@ void WaterRenderObjClass::Render(RenderInfoClass & rinfo)
 						else { minimum.X=min(minimum.X,float(p.x));minimum.Y=min(minimum.Y,float(p.y));minimum.Z=min(minimum.Z,float(p.z));
 							maximum.X=max(maximum.X,float(p.x));maximum.Y=max(maximum.Y,float(p.y));maximum.Z=max(maximum.Z,float(p.z)); }
 					}
+					const Int pieces=waterPatchSplit(patchPoints)>=0 ? 2 : 1;
+					modernPatches+=pieces-1;
+					modernFlatPatches+=pieces-1;
 					Real patchDisplacement=WaterSurfaceModel::MaxDisplacement;
 #if ZH_VULKAN_WATER
 					const auto &rotorSurface=AircraftEffects_waterSurface();
-					if (modernWaterRotorTouchesQuad(rotorSurface,patchPoints))
+					if (modernWaterRotorTouchesQuad(rotorSurface,patchPoints) || impactTouchesQuad(patchPoints))
 						patchDisplacement+=AircraftWaterSurface::MaxDisplacement;
 #endif
 					minimum.Z-=patchDisplacement;maximum.Z+=patchDisplacement;
 					minimum.X-=WaterFftGeometry::MaxHorizontalDisplacement;minimum.Y-=WaterFftGeometry::MaxHorizontalDisplacement;
 					maximum.X+=WaterFftGeometry::MaxHorizontalDisplacement;maximum.Y+=WaterFftGeometry::MaxHorizontalDisplacement;
 					if (WaterProjectedMesh::HasSingleLevel(levels) && fabsf(m_modernCamera.Z-levels[0])>patchDisplacement*2 &&
-						!rinfo.Camera.Cull_Box(AABoxClass((minimum+maximum)*0.5f,(maximum-minimum)*0.5f))) ++visibleFlatPatches;
+						!rinfo.Camera.Cull_Box(AABoxClass((minimum+maximum)*0.5f,(maximum-minimum)*0.5f))) visibleFlatPatches+=pieces;
 				}
 			}
 			for (Int point=0;point<trigger->getNumPoints();++point) {
@@ -5743,6 +6091,11 @@ void WaterRenderObjClass::Render(RenderInfoClass & rinfo)
 		for (size_t i=0;i<m_modernOpticalPolygons.size();++i) if (!m_modernOpticalPolygons[i].points.empty())
 			modernWaterOpticalTexture(m_modernOpticalPolygons[i].points[0].z);
 		updateModernWaterShore(); // same time is a no-op; also initializes before a first draw without a client update
+#if ZH_VULKAN_WATER
+		if (m_reservoirWork && m_modernClean && TheGlobalData && TheGlobalData->m_loadScreenRender &&
+			!LogicThread::isInsideWindow() && W3DDisplay::isRenderPreloadingEnabled())
+			m_reservoirWork->preloadHeading(m_modernHeightSide);
+#endif
 		// Rivers retain their old camera-height detail. Ocean interiors use a visible projected
 		// lattice and constrain boundary samples to these same morphed edge polylines.
 		const Int baseCells=WaterSurfaceModel::CellsForPatches(modernPatches);
@@ -6397,7 +6750,18 @@ void WaterRenderObjClass::renderWater(void)
 					// one surface at the authored elevation; duplicate layers could expose patch seams.
 					if (m_useModernWater && m_trapezoidWaterPixelShader) {
 						m_modernBowPatchOwner=pTrig->owner;m_modernBowPatchPart=unsigned(k);
-						drawTrapezoidWater(points); continue;
+						// Project both halves at a concave bend. A bilinear fallback here
+						// folds the mesh and leaves a still wedge beside the FFT surface.
+						const int i=waterPatchSplit(points);
+						if (i<0) drawTrapezoidWater(points);
+						else {
+							Vector3 a[]={points[i],points[(i+1)%4],points[(i+2)%4],points[i]};
+							Vector3 b[]={points[i],points[(i+2)%4],points[(i+3)%4],points[i]};
+							drawTrapezoidWater(a);
+							++m_modernBowPatchPart;
+							drawTrapezoidWater(b);
+						}
+						continue;
 					}
 #endif
 					if ( TheGlobalData->m_featherWater )
@@ -6685,6 +7049,62 @@ void WaterRenderObjClass::renderSkyBlend(void)
 	DX8Wrapper::Set_Transform(D3DTS_PROJECTION, oldProjection);
 }
 
+#if ZH_MODERN_WATER && ZH_VULKAN_WATER
+// Draw a single translucent sheet between the lip and the moving pool. The
+// water program supplies lighting, shroud and the falling ribbons of foam.
+void WaterRenderObjClass::drawDamSpillway(Bool fine)
+{
+	const int cols=fine ? 36 : 20, rows=fine ? 22 : 14;
+	const int count=(cols+1)*(rows+1), triangles=cols*rows*2;
+	const auto height=[&](int i,int j) {
+		return m_drawnMesh[(j+1)*(m_drawnCellsX+3)+1+i].height;
+	};
+	DynamicVBAccessClass vertices(BUFFER_TYPE_DYNAMIC_DX8,dynamic_fvf_type,count);
+	{
+		DynamicVBAccessClass::WriteLockClass lock(&vertices);
+		VertexFormatXYZNDUV2 *v=lock.Get_Formatted_Vertex_Array();
+		for(int j=0;j<=rows;++j) for(int i=0;i<=cols;++i,++v) {
+			const auto p=m_damField->fall(2.f*i/cols-1.f,float(j)/rows,height);
+			v->x=p.xy.x;v->y=p.xy.y;v->z=p.z;
+			v->nx=v->ny=0.f;v->nz=1.f;
+			v->diffuse=0xffffffff;
+			v->u1=p.across;v->v1=p.down;
+			v->u2=p.glint;v->v2=p.z;
+		}
+	}
+	DynamicIBAccessClass indices(BUFFER_TYPE_DYNAMIC_DX8,triangles*3);
+	{
+		DynamicIBAccessClass::WriteLockClass lock(&indices);
+		UnsignedShort *index=lock.Get_Index_Array();
+		for(int j=0;j<rows;++j) for(int i=0;i<cols;++i) {
+			const int a=j*(cols+1)+i,b=a+cols+1;
+			*index++=a;*index++=b;*index++=b+1;
+			*index++=a;*index++=b+1;*index++=a+1;
+		}
+	}
+	Matrix3D identity(1);
+	// The preceding fixed grid used a rotated local transform. Invalidate
+	// its cached shroud stage before binding the world-space ribbon.
+	if(TheTerrainRenderObject->getShroud()) W3DShaderManager::resetShader(W3DShaderManager::ST_SHROUD_TEXTURE);
+	DX8Wrapper::Set_Transform(D3DTS_WORLD,identity);
+	DX8Wrapper::Set_Vertex_Buffer(vertices);
+	DX8Wrapper::Set_Index_Buffer(indices,0);
+	m_modernFoamFixedGrid=TRUE;
+	setupFlatWaterShader();
+	m_modernFoamFixedGrid=FALSE;
+	const auto f=WaterInteractions::published().flow.presented(waterPictureDelay());
+	const float sheet[4]={f.age,f.strength,f.halfWidth,-4.f};
+	setModernWaterConstants(6,sheet,1);
+	RenderUInt32 cull;
+	DX8Wrapper::_Get_D3D_Device()->GetRenderState(D3DRS_CULLMODE,&cull);
+	DX8Wrapper::Set_DX8_Render_State(D3DRS_CULLMODE,D3DCULL_NONE);
+	DX8Wrapper::Draw_Triangles(0,triangles,0,count);
+	DX8Wrapper::Set_DX8_Render_State(D3DRS_CULLMODE,cull);
+	if(TheTerrainRenderObject->getShroud()) W3DShaderManager::resetShader(W3DShaderManager::ST_SHROUD_TEXTURE);
+	DX8Wrapper::Set_Transform(D3DTS_WORLD,Transform);
+}
+#endif
+
 //Defines for procedural water animation.
 #define WATER_FREQ	(2.0*3.2831/4.0)	//2pi (full cycle) cover 4 units
 #define WATER_AMP	(1.0f)
@@ -6694,6 +7114,49 @@ void WaterRenderObjClass::renderSkyBlend(void)
 /** Renders (draws) the water surface mesh geometry.
 	*	This is a work-in-progress!  Do not use this code! */
 //-------------------------------------------------------------------------------------------------
+#if ZH_VULKAN_WATER
+// Prepare the existing foam transport once at the client read barrier. This
+// makes the same current available to scenery, even outside the camera, and
+// keeps scene changes out of the render that overlaps the next logic tick.
+void WaterRenderObjClass::prepareFloodForRender()
+{
+	m_mappedFlood=FALSE;
+	if(m_damField && m_drawnMotionEnabled && !m_drawnMesh.empty() && m_useModernWater &&
+	   m_trapezoidWaterPixelShader && m_drawnTransform.Get_Z_Vector().Z>.999f &&
+	   TheTerrainRenderObject && TheTerrainRenderObject->getMap()) {
+		const auto flow=WaterInteractions::published().flow.presented(waterPictureDelay());
+		const int mx=m_drawnCellsX+1, my=m_drawnCellsY+1;
+		const Vector3 origin=m_drawnTransform.Get_Translation(),axis=m_drawnTransform.Get_X_Vector();
+		const WaterFlood::Grid grid{mx,my,{origin.X,origin.Y},{axis.X,axis.Y},m_drawnCellSize,origin.Z};
+		WorldHeightMap *map=TheTerrainRenderObject->getMap();
+		Real preferred=0;
+		bool raised=m_drawnPushed;
+		for(const auto &v:m_drawnMesh) {
+			raised=raised || v.height>.05f;
+			if(v.preferredHeight) {preferred=v.preferredHeight;raised=true;break;}
+		}
+		const bool fineFlood=TheGlobalData->m_graphicsQuality>=TheGraphicsQualityAnchors[STATIC_GAME_LOD_ULTRA];
+		m_mappedFlood=m_damField->update(grid,flow,preferred,fineFlood,
+			[&](int x,int y){return m_drawnMesh[(y+1)*(mx+2)+1+x].height;},
+			[&](WaterFlood::Vec p){return -WaterTerrainDepth(map,p.x,p.y,0.f);},raised);
+		const auto &picture=WaterInteractions::published();
+		if(m_mappedFlood && TheGlobalData->m_floodPhysics) for(unsigned i=0;i<picture.foamCount;++i) {
+			const auto &patch=picture.foam[i];
+			const WaterFlood::Vec at{patch.at.x,patch.at.y};
+			const auto current=m_damField->current(at,m_drawnMesh.data());
+			if(current.wet()) m_damField->contact(at,current.velocity,patch.radius,patch.strength);
+		}
+	}
+	if(TheTerrainRenderObject) {
+		const FloodPhysics::Surface water{m_mappedFlood?m_damField.get():nullptr,m_drawnMesh.data()};
+		FloodPhysics::step(water,TheTerrainRenderObject->treeBuffer());
+#if defined(ZH_RENDERER_SDL_GPU)
+		if(auto *grass=TheTerrainRenderObject->grassBuffer()) grass->takeFloodForDraw(water);
+#endif
+	}
+}
+#endif
+
 void WaterRenderObjClass::renderWaterMesh(void)
 {
 
@@ -6720,6 +7183,9 @@ void WaterRenderObjClass::renderWaterMesh(void)
 	Bool overflowJetGrid=FALSE;
 	AircraftWaterSurface::FoamField::JetReceiver overflowJetReceiver;
 #if ZH_MODERN_WATER && ZH_VULKAN_WATER
+	const auto flow=WaterInteractions::published().flow.presented(waterPictureDelay());
+	const Bool mappedFlood=m_mappedFlood && m_damField && m_useModernWater;
+	const Bool fineFlood=TheGlobalData->m_graphicsQuality>=TheGraphicsQualityAnchors[STATIC_GAME_LOD_ULTRA];
 	const auto &surface=AircraftEffects_waterSurface();
 	if (m_useModernWater && m_trapezoidWaterPixelShader && surface.count && Transform.Get_Z_Vector().Z>.99f) {
 		// The grid transform rotates around Z. Its simulation owns the base
@@ -6873,6 +7339,20 @@ void WaterRenderObjClass::renderWaterMesh(void)
 				vb->u2=0.0f;
 				vb->v2=world.Z;
 #if ZH_VULKAN_WATER
+				if (mappedFlood) {
+					const auto s=m_damField->sample(i,j,pData->height,pData->velocity);
+					vb->u1=s.run;
+					vb->v1=s.lateral;
+					vb->u2=-s.foam;
+					vb->diffuse=m_damField->encodeSlope(vb->diffuse,
+						pData[1].height-pData[-1].height,pData[mx+2].height-pData[-mx-2].height);
+					vb->z+=s.offset;
+					vb->v2+=s.offset;
+				} else if (flow.strength>0) {
+					const float lift=flow.lift(world.X,world.Y,pData->height,cellSizeX);
+					vb->z+=lift;
+					vb->v2+=lift;
+				}
 				if (aircraftGrid) {
 					auto wake=surface.SampleSurface(world.X,world.Y,world.Z);
 					vb->diffuse=WaterAircraftRipple::EncodeMeshHeight(
@@ -6918,7 +7398,13 @@ void WaterRenderObjClass::renderWaterMesh(void)
 	const unsigned oldTextureFactor = DX8Wrapper::Get_DX8_Render_State(D3DRS_TEXTUREFACTOR);	//the foam borrows it
 #if 1
 	m_modernFoamFixedGrid=TRUE;
+#if ZH_MODERN_WATER && ZH_VULKAN_WATER
+	m_drawingFlood=mappedFlood;
+#endif
 	setupFlatWaterShader(FALSE,FALSE,aircraftGrid || overflowJetGrid);
+#if ZH_MODERN_WATER && ZH_VULKAN_WATER
+	m_drawingFlood=FALSE;
+#endif
 	m_modernFoamFixedGrid=FALSE;
 #else 
 	//DX8Wrapper::Set_Shader(ShaderClass::_PresetOpaqueShader);
@@ -6983,6 +7469,9 @@ void WaterRenderObjClass::renderWaterMesh(void)
 	}
 
 	Debug_Statistics::Record_DX8_Polys_And_Vertices(m_numIndices-2,mx*my,ShaderClass::_PresetOpaqueShader);
+#if ZH_MODERN_WATER && ZH_VULKAN_WATER
+	if(mappedFlood && flow.age>0.f) drawDamSpillway(fineFlood);
+#endif
 
 //	DX8Wrapper::Set_DX8_Render_State(D3DRS_FILLMODE,D3DFILL_SOLID);
 
@@ -7016,22 +7505,14 @@ static Real wobble(Real baseV, Real offset, Bool wobble)
 
 // Match the triangles submitted by renderWater/drawRiverWater, including sloping rivers.
 // The modern render snapshot is already owned by this frame; weather never follows logic handles.
-Bool WaterRenderObjClass::getWeatherSurfaceHeight(Real x, Real y, Real *height, Vector3 *normal) const
+template<class Visit>
+void WaterRenderObjClass::visitSurfaceTriangles(const Visit &visit) const
 {
-    Bool found = FALSE;
-    Real highest = -1.0e30f;
-    Vector3 surfaceNormal(0.0f,0.0f,1.0f);
     const auto triangle = [&](const ICoord3D &a, const ICoord3D &b, const ICoord3D &c) {
         const WeatherParticleMath::Point aa={double(a.x),double(a.y),double(a.z)};
         const WeatherParticleMath::Point bb={double(b.x),double(b.y),double(b.z)};
         const WeatherParticleMath::Point cc={double(c.x),double(c.y),double(c.z)};
-        Real z;
-        WeatherParticleMath::Point triangleNormal;
-        if (!WeatherParticleMath::triangleHeight(aa,bb,cc,x,y,&z,&triangleNormal)) return;
-        if (!found || z>highest) {
-            highest=z; found=TRUE;
-            surfaceNormal.Set(Real(triangleNormal.x),Real(triangleNormal.y),Real(triangleNormal.z));
-        }
+        visit(aa,bb,cc);
     };
 #if ZH_MODERN_WATER
     for (const WaterPolygonForDraw &polygon:m_waterPolygonsForDraw) {
@@ -7056,9 +7537,65 @@ Bool WaterRenderObjClass::getWeatherSurfaceHeight(Real x, Real y, Real *height, 
                 triangle(*p->getPoint(0),*p->getPoint(i),*p->getPoint(i+1));
         }
     }
+}
+
+Bool WaterRenderObjClass::getWeatherSurfaceHeight(Real x, Real y, Real *height, Vector3 *normal) const
+{
+    Bool found = FALSE;
+    Real highest = -1.0e30f;
+    Vector3 surfaceNormal(0.0f,0.0f,1.0f);
+    visitSurfaceTriangles([&](const auto &aa, const auto &bb, const auto &cc) {
+        Real z;
+        WeatherParticleMath::Point triangleNormal;
+        if (!WeatherParticleMath::triangleHeight(aa,bb,cc,x,y,&z,&triangleNormal)) return;
+        if (!found || z>highest) {
+            highest=z; found=TRUE;
+            surfaceNormal.Set(Real(triangleNormal.x),Real(triangleNormal.y),Real(triangleNormal.z));
+        }
+    });
     if (found && height) *height=highest;
     if (found && normal) *normal=surfaceNormal;
     return found;
+}
+
+// Only the renderer's copy of the dam mesh is read here. Keep clouds on the
+// pool itself, independent of any optical displacement or particle animation.
+Real WaterRenderObjClass::floodFloor(Real x, Real y, Real ground) const
+{
+    if (!hasDrawnFloodGrid() || !(m_drawnCellSize>0) || m_drawnTransform.Get_Z_Vector().Z<.999f)
+        return ground;
+    const Vector3 origin=m_drawnTransform.Get_Translation(), axis=m_drawnTransform.Get_X_Vector();
+    const float dx=x-origin.X, dy=y-origin.Y;
+    const float gx=(dx*axis.X+dy*axis.Y)/m_drawnCellSize, gy=(dy*axis.X-dx*axis.Y)/m_drawnCellSize;
+    if (!(gx>=0 && gy>=0 && gx<=m_drawnCellsX && gy<=m_drawnCellsY)) return ground;
+    // Include the last vertex without interpolating against the padded border.
+    const int ix=(std::min)(int(gx),m_drawnCellsX-1), iy=(std::min)(int(gy),m_drawnCellsY-1);
+    const int stride=m_drawnCellsX+3;
+    const auto *cell=&m_drawnMesh[(iy+1)*stride+ix+1];
+    const float a=cell[0].height+(cell[1].height-cell[0].height)*(gx-ix);
+    const float b=cell[stride].height+(cell[stride+1].height-cell[stride].height)*(gx-ix);
+    return (std::max)(ground,origin.Z+a+(b-a)*(gy-iy));
+}
+
+Real WaterRenderObjClass::surfaceFloor(Real x, Real y, Real ground) const
+{
+    Real water;
+    if (getWeatherSurfaceHeight(x,y,&water)) ground=(std::max)(ground,water);
+    return floodFloor(x,y,ground);
+}
+
+void WaterRenderObjClass::raiseSurfaceGrid(Real *heights, unsigned side, Real x0, Real y0, Real x1, Real y1) const
+{
+    if (!heights || side<2) return;
+    visitSurfaceTriangles([&](const auto &a, const auto &b, const auto &c) {
+        WeatherParticleMath::raiseSurface(heights,side,x0,y0,x1,y1,a,b,c);
+    });
+    if (hasDrawnFloodGrid()) {
+        for (unsigned y=0;y<side;++y) for (unsigned x=0;x<side;++x) {
+            Real &z=heights[y*side+x];
+            z=floodFloor(x0+(x1-x0)*x/(side-1),y0+(y1-y0)*y/(side-1),z);
+        }
+    }
 }
 
 // Conservative land-dust admission: test the whole cache cell against the actual water
@@ -7276,6 +7813,8 @@ void WaterRenderObjClass::drawModernWaterPatch(const Vector3 points[4], Bool riv
 	uint64_t rotorTileMask=0;
 	if (rotorSurface.count)
 		surfacePatch=modernWaterRotorTouchesQuad(rotorSurface,points,&rotorTileMask,river);
+	const bool impactPatch=!m_modernHeights.empty() && m_modernHeightWidth>1 && m_modernHeightHeight>1 && impactTouchesQuad(points);
+	surfacePatch=surfacePatch || impactPatch;
 	const uint64_t turnTileMask=river ? 0 : rotorTileMask&rotorSurface.turnTileMask;
 	const Real rotorBound = surfacePatch ? AircraftWaterSurface::MaxDisplacement : 0.0f;
 #else
@@ -7930,7 +8469,7 @@ void WaterRenderObjClass::drawModernWaterPatch(const Vector3 points[4], Bool riv
 			if (!projected) m_modernRetainedVertices += vertexCount;
 #if ZH_VULKAN_WATER
 	if (!projected && !river && surfacePatch)
-		surfacePatch=turnTileMask || modernWaterRotorTouchesQuad(rotorSurface,points,NULL,true);
+		surfacePatch=impactPatch || turnTileMask || modernWaterRotorTouchesQuad(rotorSurface,points,NULL,true);
 #endif
 	const Bool waveCage = projected && waveCageAvailable;
 	DynamicVBAccessClass vertices(BUFFER_TYPE_DYNAMIC_DX8, dynamic_fvf_type, vertexCount);
@@ -7989,6 +8528,17 @@ void WaterRenderObjClass::drawModernWaterPatch(const Vector3 points[4], Bool riv
 			const int rotorLevel=rotorTileMask ? rotorSurface.Level(points[0].Z) : -1;
 			auto surfaceAt=[&](float x,float y) {
 				auto sample=rotorSurface.SampleSurfaceAtLevel(x,y,rotorLevel);
+				if (impactPatch) {
+					// Share the aircraft payload and its floor and culling bounds.
+					// No extra mesh or simulation-side water grid is needed.
+					const float height=WaterInteractions::published().height(x,y,points[0].Z);
+					if (height!=0) {
+						const float depth=WaterStaticSampleCache::TerrainDepth(m_modernHeights.data(),m_modernHeightWidth,
+							m_modernHeightHeight,m_modernHeightBorder,MAP_XY_FACTOR,MAP_HEIGHT_SCALE,x,y,points[0].Z);
+						sample.height=std::clamp(sample.height+height*std::clamp(depth*.5f,0.f,1.f),
+							-AircraftWaterSurface::MaxDisplacement,AircraftWaterSurface::MaxDisplacement);
+					}
+				}
 				if(turnTileMask && sample.height!=0) sample.height*=modernHullDamping(x,y,points[0].Z);
 				return sample;
 			};
@@ -8332,7 +8882,14 @@ void WaterRenderObjClass::drawModernWaterPatch(const Vector3 points[4], Bool riv
 				// Keep the same edge interpolation for coverage and physical height;
 				// only the obstacle byte comes from the exact analytic receiver.
 				grid[n].diffuse = surfacePatch ? (analytic.diffuse&~0x0000ff00u)|(grid[n].diffuse&0x0000ff00u) : analytic.diffuse;
-				grid[n].nx = grid[n].ny = 0;
+				// Only displacement needs to vanish on the shared edge. Its light
+				// response still has the same depth and obstruction as either side.
+				grid[n].nx = 0;
+				grid[n].ny = 0;
+#if ZH_VULKAN_WATER
+				if (m_modernClean && modernWaterMediumApplies(points[0].Z, river))
+					grid[n].ny = analytic.ny;
+#endif
 				grid[n].nz = 1;
 			}
 			if (surfacePatch) for (size_t n = 0; n < drawMesh.vertices.size(); ++n) {

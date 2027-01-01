@@ -152,6 +152,27 @@ sha256_of() {
   else sha256sum "$1" | awk '{print $1}'; fi
 }
 
+# RAR and 7z readers. The source pins are shared with vendor.ps1.
+install_archive_readers() {
+  local name sha url destination stamp archive
+  while read -r name sha url; do
+    url=${url%$'\r'}
+    destination="$libraries/Source/Archive/$name"
+    stamp="$destination/.source-sha256"
+    if [ -z "$force" ] && [ -f "$stamp" ] && [ "$(tr -d '\r\n' < "$stamp")" = "$sha" ]; then continue; fi
+    archive=$(get_file "$url" "$work/${url##*/}")
+    if [ "$(sha256_of "$archive")" != "$sha" ]; then
+      rm -f "$archive"
+      echo "[vendor] ERROR: $name source checksum mismatch" >&2
+      exit 1
+    fi
+    mkdir -p "$destination"
+    tar -xf "$archive" --strip-components=1 -C "$destination"
+    printf '%s\n' "$sha" > "$stamp"
+    step "$name -> Libraries/Source/Archive"
+  done < "$tools_dir/archive-sources.txt"
+}
+
 # --- zlib 1.1.4, flat. maketree.c is a generator with its own main() and does not belong in the lib.
 install_zlib() {
   local destination="$libraries/Source/Compression/ZLib"
@@ -507,7 +528,7 @@ install_sdl3_rayquery_patch() {
   local destination="$libraries/Source/SDL3"
   local source="$destination/src/gpu/vulkan/SDL_gpu_vulkan.c"
   local patch="$libraries/Source/sdl3-vulkan-rayquery.patch"
-  # Exact SDL 3.4.16 states: pristine, previous/current ray bridge, ordered-draw bridge.
+  # Exact SDL 3.4.16 states: pristine, ray query, ordered draw, adapter selection, pipeline cache, failure handling.
   # An ignored checkout may already carry the earlier patch; upgrade it explicitly.
   # Unknown local edits fail without being overwritten or mistaken for a new version.
   local hash
@@ -520,7 +541,10 @@ install_sdl3_rayquery_patch() {
       GIT_CEILING_DIRECTORIES="$libraries/Source" \
         git -C "$destination" -c core.autocrlf=false apply \
         "$libraries/Source/sdl3-vulkan-rayquery-optional-migration.patch" ;;
-    0f3205b56c401267c5be002cd618b31f15cd0351188133e6b0376154d460df6d|87f5befc23ee82ff49a616b137e39bb28ca2e767467b4fa219dee23c84b15f11) ;;
+    0f3205b56c401267c5be002cd618b31f15cd0351188133e6b0376154d460df6d|\
+    87f5befc23ee82ff49a616b137e39bb28ca2e767467b4fa219dee23c84b15f11|\
+    440e6bd11f7de7ba3d4a8dcb9f65f1e2211ecc4a2974639f17f111f3bb3ba2dd|\
+    a7a1ecde1a32f5cad93db3859926e1193cfbe49a29b5d3c8609b7f241e044610|928d8b237ca75c34ff4a0ba04b8d54125c7e09aeb862782f7deda15d2fe30432) ;;
     *)
       echo "[vendor] ERROR: unrecognized SDL Vulkan source SHA256 $hash; local edits preserved" >&2
       return 1 ;;
@@ -530,12 +554,30 @@ install_sdl3_rayquery_patch() {
       git -C "$destination" -c core.autocrlf=false apply \
       "$libraries/Source/sdl3-vulkan-ordered-draw.patch"
   fi
-  if [ "$(sha256_of "$source")" != '87f5befc23ee82ff49a616b137e39bb28ca2e767467b4fa219dee23c84b15f11' ]; then
-    echo "[vendor] ERROR: SDL Vulkan ray-query patch result SHA256 mismatch" >&2
+  if [ "$(sha256_of "$source")" = '87f5befc23ee82ff49a616b137e39bb28ca2e767467b4fa219dee23c84b15f11' ]; then
+    GIT_CEILING_DIRECTORIES="$libraries/Source" \
+      git -C "$destination" -c core.autocrlf=false apply \
+      "$libraries/Source/sdl3-vulkan-adapter.patch"
+  fi
+  if [ "$(sha256_of "$source")" = '440e6bd11f7de7ba3d4a8dcb9f65f1e2211ecc4a2974639f17f111f3bb3ba2dd' ]; then
+    GIT_CEILING_DIRECTORIES="$libraries/Source" \
+      git -C "$destination" -c core.autocrlf=false apply \
+      "$libraries/Source/sdl3-vulkan-pipeline-cache.patch"
+  fi
+  if [ "$(sha256_of "$source")" = 'a7a1ecde1a32f5cad93db3859926e1193cfbe49a29b5d3c8609b7f241e044610' ]; then
+    GIT_CEILING_DIRECTORIES="$libraries/Source" \
+      git -C "$destination" -c core.autocrlf=false apply \
+      "$libraries/Source/sdl3-vulkan-failure.patch"
+  fi
+  if [ "$(sha256_of "$source")" != '928d8b237ca75c34ff4a0ba04b8d54125c7e09aeb862782f7deda15d2fe30432' ]; then
+    echo "[vendor] ERROR: SDL Vulkan patch result SHA256 mismatch" >&2
     return 1
   fi
+  cp -f "$libraries/Source/SDL_gpu_vulkan_pipeline_cache.inc" "$destination/src/gpu/vulkan/"
   cp -f "$libraries/Source/SDL_gpu_vulkan_rayquery.h" "$destination/src/gpu/vulkan/"
   cp -f "$libraries/Source/SDL_gpu_vulkan_rayquery.inc" "$destination/src/gpu/vulkan/"
+  cp -f "$libraries/Source/SDL_gpu_vulkan_particles.h" "$destination/src/gpu/vulkan/"
+  cp -f "$libraries/Source/SDL_gpu_vulkan_particles.inc" "$destination/src/gpu/vulkan/"
   cp -f "$libraries/Source/SDL_gpu_vulkan_water_ray_filter.h" "$destination/src/gpu/vulkan/"
   cp -f "$libraries/Source/SDL_gpu_vulkan_water_ray_filter.inc" "$destination/src/gpu/vulkan/"
 }
@@ -825,6 +867,7 @@ if [ "$sdl_gpu_only" -eq 1 ]; then
   exit 0
 fi
 install_zlib
+install_archive_readers
 install_lzhl
 install_lzhl_patch
 report_directx

@@ -36,6 +36,7 @@
 #include "Lib/Clock.h"
 
 #include <map>
+#include <set>
 #define DEFINE_GUI_COMMMAND_NAMES
 #define DEFINE_COMMAND_OPTION_NAMES
 #define DEFINE_WEAPONSLOTTYPE_NAMES
@@ -77,6 +78,7 @@
 #include "GameClient/AnimateWindowManager.h"
 #include "Common/OptionsCatalog.h"
 #include "GameClient/ClassicHudLayout.h"
+#include "GameClient/UnifiedPromotions.h"
 #include "GameClient/ControlBar.h"
 #include "GameClient/ControlBarKeyGrid.h"
 #include "GameClient/ControlBarScheme.h"
@@ -90,6 +92,7 @@
 #include "GameClient/GameText.h"
 #include "GameClient/GroupPanel.h"
 #include "GameClient/GrownRadarSize.h"
+#include "GameClient/Gadget.h"
 #include "GameClient/GadgetPushButton.h"
 #include "GameClient/GadgetProgressBar.h"
 #include "GameClient/GadgetStaticText.h"
@@ -1115,6 +1118,31 @@ void drawFittedLabel( FittedLabel &label, const UnicodeString &text, Int points,
 	label.string->draw( x, ( well.lo.y + well.hi.y - h ) / 2, color, GameMakeColor( 0, 0, 0, dropAlpha ) );
 }
 
+// Some wide promotion screens have a one-line title well but rank names
+// such as "Commander in Chief". Fit the translated text, leaving the WND's
+// font intact so shorter titles can use the original size on the next rank.
+static void fitPromotionTitle( GameWindow *win )
+{
+	if( !BitTest( win->winGetStyle(), GWS_STATIC_TEXT ) )
+		return;
+	TextData *data = (TextData *)win->winGetUserData();
+	GameFont *font = win->winGetFont();
+	if( !data || !data->text || !font )
+		return;
+	ICoord2D size;
+	win->winGetSize( &size.x, &size.y );
+	data->text->setWordWrap( 0 );
+	for( Int points = font->pointSize; points >= 6; --points )
+	{
+		data->text->setFont( TheFontLibrary->getFont( font->nameString, points, font->bold ) );
+		Int w, h;
+		data->text->getSize( &w, &h );
+		// Static text reserves five pixels on each side before wrapping.
+		if( w <= size.x - 10 && h <= size.y )
+			break;
+	}
+}
+
 void ControlBar::populatePurchaseScience( Player* player )
 {
 //	TheInGameUI->deselectAllDrawables();
@@ -1199,7 +1227,13 @@ void ControlBar::populatePurchaseScience( Player* player )
 		AsciiString tempAs;
 
 		tempAs.format("SCIENCE:Rank%d", player->getRankLevel());
-		GadgetStaticTextSetText(win, TheGameText->fetch(tempAs));
+		const UnicodeString title = TheGameText->fetch( tempAs );
+		if( GadgetStaticTextGetText( win ).compare( title ) != 0 )
+		{
+			GadgetStaticTextSetText( win, title );
+			if( m_controlBarSchemeManager && m_controlBarSchemeManager->usesUnifiedHud() )
+				fitPromotionTitle( win );
+		}
 	}
 	
 	
@@ -1207,6 +1241,7 @@ void ControlBar::populatePurchaseScience( Player* player )
 	// to avoid a one frame delay where windows may become enabled/disabled, run the update
 	// at once to get it all in the correct state immediately
 	//
+	UnifiedPromotions::refresh( m_contextParent[ CP_PURCHASE_SCIENCE ], player );
 	updateContextPurchaseScience();
 /*
 	// get the side select buttons
@@ -2422,7 +2457,12 @@ Bool ControlBar::letsClickThrough( GameWindow *window, Int x, Int y )
 	// Stock WND windows carry the original input blockers. The fork's alpha-mask plates
 	// do not exist in this layout, so testing those plates would pass every HUD click through.
 	if( TheGlobalData->m_hudLayout == HUD_LAYOUT_RETAIL )
-		return FALSE;
+	{
+		// Stock OnTopDraw is a visual-only leaf over the radar's bottom
+		// edge. Let the radar behind it receive clicks, including its corner.
+		return window && !window->winGetChild() && BitTest( window->winGetStatus(), WIN_STATUS_NO_INPUT )
+			&& strcmp( shortWindowName( window ), "OnTopDraw" ) == 0;
+	}
 
 	// the sidebar's blockers are its plates, rectangles to the pixel: nothing over them is the world's
 	if( m_sidebarLayout )
@@ -2757,6 +2797,63 @@ static void placeSplitClassicWindows( GameWindow *root )
 	}
 }
 
+// The scheme sets GenExpParent to the promotion image's size every time
+// it is applied. Its children, however, are loaded only once per WND.
+static void fitUnifiedPromotions( GameWindow *panel, const ClassicHudLayout &hud )
+{
+	if( !panel )
+		return;
+	ICoord2D pos, size;
+	panel->winGetPosition( &pos.x, &pos.y );
+	panel->winGetSize( &size.x, &size.y );
+	const IRegion2D fit = hud.unifiedPromotionRect( pos, size.x, size.y );
+	if( fit.height() < size.y )
+	{
+		// The placement cache is cleared by initWindows on a HUD rebuild.
+		ControlBarPanelPlacement &place = theControlBarPlacement[ panel ];
+		if( !place.known )
+		{
+			const Real scale = (Real)fit.height() / size.y;
+			for( GameWindow *child = panel->winGetChild(); child; child = child->winGetNext() )
+				layoutUniformWindow( child, 0, 0, scale, scale, 1, 1, 0, 0, 0, 0 );
+			place.known = TRUE;
+			place.placedX = fit.lo.x;
+		}
+		panel->winSetPosition( place.placedX, fit.lo.y );
+		panel->winSetSize( fit.width(), fit.height() );
+	}
+	else if( pos.y != fit.lo.y )
+		panel->winSetPosition( pos.x, fit.lo.y );
+}
+
+// The tray and the faction scheme can be loaded in either order. Measure
+// absolute edges so a second layout pass never adds the same lift twice.
+static void fitUnifiedShortcutBar( GameWindow *tray, const ClassicHudLayout &panels )
+{
+	if( !tray || !panels.isUnified() )
+		return;
+	Int top = panels.area.hi.y, bottom = 0;
+	for( GameWindow *frame = tray->winGetChild(); frame; frame = frame->winGetNext() )
+	{
+		GameWindow *icon = frame->winGetChild();
+		if( !icon )
+			continue;
+		ICoord2D pos, size;
+		frame->winGetScreenPosition( &pos.x, &pos.y );
+		frame->winGetSize( &size.x, &size.y );
+		bottom = MAX( bottom, pos.y + size.y );
+		icon->winGetScreenPosition( &pos.x, &pos.y );
+		top = MIN( top, pos.y );
+	}
+	const Int lift = panels.unifiedTrayLift( top, bottom );
+	if( lift > 0 )
+	{
+		ICoord2D origin;
+		tray->winGetPosition( &origin.x, &origin.y );
+		tray->winSetPosition( origin.x, origin.y - lift );
+	}
+}
+
 //-------------------------------------------------------------------------------------------------
 /** Re-anchor the control bar as three panels at one uniform scale. */
 //-------------------------------------------------------------------------------------------------
@@ -2783,7 +2880,14 @@ void ControlBar::layoutPanels( void )
 			m_animateWindowManager->reset();
 		parent->winGetScreenPosition( &m_panelOrigin.x, &m_panelOrigin.y );
 		parent->winGetPosition( &m_defaultControlBarPosition.x, &m_defaultControlBarPosition.y );
-		const ClassicHudLayout layout = ClassicHudLayoutForDisplay();
+		const Bool unified = m_controlBarSchemeManager && m_controlBarSchemeManager->usesUnifiedHud();
+		const ClassicHudLayout layout = ClassicHudLayoutForDisplay( unified );
+		if( unified && ClassicHudLayoutForDisplay().isWide() )
+		{
+			if( !UnifiedPromotions::active( m_contextParent[ CP_PURCHASE_SCIENCE ] ) )
+				fitUnifiedPromotions( m_contextParent[ CP_PURCHASE_SCIENCE ], layout );
+			fitUnifiedShortcutBar( m_specialPowerShortcutParent, layout );
+		}
 		const UIRect &viewport = layout.viewport;
 		m_splitHud = layout.isSplit();
 		for( Int panel = 0; panel < CB_PANEL_COUNT; ++panel )
@@ -3394,6 +3498,7 @@ void ControlBar::shutdownWindows( void )
 
 	if( m_scienceLayout )
 	{
+		UnifiedPromotions::restore( m_contextParent[ CP_PURCHASE_SCIENCE ] );
 		m_scienceLayout->destroyWindows();
 		m_scienceLayout->deleteInstance();
 	}
@@ -4315,6 +4420,14 @@ void ControlBar::onPlayerSciencePurchasePointsChanged(const Player *p)
 	markUIDirty();
 }
 
+// A selectable map object can belong to a player with no faction template.
+static Bool isPlayerBeacon( const Object *obj )
+{
+	const Player *owner = obj->getControllingPlayer();
+	const PlayerTemplate *faction = owner ? owner->getPlayerTemplate() : NULL;
+	return faction && faction->getBeaconTemplate().compare( obj->getTemplate()->getName() ) == 0;
+}
+
 //-------------------------------------------------------------------------------------------------
 /** Given the drawables that we have selected into our context sensitive UI, evaluate 
 	* and perform all UI manipulations to make the GUI show to the user what we want them
@@ -4398,10 +4511,7 @@ void ControlBar::evaluateContextUI( void )
 			return;
 		}
 		
-		if (obj->getControllingPlayer()
-			&& obj->getControllingPlayer()->getPlayerTemplate()
-			&& obj->getControllingPlayer()->getPlayerTemplate()->getBeaconTemplate().compare(obj->getTemplate()->getName()) == 0
-			)
+		if( isPlayerBeacon( obj ) )
 		{
 			switchToContext( CB_CONTEXT_BEACON, draw );
 		}
@@ -4540,7 +4650,7 @@ void ControlBar::evaluateContextUI( void )
 				switchToContext( CB_CONTEXT_COMMAND, drawToEvaluateFor );
 
 			}  // end else if
-			else if (obj->getControllingPlayer()->getPlayerTemplate()->getBeaconTemplate().compare(obj->getTemplate()->getName()) == 0)
+			else if( isPlayerBeacon( obj ) )
 			{
 				switchToContext( CB_CONTEXT_BEACON, drawToEvaluateFor );
 			}
@@ -5660,8 +5770,7 @@ void ControlBar::setPortraitByObject( Object *obj )
 void ControlBar::showRallyPoint( const Coord3D *loc )
 {
 
-	// if loc is NULL, destroy any rally point drawble we have shown.  Under the Reforged graphics the
-	// Machined Reticle rally point plants its own flag (W3DRallyMarkers), so EA's goes too
+	// Remove the original flag when the selection clears or W3DRallyMarkers draws its own.
 	if( loc == NULL || InGameUI::rallyMarkersOn() )
 	{
 
@@ -6286,6 +6395,8 @@ void ControlBar::setDefaultControlBarConfig( void )
 	//
 	TheTacticalView->setHeight((Int)(TheDisplay->getHeight()));
 	m_contextParent[ CP_MASTER ]->winSetPosition(m_defaultControlBarPosition.x, m_defaultControlBarPosition.y);
+	if( m_controlBarSchemeManager )
+		m_controlBarSchemeManager->setUnifiedRadarOffset( 0 );
 	m_contextParent[ CP_MASTER ]->winHide(FALSE);
 
 	repopulateBuildTooltipLayout();
@@ -6312,9 +6423,20 @@ void ControlBar::setLowControlBarConfig( void )
 
 	TheTacticalView->setHeight((Int)(TheDisplay->getHeight()));
 
-	// EA's: the whole bar drops to a tenth of the screen from the bottom, its top edge still showing
-	m_contextParent[ CP_MASTER ]->winSetPosition( m_defaultControlBarPosition.x,
-		REAL_TO_INT( TheDisplay->getHeight() - 0.1f * TheDisplay->getHeight() ) );
+	// Keep the same header visible at every scale. Using a tenth of the
+	// whole screen would raise a small bar and clip a large one's buttons.
+	Int visibleHeight = TheDisplay->getHeight();
+	if( TheGlobalData->m_hudLayout == HUD_LAYOUT_RETAIL && TheGlobalData->m_hudScale )
+		visibleHeight = ClassicHudLayoutForDisplay().viewport.h;
+	Int top = REAL_TO_INT( TheDisplay->getHeight() - 0.1f * visibleHeight );
+	if( m_controlBarSchemeManager && m_controlBarSchemeManager->usesUnifiedHud() )
+	{
+		const ClassicHudLayout hud = ClassicHudLayoutForDisplay( TRUE );
+		const Int drop = hud.unifiedDrop( ClassicHudLayout::COMMANDS );
+		top = m_defaultControlBarPosition.y + drop;
+		m_controlBarSchemeManager->setUnifiedRadarOffset( hud.unifiedDrop( ClassicHudLayout::RADAR ) - drop );
+	}
+	m_contextParent[ CP_MASTER ]->winSetPosition( m_defaultControlBarPosition.x, top );
 	m_contextParent[ CP_MASTER ]->winHide(FALSE);
 	setUpDownImages();
 
@@ -6494,13 +6616,16 @@ void ControlBar::initSpecialPowershortcutBar( Player *player)
 		ControlBarLayoutUniform( m_specialPowerShortcutParent, 1.0f, 1.0f );
 	else if( m_specialPowerShortcutParent )
 	{
-		const ClassicHudLayout layout = ClassicHudLayoutForDisplay();
+		const Bool unified = m_controlBarSchemeManager && m_controlBarSchemeManager->usesUnifiedHud();
+		const ClassicHudLayout layout = ClassicHudLayoutForDisplay( unified );
 		if( layout.isSplit() )
 		{
 			ICoord2D position, size;
 			m_specialPowerShortcutParent->winGetPosition( &position.x, &position.y );
 			m_specialPowerShortcutParent->winGetSize( &size.x, &size.y );
 			m_specialPowerShortcutParent->winSetPosition( layout.area.hi.x - size.x, position.y );
+			if( unified && ClassicHudLayoutForDisplay().isWide() )
+				fitUnifiedShortcutBar( m_specialPowerShortcutParent, layout );
 		}
 	}
 
@@ -6547,6 +6672,21 @@ void ControlBar::initSpecialPowershortcutBar( Player *player)
 
 	arrangeSpecialPowerShortcutGrid();
 
+	// The stock tray backgrounds belong to the slot windows, separate from
+	// the command icons restored by a save. A hidden bar can first show its
+	// high-resolution sheet on the second frame of gameplay.
+	if (TheGlobalData->m_loadScreenRender && TheGlobalData->m_assetPreloading && !m_sidebarLayout && !m_trayLaidOutFor)
+	{
+		std::set<AsciiString> loaded;
+		for (Int slot = 0; slot < m_currentlyUsedSpecialPowersButtons; ++slot)
+		{
+			const Image *image = m_specialPowerShortcutButtonParents[slot]->winGetEnabledImage(0);
+			if (!image) continue;
+			const Image *art = image->withClassicHudArtwork();
+			if (art != image && loaded.insert(art->getFilename()).second)
+				TheDisplay->preloadImageTexture(art->getFilename(), TRUE);
+		}
+	}
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -7236,16 +7376,59 @@ void ControlBar::updateSpecialPowerShortcut( void )
 					const CommandSet *commandSet = TheControlBar->findCommandSet( obj->getCommandSetString() );
 					if( commandSet )
 					{
+						availability = COMMAND_HIDDEN;
+						Bool hasPlaceholder = FALSE, hasRealPower = FALSE;
 						for( Int commandIndex = 0; commandIndex < MAX_COMMANDS_PER_SET; commandIndex++ )
 						{
 							const CommandButton *evalButton = commandSet->getCommandButton( commandIndex );
 							GameWindow *evalButtonWin = m_commandWindows[ commandIndex ];
-							if( evalButton && evalButton->getCommandType() == GUI_COMMAND_SPECIAL_POWER )
+							if( evalButton && ( evalButton->getCommandType() == GUI_COMMAND_SPECIAL_POWER
+								|| evalButton->getCommandType() == GUI_COMMAND_SPECIAL_POWER_FROM_SHORTCUT
+								|| evalButton->getCommandType() == GUI_COMMAND_SPECIAL_POWER_CONSTRUCT
+								|| evalButton->getCommandType() == GUI_COMMAND_SPECIAL_POWER_CONSTRUCT_FROM_SHORTCUT )
+								&& evalButton->getSpecialPowerTemplate() )
 							{
-								//We want to evaluate the special powerbutton... but apply the clock overlay to our button!
-								availability = getCommandAvailability( evalButton, obj, evalButtonWin, win );
-								break;
+								const SpecialPowerTemplate *power = evalButton->getSpecialPowerTemplate();
+								const Bool local = obj->getSpecialPowerModule( power ) != NULL;
+								if( !local )
+								{
+									hasPlaceholder = TRUE;
+									// Skip dummy commands such as TEOD's Fakepower. Contra's
+									// shortcuts live on a menu object, but getCommandAvailability
+									// finds their actual source elsewhere in the player's army.
+									if( evalButton->getCommandType() != GUI_COMMAND_SPECIAL_POWER_FROM_SHORTCUT
+										&& evalButton->getCommandType() != GUI_COMMAND_SPECIAL_POWER_CONSTRUCT_FROM_SHORTCUT )
+										continue;
+									// The grid hides these before evaluating availability.
+									if( !evalButtonWin || BitTest( evalButton->getOptions(), SCRIPT_ONLY ) )
+										continue;
+									if( BitTest( evalButton->getOptions(), NEED_SPECIAL_POWER_SCIENCE )
+										&& power->getRequiredScience() != SCIENCE_INVALID
+										&& !ThePlayerList->getLocalPlayer()->hasScience( power->getRequiredScience() ) )
+										continue;
+								}
+								const CommandAvailability candidate = getCommandAvailability( evalButton, obj, evalButtonWin, win );
+								// A menu made only of shortcuts needs a visible entry.
+								if( local || candidate != COMMAND_HIDDEN )
+									hasRealPower = TRUE;
+								if( candidate == COMMAND_AVAILABLE || candidate == COMMAND_ACTIVE )
+								{
+									availability = candidate;
+									GadgetButtonClearClock( win );
+									break;
+								}
+								if( commandAvailabilityRank( candidate ) > commandAvailabilityRank( availability ) )
+									availability = candidate;
 							}
+						}
+						// Keep the selector usable while the menu's powers are locked
+						// or cooling down. Each button enforces its own restrictions.
+						if( hasPlaceholder && hasRealPower && !obj->isDisabled()
+							&& !obj->testScriptStatusBit( OBJECT_STATUS_SCRIPT_DISABLED )
+							&& !obj->testScriptStatusBit( OBJECT_STATUS_SCRIPT_UNPOWERED ) )
+						{
+							availability = COMMAND_AVAILABLE;
+							GadgetButtonClearClock( win );
 						}
 					}
 				}

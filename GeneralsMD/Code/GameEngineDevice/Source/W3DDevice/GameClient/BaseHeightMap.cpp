@@ -63,6 +63,7 @@
 #include "d3dx9runtime.h"
 #include "Common/GlobalData.h"
 #include "Common/PerfTimer.h"
+#include <climits>
 
 #include "GameClient/TerrainVisual.h"
 #include "GameClient/View.h"
@@ -456,9 +457,13 @@ BaseHeightMapRenderObjClass::BaseHeightMapRenderObjClass(void)
 
 	m_propBuffer = NEW W3DPropBuffer;
 
-	m_skirtTrees = NEW W3DTreeBuffer;
-	m_skirtTrees->setAlwaysVisible(TRUE);
-	m_skirtProps = NEW W3DPropBuffer;
+	m_skirtTrees = NULL;
+	m_skirtProps = NULL;
+	if (TheGlobalData->m_terrainSkirt) {
+		m_skirtTrees = NEW W3DTreeBuffer;
+		m_skirtTrees->setAlwaysVisible(TRUE);
+		m_skirtProps = NEW W3DPropBuffer;
+	}
 	m_skirtEdgeValid = FALSE;
 	m_skirtSceneryStale = TRUE;
 	m_skirtSceneryFrame = 0;
@@ -869,6 +874,9 @@ void BaseHeightMapRenderObjClass::updateMacroTexture(AsciiString textureName)
 //=============================================================================
 void BaseHeightMapRenderObjClass::reset(void)
 {
+#if defined(ZH_RENDERER_SDL_GPU)
+	m_pendingMotion.reset();
+#endif
 	m_unseenConstruction.clear();
 	if (m_treeBuffer) {
 		m_treeBuffer->clearAllTrees();
@@ -2677,14 +2685,31 @@ void BaseHeightMapRenderObjClass::updateStructureFootprints()
 {
 	const Bool grass = m_grassBuffer->drawable();
 	if ((!grass && m_unseenConstruction.empty()) || !TheGameClient) return;
+#if defined(ZH_RENDERER_SDL_GPU)
+	const bool units = grass && m_grassBuffer->takingUnits();
+	const bool infantry = units && m_grassBuffer->takingInfantry();
+#endif
 
 	for (Drawable *draw = TheGameClient->firstDrawable(); draw; draw = draw->getNextDrawable()) {
 		const Drawable::ObjectForDraw &state = draw->getObjectForDraw();
-		if (!state.hasObject || !draw->isKindOf(KINDOF_STRUCTURE)) continue;
+		if (!state.hasObject) continue;
+#if defined(ZH_RENDERER_SDL_GPU)
+		if (units
+			&& (draw->isKindOf(KINDOF_VEHICLE) || (infantry && draw->isKindOf(KINDOF_INFANTRY)))
+			&& !draw->isDrawableEffectivelyHidden() && draw->getStealthLook()!=STEALTHLOOK_INVISIBLE
+			&& !draw->getFullyObscuredByShroud() && draw->getShroudForDraw()==OBJECTSHROUD_CLEAR) {
+			m_grassBuffer->visibleUnit(*draw);
+		}
+#endif
+		// The satellite photo panels are ordinary cinematic drawables, while
+		// the Earth, bomber and rocket sets are also structures.
+		const bool structure = draw->isKindOf(KINDOF_STRUCTURE);
+		const bool cinematic = grass && draw->getTemplate()->getName().startsWithNoCase("CINE_");
+		if (!structure && !cinematic) continue;
 		const Object *obj = draw->getObject();
 		if (!obj) continue;
 		const Coord3D *pos = obj->getPosition();
-		auto site = m_unseenConstruction.find({pos->x, pos->y});
+		auto site = structure ? m_unseenConstruction.find({pos->x, pos->y}) : m_unseenConstruction.end();
 		if (site != m_unseenConstruction.end())
 			site->second = obj->getID();
 
@@ -2695,6 +2720,13 @@ void BaseHeightMapRenderObjClass::updateStructureFootprints()
 			&& !(state.awaitingBuilder && obj->isLocallyControlled()))
 			continue;
 
+		if (cinematic) {
+			for (DrawModule **dm = draw->getDrawModulesNonDirty(); *dm; ++dm) {
+				if (auto *di = (*dm)->getObjectDrawInterface())
+					m_grassBuffer->addBackdropPanels(static_cast<W3DModelDraw *>(di)->getRenderObject());
+			}
+		}
+		if (!structure) continue;
 		const GeometryInfo &geom = obj->getGeometryInfo();
 		if (site != m_unseenConstruction.end()) {
 			// Map trees and props are felled once. Generated cover follows every cloak transition.
@@ -2789,10 +2821,108 @@ void BaseHeightMapRenderObjClass::stepTrees(void)
 		// Read water and the viewer's structures only at render sync, after loading.
 		if (!LogicThread::isInsideWindow() && !TheGlobalData->m_loadScreenRender) {
 			m_grassBuffer->classifyIfWanted(m_map, m_treeBuffer);
+#if defined(ZH_RENDERER_SDL_GPU)
+			m_grassBuffer->beginInteractions(m_pendingMotion);
+#endif
 			updateStructureFootprints();
+#if defined(ZH_RENDERER_SDL_GPU)
+			if (auto *field = m_grassBuffer->interactions()) field->finish();
+			m_treeBuffer->reactToVegetation(m_grassBuffer->interactions(),m_pendingMotion.get());
+			m_pendingMotion.reset();
+#endif
 		}
 	}
 }
+
+#if defined(ZH_RENDERER_SDL_GPU)
+bool BaseHeightMapRenderObjClass::hasVegetationMotion() const
+{
+	const auto *field=m_grassBuffer ? m_grassBuffer->interactions() : nullptr;
+	return field && m_treeBuffer && field->tick>=0 && TheGlobalData->m_interactiveVegetation && !TheGlobalData->m_classicGraphics &&
+		(field->surface.occupied || !field->shocks.empty() || m_treeBuffer->hasReactions());
+}
+
+// A skippable visual block. Save only the parameters of live effects.
+// The first regular render sync restores them after water and trees exist.
+void BaseHeightMapRenderObjClass::xferVegetationMotion(Xfer *xfer)
+{
+	const bool load=xfer->getXferMode()==XFER_LOAD;
+	auto saved=std::make_unique<veg::Motion>();
+	if (!load) {
+		m_grassBuffer->interactions()->capture(*saved);
+		m_treeBuffer->captureReactions(*saved);
+	}
+	XferVersion version=1;
+	xfer->xferVersion(&version,1);
+	xfer->xferInt(&saved->observer);
+	xfer->xferInt(&saved->tick);
+	if (saved->tick<0) throw XFER_INVALID_PARAMETERS;
+	auto count=[&](auto &items,unsigned limit) {
+		UnsignedInt n=UnsignedInt(items.size());
+		xfer->xferUnsignedInt(&n);
+		if (n>limit) throw XFER_INVALID_PARAMETERS;
+		if (load) items.resize(n);
+	};
+	auto real=[&](float &value,float limit) {
+		xfer->xferReal(&value);
+		if (!(std::abs(value)<=limit)) throw XFER_INVALID_PARAMETERS;
+	};
+	auto position=[&](veg::Vec &p) {
+		real(p.x,1000000.f); real(p.y,1000000.f); real(p.z,1000000.f);
+	};
+	count(saved->trees,4000);
+	unsigned lastId=0;
+	for (auto &[id,pose]:saved->trees) {
+		xfer->xferUnsignedInt(&id);
+		xfer->xferInt(&pose.start);
+		xfer->xferInt(&pose.scorched);
+		xfer->xferInt(&pose.consumed);
+		real(pose.direction.x,1.001f);
+		real(pose.direction.y,1.001f);
+		real(pose.rest,2.f);
+		if (id<=lastId || pose.start< -1 || pose.start>saved->tick ||
+			pose.scorched< -1 || pose.scorched>saved->tick || pose.consumed< -1)
+			throw XFER_INVALID_PARAMETERS;
+		lastId=id;
+	}
+	count(saved->waves,24);
+	for (auto &wave:saved->waves) {
+		position(wave.origin);
+		real(wave.radius,300.f);
+		xfer->xferInt(&wave.start);
+		xfer->xferInt(&wave.last);
+		if (wave.radius<=0 || wave.start<0 || wave.start>saved->tick ||
+			wave.last<0 || wave.last>15 || wave.last%3) throw XFER_INVALID_PARAMETERS;
+	}
+	count(saved->stamps,veg::Surface::MaxPages*veg::Surface::MaxStamps);
+	for (auto &m:saved->stamps) {
+		UnsignedByte kind=m.kind, snow=m.onSnow;
+		xfer->xferUnsignedByte(&kind);
+		xfer->xferUnsignedByte(&snow);
+		real(m.p.x,1000000.f); real(m.p.y,1000000.f);
+		real(m.dir.x,1.001f); real(m.dir.y,1.001f);
+		real(m.radius,300.f); real(m.length,100.f);
+		xfer->xferInt(&m.birth);
+		if (kind>veg::Surface::Gust || kind==veg::Surface::Foundation || snow>1 ||
+			m.radius<=0 || m.length<0 || m.birth<0 || m.birth>INT_MAX-1080)
+			throw XFER_INVALID_PARAMETERS;
+		m.kind=veg::Surface::Kind(kind);
+		m.onSnow=snow!=0;
+	}
+	count(saved->treads,65536);
+	for (auto &[id,at]:saved->treads) {
+		xfer->xferUnsignedInt(&id);
+		position(at);
+	}
+	count(saved->scorchTimers,4096);
+	for (auto &[key,until]:saved->scorchTimers) {
+		xfer->xferInt(&key);
+		xfer->xferInt(&until);
+		if (key<0 || until<saved->tick) throw XFER_INVALID_PARAMETERS;
+	}
+	if (load) m_pendingMotion=std::move(saved);
+}
+#endif
 
 void BaseHeightMapRenderObjClass::takeWaypointsForRender(void)
 {

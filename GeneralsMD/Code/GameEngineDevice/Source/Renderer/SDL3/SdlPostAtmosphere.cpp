@@ -156,9 +156,8 @@ struct SdlPostAtmosphere::Impl
         if(!WaterShader) {
             // All coverage and displacement come from the accepted VS, including
             // CPU flood-grid motion and FFT samples. No world-state queries here.
-            const std::string source="float main(float4 position : SV_Position) : SV_Target0 { return position.z; }\n";
             std::string error;std::vector<unsigned char> spirv;
-            if(!SDL3_Compile_HLSL_To_SPIRV(source,false,spirv,error) ||
+            if(!SDL3_Compile_HLSL_To_SPIRV(WaterSurfaceSource,false,spirv,error) ||
                 !(WaterShader=SDL3_Create_Shader(Device,spirv,false,error)))return refused(error);
             ++Creations;
         }
@@ -221,6 +220,15 @@ SdlPostAtmosphere::~SdlPostAtmosphere()
     if(State->Owner && !Release(*State->Owner))std::fprintf(stderr,"native SDL atmosphere: queued resources retained until device teardown\n");
     delete State;
 }
+bool SdlPostAtmosphere::Prewarm(SdlGpuFrame &frame, unsigned format)
+{
+    Impl &s = *State;
+    if (s.Owner && s.Owner != &frame) return false;
+    s.Owner = &frame;
+    s.Device = frame.Device();
+    return s.program(Impl::Sky, format) && s.program(Impl::Haze, format) && s.program(Impl::Fade, format);
+}
+
 bool SdlPostAtmosphere::Prepare(SdlGpuFrame &frame,const SdlPostProcess &post,const SdlTarget &scene,
     const SdlSceneCaptureRequest &main,const float worldFromClip[16],const SdlPostGroundHazeSettings &ground,
     const SdlPostAtmosphereSettings &atmosphere,const SdlPostAtmosphereViews &views,const SdlPostGroundHazeSettings &transitionWarm)
@@ -273,16 +281,23 @@ bool SdlPostAtmosphere::Draw_Sky(SdlGpuFrame &frame,const SdlTarget &scene)
     if(!s.draw(Impl::Sky,scene,nullptr))return false;
     s.Done[Impl::Sky]=true;return true;
 }
+SdlPipelineKey SdlPostAtmosphere::Water_Surface_Key(SdlPipelineKey key, SDL_GPUShader *shader)
+{
+    key.PixelShader=shader;key.ColourFormat=SDL_GPU_TEXTUREFORMAT_R32_FLOAT;
+    key.DepthTest=true;key.DepthWrite=false;
+    key.DepthCompare=SDL_GPU_COMPAREOP_LESS_OR_EQUAL;key.StencilEnable=false;
+    key.BlendEnable=true;key.SourceColour=key.DestinationColour=SDL_GPU_BLENDFACTOR_ONE;
+    key.ColourOperation=SDL_GPU_BLENDOP_MIN;key.WriteMask=SDL_GPU_COLORCOMPONENT_R;
+    return key;
+}
+
 bool SdlPostAtmosphere::Record_Water_Surface(SdlGpuFrame &frame,const SdlTarget &scene,
     const SdlRecordedDraw &source,const SdlPipelineKey &sourceKey)
 {
     Impl &s=*State;
     if(!s.WaterAvailable || !s.WaterComplete || !s.current(frame,scene) || !scene.Depth)return false;
-    SdlPipelineKey key=sourceKey;key.PixelShader=s.WaterShader;key.ColourFormat=SDL_GPU_TEXTUREFORMAT_R32_FLOAT;
-    key.DepthFormat=frame.Target_Depth_Format(scene);key.DepthTest=true;key.DepthWrite=false;
-    key.DepthCompare=SDL_GPU_COMPAREOP_LESS_OR_EQUAL;key.StencilEnable=false;
-    key.BlendEnable=true;key.SourceColour=key.DestinationColour=SDL_GPU_BLENDFACTOR_ONE;
-    key.ColourOperation=SDL_GPU_BLENDOP_MIN;key.WriteMask=SDL_GPU_COLORCOMPONENT_R;
+    SdlPipelineKey key=Water_Surface_Key(sourceKey,s.WaterShader);
+    key.DepthFormat=frame.Target_Depth_Format(scene);
     const unsigned built=s.WaterPipelines->Pipelines_Built();
     SDL_GPUGraphicsPipeline *pipeline=s.WaterPipelines->Pipeline(key);
     s.Creations+=s.WaterPipelines->Pipelines_Built()-built;

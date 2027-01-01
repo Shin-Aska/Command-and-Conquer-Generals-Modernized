@@ -44,6 +44,7 @@
 
 class View;
 enum class RenderWarmupPhase;
+struct MapPipelineBatch;
 
 struct ShroudLevel
 {
@@ -232,11 +233,12 @@ public:
 	virtual void preloadModelAssets( AsciiString model ) = 0;	///< preload model asset
 	virtual void preloadTextureAssets( AsciiString texture ) = 0;	///< preload texture asset
 	/// preload a texture drawImage draws: one level, never reduced, the way drawImage asks for it
-	virtual void preloadImageTexture( AsciiString texture ) {}
+	// Queue GPU uploads only for the active HUD. Scheme discovery can visit every faction.
+	virtual void preloadImageTexture( AsciiString texture, Bool upload = FALSE ) {}
 	/// Repaint the loading UI without updating world views or stepping particles.
 	virtual void drawLoadScreen() { draw(); }
 	/// A true result at BeginMapLoad keeps the screen up until the final map data is ready.
-	virtual Bool preloadRenderPipelines(RenderWarmupPhase) { return FALSE; }
+	virtual Bool preloadRenderPipelines(RenderWarmupPhase, MapPipelineBatch * = nullptr) { return FALSE; }
 
 	virtual void takeScreenShot(void) = 0;										///< saves screenshot to a file
 	virtual void toggleMovieCapture(void) = 0;							///< starts saving frames to an avi or frame sequence

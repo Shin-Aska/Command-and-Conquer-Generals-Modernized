@@ -1151,34 +1151,48 @@ void AABTreeClass::Update_Min_Max(int poly_index,Vector3 & min,Vector3 & max)
  * HISTORY:                                                                                    *
  *   5/22/2000  gth : Created.                                                                 *
  *=============================================================================================*/
-void AABTreeClass::Load_W3D(ChunkLoadClass & cload)
+bool AABTreeClass::Load_W3D(ChunkLoadClass & cload, int meshPolyCount)
 {
 	Reset();
-	
+
+	if (!cload.Open_Chunk()) return false;
 	W3dMeshAABTreeHeader header;
-	cload.Open_Chunk();
-	WWASSERT(cload.Cur_Chunk_ID() == W3D_CHUNK_AABTREE_HEADER);
-	cload.Read(&header,sizeof(header));
+	const bool validHeader = cload.Cur_Chunk_ID() == W3D_CHUNK_AABTREE_HEADER
+		&& cload.Read(&header,sizeof(header)) == sizeof(header);
 	cload.Close_Chunk();
+
+	// Replacement meshes can retain the original model's collision tree.
+	// A binary tree with one or more polygons per leaf has at most 2N-1 nodes.
+	if (!validHeader || !header.PolyCount || header.PolyCount > uint32(meshPolyCount)
+			|| !header.NodeCount || header.NodeCount > 2 * header.PolyCount - 1) {
+		return false;
+	}
 
 	NodeCount = header.NodeCount;
 	PolyCount = header.PolyCount;
 	Nodes = W3DNEWARRAY CullNodeStruct[NodeCount];
 	PolyIndices = W3DNEWARRAY uint32[PolyCount];
 
+	bool haveIndices = false;
+	bool haveNodes = false;
 	while (cload.Open_Chunk()) {
-		switch (cload.Cur_Chunk_ID()) 
+		bool valid = true;
+		switch (cload.Cur_Chunk_ID())
 		{
 		case W3D_CHUNK_AABTREE_POLYINDICES:
-			Read_Poly_Indices(cload);
+			valid = !haveIndices && Read_Poly_Indices(cload, meshPolyCount);
+			haveIndices = true;
 			break;
 
 		case W3D_CHUNK_AABTREE_NODES:
-			Read_Nodes(cload);
+			valid = !haveNodes && Read_Nodes(cload);
+			haveNodes = true;
 			break;
 		}
 		cload.Close_Chunk();
+		if (!valid) return false;
 	}
+	return haveIndices && haveNodes;
 }
 
 
@@ -1194,9 +1208,14 @@ void AABTreeClass::Load_W3D(ChunkLoadClass & cload)
  * HISTORY:                                                                                    *
  *   5/22/2000  gth : Created.                                                                 *
  *=============================================================================================*/
-void AABTreeClass::Read_Poly_Indices(ChunkLoadClass & cload)
+bool AABTreeClass::Read_Poly_Indices(ChunkLoadClass & cload, int meshPolyCount)
 {
-	cload.Read(PolyIndices,sizeof(uint32) * PolyCount);
+	const uint32 bytes = sizeof(uint32) * PolyCount;
+	if (cload.Cur_Chunk_Length() != bytes || cload.Read(PolyIndices,bytes) != bytes) return false;
+	for (int i=0; i<PolyCount; ++i) {
+		if (PolyIndices[i] >= uint32(meshPolyCount)) return false;
+	}
+	return true;
 }
 
 
@@ -1212,12 +1231,13 @@ void AABTreeClass::Read_Poly_Indices(ChunkLoadClass & cload)
  * HISTORY:                                                                                    *
  *   5/22/2000  gth : Created.                                                                 *
  *=============================================================================================*/
-void AABTreeClass::Read_Nodes(ChunkLoadClass & cload)
+bool AABTreeClass::Read_Nodes(ChunkLoadClass & cload)
 {
+	if (cload.Cur_Chunk_Length() != sizeof(W3dMeshAABTreeNode) * NodeCount) return false;
 	W3dMeshAABTreeNode w3dnode;
 
 	for (int i=0; i<NodeCount; i++) {
-		cload.Read(&w3dnode,sizeof(w3dnode));
+		if (cload.Read(&w3dnode,sizeof(w3dnode)) != sizeof(w3dnode)) return false;
 
 		Nodes[i].Min.X = w3dnode.Min.X;
 		Nodes[i].Min.Y = w3dnode.Min.Y;
@@ -1229,7 +1249,14 @@ void AABTreeClass::Read_Nodes(ChunkLoadClass & cload)
 
 		Nodes[i].FrontOrPoly0 = w3dnode.FrontOrPoly0;
 		Nodes[i].BackOrPolyCount = w3dnode.BackOrPolyCount;
+		if (Nodes[i].Is_Leaf()) {
+			const int first = Nodes[i].Get_Poly0();
+			if (first >= PolyCount || w3dnode.BackOrPolyCount > uint32(PolyCount - first)) return false;
+		} else if (w3dnode.FrontOrPoly0 >= uint32(NodeCount) || w3dnode.BackOrPolyCount >= uint32(NodeCount)) {
+			return false;
+		}
 	}
+	return true;
 }
 
 

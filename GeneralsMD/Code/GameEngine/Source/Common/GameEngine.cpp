@@ -37,6 +37,7 @@
 #include "Common/MessageBoxFlags.h"	// MessageBoxWrapper and its flags
 #include "Platform/SleepMilliseconds.h"
 #include "Platform/RendererName.h"
+#include "Platform/GraphicsAdapters.h"
 #include "Platform/WaterCaptureClock.h"
 #include "Platform/ModernWaterBuild.h"
 #if !defined(_WIN32)
@@ -136,6 +137,7 @@
 #include "GameClient/Shell.h"
 #include "GameClient/GameText.h"
 #include "GameClient/ParticleSys.h"
+#include "GameClient/WaterInteractions.h"
 #include "GameClient/Water.h"
 #include "GameClient/TerrainRoads.h"
 #include "GameClient/MetaEvent.h"
@@ -640,7 +642,7 @@ Int GameEngine::getLogicFramesPerSecond( void )
 	if( m_measuredLogicFps.shown > 0 )
 		return m_measuredLogicFps.shown;
 	const Int fps = getEffectiveFramesPerSecondLimit();
-	return fps > 0 ? fps : LOGICFRAMES_PER_SECOND;
+	return fps > 0 ? fps : SIMULATION_TICK_RATE;
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -651,10 +653,12 @@ GameEngine::GameEngine( void )
 
 	// initialize to non garbage values
 	m_maxFPS = 0;
+	m_matchSimulationTickRate = 0;
 	m_logicRateSampleMs = 0;
 	m_logicRateSampleFrame = 0;
 	m_quitting = FALSE;
 	m_isActive = FALSE;
+	m_focusLosses = 0;
 
 #if defined(_WIN32) && defined(_MSC_VER)
 	_Module.Init(NULL, ApplicationHInstance);
@@ -814,6 +818,8 @@ static void startPendingSaveGame( void )
 			TheGameLogic->clearGameData( FALSE );
 		GameEngine_markFailedStart();
 	}
+	else if (gameInfo.saveGameInfo.saveFileType != SAVE_FILE_TYPE_MISSION)
+		Mods::menuReady();
 }
 
 /** -----------------------------------------------------------------------------------------------
@@ -994,6 +1000,8 @@ static void startAutoSkirmish( Int numPlayersWanted )
 	// New automated matches use classic defaults; explicit CLI picks are recorded in GameInfo.
 	TheSkirmishGameInfo->setSupplyRegrow( FALSE );
 	ApplyCommandLineMatchRules( TheSkirmishGameInfo );
+	TheSkirmishGameInfo->setUnitLimit( TheGlobalData->m_unitLimit );
+	TheSkirmishGameInfo->updateSkirmishUnitLimitRules();
 	TheSkirmishGameInfo->setDirectStrikeMixed(FALSE);
 	TheSkirmishGameInfo->setAodLevel(AOD_LEVEL_EASY);
 	TheSkirmishGameInfo->setSuperweaponRestriction( (UnsignedShort)TheGlobalData->m_superweapons );
@@ -1352,6 +1360,18 @@ void GameEngine::init( int argc, char *argv[] )
 		ini.load( AsciiString( "Data\\INI\\GameDataDebug.ini" ), INI_LOAD_OVERWRITE, NULL );
 	#endif
 		
+		// The saved window mode and monitor now determine the resolution. Upgrade
+		// once here, before command-line overrides and outside map GameData loads.
+		{
+			OptionPreferences preferences;
+#if defined(ZH_RENDERER_SDL_VULKAN)
+			// A display choice shared by Classic and Modern, independent of GameLOD.
+			GraphicsAdapters::current().preferred = preferences.getAsciiString("GraphicsAdapter", "").str();
+#endif
+			if( upgradeGraphicsPreset(preferences) && !preferences.write() )
+				DEBUG_LOG(("Could not save upgraded graphics preset to Options.ini\n"));
+		}
+
 		// special-case: parse command-line parameters after loading global data
 		parseCommandLine(argc, argv);
 
@@ -1620,7 +1640,14 @@ void GameEngine::init( int argc, char *argv[] )
 				unsigned wrong = 0;
 				for (const auto &member : mount.members) {
 					const AsciiString source = TheArchiveFileSystem->getArchiveFilenameForFile(member.first.c_str());
-					if (source.str() != mount.archives[member.second]) {
+					// A loose override keeps the underlying archive in the inventory,
+					// but only the loose file is mounted (e.g. Reborn's Data/FAQ.ini).
+					const auto loose = mount.loose.find(member.first);
+					const bool matches = loose == mount.loose.end()
+						? source.str() == mount.archives[member.second]
+						: TheLocalFileSystem->doesFileExist(loose->second.c_str()) &&
+							std::find(mount.archives.begin(), mount.archives.end(), source.str()) == mount.archives.end();
+					if (!matches) {
 						if (wrong++ < 10) DEBUG_LOG(("MOD SOURCE mismatch %s in %s\n",member.first.c_str(),source.str()));
 					}
 				}
@@ -1661,21 +1688,16 @@ void GameEngine::init( int argc, char *argv[] )
 
 #if !defined(_INTERNAL) && !defined(_DEBUG)
 		AsciiString dirName;
-    dirName = TheArchiveFileSystem->getArchiveFilenameForFile("generalsbzh.sec");
+		dirName = TheArchiveFileSystem->getArchiveFilenameForFile("generalsbzh.sec");
 
-    if (dirName.compareNoCase("genseczh.big") != 0)
+		if (!ArchiveFileSystem::archiveNameMatches(dirName, "genseczh.big"))
 		{
 			DEBUG_LOG(("generalsbzh.sec was not found in genseczh.big - it was in '%s'\n", dirName.str()));
 			m_quitting = TRUE;
 		}
 		
 		dirName = TheArchiveFileSystem->getArchiveFilenameForFile("generalsazh.sec");
-		const char *noPath = dirName.reverseFind('\\');
-		if (noPath) {
-			dirName = noPath + 1;
-		}
-
-		if (dirName.compareNoCase("musiczh.big") != 0)
+		if (!ArchiveFileSystem::archiveNameMatches(dirName, "musiczh.big"))
 		{
 			DEBUG_LOG(("generalsazh.sec was not found in musiczh.big - it was in '%s'\n", dirName.str()));
 			m_quitting = TRUE;
@@ -1996,26 +2018,46 @@ static Int scaleFramesPerSecondBySpeed( Int fps, Int percent )
 
 Int GameEngine_framesPerSecondForSpeed( Int percent )
 {
-	return scaleFramesPerSecondBySpeed( LOGICFRAMES_PER_SECOND, percent );
+	return scaleFramesPerSecondBySpeed( SIMULATION_TICK_RATE, percent );
 }
 
-/* MSG_NEW_GAME refuses anything outside 1..1000 and falls back to m_framesPerSecondLimit
-	 unclamped, so the answer stays inside that.  A FramesPerSecondLimit below retail's 15, or none at
-	 all, is the native tick.  The game speed does not enter it: every speed ticks this often and the
-	 speed scales the game time of a tick instead. */
-Int GameEngine_matchFramesPerSecond( void )
+// MSG_NEW_GAME accepts 1..1000. New skirmishes offer 15..60 base ticks,
+// with an explicit -fps taking precedence. Percentage speed scales game time
+// per tick and is handled separately from this base and the render cap.
+Int GameEngine_matchFramesPerSecond( Int skirmishTickRate )
 {
+	// Historical saves can contain an explicit rate outside the slider range.
+	if (skirmishTickRate >= 1 && skirmishTickRate <= 1000 && !TheGlobalData->m_commandLineFPSLimit)
+		return skirmishTickRate;
 	Int fps = TheGlobalData->m_framesPerSecondLimit;
 	if (fps < ConvertRetailFramesWall( 15 ))
 		fps = LOGICFRAMES_PER_SECOND;
 	return fps > 1000 ? 1000 : fps;
 }
 
-void GameEngine_appendNewGameRates( GameMessage *msg, Int gameSpeedPercent )
+void GameEngine::setMatchSimulationTickRate( Int fps )
+{
+	m_matchSimulationTickRate = fps;
+	setFramesPerSecondLimit( fps );
+}
+
+Int GameEngine_getMatchSimulationTickRate()
+{
+	const Int rate = TheGameEngine ? TheGameEngine->getMatchSimulationTickRate() : 0;
+	return rate ? rate : GameEngine_matchFramesPerSecond();
+}
+
+void GameEngine_appendNewGameRates( GameMessage *msg, Int gameSpeedPercent, Int skirmishTickRate )
 {
 	DEBUG_ASSERTCRASH( msg->getArgumentCount() == 3, ("MSG_NEW_GAME's rates go after its mode, difficulty and rank points") );
-	msg->appendIntegerArgument( GameEngine_matchFramesPerSecond() );
-	msg->appendIntegerArgument( ClampPlayerGameSpeedPercent( gameSpeedPercent ) );
+	const Bool skirmish = msg->getArgument( 0 )->integer == GAME_SKIRMISH;
+	const Int fps = GameEngine_matchFramesPerSecond( skirmish && GameSpeed_validTickRate( skirmishTickRate ) ? skirmishTickRate : 0 );
+	msg->appendIntegerArgument( fps );
+	msg->appendIntegerArgument( skirmish ? ClampSkirmishGameSpeedPercent( gameSpeedPercent ) : ClampPlayerGameSpeedPercent( gameSpeedPercent ) );
+	// Outside the slider range -fps remains a pacing override for diagnostics.
+	// A replay without this argument uses the legacy 30 Hz time base at its recorded pace.
+	if( skirmish && GameSpeed_validTickRate( fps ) )
+		msg->appendIntegerArgument( fps );
 }
 
 Int GameEngine_missionFramesPerSecond( Int askedRetailFps, Int matchFps )
@@ -2061,7 +2103,7 @@ Real GameEngine_missionTimeRate( void )
 			|| !( TheGameLogic->isInSinglePlayerGame() || TheGameLogic->isInSkirmishGame() || TheGameLogic->isInReplayGame() ))
 		return 1.0f;
 	const Int fps = TheGameEngine->getEffectiveFramesPerSecondLimit();
-	return fps > 0 ? (Real)fps / (Real)LOGICFRAMES_PER_SECOND : 1.0f;
+	return fps > 0 ? (Real)fps / (Real)SIMULATION_TICK_RATE : 1.0f;
 }
 
 Bool GameEngine_mayStartAnotherCatchupTick( Int ticksSoFar, Int maxTicks, Real elapsedMsInLoop )
@@ -2144,8 +2186,8 @@ Bool GameEngine_videoBlends( void )
 
 Int GameEngine_videoFramesPerSecond( void )
 {
-	return TheNetwork != NULL || TheGlobalData->m_headless ? LOGICFRAMES_PER_SECOND
-		: LOGICFRAMES_PER_SECOND * TheGlobalData->m_videoPictures;
+	return TheNetwork != NULL || TheGlobalData->m_headless ? SIMULATION_TICK_RATE
+		: SIMULATION_TICK_RATE * TheGlobalData->m_videoPictures;
 }
 
 Int GameEngine_videoPicture( void )
@@ -2164,7 +2206,7 @@ UnsignedInt GameEngine_pictureMilliseconds( void )
 {
 	const Int64 pictures = GameEngine_videoPictures();
 	const Int64 shown = (Int64)TheGameLogic->getFrame() * pictures - (pictures - 1 - GameEngine_videoPicture());
-	return shown <= 0 ? 0 : (UnsignedInt)(shown * 1000 / (LOGICFRAMES_PER_SECOND * pictures));
+	return shown <= 0 ? 0 : (UnsignedInt)(shown * 1000 / (SIMULATION_TICK_RATE * pictures));
 }
 
 Bool GameEngine_isShadowCaptureClock( void )
@@ -3816,6 +3858,10 @@ void GameEngine::update( void )
 			Real lastTickMS = tickBesideRenderMS;
 			for( ;; )
 			{
+				// A catch-up tick skips the client pass. Sample a sinking hull
+				// before the next tick moves or removes it.
+				if (logicTicksThisPass > 0)
+					WaterInteractions::advanceUndrawnTick();
 				// TheGameLogic->UPDATE(), on the logic thread; the first of an overlapped
 				// pass has run already, beside the render
 				if (logicTicksThisPass > 0 || !overlapped)
@@ -4061,8 +4107,8 @@ extern HWND ApplicationHWnd;
 /* The picture cap (GitHub #149, #153): the rate a pass may present at, 0 for none.  An uncapped
 	 picture held a card at 100% and 86 C, and the main menu, which draws next to nothing, ran it
 	 hottest.  A match holds the FrameRateLimit row, and so does the shell once the player picks a
-	 limit; Off leaves the shell at 60, the one place where Off still caps (a v4.1.0 player read the
-	 old shell's fixed 60 as a lock the menu could not change).  Never under the logic's own rate, so
+	 limit. Off leaves the shell at 60. A background window can have a lower cap.
+	 Never under the logic's own rate, so
 	 a pass a tick is always there to be had; the pacer runs
 	 the ticks on the wall clock and catches up in a pass, and a wait outside it moves none of them.
 	 None at all for -noFPSLimit and for a pass that ran a logic frame a pass (-headless, -turbo, a
@@ -4076,6 +4122,12 @@ static Int renderCapFramesPerSecond( Int logicFps )
 	Int fps = frameRateLimitForLevel( TheGlobalData->m_frameRateLimit );
 	if (fps == 0 && (!TheGameLogic->isInGame() || TheGameLogic->isInShellGame()))
 		fps = SHELL_FRAME_RATE_CAP;
+	if (TheGameEngine->isInBackground())
+	{
+		const Int background = backgroundFrameRateLimitForLevel( TheGlobalData->m_backgroundFrameRateLimit );
+		if (background > 0 && (fps == 0 || background < fps))
+			fps = background;
+	}
 	if (fps > 0 && fps < logicFps)
 		fps = logicFps;
 	return fps;

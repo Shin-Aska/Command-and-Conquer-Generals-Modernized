@@ -43,6 +43,7 @@
 #include <vector>
 #include "SdlGpuOrderedIndirect.h"
 
+struct GraphicsAdapters;
 struct SDL_GPUBuffer;
 struct SDL_GPUDevice;
 struct SDL_GPUGraphicsPipeline;
@@ -178,7 +179,7 @@ public:
 	static SdlGpuFrame * Create(SDL_Window *window, unsigned int width, unsigned int height, std::string & error, bool optionalRayQuery = false);
 	/// Distinguish device creation failures from subsequent window and target setup.
 	static SdlGpuFrame * Create_With_Diagnostics(SDL_Window *window, unsigned int width, unsigned int height,
-		std::string &error, bool optionalRayQuery, bool &driverFailed);
+		std::string &error, bool optionalRayQuery, bool &driverFailed, GraphicsAdapters *adapters = nullptr);
 	~SdlGpuFrame();
 
 	/// A failed flush or allocation retains the old attachments and dimensions.
@@ -198,6 +199,11 @@ public:
 	// Map warmup and live draws must use identical colour and depth replay keys.
 	SdlPipelineKey Multisample_Key(const SdlPipelineKey &key, SDL_GPUShader *coveragePixel) const;
 	static SdlPipelineKey Depth_Replay_Key(const SdlPipelineKey &key);
+	// Shared by map loading and the first visible draw. Neither key depends on target size.
+	bool Water_Shading_Keys(const SdlPipelineKey &key, SdlPipelineKey &shade, SdlPipelineKey &composite);
+	// These resources live outside the general program and pipeline caches.
+	unsigned Water_Shading_Programs() const { return (WaterDepthPixel != nullptr) + (WaterCompositePixel != nullptr); }
+	unsigned Water_Depth_Pipelines() const { return (WaterDepthPipelines[0] != nullptr) + (WaterDepthPipelines[1] != nullptr); }
 	void Prepare_Multisample_Draw(const SdlTarget &, class SdlPipelineCache &, const SdlPipelineKey &, SdlRecordedDraw &,
 		SDL_GPUShader *coveragePixel = nullptr);
 	// On success the material uses a smaller raster. Geometry and compositing stay at scene resolution.
@@ -283,6 +289,10 @@ public:
 	/// before at the same slot share its offset, so the flush pushes only a change.
 	uint32_t Constants(unsigned int stage, const void * bytes, uint32_t size, unsigned int slot=0);
 	void Record_Draw(const SdlRecordedDraw & draw);
+	/// Successive ranges share one immutable draw. Its index is valid only in this batch.
+	uint32_t Record_Particle_Template(const SdlRecordedDraw &draw);
+	void Record_Particle_Range(uint32_t source, uint32_t first, uint32_t count);
+	uint64_t Particle_Bindings_Reused() const { return ParticleBindingsReused; }
 	/// Native modules record complete, immutable draw packets, without changing engine render state.
 	/// Copies bindings/flags by value and uniform bytes into this batch. On invalid input records nothing.
 	/// Referenced texture/buffer contents must not be overwritten before submission; uploads must cycle
@@ -515,6 +525,7 @@ public:
 
 private:
 	SDL_GPUTexture *CleanWaterTextures[2]={nullptr,nullptr};
+	int CleanWaterWidth[2]={}, CleanWaterHeight[2]={};
 	SDL_GPUSampler *CleanWaterSamplers[2]={nullptr,nullptr};
 	uint64_t CleanWaterRevisions[2]={0,0},CleanWaterFailed[2]={0,0},CleanWaterUploads[2]={0,0};
 	struct PathResources;
@@ -523,6 +534,7 @@ private:
 	/// Submits, and with SerializeSubmits waits for the fence, adding the wait to FenceMs.
 	bool Submit(struct SDL_GPUCommandBuffer * commands);
 	static constexpr unsigned NoWaterTimestamp = UINT32_MAX;
+	void Release_Water_Timestamps();
 	void Reset_Water_Timestamps(SDL_GPUCommandBuffer *);
 	unsigned Begin_Water_Timestamps(SDL_GPUCommandBuffer *, SdlWaterGpuTiming::Pass);
 	void End_Water_Timestamps(SDL_GPUCommandBuffer *, unsigned);
@@ -570,11 +582,12 @@ private:
 	void Release_Scene_Targets();
 	struct WaterShadingTarget {
 		SdlTarget Surface = {};
-		SDL_GPUGraphicsPipeline *LoadDepth = nullptr;
+		SDL_GPUGraphicsPipeline *LoadDepth = nullptr; // borrowed from WaterDepthPipelines
 		uint64_t LastFrame = 0;
 		bool Failed = false;
 	};
 	WaterShadingTarget &Water_Shading_Target(const SdlTarget &, unsigned divisor);
+	bool Prepare_Water_Shading_Pipelines(unsigned format);
 	bool Create_Water_Shading_Target(WaterShadingTarget &, unsigned format, unsigned divisor);
 	void Release_Water_Shading_Target(WaterShadingTarget &);
 	void Release_Multisample_Targets();
@@ -642,6 +655,7 @@ private:
 	SDL_GPUGraphicsPipeline *SceneDepthPipeline = NULL;
 	SDL_GPUSampler *SceneDepthSampler = NULL;
 	SDL_GPUShader *WaterCompositePixel = nullptr, *WaterDepthPixel = nullptr;
+	SDL_GPUGraphicsPipeline *WaterDepthPipelines[2] = {}; // BGRA8 and FP16, independent of resolution
 	SDL_GPUSampler *WaterLinearSampler = nullptr;
 	// Retain each size until its last batch is submitted, including mid-frame settings changes.
 	WaterShadingTarget WaterShadingTargets[2][2]; // Full / 2 and Full / 4, BGRA8 and FP16
@@ -697,6 +711,7 @@ private:
 	{
 		bool IsDraw;
 		uint32_t Draw;					///< into Draws
+		uint32_t ParticleFirst, ParticleCount; ///< Zero count uses the draw's ordinary range.
 		bool IsRect;					///< a clear draw over Rect, not a load operation
 		int32_t Rect[4];				///< x, y, width, height
 		uint32_t Target;				///< into Targets: where a clear or draw goes
@@ -728,6 +743,8 @@ private:
 	std::vector<ScratchDepth> ScratchDepths;
 	uint32_t Target_Index();
 	std::vector<SdlRecordedDraw> Draws;
+	size_t ParticleRepeats = 0;
+	uint64_t ParticleBindingsReused = 0;
 	std::vector<ArenaByte> StreamBytes;
 	std::vector<ArenaByte> UploadBytes;
 	std::vector<ArenaByte> ConstantBytes;

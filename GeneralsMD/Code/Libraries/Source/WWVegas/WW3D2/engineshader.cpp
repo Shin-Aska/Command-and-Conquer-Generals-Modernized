@@ -21,9 +21,12 @@
 #include "engineshader.h"
 #include "ffvertex.h"
 #include "leafshader.h"
+#include "Platform/GrassFieldShader.h"
+#include "Platform/FloodFoliageShader.h"
 #include "sdl3target.h"
 #include "Platform/WaterSurfaceModel.h"
 #include "Platform/WaterAircraftRippleShader.h"
+#include "Platform/WaterInteractionShader.h"
 #include "Platform/WaterCoastalPresentation.h"
 #include "Platform/WaterOpticalModel.h"
 #include "Platform/ModernWaterMaterial.h"
@@ -198,10 +201,15 @@ static void write_unused_coordinates(std::string & hlsl, unsigned first)
 ** Grass also uses field tuft projection and optional blade lighting. The fir
 ** needles in the ground-cover batch use the same leaf weights as map trees.
 */
-static void write_trees(std::string & hlsl, bool grass = false)
+static void write_trees(std::string & hlsl, bool grass = false, bool flood = false)
 {
 	write_preamble(hlsl);
 	hlsl += LeafVertexShader;
+	if (grass) hlsl += GrassFieldShader;
+	if (flood) {
+		hlsl += "Texture2D FloodMap : register(t0);\nSamplerState FloodSampler : register(s0);\n";
+		hlsl += FloodFoliageShader;
+	}
 	hlsl +=
 		"struct Input\n"
 		"{\n"
@@ -221,13 +229,39 @@ static void write_trees(std::string & hlsl, bool grass = false)
 		"    float suppression = saturate(frac(input.Sway.x) * 4.0);\n"
 		"    float3 sway = lerp(c[8 + sway_type].xyz, c[8].xyz, suppression);\n"
 		"    float4 swayed = float4(height * sway + input.Position, 1.0);\n";
+	if (grass) hlsl += "    float standing = 1.0;\n";
+	if (flood) hlsl += R"(
+    if (c[24].w>0. && height>0.) {
+        float2 root=input.Position.xy;
+        if (c[20].w>0.) root-=float2(floor(input.Sway.y)/64.,(frac(input.Sway.y)-.5)*8.);
+        float3 flow=floodBend(float3(root,input.Sway.z),c[24],c[25]);
+        standing=1.-flow.z;
+        sway=floodSway(flow,float4(sway,0.)).xyz;
+        suppression=max(suppression,flow.z);
+        swayed.xyz=input.Position+height*sway;
+    }
+)";
 	if (grass) {
 		// Field tufts use the colour factor for their offset from the root.
 		// Grow their footprint when the field hits its triangle budget.
 		hlsl +=
 			"    if (c[20].w > 0.0) {\n"
 			"        float2 side = float2(floor(input.Sway.y)/64.0, (frac(input.Sway.y)-0.5)*8.0);\n"
-			"        swayed.xy += side*c[20].x + c[19].xy*step(0.001, height);\n"
+			"        swayed.xy += side*c[20].x + c[19].xy*step(0.001, height)*standing;\n"
+			R"(
+        if (c[23].w > 0.) {
+            float2 root = input.Position.xy-side;
+            uint2 tile = uint2(input.TexCoord0*8.);
+            float tip = step(.001,height);
+            GrassField f = grassField(root,tile.y,tile.x,fieldVariation(root),tip,c[22],c[23].xyz);
+            float amount = c[23].w*standing;
+            // The expanded field already draws opaque cutouts at full size.
+            swayed.xy += amount*(height*f.bend+.14*f.clump*side);
+            swayed.z += amount*.26*f.clump*height;
+            float3 tint = lerp(f.colour,float3(1.,.95,.8),.5*tip*f.bloom);
+            input.Diffuse.rgb *= lerp(float3(1.,1.,1.),tint,amount);
+        }
+)"
 			// Field vertex colours store half the terrain tint to allow gains above one.
 			"        input.Sway.y = 2.0;\n"
 			"    }\n";
@@ -254,17 +288,22 @@ static void write_trees(std::string & hlsl, bool grass = false)
 		"    output.TexCoord0 = input.TexCoord0;\n"
 		"    output.TexCoord1 = ((float4(input.Position, 1.0) + c[32]) * c[33]).xy;\n";
 	if (grass) {
-		// c20.y is zero for ordinary foliage and its sun pass. The blade batch
-		// reuses its white texture's UVs and the wind constant's spare component.
+		// Only dense grass packs the blade normal's sun cosine in diffuse
+		// alpha. Restore opacity before the cutout test, even after sunset.
 		hlsl +=
+			"    if (c[20].w < 0.0 && c[20].y >= 0.0) {\n"
+			"        output.Diffuse.a = 1.0;\n"
+			"        output.Diffuse.rgb *= 1.45;\n"
+			"    }\n"
 			"    if (c[20].y > 0.0) {\n"
-			"        float facing = input.TexCoord0.x;\n"
+			"        float facing = (255.0*input.Diffuse.a-127.0)/127.0 - 0.26;\n"
 			"        float wind = c[8 + sway_type].w * (1.0 - suppression);\n"
 			"        float gleam = saturate(0.39 + 0.82*facing + 1.85*wind);\n"
 			"        float detail = 1.0 - 0.5*saturate((output.Position.w - 78.0) / 175.0);\n"
-			"        float tip = input.TexCoord0.y;\n"
-			"        output.Diffuse.rgb *= 1.0 + c[20].y * detail * (0.44*facing + 0.18*tip*gleam*gleam);\n"
-			"        output.TexCoord0 = float2(0.5, 0.5);\n"
+			// GrassArt::Blade places roots, bends and tips at rows 56, 93 and 112.
+			"        float tip = input.TexCoord0.y > .40 ? 1.0 : input.TexCoord0.y > .30 ? .48 : 0.0;\n"
+			"        if (input.Diffuse.a < 1.0)\n"
+			"            output.Diffuse.rgb *= 1.0 + c[20].y * detail * (0.44*facing + 0.18*tip*gleam*gleam);\n"
 			"    } else if (c[20].y < 0.0) {\n"
 			"        output.Diffuse.rgb *= c[20].z;\n"
 			"    }\n";
@@ -710,6 +749,13 @@ bool EngineShader_Vertex_Program(EngineShaderProgram program, std::string & hlsl
 		return false;
 	}
 	if (target == VERTEX_SHADER_TARGET_SDL3_GPU) {
+#if ZH_VULKAN_WATER
+		if (program == ENGINE_SHADER_GRASS) {
+			hlsl.clear();
+			write_trees(hlsl, true, true);
+			return SDL3_Shader_Retarget(hlsl, true);
+		}
+#endif
 		return EngineShader_Vertex_Program(program, hlsl, VERTEX_SHADER_TARGET_D3D11)
 			&& SDL3_Shader_Retarget(hlsl, true);
 	}
@@ -1313,12 +1359,27 @@ float4 oceanMeshHullDiagnostic(float3 world,float level,float time,float offshor
 	hlsl += (!shoreOption || strcmp(shoreOption,"0")!=0)
 		? "static const bool shoreFoamEnabled=true;\n" : "static const bool shoreFoamEnabled=false;\n";
     if(physicalRotor) hlsl+=WaterAircraftRipple::PhysicalSource();
-    if(aircraftRipples) hlsl+=WaterAircraftRipple::ShadingSource();
+    if(aircraftRipples) {
+        static_assert(WaterAircraftRipple::HeaderRegisters == 2 && WaterAircraftRipple::EventRegisters == 3,
+            "aircraft shader reads two header rows and three rows per event");
+        hlsl += "static const int aircraftRippleMaxEvents=" + std::to_string(WaterAircraftRipple::MaxEvents) + ";\n";
+        hlsl += "static const int aircraftRippleEventRegisters=" + std::to_string(WaterAircraftRipple::EventRegisters) + ";\n";
+        hlsl+=WaterAircraftRipple::ShadingSource();
+        hlsl+=WaterInteractions::ShadingSource();
+    }
 	hlsl += R"HLSL(
 float4 main(Input input) : SV_Target
 {
     input.Position.xy *= waterPixelScale();
-    float2 screenUV = (input.Position.xy - Viewport.xy) / max(Viewport.zw, float2(1.0, 1.0));
+)HLSL";
+    if(aircraftRipples && !river) hlsl+=R"HLSL(
+    [branch] if(OpticalParameters.w==-4.0) {
+        float4 sheet=damSheet(input.TexCoord0,input.TexCoord1.x,OpticalParameters.x,OpticalParameters.y,SunColour.rgb);
+        sheet.rgb*=Texture3.Sample(Sampler3,input.TexCoord3).rgb;
+        return sheet;
+    }
+)HLSL";
+    hlsl+=R"HLSL(    float2 screenUV = (input.Position.xy - Viewport.xy) / max(Viewport.zw, float2(1.0, 1.0));
     float4 worldH = mul(float4(screenUV * float2(2.0, -2.0) + float2(-1.0, 1.0), input.Position.z, 1.0), WorldFromClip);
     float3 world = worldH.xyz / worldH.w;
     float2 dx = ddx(world.xy), dy = ddy(world.xy);
@@ -1358,7 +1419,9 @@ float4 main(Input input) : SV_Target
     // Their original material mapping is world.xy/150. Legacy grids and rivers keep their UVs.
     float meshCorrection=OpticalParameters.w>0.5?input.TexCoord0.x:0.0;
     float2 materialUV=OpticalParameters.w>0.5?world.xy/150.0:input.TexCoord0;
-    float4 base = Texture0.Sample(Sampler0, materialUV);
+)HLSL";
+    if(aircraftRipples && !river) hlsl+="    if(OpticalParameters.w< -1.5) materialUV=world.xy/150.0;\n";
+    hlsl+=R"HLSL(    float4 base = Texture0.Sample(Sampler0, materialUV);
     float baseLevel = input.TexCoord1.y;
     float3 bottom = bottomPosition(input.Position.xy, world, baseLevel);
     float3 shoreSceneBottom=bottom; // un-refracted scene hit used by the guarded terrain-match heuristic
@@ -1453,14 +1516,19 @@ float4 main(Input input) : SV_Target
     float surfaceTerrainHeight=TerrainParameters.w>0.5?terrainHeight(world.xy):baseLevel-20.0;
 )HLSL";
     if(aircraftRipples) {
-        static_assert(WaterAircraftRipple::HeaderRegisters == 2 && WaterAircraftRipple::EventRegisters == 3,
-            "aircraft shader reads two header rows and three rows per event");
-        hlsl += "    static const int aircraftRippleMaxEvents=" + std::to_string(WaterAircraftRipple::MaxEvents) + ";\n";
-        hlsl += "    static const int aircraftRippleEventRegisters=" + std::to_string(WaterAircraftRipple::EventRegisters) + ";\n";
         hlsl+=R"HLSL(
     float rotorBedDepth=baseLevel-surfaceTerrainHeight;
     float2 rotorBedGradient=fftParameterGradient(rotorBedDepth,dx,dy);
     float rotorBedDistance=max(rotorBedDepth,0.0)/max(length(rotorBedGradient),0.0001);
+    bool mappedFlood=OpticalParameters.w==-2.0 || OpticalParameters.w==-3.0;
+    float2 floodTangent=0;
+    float2 floodSlope=0;
+    [branch] if(mappedFlood) {
+        floodTangent=fftParameterGradient(input.TexCoord0.x,dx,dy);
+        floodSlope=(input.Diffuse.ra*255.0-128.0)/63.0;
+        input.Diffuse.ra=float2(1.0,SunColour.w);
+    }
+    float floodFoam=mappedFlood ? saturate(-input.TexCoord1.x) : -1.0;
 )HLSL";
         if(river) hlsl+=R"HLSL(
     // U crosses a river strip from one bank to the other. Its world gradient
@@ -1480,6 +1548,10 @@ float4 main(Input input) : SV_Target
         hlsl+=R"HLSL(
     // Reject the common empty packet and pixels outside its union before visiting events.
     float2 aircraftSlope=0;
+    SurfaceReaction reaction=(SurfaceReaction)0;
+    // Fade contamination across two terrain cells. Share the waterline
+    // between the surface and the refracted bed, even on a steep bank.
+    float fieldShoreFade=smoothstep(0.0,20.0,rotorBankDistance);
     float2 reflectedRotorSlope=0;
     AircraftCrests hoverCrests=(AircraftCrests)0;
     float hoverFftActivity=0.0;
@@ -1496,6 +1568,8 @@ float4 main(Input input) : SV_Target
         // Some canals are only two units deep all the way across. Use bank distance
         // for the shore fade and depth only for the last thin film of water.
         float rotorWet=smoothstep(0.10,1.7,min(depth,rotorBedDepth))*smoothstep(0.5,12.0,rotorShoreDistance);
+        // Use the bed depth so a submerged object cannot turn deep water muddy.
+        float shallowSilt=1.0-smoothstep(4.0,12.0,rotorBedDepth);
         [loop] for(int ai=0;ai<(int)AircraftRippleHeader[0].x && ai<aircraftRippleMaxEvents;++ai) {
             int eventIndex=ai*aircraftRippleEventRegisters;
             float4 a=AircraftRippleEvents[eventIndex], b=AircraftRippleEvents[eventIndex+1];
@@ -1505,7 +1579,39 @@ float4 main(Input input) : SV_Target
             if(physicalRotorSurface && c.x==0.0 && c.w==1.0) continue;
             float2 delta=world.xy-a.xy;
             float radius=max(a.w,0.01);
-            if(abs(delta.x)>radius || abs(delta.y)>radius || abs(baseLevel-a.z)>2.0) continue;
+            if(c.x==13.0) {
+                damReaction(reaction,delta,radius,b,c,baseLevel,min(depth,rotorBedDepth),footprint,
+                            input.TexCoord0,floodTangent,floodFoam,length(floodSlope));
+                continue;
+            }
+            if(abs(baseLevel-a.z)>2.0) continue;
+            if(c.x>2.5) {
+                float waterDepth=min(depth,rotorBedDepth);
+                float wet=smoothstep(0.04,0.95,waterDepth);
+                if(c.x==10.0 || c.x==11.0) {
+                    wreckReaction(reaction,delta,radius,b,c,wet,footprint);
+                    continue;
+                }
+                // Pressure waves steepen in the shallows before dying out
+                // on the bank. Colour has its own shoreline fade.
+                if(c.x==3.0) wet*=1.0+0.38*(1.0-smoothstep(3.0,14.0,waterDepth));
+                bool paired=c.x==3.0 && c.w>0.0;
+                // Test each centre independently. The second wave may be the
+                // only one in view, including on the other side of a river.
+                [loop] for(int wave=0;wave<(paired ? 2 : 1);++wave) {
+                    bool second=wave!=0;
+                    float2 offset=second ? world.xy-b.xy : delta;
+                    float reach=second ? b.z : radius;
+                    if(any(abs(offset)>reach)) continue;
+                    float age=paired && !second ? c.y : b.w;
+                    float gain=paired ? (second ? c.w : c.z) : b.z;
+                    float2 profile=paired ? pressureProfile(reach,age) : b.xy;
+                    waterReaction(reaction,world.xy,offset,reach,profile,age,paired ? 1.0 : c.y,
+                                  gain,c.x,wet,footprint,fieldShoreFade,shallowSilt);
+                }
+                continue;
+            }
+            if(abs(delta.x)>radius || abs(delta.y)>radius) continue;
             float3 travelling;
             float2 travelHeading=b.xy;
             float waveNumber;
@@ -1605,6 +1711,7 @@ float4 main(Input input) : SV_Target
         }
     }
     aircraftSlope+=reflectedRotorSlope;
+    aircraftSlope+=clamp(reaction.slope,-0.75,0.75);
     float hoverCrest=rotorCrestCoverage(hoverCrests.height,hoverCrests.envelope);
 )HLSL";
     }
@@ -1625,7 +1732,14 @@ float4 main(Input input) : SV_Target
     float2 attenuationSlope = float2(du*parameterDy.y - dv*parameterDx.y, dv*parameterDx.x - du*parameterDy.x) * invDet;
     float zu = ddx(baseLevel), zv = ddy(baseLevel);
     float2 baseSlope = float2(zu*parameterDy.y - zv*parameterDx.y, zv*parameterDx.x - zu*parameterDy.x) * invDet;
-    float cu=ddx(meshCorrection),cv=ddy(meshCorrection);
+)HLSL";
+    if(aircraftRipples) hlsl+=R"HLSL(
+    if(mappedFlood) {
+        // Blend small undulations back over the interpolated main wave.
+        baseSlope=floodSlope+clamp(baseSlope-floodSlope,-0.13,0.13)*0.42;
+    }
+)HLSL";
+    hlsl+=R"HLSL(    float cu=ddx(meshCorrection),cv=ddy(meshCorrection);
     float2 correctionSlope=float2(cu*parameterDy.y-cv*parameterDx.y,cv*parameterDx.x-cu*parameterDy.x)*invDet;
     float2 slope = baseSlope + wave.yz * attenuation + wave.x * attenuationSlope + correctionSlope;
 )HLSL";
@@ -1840,10 +1954,21 @@ float4 main(Input input) : SV_Target
     hlsl+=R"HLSL(    if(any(shoreRipple!=0.0))
         resolvedNormal = normalize(resolvedNormal + float3(-shoreRipple*resolvedNormal.z,0.0));
     float materialBubbleWeight=modernWaterBubbleWeight(MaterialParameters.y,MaterialParameters.z,depth);
-    ModernWaterBubbles materialBubbles=(ModernWaterBubbles)0;
+)HLSL";
+    if(aircraftRipples) hlsl+=R"HLSL(    float bubbleTime=time;
+
+    if(reaction.boil>materialBubbleWeight) {
+        materialBubbleWeight=saturate(reaction.boil);
+        bubbleTime=2.7*reaction.clock;
+    }
+
+)HLSL";
+    hlsl+=R"HLSL(    ModernWaterBubbles materialBubbles=(ModernWaterBubbles)0;
     if(materialBubbleWeight>0.0) {
-        materialBubbles=modernWaterBubbles(wavePosition,time,footprint);
-        float3 capNormal=float3(-materialBubbles.slope*materialBubbleWeight,0);
+)HLSL";
+    hlsl+=aircraftRipples ? "        materialBubbles=modernWaterBubbles(wavePosition,bubbleTime,footprint);\n"
+                          : "        materialBubbles=modernWaterBubbles(wavePosition,time,footprint);\n";
+    hlsl+=R"HLSL(        float3 capNormal=float3(-materialBubbles.slope*materialBubbleWeight,0);
         normal=normalize(normal+capNormal);
         resolvedNormal=normalize(resolvedNormal+capNormal);
         waveLightingNormal=normalize(waveLightingNormal+capNormal);
@@ -2032,6 +2157,10 @@ float4 main(Input input) : SV_Target
     hlsl+=R"HLSL(        float3 gravelBed=lerp(scene,bedLuminance*float3(0.66,1.08,1.0),0.62);
         scene=lerp(scene,gravelBed*gravelLight*0.79,ford.w*terrainMask);
     }
+)HLSL";
+    if(aircraftRipples) hlsl+=R"HLSL(
+    scene=waterBedReaction(scene,bottom.xy,baseLevel,baseLevel-bottom.z,terrainMask,
+                           saturate(0.60*material.b+0.40*broadMaterial.a),fieldShoreFade);
 )HLSL";
     if (river) hlsl+=R"HLSL(    // Caustics use the same scrolling bank coordinates on every river.
     // Estimate the pixel footprint before distorting the light. Refraction
@@ -2237,6 +2366,11 @@ float4 main(Input input) : SV_Target
     generatedFoam=waterFoamFreshClumps(wavePosition,generatedFoam,foamFootprint,time,0.54);
     float freshFoam=max(hullEffects.x,generatedFoam);
 )HLSL";
+    if(aircraftRipples) hlsl+=R"HLSL(
+    // Sinking hulls share the existing lit, filtered vessel foam material.
+    if(reaction.hullFoam>0.0)
+        freshFoam=max(freshFoam,waterFoamContactPatches(wavePosition,reaction.hullFoam,foamFootprint,time));
+)HLSL";
     if(physicalRotor) hlsl+=R"HLSL(    // Ground-locked physical coverage joins fresh hull wash before the common
     // pores and lit vessel material. Old mode-2 diffuse green is authored colour.
     float rotorFoam=max(waterRotorPhysicalFoam(input.Diffuse.g),waterAircraftFoam(wavePosition,baseLevel));
@@ -2280,6 +2414,18 @@ float4 main(Input input) : SV_Target
     hlsl+=R"HLSL(
     foam=max(foam,vesselFoam);
     foamWithoutShore=max(foamWithoutShore,vesselFoam);
+)HLSL";
+    if(aircraftRipples) hlsl+=R"HLSL(
+    foam=max(foam,reaction.foam);
+    foamWithoutShore=max(foamWithoutShore,reaction.foam);
+    body*=1.0-0.31*reaction.trough;
+    // Break up the suspended sediment once per pixel, beneath fields and foam.
+    if(reaction.silt>0.0) {
+        float drift=oceanNoise(world.xy*0.065+float2(0.11,-0.08)*time);
+        float3 mud=float3(0.28,0.153,0.063)*(0.17+0.83*daylight*sunVisible);
+        body=lerp(body,mud,reaction.silt*(0.37+0.38*drift));
+    }
+    body=lerp(body,reaction.stain.rgb*(0.17+0.83*daylight*sunVisible),reaction.stain.a);
 )HLSL";
 	if(coastalSurf) hlsl+="    float gpuCoastPrevious=foam;\n    foam=max(foam,gpuCoastFoam);\n";
 	hlsl+=R"HLSL(
@@ -2327,7 +2473,11 @@ float4 main(Input input) : SV_Target
         highlight*=1.0-0.90*ford.w;
     }
     float3 surface = lerp(body, reflection, visibleFresnel) + highlight;
-    if(materialBubbleWeight>0.0) {
+)HLSL";
+    if(aircraftRipples) hlsl+=R"HLSL(
+    surface=lerp(surface,reaction.film.rgb*(0.15+0.85*daylight*sunVisible),reaction.film.a);
+)HLSL";
+    hlsl+=R"HLSL(    if(materialBubbleWeight>0.0) {
         float film=saturate(materialBubbles.rim*0.16+materialBubbles.cap*0.045+materialBubbles.ripple*0.065)*materialBubbleWeight;
         surface=lerp(surface,modernWaterBubbleFilm(MaterialColor.rgb)*(0.12+0.88*daylight*sunVisible),film);
     }
@@ -2410,6 +2560,7 @@ float4 main(Input input) : SV_Target
 	} else {
 		hlsl += "    float4 edge = Texture3.Sample(Sampler3, input.TexCoord3);\n";
 		hlsl += "    current = float4(saturate(surface) * edge.rgb, saturate(depth * 2.0) * lerp(input.Diffuse.a * base.a, step(0.001, input.Diffuse.a * base.a), WATER_REFRACTION_QUALITY == 2 ? 1.0 : SceneParameters.x));\n";
+        if(aircraftRipples) hlsl+="    if(mappedFlood) current.a*=smoothstep(0.0,2.1,rotorBedDepth);\n";
 	}
 	// Developer captures isolate the actual water inputs; normal game output is unaffected.
 	const char *debug = getenv("ZH_WATER_DEBUG");
@@ -2995,6 +3146,15 @@ static bool specialize_clean_material(std::string &hlsl)
         hlsl.replace(first,last-first,replacement);return true;
     };
     const auto replace=[&](const char *from,const char *to) {WaterFftSampling::CleanReplace(hlsl,from,to);};
+    // The projected mesh tapers displacement at shared edges. Clean water
+    // has no analytic waves underneath that taper, so keep the full spectrum
+    // for lighting and foam while reconstructing the actual tapered height.
+    replace("float fftWeight=FftParameters.x*saturate(input.Specular.x);",
+        "float meshFftWeight=FftParameters.x*saturate(input.Specular.x);\n    float fftWeight=FftParameters.x;");
+    replace("lerp(oldHeight,fittedHeight,fftWeight)", "lerp(oldHeight,fittedHeight,meshFftWeight)");
+    replace("lerp(newHeight,cagePhysical.displacement.z,cageAmount),fftWeight)",
+        "lerp(newHeight,cagePhysical.displacement.z,cageAmount),meshFftWeight)");
+    replace("if(fftWeight>0.0 && TerrainParameters.w", "if(meshFftWeight>0.0 && TerrainParameters.w");
     if(!span("#if WATER_ONE_MEDIUM\n    // One wave model", "    // A/B experiment only: the cached D", ""))return false;
     if(!span("    bool analyticRemainder=", "    FftSurface spectral=",
         "    float2 shoreRippleSlope=0;\n    float4 oceanSwell=0;float3 oceanWave=0,wave=0;\n"))return false;

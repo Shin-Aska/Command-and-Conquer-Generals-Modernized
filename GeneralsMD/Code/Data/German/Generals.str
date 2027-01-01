@@ -14310,7 +14310,7 @@ GUI:GraphicsQuality
 END
 
 TOOLTIP:GraphicsQuality
-"Links das schnellste Bild, rechts das schönste. Beim Ziehen werden die Felder auf dieser Seite und unter Effekte gesetzt, die günstigen zuerst, und die vier Vorgaben sind Punkte darauf. Änderst du danach ein Feld, steht die Vorgabe auf Benutzerdefiniert. Gilt, sobald du Annehmen drückst; manche Einstellungen warten auf die nächste Karte oder den nächsten Start."
+"Nach rechts für höhere Qualität. Die Vorgaben ändern 3D-Skalierung und Wasserauflösung. Für Ultra und modernes Wasser die Originalgrafik ausschalten. Mit Annehmen bestätigen."
 END
 
 GUI:OptionsRestartTitle
@@ -14325,20 +14325,24 @@ GUI:OptionsRestartSmoke
 "Rauchdichte"
 END
 
+GUI:UltraRequiresModern
+"Ultra (Originalgrafik ausschalten)"
+END
+
 GUI:DetailNote0
-"Alle Optionen an, die meisten Partikel und dichter Rauch, und die Details sinken auch im großen Gefecht nie. Die Auswahl füllt nur die Felder aus; Annehmen wendet sie an."
+"100 Prozent 3D-Skalierung, hybride Reflexionen und HW-Raytracing, falls verfügbar."
 END
 
 GUI:DetailNote1
-"Alle Schatten und Texturen in voller Größe, mit dem Originalrauch. Die Auswahl füllt nur die Felder aus; Annehmen wendet sie an."
+"100 Prozent 3D-Skalierung, Schlagschatten und volle Texturgröße. Modernes Wasser mit hybriden Reflexionen."
 END
 
 GUI:DetailNote2
-"Flache Schatten statt geworfener und weniger Partikel, für eine schwächere Grafikkarte. Die Auswahl füllt nur die Felder aus; Annehmen wendet sie an."
+"75 Prozent 3D-Skalierung und flache Schatten. Modernes Wasser mit Viertelauflösung ohne Reflexionen."
 END
 
 GUI:DetailNote3
-"Keine Schatten, Texturen in halber Größe und die wenigsten Partikel, für einen alten Rechner. Die Auswahl füllt nur die Felder aus; Annehmen wendet sie an."
+"65 Prozent 3D-Skalierung, halbe Texturgröße und keine Schatten. Modernes Wasser mit Viertelauflösung ohne Reflexionen."
 END
 
 GUI:DetailNote4
@@ -14783,6 +14787,34 @@ END
 
 TOOLTIP:ChromaLighting
 "Im Spiel zeigen eine Razer-Tastatur, -Maus und -Matte Befehlsleiste, Energie, Superwaffen und Geld. In den Menüs behält Synapse seine eigene Beleuchtung."
+END
+
+GUI:RallyPointStyle
+"Sammelpunkte"
+END
+
+GUI:RallyPointStyle0
+"Automatisch"
+END
+
+GUI:RallyPointStyle1
+"Gut sichtbar"
+END
+
+GUI:RallyPointStyle2
+"Feine Striche"
+END
+
+GUI:RallyPointStyle3
+"Klassisch"
+END
+
+TOOLTIP:RallyPointStyle
+"Automatisch zeigt bei moderner Grafik kräftige Pfeile und eine größere Flagge, bei klassischer Grafik die ursprüngliche Flagge mit Linie. Feine Striche stellt die bisherige moderne Darstellung wieder her."
+END
+
+OPTIONTIP:RallyPointStyle
+"Automatisch folgt dem Grafikmodus. Gut sichtbar zeigt Pfeile über dem Gras. Feine Striche stellt die bisherige moderne Darstellung wieder her."
 END
 
 GUI:OrderLines
@@ -15807,6 +15839,18 @@ END
 
 TOOLTIP:WaterReflectionEnabled
 "Spiegelt die Szene im modernen Wasser. Ausschalten verbessert die Leistung, Himmel und Sonnenreflexe bleiben erhalten. Der Reflexionsmodus bleibt gespeichert. Wird nach Klick auf Annehmen angewendet."
+END
+
+GUI:FloodPhysics
+"Flutphysik"
+END
+
+TOOLTIP:FloodPhysics
+"Bei einem Dammbruch reißt die Flut Bäume und Überreste zerstörter Einheiten mit. Rein optischer Effekt. Erfordert modernes Wasser."
+END
+
+OPTIONTIP:FloodPhysics
+"Fluten reißen Bäume und zerstörte Einheiten mit. Rein optischer Effekt."
 END
 
 GUI:WaterShoreWaveTurning
@@ -17710,27 +17754,55 @@ OPTIONTIP:LeafLightingMotion
 END
 
 GUI:EnhancedTrees
-"Baumkronenlicht"
+"Verbesserte Bäume"
 END
 
 TOOLTIP:EnhancedTrees
-"Schattiert untere Äste und beleuchtet der Sonne zugewandte Baumkronen. MSAA glättet Blattränder. Benötigt moderne Grafik."
+"Verdichtet die Kronen geeigneter Bäume und beleuchtet die Äste je nach Sonneneinstrahlung. Benötigt moderne Grafik."
 END
 
 OPTIONTIP:EnhancedTrees
-"Variiert die Baumfarben und verdunkelt die unteren Äste. Funktioniert unabhängig von 3D-Gras und Bodenbewuchs."
+"Nutzt die Modelle und Texturen der Karte für dichtere Baumkronen. Variiert die Baumfarben und schattiert die unteren Äste."
+END
+
+GUI:InteractiveVegetation
+"Interaktive Vegetation"
+END
+
+TOOLTIP:InteractiveVegetation
+"Fahrzeuge drücken Gras flach, Explosionen werfen Bäume um und Feuer hinterlässt Brandspuren. Mit volumetrischen Flammen und Rauch. Benötigt moderne Grafik und volle Geländedetails."
+END
+
+OPTIONTIP:InteractiveVegetation
+"Fahrzeuge hinterlassen Spuren, Explosionen werfen Bäume um und Feuer versengt den Boden."
 END
 
 GUI:EnhancedGrass
 "3D-Gras"
 END
 
+GUI:EnhancedGrass0
+"Aus"
+END
+
+GUI:EnhancedGrass1
+"Niedrig"
+END
+
+GUI:EnhancedGrass2
+"Mittel"
+END
+
+GUI:EnhancedGrass3
+"Hoch"
+END
+
 TOOLTIP:EnhancedGrass
-"Fügt wogende Grashalme passend zum Gelände hinzu. Ersetzt die Grasbüschel des Bodenbewuchses. Erfordert moderne Grafik und volle Geländedetails."
+"Höhere Stufen verdichten das Gras und zeigen einzelne Halme auch aus größerer Entfernung. Erfordert moderne Grafik und volle Geländedetails."
 END
 
 OPTIONTIP:EnhancedGrass
-"Farbe, Höhe und Form des Grases passen sich der Bodentextur an. Einheiten bewegen sich frei hindurch."
+"Eine niedrigere Grasqualität verbessert die Leistung, besonders aus der Nähe."
 END
 
 GUI:GroundFoliage
@@ -17759,6 +17831,30 @@ END
 
 GUI:MinimapSize
 "Radargröße"
+END
+
+GUI:OptionsGroupHardware
+"Hardware"
+END
+
+GUI:GraphicsAdapter
+"Grafikkarte"
+END
+
+GUI:GraphicsAdapterAuto
+"Automatisch"
+END
+
+GUI:GraphicsAdapterUnavailable
+"Nicht verfügbar"
+END
+
+GUI:GraphicsAdapterNote0
+"Aktive GPU\n%ls"
+END
+
+TOOLTIP:GraphicsAdapter
+"Wählt die Grafikkarte für den nächsten Start. Automatisch bevorzugt eine kompatible dedizierte Grafikkarte. Diese Einstellung lässt sich im Hauptmenü ändern."
 END
 
 GUI:Monitor
@@ -17798,7 +17894,15 @@ GUI:ResolutionNote0
 END
 
 GUI:SelectionOutlines
-"Auswahlringe"
+"Auswahlstil"
+END
+
+GUI:SelectionOutlines0
+"Klassisch"
+END
+
+GUI:SelectionOutlines1
+"Modern"
 END
 
 GUI:Smoke0
@@ -17930,7 +18034,7 @@ TOOLTIP:MinimapSize
 END
 
 TOOLTIP:SelectionOutlines
-"Ein leuchtender Ring in der Farbe des Besitzers unter jeder ausgewählten Einheit und dieselbe Linie um ein ausgewähltes Gebäude. Aus wird keins von beiden gezeichnet; Befehlslinien und die Markierungen, wo du klickst, bleiben."
+"Bei klassischer Auswahl leuchten Einheiten und Gebäude kurz auf. Der moderne Stil zeigt zusätzlich Ringe unter Einheiten und Umrisse um Gebäude in der Spielerfarbe. Lebensbalken und Befehlslinien lassen sich separat einstellen."
 END
 
 TOOLTIP:SmoothMotion
@@ -17950,7 +18054,7 @@ TOOLTIP:UnderwaterClarity
 END
 
 TOOLTIP:WaterSplashes
-"Bei ausgeschalteter Originalgrafik spritzt beim Einschlag von Granaten und Trümmern im Originalwasser Gischt auf. Sind die Flugzeugeffekte unter Effekte aktiv, erzeugen Flugzeugabstürze bei beiden Wasserstilen Gischt und Schaum. Im modernen Wasser wirbeln auch tief fliegende Jets Gischt auf."
+"Bei ausgeschalteter Originalgrafik spritzt beim Einschlag von Granaten und Trümmern bei beiden Wasserstilen Gischt auf. Sind die Flugzeugeffekte unter Effekte aktiv, erzeugen Flugzeugabstürze bei beiden Wasserstilen Gischt und Schaum. Im modernen Wasser wirbeln auch tief fliegende Jets Gischt auf."
 END
 
 TOOLTIP:Weather
@@ -21565,6 +21669,22 @@ END
 
 GUI:AdvancedSupport
 "Wirtschaft und Unterstützung"
+END
+
+GUI:AutoBuilding
+"Automatischer Bau"
+END
+
+TOOLTIP:AutoBuilding
+"Freie Bulldozer und Arbeiter übernehmen unfertige Gebäude in der Nähe. Begonnene Bauarbeiten schließen sie zuerst ab."
+END
+
+GUI:RepeatProduction
+"Produktion wiederholen"
+END
+
+TOOLTIP:RepeatProduction
+"Halte Strg+Alt gedrückt und klicke auf eine Einheit oder drücke ihre Schnelltaste, um sie fortlaufend zu produzieren. Bei Geldmangel pausiert die Produktion."
 END
 
 GUI:AdvancedPersonalityHelp

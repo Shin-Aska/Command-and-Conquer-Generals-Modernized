@@ -1273,7 +1273,7 @@ void LanGameOptionsMenuInit( WindowLayout *layout, void *userData )
     game->setDayNight( pref.getInt( "DayNight", 0 ) != 0 );
     game->setSupplyRegrow( pref.getInt( "SupplyRegrow", 0 ) != 0 );
     game->setAutomaticTunnelRouting( pref.getInt( "AutomaticTunnelRouting", 0 ) != 0 );
-    game->setEnhancedRulesMask( pref.getInt( "EnhancedRules", 0 ) );
+    game->setEnhancedRulesMask( pref.getEnhancedRules() );
     game->setIncomeSharing( pref.getInt( "IncomeSharing", INCOME_SHARING_OFF ) );
     game->setTechRespawn( pref.getInt( "TechRespawn", 0 ) );
     game->setSupplyPileLimit( pref.getInt( "SupplyPileLimit", 0 ) );

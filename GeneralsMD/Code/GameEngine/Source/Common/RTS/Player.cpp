@@ -807,7 +807,7 @@ void Player::update()
 	if( TheGlobalData->m_moneyPerMinute > 0 && isPlayableSide() && isPlayerActive() )
 	{
 		const UnsignedInt now = TheGameLogic->getFrame();
-		const UnsignedInt minute = LOGICFRAMES_PER_GAME_SECOND * 60;
+		const UnsignedInt minute = ConvertRetailFrames( 60u * RETAIL_LOGICFRAMES_PER_SECOND );
 
 		if( now > 0 && (now % minute) == 0 )
 			m_money.deposit( (UnsignedInt)TheGlobalData->m_moneyPerMinute, FALSE );
@@ -826,7 +826,7 @@ void Player::update()
 		// China's first mission they killed the bomb truck short of the area its detonation waits for, so the
 		// cinematic never ended.
 		const Bool inputHeldByMission = TheGameLogic->isInSinglePlayerGame() && TheScriptEngine->isInputHeldByScript();
-		if( now % LOGICFRAMES_PER_SECOND == 0 && !inputHeldByMission )
+		if( now % SIMULATION_TICK_RATE == 0 && !inputHeldByMission )
 		{
 			if( TheGlobalData->m_clientRetaliationModeEnabled != isLogicalRetaliationModeEnabled() )
 			{
@@ -3499,15 +3499,29 @@ Bool ProRulesBanRider( const AsciiString &riderTemplateName )
 }
 
 //=============================================================================
-/* What the unit limit counts: infantry, vehicles and aircraft.  A structure is not a unit, and
-   neither is a drone or a projectile - those arrive with their owner or out of a weapon, nobody
-   queued them, and they should not eat the share a player spends. */
-static Bool isUnitTowardCap( const ThingTemplate *thing )
+/* Sentry Drones have their own production orders and can be selected. Vehicle add-ons and
+   temporary drones carry NO_SELECT and do not spend a unit slot. */
+Bool UnitCapCountsKindOf( const KindOfMaskType &kindOf, Bool useRevisedUnitLimit )
 {
-  if ( thing->isKindOf( KINDOF_STRUCTURE ) || thing->isKindOf( KINDOF_DRONE ) || thing->isKindOf( KINDOF_PROJECTILE ) )
+  if ( kindOf.test( KINDOF_STRUCTURE ) || kindOf.test( KINDOF_PROJECTILE ) )
     return FALSE;
 
-  return thing->isKindOf( KINDOF_INFANTRY ) || thing->isKindOf( KINDOF_VEHICLE ) || thing->isKindOf( KINDOF_AIRCRAFT );
+  if ( kindOf.test( KINDOF_DRONE ) &&
+       !(useRevisedUnitLimit && kindOf.test( KINDOF_SELECTABLE ) && !kindOf.test( KINDOF_NO_SELECT )) )
+    return FALSE;
+
+  // The Stinger Site's infantry are part of its weapon and respawn automatically.
+  if ( useRevisedUnitLimit && kindOf.test( KINDOF_INFANTRY ) &&
+       kindOf.test( KINDOF_SPAWNS_ARE_THE_WEAPONS ) && !kindOf.test( KINDOF_SELECTABLE ) )
+    return FALSE;
+
+  return kindOf.test( KINDOF_INFANTRY ) || kindOf.test( KINDOF_VEHICLE ) || kindOf.test( KINDOF_AIRCRAFT );
+}
+
+static Bool isUnitTowardCap( const ThingTemplate *thing )
+{
+  return UnitCapCountsKindOf( thing->getKindOfMask(),
+    TheGameLogic && TheGameLogic->isMatchRuleEnabled( MATCH_RULE_REVISED_UNIT_LIMIT ) );
 }
 
 /* The contain modules that fill a new transport from its InitialPayload line.  MobNexusContain

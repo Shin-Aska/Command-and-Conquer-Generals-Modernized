@@ -1715,7 +1715,10 @@ void W3DRoadBuffer::addMapObjects()
 			pMapObj = pMapObj2;
 		}
 	}
-	addEdgeRoads();
+	// The joins below move endpoints on the map's own roads. Skipping the extra
+	// segments at draw time would still leave those endpoints changed.
+	if (TheGlobalData && TheGlobalData->m_terrainSkirt)
+		addEdgeRoads();
 	Int curCount = m_numRoads;
 	Int i;
 	m_numRoads = 0;
@@ -1736,7 +1739,6 @@ stopped dead at the edge.  Picture only: no logic object, path or pick knows of 
 //=============================================================================
 void W3DRoadBuffer::addEdgeRoads(void)
 {
-	m_edgeTrails.clear();
 	if (m_map == NULL || !TerrainSkirt::trailsWanted())
 		return;
 	const Int border = m_map->getBorderSize();
@@ -3297,6 +3299,7 @@ void W3DRoadBuffer::allocateRoadBuffers(void)
 //=============================================================================
 void W3DRoadBuffer::clearAllRoads(void)
 {
+	m_edgeTrails.clear();
 	Int i;
 	if (m_roads)
 	for (i=0; i<m_numRoads; i++) {
@@ -3457,8 +3460,7 @@ void W3DRoadBuffer::drawRoads(CameraClass * camera, TextureClass *cloudTexture, 
     const Bool terrainSkirt=TheGlobalData!=NULL && TheGlobalData->m_terrainSkirt;
     if(terrainSkirt!=m_drawnTerrainSkirt) {
         m_drawnTerrainSkirt=terrainSkirt;
-        // Retain prepared edge trails, but changing the fork's live terrain
-        // option must also remove/restore their submitted road geometry.
+        // Discard buffers submitted with the previous terrain setting.
         m_updateBuffers=true;m_relit=true;
     }
 	Bool loadBuffers = false;

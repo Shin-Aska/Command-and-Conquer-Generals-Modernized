@@ -50,6 +50,7 @@
 #include "PreRTS.h"
 
 #include <assert.h>
+#include <limits.h>
 #include <string.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -200,22 +201,33 @@ void File::close( void )
 }
 
 //=================================================================
-// File::size 
+// File::seek and File::size
 //=================================================================
 /**
-  * Default implementation of File::size. Derived classes can optimize
-	* this member function.
+  * Archive offsets can exceed INT_MAX. Keep the narrow interfaces for
+  * callers that require an entire file to fit in one read.
 	*/
 //=================================================================
 
+Int File::seek( Int bytes, seekMode mode )
+{
+	const Int64 result = seek64(bytes, mode);
+	return result > INT_MAX ? -1 : Int(result);
+}
+
+Int64 File::size64()
+{
+	const Int64 pos = seek64(0, CURRENT);
+	if (pos < 0) return 0;
+	const Int64 size = seek64(0, END);
+	if (seek64(pos, START) != pos) return 0;
+	return size < 0 ? 0 : size;
+}
+
 Int File::size( void )
 {
-	Int pos = seek( 0, CURRENT );
-	Int size = seek( 0, END );
-
-	seek( pos, START );
-
-	return size < 0 ? 0 : size;
+	const Int64 bytes = size64();
+	return bytes > INT_MAX ? 0 : Int(bytes);
 }
 
 //============================================================================
@@ -262,5 +274,5 @@ Bool	File::print ( const Char *format, ...)
 }
 
 Bool	File::eof() {
-	return (position() == size());
+	return (seek64(0, CURRENT) == size64());
 }

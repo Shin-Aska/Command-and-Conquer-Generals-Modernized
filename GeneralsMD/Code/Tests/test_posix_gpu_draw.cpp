@@ -38,13 +38,16 @@
 
 #include "PosixDevice9.h"
 #include "SdlGpuFrame.h"
+#include "SdlProgramCache.h"
 #include "SdlSceneContext.h"
 #include "SdlResourceMirror.h"
+#include "../GameEngineDevice/Include/W3DDevice/GameClient/ProjectedShadowGpu.h"
 #include "Platform/SunShadow.h"
 #include "Platform/SunSmoke.h"
 #include "Platform/RenderLighting.h"
 #include "Platform/RendererCapabilities.h"
 #include "Platform/RenderEffects.h"
+#include "Platform/ShaderCache.h"
 #include "../Libraries/Source/WWVegas/WW3D2/ffshader.h"
 #include "../Libraries/Source/WWVegas/WW3D2/ffvertex.h"
 #include "Platform/EngineShaderName.h"
@@ -58,6 +61,7 @@
 #include <stdio.h>
 #include <cmath>
 #include <cstring>
+#include <filesystem>
 #include <string.h>
 #include <vector>
 
@@ -363,6 +367,14 @@ static void check_textures(PosixDevice9 *device)
 	// A8R8G8B8, four texels.
 	const uint32_t texels[4] = { RED, GREEN, BLUE, YELLOW };
 	IDirect3DTexture9 *argb = make_texture(device, 2, 2, D3DFMT_A8R8G8B8, texels, sizeof(texels));
+	// Reloading can prepare several shortcut images from one sheet. The
+	// first real draw should reuse that copy without uploading again.
+	const auto uploads = device->Get_Mirrors()->Textures_Uploaded();
+	CHECK(!Preload_Render_Image(nullptr, argb));
+	CHECK(!Preload_Render_Image(device, nullptr));
+	CHECK(Preload_Render_Image(device, argb));
+	CHECK(Preload_Render_Image(device, argb));
+	CHECK(device->Get_Mirrors()->Textures_Uploaded() == uploads + 1);
 	begin(device, 0xFF000000);
 	device->SetTexture(0, argb);
 	device->SetTextureStageState(0, D3DTSS_COLOROP, D3DTOP_MODULATE);
@@ -372,6 +384,7 @@ static void check_textures(PosixDevice9 *device)
 	CHECK_PIXEL(20, 10, GREEN);
 	CHECK_PIXEL(10, 20, BLUE);
 	CHECK_PIXEL(20, 20, YELLOW);
+	CHECK(device->Get_Mirrors()->Textures_Uploaded() == uploads + 1);
 
 	// DXT1: one block, colour 0 pure red (RGB565 0xF800), every index 0.
 	const uint8_t block[8] = { 0x00, 0xF8, 0x00, 0x00, 0, 0, 0, 0 };
@@ -548,6 +561,47 @@ static void check_min_vertex(PosixDevice9 *device)
 	}
 	CHECK(pictures[0] == pictures[1]);
 	indices->Release();
+}
+
+// The only visible triangles come after 65,536 degenerate ones. Truncating either
+// the draw range or the vertex references loses the green quad on readback.
+static void check_wide_model_ranges(PosixDevice9 *device)
+{
+	constexpr unsigned high = 65536, triangles = high + 2, first = high + 3;
+	constexpr unsigned vertexBytes = (high + 6) * sizeof(ScreenVertex);
+	constexpr unsigned indexBytes = (first + triangles * 3) * sizeof(uint32_t);
+	for (bool dynamic : {false, true}) {
+		const auto pool = dynamic ? D3DPOOL_DEFAULT : D3DPOOL_MANAGED;
+		const unsigned usage = D3DUSAGE_WRITEONLY | (dynamic ? D3DUSAGE_DYNAMIC : 0);
+		IDirect3DVertexBuffer9 *vertices = nullptr;
+		IDirect3DIndexBuffer9 *indices = nullptr;
+		CHECK(device->CreateVertexBuffer(vertexBytes, usage, SCREEN_FVF, pool, &vertices, nullptr) == D3D_OK);
+		CHECK(device->CreateIndexBuffer(indexBytes, usage, D3DFMT_INDEX32, pool, &indices, nullptr) == D3D_OK);
+		void *data = nullptr;
+		CHECK(vertices->Lock(0, 0, &data, dynamic ? D3DLOCK_DISCARD : 0) == D3D_OK);
+		memset(data, 0, vertexBytes);
+		quad(static_cast<ScreenVertex *>(data), 0, 0, 32, 32, 0.5f, RED);
+		quad(static_cast<ScreenVertex *>(data) + high, 8, 8, 24, 24, 0.5f, GREEN);
+		CHECK(vertices->Unlock() == D3D_OK);
+		CHECK(indices->Lock(0, 0, &data, dynamic ? D3DLOCK_DISCARD : 0) == D3D_OK);
+		memset(data, 0, indexBytes);
+		auto *tail = static_cast<uint32_t *>(data) + first + high * 3;
+		for (unsigned i = 0; i < 6; ++i) tail[i] = high + i;
+		CHECK(indices->Unlock() == D3D_OK);
+		begin(device, BLUE);
+		device->SetStreamSource(0, vertices, 0, sizeof(ScreenVertex));
+		device->SetIndices(indices);
+		CHECK(device->DrawIndexedPrimitive(D3DPT_TRIANGLELIST, 0, 0, high + 6, first, triangles) == D3D_OK);
+		CHECK(device->DrawIndexedPrimitive(D3DPT_TRIANGLELIST, 0, 0, high + 6, first, UINT32_MAX / 3 + 2) == D3DERR_INVALIDCALL);
+		CHECK(device->DrawIndexedPrimitive(D3DPT_TRIANGLELIST, 0, high, UINT32_MAX, first, 2) == D3DERR_INVALIDCALL);
+		read_back(device);
+		CHECK_PIXEL(16, 16, GREEN);
+		CHECK_PIXEL(2, 2, BLUE);
+		device->SetStreamSource(0, nullptr, 0, 0);
+		device->SetIndices(nullptr);
+		vertices->Release();
+		indices->Release();
+	}
 }
 
 static void check_clears_and_depth(PosixDevice9 *device)
@@ -829,6 +883,11 @@ static void check_dirty_mips(PosixDevice9 *device)
 			check_mip_colours(frame, gpuTexture, colours, levels);
 		}
 
+		// A later full replacement must still cycle when an encoded reader
+		// is holding the original image.
+		MipReadback heldBase(frame->Device(), gpuTexture, 0, 16);
+		CHECK(heldBase.Ready());
+		const uint32_t previousBase = colours[0];
 		for (unsigned level = 0; level < levels; ++level) {
 			colours[level] ^= 0x00010101;
 			fill_mip(texture, level, 16u >> level, colours[level]);
@@ -836,6 +895,7 @@ static void check_dirty_mips(PosixDevice9 *device)
 		CHECK(mirrors->Texture(texture, error) == gpuTexture);
 		CHECK(frame->Pending_Upload_Bytes() == 1364);
 		CHECK(frame->Flush());
+		CHECK(heldBase.Has_Colour(previousBase));
 		check_mip_colours(frame, gpuTexture, colours, levels);
 	}
 	texture->Release();
@@ -2325,6 +2385,67 @@ static void check_quad_derivatives(PosixDevice9 *device)
 	texture->Release();
 }
 
+#if ZH_VULKAN_WATER
+static void check_combat_catalog(PosixDevice9 *device, bool modern)
+{
+	// Start with an empty cache for each preset. A separate program cache
+	// must find the actual combat shaders on disk before the first draw.
+	namespace fs = std::filesystem;
+	const auto root = fs::temp_directory_path() / ("gm-combat-" + std::to_string(SDL_GetPerformanceCounter()));
+	const bool owned = fs::create_directory(root);
+	CHECK(owned);
+	if (!owned) return;
+	CHECK(ShaderCache::Open(root.u8string().c_str()));
+	RenderWarmupOptions options;
+	options.Phase = RenderWarmupPhase::CollectShaders;
+	options.ModernEffects = options.ShadowMap = options.HemiAmbient = modern;
+	const auto catalog = device->Warm_Up_Render_Pipelines(modern, 0, 0, options);
+	CHECK(catalog.Programs && !catalog.Attempts && !catalog.Pending && !catalog.Failed);
+	CHECK(ShaderCache::Start(false));
+	ShaderCache::Progress progress;
+	do {
+		SDL_Delay(1);
+		progress = ShaderCache::Poll();
+	} while (progress.Running);
+	CHECK(progress.Total && progress.Done == progress.Total && !progress.Failed);
+
+	SdlProgramCache probe(device->Get_Gpu()->Device());
+	VertexPipelineDescription v{};
+	v.FVF = modern ? D3DFVF_XYZ | D3DFVF_NORMAL | D3DFVF_DIFFUSE | D3DFVF_TEX2
+	               : D3DFVF_XYZ | D3DFVF_NORMAL | D3DFVF_TEX1;
+	v.LightingEnabled = v.ColourVertexEnabled = v.LocalViewer = true;
+	v.HemiAmbient = modern;
+	v.StageCount = 1;
+	// Point lights can precede, separate or displace the directional lights.
+	for (const char *order : {"PD", "DPD", "DPDD", "DPPD", "PPPP"}) {
+		v.LightCount = unsigned(std::strlen(order));
+		for (unsigned i = 0; i < v.LightCount; ++i)
+			v.Lights[i].Type = order[i] == 'P' ? D3DLIGHT_POINT : D3DLIGHT_DIRECTIONAL;
+		CHECK(probe.Vertex_Program(v).Shader);
+	}
+	if (modern) {
+		CombinerDescription emp{};
+		emp.StageCount = 1;
+		emp.ShadowReceiving = true;
+		emp.DrawEffect = DRAW_EFFECT_EMP;
+		auto &s = emp.Stages[0];
+		s.ColourArgument0 = s.AlphaArgument0 = D3DTA_CURRENT;
+		s.ColourArgument2 = s.AlphaArgument2 = D3DTA_CURRENT;
+		s.ColourOperation = s.AlphaOperation = D3DTOP_SELECTARG1;
+		s.ColourArgument1 = s.AlphaArgument1 = D3DTA_DIFFUSE;
+		CHECK(probe.Pixel_Program(emp).Shader);
+		s.TextureBound = true;
+		s.ColourOperation = s.AlphaOperation = D3DTOP_MODULATE;
+		s.ColourArgument1 = s.AlphaArgument1 = D3DTA_TEXTURE;
+		s.ColourArgument2 = s.AlphaArgument2 = D3DTA_DIFFUSE;
+		CHECK(probe.Pixel_Program(emp).Shader);
+	}
+	CHECK(ShaderCache::Stats().Compiled == 0 && ShaderCache::Stats().Hits == probe.Programs_Built());
+	ShaderCache::Close();
+	fs::remove_all(root);
+}
+#endif
+
 static void check_render_warmup(PosixDevice9 *device)
 {
 	RenderUInt32 before[256], after[256];
@@ -2343,6 +2464,28 @@ static void check_render_warmup(PosixDevice9 *device)
 	const auto disabled = device->Warm_Up_Render_Pipelines(true, 0);
 	CHECK(disabled.Programs == 0 && disabled.Pipelines == 0 && disabled.Attempts == 0);
 #if ZH_VULKAN_WATER
+	check_combat_catalog(device, false);
+	check_combat_catalog(device, true);
+	// The menu starts with calm water. The first shell impact needs both
+	// ripple programs even when aircraft effects are disabled.
+	RenderWarmupOptions menu;
+	menu.Phase = RenderWarmupPhase::FinishMapLoad;
+	menu.ShellMap = true;
+	menu.DirectionalLights = 3;
+	menu.MapSurfacesKnown = true;
+	const auto dry = device->Warm_Up_Render_Pipelines(true, 1, 1, menu);
+	menu.MainLevel = menu.OpenSea = true;
+	menu.Phase = RenderWarmupPhase::BeginMapLoad;
+	const auto preparing = device->Warm_Up_Render_Pipelines(true, 1, 1, menu);
+	CHECK(preparing.Attempts == dry.Attempts + 4 && preparing.Attempts < 192);
+	menu.Phase = RenderWarmupPhase::FinishMapLoad;
+	const auto sea = device->Warm_Up_Render_Pipelines(true, 1, 1, menu);
+	CHECK(sea.Attempts == preparing.Attempts);
+	CHECK(!sea.Limited && sea.Pending == 0 && sea.Failed == 0);
+	menu.AircraftRipples = true;
+	const auto hit = device->Warm_Up_Render_Pipelines(true, 1, 1, menu);
+	CHECK(hit.Programs == 0 && hit.Pipelines == 0 && hit.Pending == 0 && hit.Failed == 0);
+
 	// Map loads enumerate the entire set even when the bounded caller's limits would stop at one.
 	// The final set can lose an authored surface and gain a material. Both sets must settle.
 	RenderWarmupOptions river;
@@ -2357,10 +2500,23 @@ static void check_render_warmup(PosixDevice9 *device)
 	restored.Rivers = false;
 	restored.TeamGlow = true;
 	restored.ModernEffects = restored.SunShafts = restored.Heat = restored.SmokeShadows = true;
+	restored.RenderScalePercent = 75;
+	const auto loadingScene = device->Get_Gpu()->Scene_Target();
+	const auto loadingGeneration = device->Get_Gpu()->Scene_Generation();
 	const auto sceneFrame = device->Get_Gpu()->Scene_Frame();
 	const auto finished = device->Warm_Up_Render_Pipelines(true, 1, 1, restored);
+	CHECK(device->Get_Gpu()->Scene_Target().Colour == loadingScene.Colour);
+	CHECK(device->Get_Gpu()->Scene_Generation() == loadingGeneration);
 	CHECK(finished.Attempts > 192 && !finished.Limited && finished.Failed == 0);
 	CHECK(finished.Pending == 0 && finished.Pipelines > queued.Pending);
+	// Changing the number of map lights adds distinct lit building and
+	// occlusion passes. They must all settle before the first visible draw.
+	auto daylight = restored;
+	daylight.DirectionalLights = 3;
+	const auto directional = device->Warm_Up_Render_Pipelines(true, 1, 1, daylight);
+	CHECK(directional.Pipelines > 0 && directional.Pending == 0 && directional.Failed == 0);
+	const auto daylightHot = device->Warm_Up_Render_Pipelines(true, 1, 1, daylight);
+	CHECK(daylightHot.Programs == 0 && daylightHot.Pipelines == 0 && daylightHot.Failed == 0);
 	// Revisit the authored river after the save removed it. Every original
 	// variant should still be cached regardless of driver or scheduler speed.
 	river.Phase = RenderWarmupPhase::FinishMapLoad;
@@ -2389,6 +2545,61 @@ static void check_render_warmup(PosixDevice9 *device)
 	CHECK(canopy.Programs >= MAXIMUM_VERTEX_LIGHTS && canopy.Pipelines >= MAXIMUM_VERTEX_LIGHTS);
 	CHECK(canopy.Pending == 0 && canopy.Failed == 0);
 
+	// A flood can start with aircraft effects off and no other water polygon.
+	// Prepare both grid strips (idle and active) and the two-sided spillway.
+	// On HDR scenes the two active draws can also hit the back buffer on a cut.
+	auto flood = restored;
+	flood.FloodGrid = true;
+	flood.AircraftRipples = false;
+	auto &divisor = WaterPerformanceSettings::Applied().shadingDivisor;
+	const auto previousDivisor = divisor;
+	divisor = 1;
+	const auto breach = device->Warm_Up_Render_Pipelines(true, 1, 1, flood);
+	const bool hdr = SDL_GPUTextureSupportsFormat(device->Get_Gpu()->Device(),
+		SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT, SDL_GPU_TEXTURETYPE_2D,
+		SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER);
+	const unsigned floodVariants = hdr ? 5 : 3;
+	CHECK(breach.Attempts == canopy.Attempts + floodVariants && breach.Pipelines >= 2);
+	CHECK(breach.Pending == 0 && breach.Failed == 0);
+	// Quarter and half resolution share the same blend state. Changing
+	// resolution must leave the already prepared native path usable.
+	divisor = 4;
+	const auto quarter = device->Warm_Up_Render_Pipelines(true, 1, 1, flood);
+	// Each draw needs a material and a composite. Idle and active strips
+	// share one composite because only their material pixels differ.
+	CHECK(quarter.Attempts == breach.Attempts + 2 * floodVariants);
+	CHECK(quarter.Pipelines == 2 * floodVariants - 1);
+	CHECK(quarter.Pending == 0 && quarter.Failed == 0);
+	divisor = 2;
+	const auto repeatBreach = device->Warm_Up_Render_Pipelines(true, 1, 1, flood);
+	CHECK(repeatBreach.Programs == 0 && repeatBreach.Pipelines == 0 && repeatBreach.Failed == 0);
+	// A river can first enter the camera halfway through a mission, with
+	// no flood grid and aircraft effects off. Impacts can still arrive.
+	river.AircraftRipples = false;
+	const auto ordinary = device->Warm_Up_Render_Pipelines(true, 1, 1, river);
+	CHECK(ordinary.Attempts == grassMirror.Attempts + 4 && ordinary.Pipelines == 3);
+	CHECK(ordinary.Pending == 0 && ordinary.Failed == 0);
+	divisor = 4;
+	river.AircraftRipples = true;
+	const auto riverReturn = device->Warm_Up_Render_Pipelines(true, 1, 1, river);
+	CHECK(riverReturn.Programs == 0 && riverReturn.Pipelines == 0 && riverReturn.Failed == 0);
+	auto multipleLevels = river;
+	multipleLevels.MainLevel = multipleLevels.OtherLevels = multipleLevels.OpenSea = true;
+	multipleLevels.AircraftRipples = false;
+	const auto levels = device->Warm_Up_Render_Pipelines(true, 1, 1, multipleLevels);
+	CHECK(levels.Pipelines > 0 && levels.Pending == 0 && levels.Failed == 0);
+	multipleLevels.AircraftRipples = true;
+	divisor = 2;
+	const auto impacts = device->Warm_Up_Render_Pipelines(true, 1, 1, multipleLevels);
+	CHECK(impacts.Programs == 0 && impacts.Pipelines == 0 && impacts.Failed == 0);
+	auto current = river;
+	current.RiverFft = true;
+	const auto flowing = device->Warm_Up_Render_Pipelines(true, 1, 1, current);
+	CHECK(flowing.Pending == 0 && flowing.Failed == 0);
+	const auto flowingReturn = device->Warm_Up_Render_Pipelines(true, 1, 1, current);
+	CHECK(flowingReturn.Programs == 0 && flowingReturn.Pipelines == 0 && flowingReturn.Failed == 0);
+	divisor = previousDivisor;
+
 	// Switching on MSAA adds scene colour, canopy coverage and depth replay pipelines.
 	// Repeating the load on the same device must reuse all of them.
 	auto *frame = device->Get_Gpu();
@@ -2412,6 +2623,155 @@ static void check_render_warmup(PosixDevice9 *device)
 	CHECK(device->Get_Mirrors()->Buffers_Uploaded() == buffers);
 	printf("render warmup: %u programs, %u pipelines in %.1f ms; cache hits on repeat, no draws/uploads\n",
 		cold.Programs, cold.Pipelines, cold.Milliseconds);
+}
+
+static void check_projected_shadow_revisions(PosixDevice9 *device)
+{
+    using namespace ProjectedShadowGpu;
+    if (!Supported(device)) return; // CPU fallback on non-Vulkan devices.
+    float heights[25] = {};
+    unsigned flips[4] = {};
+    const int terrain = 1, map = 2;
+    CHECK(InstallTerrain(device, &terrain, &map, 7, 2, 2, heights, flips));
+    CHECK(TerrainReady(device, &terrain, &map, 7, 2, 2));
+    InvalidateTerrain(device);
+    CHECK(!TerrainReady(device, &terrain, &map, 7, 2, 2));
+    heights[2] = 1.0f;
+    flips[0] = 1;
+    CHECK(InstallTerrain(device, &terrain, &map, 8, 2, 2, heights, flips));
+    CHECK(!TerrainReady(device, &terrain, &map, 7, 2, 2));
+    CHECK(TerrainReady(device, &terrain, &map, 8, 2, 2));
+    CHECK(InstallTerrain(device, &terrain, &map, 9, 3, 3, heights, flips));
+    CHECK(TerrainReady(device, &terrain, &map, 9, 3, 3));
+    CHECK(!TerrainReady(device, &terrain, &map, 8, 2, 2));
+    InvalidateTerrain(device);
+}
+
+// Exercise the actual compute program and storage layout. A later submission
+// must not overwrite an earlier pose still referenced by a queued draw.
+static void check_gpu_skinning(PosixDevice9 *device)
+{
+	using namespace Skinning;
+	const auto mirror = CurrentFrame(device,7);
+	constexpr unsigned count = 131; // partial second workgroup
+	float xyz[count][3] = {}, normals[count][3] = {}, uv[count][2] = {};
+	unsigned colors[count] = {};
+	uint16_t links[count] = {};
+	for (unsigned i=0; i<count; ++i) {
+		xyz[i][0] = float(i); xyz[i][1] = -2; xyz[i][2] = 3;
+		normals[i][0] = 1;
+		uv[i][0] = float(i)/128; uv[i][1] = -1;
+		links[i] = i%2; colors[i] = 0xff001100u+i;
+	}
+	const Bone first[] = {{{1,0,0,0,0,1,0,0,0,0,1,0}},{{0,-1,0,5,1,0,0,6,0,0,1,7}}};
+	const Bone second[] = {first[1],first[0]};
+	Source source{1,count,xyz,normals,links,colors,uv,nullptr};
+	Stream a,b,c,invalid;
+	Job jobs[] = {{source,first,2,&a},{source,second,2,&b},{source,first,1,&invalid}};
+	Compute(device,jobs,3);
+	CHECK(a.buffer && b.buffer == a.buffer && b.offset == count*Stride);
+	CHECK(!invalid.buffer);
+	Job later{source,second,2,&c};
+	Compute(device,&later,1);
+	CHECK(c.buffer && c.buffer != a.buffer);
+	if (!a.buffer || !b.buffer || !c.buffer) return;
+
+	// CPU-deformed slices can be disjoint in a mixed dynamic VB.
+	unsigned char packed[count*Stride];
+	for (unsigned i=0; i<sizeof(packed); ++i) packed[i] = i%251;
+	Stream left,right;
+	const CpuUpload uploads[] = {{packed,1,&left},{packed+Stride,count-1,&right}};
+	Upload(device,uploads,2);
+	CHECK(left.buffer && left.buffer == right.buffer && left.offset == 0 && right.offset == Stride);
+	if (!left.buffer || !right.buffer) return;
+
+	auto *gpu = device->Get_Gpu()->Device();
+	SDL_GPUTransferBufferCreateInfo info{};
+	info.usage = SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD;
+	info.size = 4*count*Stride;
+	auto *transfer = SDL_CreateGPUTransferBuffer(gpu,&info);
+	CHECK(transfer);
+	if (!transfer) return;
+	auto *cmd = SDL_AcquireGPUCommandBuffer(gpu);
+	auto *pass = cmd ? SDL_BeginGPUCopyPass(cmd) : nullptr;
+	CHECK(pass);
+	if (!pass) {
+		if (cmd) SDL_CancelGPUCommandBuffer(cmd);
+		SDL_ReleaseGPUTransferBuffer(gpu,transfer);
+		return;
+	}
+	SDL_GPUTransferBufferLocation dst{transfer,0};
+	for (auto stream : {a,b,c,left}) {
+		SDL_GPUBufferRegion region{static_cast<SDL_GPUBuffer *>(stream.buffer),stream.offset,count*Stride};
+		SDL_DownloadFromGPUBuffer(pass,&region,&dst);
+		dst.offset += count*Stride;
+	}
+	SDL_EndGPUCopyPass(pass);
+	auto *fence = SDL_SubmitGPUCommandBufferAndAcquireFence(cmd);
+	const bool finished = fence && SDL_WaitForGPUFences(gpu,true,&fence,1);
+	if (fence) SDL_ReleaseGPUFence(gpu,fence);
+	auto *bytes = finished ? static_cast<const unsigned char *>(SDL_MapGPUTransferBuffer(gpu,transfer,false)) : nullptr;
+	CHECK(bytes);
+	if (bytes) {
+		CHECK(std::memcmp(bytes+3*count*Stride,packed,sizeof(packed)) == 0);
+		for (unsigned n=0; n<3; ++n) for (unsigned i=0; i<count; ++i) {
+			const bool rotated = (i%2 != 0) != (n != 0);
+			float expected[] = {rotated ? 7.f : float(i), rotated ? float(i)+6 : -2.f, rotated ? 10.f : 3.f,
+				rotated ? 0.f : 1.f, rotated ? 1.f : 0.f, 0, 0, uv[i][0], uv[i][1], 0, 0};
+			std::memcpy(&expected[6],&colors[i],4);
+			CHECK(std::memcmp(bytes+(n*count+i)*Stride,expected,Stride)==0);
+		}
+		SDL_UnmapGPUTransferBuffer(gpu,transfer);
+	}
+	SDL_ReleaseGPUTransferBuffer(gpu,transfer);
+
+	// Only the second pose places this quad inside the viewport. Bind it
+	// over an empty CPU stream with a nonzero base and a nonzero minimum.
+	const float corners[5][3] = {{}, {-.5f,.5f,.5f}, {.5f,.5f,.5f}, {-.5f,-.5f,.5f}, {.5f,-.5f,.5f}};
+	const uint16_t pivots[5] = {};
+	const unsigned green[5] = {0,GREEN,GREEN,GREEN,GREEN};
+	const Source quadSource{2,5,corners,normals,pivots,green,nullptr,nullptr};
+	Stream hidden, visible;
+	const Job quads[] = {{quadSource,second,2,&hidden},{quadSource,first,2,&visible}};
+	Compute(device,quads,2);
+	CHECK(visible.buffer && visible.offset == 5*Stride);
+	if (!visible.buffer) return;
+	constexpr unsigned base = 7, fvf = D3DFVF_XYZ | D3DFVF_NORMAL | D3DFVF_DIFFUSE | D3DFVF_TEX2;
+	const uint16_t indices[] = {1,2,3,2,4,3};
+	IDirect3DVertexBuffer9 *vb = nullptr;
+	IDirect3DIndexBuffer9 *ib = nullptr;
+	CHECK(device->CreateVertexBuffer((base+5)*Stride,D3DUSAGE_WRITEONLY | D3DUSAGE_DYNAMIC,
+		fvf,D3DPOOL_DEFAULT,&vb,nullptr) == D3D_OK);
+	CHECK(device->CreateIndexBuffer(sizeof(indices),0,D3DFMT_INDEX16,D3DPOOL_MANAGED,&ib,nullptr) == D3D_OK);
+	if (vb && ib) {
+		void *data = nullptr;
+		CHECK(ib->Lock(0,0,&data,0) == D3D_OK);
+		if (data) {
+			std::memcpy(data,indices,sizeof(indices));
+			ib->Unlock();
+			begin(device,BLUE);
+			device->SetFVF(fvf);
+			device->SetStreamSource(0,vb,0,Stride);
+			device->SetIndices(ib);
+			const Range range{base,5,visible};
+			Bind(device,{vb,&range,1});
+			CHECK(device->DrawIndexedPrimitive(D3DPT_TRIANGLELIST,base,1,4,0,2) == D3D_OK);
+			Bind(device,{});
+			read_back(device);
+			CHECK_PIXEL(16,16,GREEN);
+			CHECK_PIXEL(2,2,BLUE);
+			device->SetStreamSource(0,nullptr,0,0);
+			device->SetIndices(nullptr);
+		}
+	}
+	if (ib) ib->Release();
+	if (vb) vb->Release();
+
+	// A mirror render can advance WW3D's counter. Only Present starts a new picture.
+	const auto mainView = CurrentFrame(device,8);
+	CHECK(mainView.picture == mirror.picture && mainView.device == mirror.device && mainView.scene == mirror.scene);
+	CHECK(device->Present(nullptr,nullptr,nullptr,nullptr) == D3D_OK);
+	CHECK(CurrentFrame(device,8).picture != mainView.picture);
 }
 
 int main()
@@ -2452,7 +2812,9 @@ int main()
 		d3d->Release();
 		return failures != 0 ? 1 : 77;
 	}
+	check_gpu_skinning(device);
 	check_render_warmup(device);
+	check_projected_shadow_revisions(device);
 	CHECK(RenderEffects::WorldEffectsAvailable(device));
 	check_half_pixel_and_winding(device);
 	check_scene_multisampling(device);
@@ -2461,6 +2823,7 @@ int main()
 	check_textures(device);
 	check_fans_and_buffers(device);
 	check_min_vertex(device);
+	check_wide_model_ranges(device);
 	check_clears_and_depth(device);
 	check_render_targets(device);
 	check_dirty_mips(device);

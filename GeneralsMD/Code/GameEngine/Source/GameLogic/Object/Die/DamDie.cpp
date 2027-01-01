@@ -34,6 +34,7 @@
 #include "Common/Xfer.h"
 #include "GameClient/ParticleSys.h"
 #include "GameClient/TerrainVisual.h"
+#include "GameClient/WaterInteractions.h"
 #include "GameLogic/GameLogic.h"
 #include "GameLogic/Object.h"
 #include "GameLogic/Module/AIUpdate.h"
@@ -92,6 +93,8 @@ void DamDie::onDie( const DamageInfo *damageInfo )
 	if (!isDieApplicable(damageInfo))
 		return;
 
+	WaterInteractions::damBreak(*getObject());
+
 	// enable all the water wave objects on the map
 	Object *obj;
 	for( obj = TheGameLogic->getFirstObject(); obj; obj = obj->getNextObject() )
@@ -145,5 +148,8 @@ void DamDie::loadPostProcess( void )
 
 	// extend base class
 	DieModule::loadPostProcess();
+
+	// Older saves contain the broken wall but no client water history.
+	WaterInteractions::damBreak(*getObject(), true);
 
 }  // end loadPostProcess

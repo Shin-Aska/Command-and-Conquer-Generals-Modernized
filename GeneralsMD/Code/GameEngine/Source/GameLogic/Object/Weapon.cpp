@@ -58,6 +58,9 @@
 #include "GameClient/Drawable.h"
 #include "GameClient/Eva.h"
 #include "GameClient/FXList.h"
+#include "GameClient/GameClient.h"
+#include "GameClient/VegetationEffects.h"
+#include "GameClient/WaterInteractions.h"
 #include "GameClient/InGameUI.h"
 #include "GameClient/ParticleSys.h"
 
@@ -462,7 +465,7 @@ void WeaponTemplate::reset( void )
 	if( strcasecmp(token, MIN_LABEL) == 0 )
 	{
 		// Two entry min/max
-		self->m_minDelayBetweenShots = INI::scanInt(ini->getNextToken(ini->getSepsColon()));
+		self->m_minDelayBetweenShots = INI::scanDurationMsec(ini->getNextToken(ini->getSepsColon()));
 		token = ini->getNextTokenOrNull(ini->getSepsColon());
 		if( strcasecmp(token, MAX_LABEL) != 0 )
 		{
@@ -470,12 +473,12 @@ void WeaponTemplate::reset( void )
 			self->m_maxDelayBetweenShots = self->m_minDelayBetweenShots;
 		}
 		else
-			self->m_maxDelayBetweenShots = INI::scanInt(ini->getNextToken(ini->getSepsColon()));
+			self->m_maxDelayBetweenShots = INI::scanDurationMsec(ini->getNextToken(ini->getSepsColon()));
 	}
 	else 
 	{
 		// single entry, as in no label so the first token is just a number
-		self->m_minDelayBetweenShots = INI::scanInt(token);
+		self->m_minDelayBetweenShots = INI::scanDurationMsec(token);
 		self->m_maxDelayBetweenShots = self->m_minDelayBetweenShots;
 	}
 
@@ -501,7 +504,7 @@ void WeaponTemplate::reset( void )
 //-------------------------------------------------------------------------------------------------
 /*static*/ void WeaponTemplate::parseRetailDuration( INI* ini, void * /*instance*/, void *store, const void* /*userData*/ )
 {
-	*(Int *)store = retailFramesFromMsec( INI::scanInt( ini->getNextToken() ) );
+	*(Int *)store = retailFramesFromMsec( INI::scanDurationMsec( ini->getNextToken() ) );
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -1112,6 +1115,15 @@ UnsignedInt WeaponTemplate::fireWeaponTemplate
 			|| isPlayFXWhenStealthed()													// or a weapon marked to playwhenstealthed
 			)
 		{
+			// Snapshot the damaging bands for the visual at impact. A projectile's
+			// muzzle FX (including the Tractor's nozzle) has no damage area here.
+			FXRadii radii(getPrimaryDamageRadius(bonus));
+			if ((isProjectileDetonation || !getProjectileTemplate()) && inflictDamage &&
+				(getDamageType() == DAMAGE_POISON || getDamageType() == DAMAGE_RADIATION))
+			{
+				radii.hazard = VegetationEffects::Area{VegetationEffects::Effect::Auto,
+					getPrimaryDamage(bonus), radii.caller, getSecondaryDamage(bonus), getSecondaryDamageRadius(bonus)}.reach();
+			}
 			// the barrel's FX bone, or the drawable's (the victim's for a contact weapon) when it has none
 			sourceObj->getDrawable()->handleWeaponFireFX(wslot,
 																										specificBarrelToUse,
@@ -1120,7 +1132,7 @@ UnsignedInt WeaponTemplate::fireWeaponTemplate
 																										reAngle,
 																										reDir,
 																										&targetPos,
-																										getPrimaryDamageRadius(bonus),
+																										radii,
 																										isContactWeapon()
 																										);
 		}
@@ -1570,6 +1582,17 @@ void WeaponTemplate::dealDamageInternal(ObjectID sourceID, ObjectID victimID, co
 
 		Real primaryRadiusSqr = sqr(primaryRadius);
 		Real radius = max(primaryRadius, secondaryRadius);
+#if defined(ZH_RENDERER_SDL_GPU)
+		// Resolve once per detonation, including empty ground and delayed impacts.
+		// Victim count, particle names and the render rate cannot multiply a hit.
+		if (pos && radius > 0 && TheGameClient && (TheGlobalData->m_interactiveVegetation || WaterInteractions::enabled()) &&
+			!TheGlobalData->m_classicGraphics && (primaryDamage > 0 || secondaryDamage > 0)) {
+			const auto hit = VegetationEffects::detonation(*this, {VegetationEffects::Effect::Auto,
+				primaryDamage,primaryRadius,secondaryDamage,secondaryRadius,m_shockWaveAmount.raw(),getShockWaveRadius()},source);
+			if (hit.radius>0 && !VegetationEffects::toxin(hit.effect) && hit.effect!=VegetationEffects::Effect::Radiation)
+				TheGameClient->vegetationHit(*pos, hit);
+		}
+#endif
 		if (radius > 0.0f)
 		{
 			iter = ThePartitionManager->iterateObjectsInRange(pos, radius, DAMAGE_RANGE_CALC_TYPE);

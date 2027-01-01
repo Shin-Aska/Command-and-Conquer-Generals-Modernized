@@ -39,6 +39,7 @@
 #include "../Libraries/Source/WWVegas/WW3D2/sdl3target.h"
 #include "../Libraries/Source/WWVegas/WW3D2/engineshader.h"
 #include "Platform/WaterSurfaceModel.h"
+#include "Platform/WaterCleanPrecompute.h"
 #include "Platform/WaterOpticalModel.h"
 #include "Platform/WaterHullModel.h"
 #include "Platform/WaterHullVisual.h"
@@ -159,17 +160,41 @@ public:
 				CHECK(!Cache->Ready(key));
 				CHECK(Cache->Queue(key));
 				CHECK(Cache->Queue(key));
+				CHECK(Cache->Pipelines_Requested() == 1);
 				auto immediate = key;
 				immediate.Cull = SDL_GPU_CULLMODE_BACK;
 				CHECK(Cache->Queue(immediate) && Cache->Pending_Count() == 2);
+				CHECK(Cache->Pipelines_Requested() == 2);
 				CHECK(Cache->Pipeline(immediate) != nullptr);
 				CHECK(Cache->Pending_Count() == 1);
 				CHECK(Cache->Finish_Queued() == 0 && Cache->Pending_Count() == 0);
+				CHECK(Cache->Pipelines_Requested() == 2);
 				CHECK(Cache->Ready(key) != nullptr);
 			}
 			Pipeline = Cache->Pipeline(key);
 			CHECK(Cache->Ready(key) == Pipeline && Cache->Pipelines_Built() == (background ? 2u : 1u));
 			CHECK(!Cache->Queue(key));
+			if (background) {
+				// Options shares pending work with the loader. Cancel only
+				// its own requests, then resume even if a worker was busy.
+				unsigned failed = 0;
+				auto live = key, manual = key;
+				live.DepthCompare = SDL_GPU_COMPAREOP_LESS_OR_EQUAL;
+				manual.Cull = SDL_GPU_CULLMODE_FRONT;
+				CHECK(Cache->Queue(live));
+				CHECK(Cache->Queue(live, true) && Cache->Queue(manual, true));
+				CHECK(Cache->Map_Request_Count() == 2);
+				CHECK(Cache->Poll_Maps(true, failed) == 0);
+				CHECK(Cache->Pending_Count() >= 1 && Cache->Map_Request_Count() == 0);
+				CHECK(Cache->Queue(manual, true) && Cache->Queue(manual, true));
+				CHECK(Cache->Map_Request_Count() == 1);
+				const Uint64 deadline = SDL_GetTicks() + 10000;
+				while (Cache->Poll_Maps(false, failed) && SDL_GetTicks() < deadline) SDL_Delay(1);
+				CHECK(Cache->Ready(manual) && !failed);
+				CHECK(Cache->Map_Request_Count() == 0 && Cache->Pending_Count() == 1);
+				CHECK(Cache->Queue(manual, true) && Cache->Map_Request_Count() == 0);
+				CHECK(!Cache->Finish_Queued() && Cache->Ready(live));
+			}
 		} else Pipeline = SDL_CreateGPUGraphicsPipeline(frame->Device(), &info);
 		CHECK(Pipeline != NULL);
 		if (vertexTexture) {
@@ -368,6 +393,21 @@ float4 main() : SV_Target {
 		frame->Target_Format(), frame->Depth_Format(), key, error));
 	SDL_GPUGraphicsPipeline *native = cache.Pipeline(key);
 	CHECK(native);
+	// Simulate the loading screen before either surface is visible. The
+	// first mid-scene draw, switching to open water and returning after a
+	// resize must all reuse the preloaded material and composite pipelines.
+	SdlPipelineKey openKey = key;
+	openKey.PixelShader = openPixel;
+	for (const auto &surface : {key, openKey}) {
+		SdlPipelineKey shade = {}, composite = {};
+		CHECK(frame->Water_Shading_Keys(surface, shade, composite));
+		CHECK(cache.Pipeline(shade));
+		CHECK(cache.Pipeline(composite));
+	}
+	const auto warmed = cache.Pipelines_Built();
+	const auto warmedDepth = frame->Water_Depth_Pipelines();
+	CHECK(warmedDepth > 0 && frame->Water_Shading_Programs() == 2);
+	CHECK(cache.Pipelines_Requested() == warmed);
 	const auto saved = WaterPerformanceSettings::Applied();
 	for (unsigned attempt = 0; attempt < 4; ++attempt) {
 		if (attempt == 1) CHECK(frame->Resize(WIDTH + 1, HEIGHT + 1));
@@ -415,8 +455,6 @@ float4 main() : SV_Target {
 			const bool split = scaled && openPixel && attempt == 0;
 			const bool overlap = scaled && openPixel && attempt == 1;
 			if (split || overlap) {
-				SdlPipelineKey openKey = key;
-				openKey.PixelShader = openPixel;
 				SdlRecordedDraw open = draw;
 				open.Scissor[2] = splitX;
 				if (overlap) memset(frame->Stage(36, open.VertexOffset), 0, 36);
@@ -428,6 +466,8 @@ float4 main() : SV_Target {
 					draw.Scissor[2] -= splitX;
 				}
 			}
+			CHECK(cache.Pipelines_Built() == warmed);
+			CHECK(frame->Water_Depth_Pipelines() == warmedDepth);
 			frame->Record_Draw(draw);
 			std::vector<uint8_t> pixels;
 			CHECK(frame->Read_Back(scene.Colour, scene.Width, scene.Height, pixels));
@@ -668,8 +708,8 @@ static void check_gpu_ocean_wave_model(SdlGpuFrame *frame)
 	pixel_source+=std::to_string(count*2)+"]; };\n";
 	WaterSurfaceModel::AppendHLSL(pixel_source);
 	pixel_source+=
-		"float3 blendAt(float2 offset,float4 f,float2 gradient) {\n"
-		"float3 legacy=waterWave(f.xy+offset,f.z), ocean=waterOceanWave(f.xy+offset,f.z);\n"
+		"float3 blendAt(float2 offset,float4 f,float2 gradient,float3 legacy) {\n"
+		"float3 ocean=waterOceanWave(f.xy+offset,f.z);\n"
 		"float weight=saturate(f.w+dot(offset,gradient));\n"
 		"float3 result=legacy+(ocean-legacy)*weight;\n"
 		"result.yz+=(ocean.x-legacy.x)*gradient; return result; }\n"
@@ -684,12 +724,15 @@ static void check_gpu_ocean_wave_model(SdlGpuFrame *frame)
 		// including the derivative inputs consumed by crest filtering across FFT seams.
 		"if(column>=30) { float4 swell;float4 reduced=waterOceanSurface(f.xy,f.z,swell,false);\n"
 		"return column<34?swell[column-30]:reduced[column-34]; }\n"
-		"if (column<3) return blendAt(float2(0,0),f,gradient)[column];\n"
+		// Compare the neutral blend to its actual input. Two separately
+		// optimized wave evaluations can round the phase differently.
+		"float3 base=waterWave(f.xy,f.z);\n"
+		"if (column<3) return blendAt(float2(0,0),f,gradient,base)[column];\n"
 		"if (column<7) { float2 offset=column==3?float2(0.03125,0):\n"
 		"column==4?float2(-0.03125,0):column==5?float2(0,0.03125):float2(0,-0.03125);\n"
-		"return blendAt(offset,f,gradient).x; }\n"
+		"return blendAt(offset,f,gradient,waterWave(f.xy+offset,f.z)).x; }\n"
 		"if (column<10) return waterOceanWave(f.xy,f.z)[column-7];\n"
-		"if (column<13) return waterWave(f.xy,f.z)[column-10];\n"
+		"if (column<13) return base[column-10];\n"
 		"if (column==13) return waterOceanSurface(f.xy,f.z).w;\n"
 		"if (column>=26) { float2 offset=column==26?float2(0.25,0):column==27?float2(-0.25,0):\n"
 		"column==28?float2(0,0.25):float2(0,-0.25); return waterOceanWave(f.xy+offset,f.z).x; }\n"
@@ -1567,6 +1610,60 @@ static std::vector<float> read_float_targets(SdlGpuFrame *frame,SDL_GPUTexture *
 		if(mapped) {memcpy(result.data(),mapped,total);SDL_UnmapGPUTransferBuffer(frame->Device(),transfer);}
 	}
 	SDL_ReleaseGPUTransferBuffer(frame->Device(),transfer);return result;
+}
+
+static void check_clean_water_replacement(SdlGpuFrame *frame)
+{
+	using namespace WaterCleanPrecompute;
+	const uint64_t depths=frame->Clean_Water_Uploads(0), rotations=frame->Clean_Water_Uploads(1);
+	Image depth{4,4,std::vector<Pixel>(16,{0.25f,0,0,1}),NextRevision()};
+	Image rotation{4,4,std::vector<Pixel>(16,{1,0,0,1}),NextRevision()};
+	CHECK(frame->Prepare_Clean_Water(depth,rotation));
+	auto *d=frame->Clean_Water_Texture(0), *r=frame->Clean_Water_Texture(1);
+	CHECK(d && r);
+	if(!d || !r)return;
+	CHECK(frame->Flush());
+	rotation.pixels[7].g=0.625f;
+	rotation.revision=NextRevision();
+	CHECK(frame->Prepare_Clean_Water(depth,rotation));
+	CHECK(frame->Prepare_Clean_Water(depth,rotation));
+	CHECK(frame->Clean_Water_Texture(0)==d && frame->Clean_Water_Texture(1)==r);
+	CHECK(frame->Clean_Water_Uploads(0)==depths+1 && frame->Clean_Water_Uploads(1)==rotations+2);
+	CHECK(read_float_targets(frame,&r,1,4,4)[7*4+1]==0.625f);
+
+	// Rejecting the second image must leave the first handle and its pixels intact.
+	Image invalid=rotation;
+	invalid.revision=NextRevision();
+	invalid.pixels.pop_back();
+	depth.revision=NextRevision();
+	for(auto &pixel:depth.pixels)pixel.r=0.75f;
+	CHECK(!frame->Prepare_Clean_Water(depth,invalid));
+	CHECK(frame->Clean_Water_Texture(0)==d && frame->Clean_Water_Uploads(0)==depths+1);
+	CHECK(read_float_targets(frame,&d,1,4,4)[0]==0.25f);
+
+	// A pending triangle passes the depth test with its original height (0.25)
+	// and fails with the replacement (0.75). Both uploads precede rendering.
+	DepthObject triangle(frame,false,true);
+	const auto target=frame->Back_Buffer_Target();
+	frame->Set_Target(target);
+	frame->Clear_Back_Buffer(true,true,true,0xff000000,0.5f,0);
+	triangle.Draw(target,0,d);
+	CHECK(frame->Prepare_Clean_Water(depth,rotation));
+	CHECK(frame->Clean_Water_Texture(0)!=d && frame->Clean_Water_Texture(1)==r);
+	std::vector<uint8_t> pixels;
+	CHECK(frame->Read_Back(target.Colour,WIDTH,HEIGHT,pixels));
+	const size_t centre=(HEIGHT/2*WIDTH+WIDTH/2)*4;
+	CHECK(pixels.size()>centre+1 && pixels[centre+1]>0);
+	d=frame->Clean_Water_Texture(0);
+	CHECK(d && read_float_targets(frame,&d,1,4,4)[0]==0.75f);
+	depth.revision=NextRevision();
+	depth.width=2;
+	depth.pixels.resize(8);
+	CHECK(frame->Prepare_Clean_Water(depth,rotation));
+	CHECK(frame->Clean_Water_Texture(0)!=d && frame->Clean_Water_Texture(1)==r);
+	frame->Clear_Clean_Water();
+	CHECK(!frame->Clean_Water_Texture(0) && !frame->Clean_Water_Texture(1));
+	CHECK(frame->Flush());
 }
 
 #include "WaterRotorReturnRegression.h"
@@ -4854,7 +4951,9 @@ Result main(float4 pixel:SV_Position) {
  Result result;
  if(Meta.z<1.5) {
   uint id=(uint)pixel.x+(uint)pixel.y*(uint)Meta.x;float u=(float(id)+0.5)/Meta.w;
-  float phase=float(id)*2.399963229728653;float3 ray;
+  // Golden angle in 2^32 units per turn. Wrap in uint before conversion
+  // so even the last sphere sample feeds sin/cos less than one turn.
+  float phase=float(id*0x61C88647u)*(6.28318530718/4294967296.0);float3 ray;
   if(Meta.z<0.5) {float z=1.0-2.0*u,r=sqrt(max(0.0,1.0-z*z));ray=float3(r*cos(phase),r*sin(phase),z);}
   else {
    float3 n=normalize(Queries[0].normal.xyz);
@@ -6904,8 +7003,11 @@ if(col==16) return float4(lod,fftShadingVariance(lod));
 if(col==17) return float4(max(abs(filtered.displacement-s.displacement),
     max(abs(filtered.derivativeX-s.derivativeX),abs(filtered.derivativeY-s.derivativeY))),
     abs(filtered.compression-s.compression)+abs(filtered.incidentCompression-s.incidentCompression));
-return float4(abs(filtered.generatedRaw-s.generatedRaw),abs(filtered.generatedHeight-s.generatedHeight),
-    abs(filtered.vesselHeight-s.vesselHeight),abs(filtered.vesselCrest-s.vesselCrest));}
+// Test equality directly. A fused multiply-subtract can leave a residual
+// even when both stored heights are exactly equal.
+float4 a=float4(filtered.generatedRaw,filtered.generatedHeight,filtered.vesselHeight,filtered.vesselCrest);
+float4 b=float4(s.generatedRaw,s.generatedHeight,s.vesselHeight,s.vesselCrest);
+return float4(a!=b);}
 )HLSL";
 	if(bowLift) {
         const std::string oldStruct="nointerpolation float4 Registered:TEXCOORD1;";
@@ -7730,6 +7832,55 @@ float2 uv=float2(0,0);output.Value=float4(A.SampleLevel(SA,uv,2.375).y,B.SampleL
 	if(pipeline) SDL_ReleaseGPUGraphicsPipeline(frame->Device(),pipeline);
 	if(vertex) SDL_ReleaseGPUShader(frame->Device(),vertex);if(pixel) SDL_ReleaseGPUShader(frame->Device(),pixel);
 	printf("sdl_gpu_frame_selfcheck: GPU FFT ocean: all24 finite channels, direct Fourier error %.8f, spectral derivative error %.9f, finite-difference mode error %.9f, independent all-mip box error %.9f; all9-mip pause/resize reuse and queued trilinear vertex-sampled field ordering checked\n",largest,derivativeError,finiteDifferenceError,mipError);
+}
+
+// CHI03 drains one level at a time. The shoreline solve clears and republishes
+// the prevailing wind. A repeated heading should preserve a paused FFT, but a
+// different heading or a live spectral edit must change the actual field.
+static void check_reservoir_spectrum(SdlGpuFrame *frame)
+{
+	using namespace WaterTuning;
+	if (!WaterCleanSpectrum::Enabled() || Configured()[TravelMode]!=0) return;
+	const auto saved = MapDirection();
+	const double angle = Configured()[TravelAngle]+27;
+	auto draw = [&]() {
+		CHECK(frame->Present(NULL));
+		CHECK(frame->Prepare_Ocean(3.125f,128));
+		CHECK(frame->Ocean_Configuration().resolution==128);
+	};
+	SetMapDirection(angle,1,true);
+	draw();
+	const auto field = read_ocean(frame);
+	const auto generation = frame->Ocean_Generation();
+	const auto updates = frame->Ocean_Updates();
+	SetMapDirection(0,0,false);
+	SetMapDirection(angle,1,true);
+	draw();
+	CHECK(frame->Ocean_Generation()==generation && frame->Ocean_Updates()==updates);
+	CHECK(read_ocean(frame)==field);
+	SetMapDirection(angle+60,1,true);
+	draw();
+	CHECK(frame->Ocean_Generation()!=generation && frame->Ocean_Updates()==updates+1);
+	CHECK(read_ocean(frame)!=field);
+	SetMapDirection(angle,1,true);
+	draw();
+	CHECK(read_ocean(frame)==field);
+	if (WaterTuning::Enabled()) {
+		const auto before = Current();
+		const auto beforeEdit = frame->Ocean_Updates();
+		auto next = before;
+		next.value[HeightLong] = before[HeightLong]==1 ? 2 : 1;
+		CHECK(Apply(next)==1);
+		draw();
+		CHECK(frame->Ocean_Updates()==beforeEdit+1);
+		CHECK(read_ocean(frame)!=field);
+		CHECK(Apply(before)==1);
+		draw();
+		CHECK(frame->Ocean_Updates()==beforeEdit+2);
+		CHECK(read_ocean(frame)==field);
+	}
+	SetMapDirection(saved.angle,saved.strength,saved.dominant);
+	printf("sdl_gpu_frame_selfcheck: reservoir FFT reuse, changed wind and deterministic restoration checked (live=%d)\n",int(WaterTuning::Enabled()));
 }
 
 // B, G, R and A of pixel (x, y) in the gamma test's picture: no two pixels alike, no channel alike.
@@ -10393,8 +10544,10 @@ int main(int argc,char **argv)
 	}
 #endif
 	const bool rasterFft = argc == 2 && strcmp(argv[1], "--water-raster-fft") == 0;
+	if (argc == 1) check_clean_water_replacement(frame);
 	if (rasterFft || (argc == 2 && strcmp(argv[1], "--water-fft-only") == 0)) {
 		check_gpu_fft_ocean(frame);
+		if (!failures) check_reservoir_spectrum(frame);
 		if (rasterFft) CHECK(!frame->Ocean_Uses_Compute_Fft());
 		delete frame;
 		SDL_Quit();

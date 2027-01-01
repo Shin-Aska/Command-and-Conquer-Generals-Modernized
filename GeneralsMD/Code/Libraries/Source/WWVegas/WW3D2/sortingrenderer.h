@@ -41,16 +41,17 @@ class SortingRendererClass
 public:
 	static void Insert_Triangles(
 		const SphereClass& bounding_sphere,
-		unsigned short start_index, 
-		unsigned short polygon_count,
-		unsigned short min_vertex_index,
-		unsigned short vertex_count);
+		unsigned start_index,
+		unsigned polygon_count,
+		unsigned min_vertex_index,
+		unsigned vertex_count,
+		unsigned streak_steps = 0);
 
 	static void Insert_Triangles(
-		unsigned short start_index, 
-		unsigned short polygon_count,
-		unsigned short min_vertex_index,
-		unsigned short vertex_count);
+		unsigned start_index,
+		unsigned polygon_count,
+		unsigned min_vertex_index,
+		unsigned vertex_count);
 
 	/// Quads laid out four vertices each, in order, from min_vertex_index; the pool sorts one entry
 	/// a quad and does not read the index buffer.  glow: the quads' normals hold a fire's glow, which
@@ -111,9 +112,38 @@ public:
 		return (bits&0x80000000u) ? 0x7FFFFFFFu-magnitude : 0x80000000u+magnitude;
 	}
 
+	/// Each smooth streak segment joins two particles. It has two vertices per sample
+	/// and exactly two triangles per step. Keep the generator and sorted copy in sync.
+	enum { MAX_STREAK_STEPS = 4 };
+	static unsigned _Streak_Steps(unsigned triangles,unsigned vertices,unsigned steps)
+	{
+		return steps && steps<=MAX_STREAK_STEPS && triangles && triangles%(2*steps)==0
+			&& vertices>=2 && vertices-2==triangles ? steps : 0;
+	}
+	static void _Write_Streak_Indices(unsigned short* indices,unsigned first,unsigned steps)
+	{
+		for (unsigned i=0;i<steps;++i,first+=2,indices+=6) {
+			indices[0]=first;
+			indices[1]=first+1;
+			indices[2]=first+2;
+			indices[3]=first+1;
+			indices[4]=first+3;
+			indices[5]=first+2;
+		}
+	}
+	/// Preserve the old middle pair's exact vertex order, including for an odd step count.
+	template<class Depth>
+	static float _Streak_Depth(unsigned first,unsigned steps,const Depth& depth)
+	{
+		const auto triangle=[&](unsigned t) {
+			return (t&1) ? depth(t,t+2,t+1) : depth(t,t+1,t+2);
+		};
+		return (triangle(first+steps-1)+triangle(first+steps))*0.5f;
+	}
+
 	/// The pixels a sorted entry can touch, as an inclusive range of the SORT_TILE_GRID by
 	/// SORT_TILE_GRID tiles the viewport is cut into.  Two entries in no common tile share no pixel.
-	enum { SORT_TILE_GRID = 64 };
+	enum { SORT_TILE_GRID = 256 };
 	struct SortTiles { unsigned char x0, x1, y0, y1; };
 	/// The tiles an entry's corners reach through clip, the world, view and projection its draw
 	/// multiplies them by as sixteen floats in D3DX order.  Each corner points at its x, y and z:
@@ -123,7 +153,7 @@ public:
 	/// An entry's draw state for _Group_Runs with this bit set is one nothing may pass and that
 	/// joins no earlier run: it stays exactly where the depth sort put it.
 	enum { SORT_STATE_FIXED = 0x8000 };
-	/// The order a flush draws its depth sorted entries in.  An entry joins the latest earlier run of
+	/// The order a flush draws its depth sorted entries in.  An entry joins the earliest open run of
 	/// its own draw state when every entry it would pass lies in other tiles, so each pixel still
 	/// blends the same draws in the same order; otherwise it stays where the sort put it.  Writes the
 	/// drawing order, entry indices, into order[] and returns how many runs that makes.

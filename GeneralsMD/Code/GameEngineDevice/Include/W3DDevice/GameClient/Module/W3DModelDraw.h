@@ -282,6 +282,8 @@ typedef std::map< TransitionSig, ModelConditionInfo, std::less<TransitionSig> > 
 
 /// a ShowSubObject or HideSubObject line on one model, every level of detail and the bones below; FALSE when nothing has the name
 Bool hideShowSubObject(RenderObjClass *fullObject, const char *name, Bool hide);
+/// Apply the state's hidden parts, idle muzzle flashes and headlights to a scene-only copy.
+void applyStaticModelVisibility(RenderObjClass *model, const ModelConditionInfo *state);
 
 //-------------------------------------------------------------------------------------------------
 // this is more efficient and also helps solve a projectile-launch-offset problem for double-upgraded
@@ -443,7 +445,7 @@ public:
 	virtual void setHidden(Bool h);
 	virtual void replaceModelConditionState(const ModelConditionFlags& c);
 	virtual void replaceIndicatorColor(Color color);
-	virtual Bool handleWeaponFireFX(WeaponSlotType wslot, Int specificBarrelToUse, const FXList* fxl, Real weaponSpeed, const Coord3D* victimPos, Real damageRadius);
+	virtual Bool handleWeaponFireFX(WeaponSlotType wslot, Int specificBarrelToUse, const FXList* fxl, Real weaponSpeed, const Coord3D* victimPos, FXRadii radii);
 	virtual Int getBarrelCount(WeaponSlotType wslot) const;
 	virtual void setSelectable(Bool selectable); // Change the selectability of the model.
 

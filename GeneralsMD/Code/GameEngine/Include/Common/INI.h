@@ -390,6 +390,9 @@ public:
 	*/
 	static UnsignedInt scanUnsignedInt(const char* token);
 
+	/// Integer milliseconds before conversion to match ticks or retail frames.
+	static Int scanDurationMsec(const char* token);
+
 	/**
 		utility routine that does a sscanf() on the string to get the real, and throws
 		an exception if not of the right form.

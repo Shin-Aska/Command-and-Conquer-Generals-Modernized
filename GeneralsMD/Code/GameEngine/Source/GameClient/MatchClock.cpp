@@ -113,7 +113,7 @@ Bool MatchClock_wanted( void )
 void MatchClock_gather( UnsignedInt frame, MatchClockState &state )
 {
 	state.matchFrames = frame;
-	state.framesPerSecond = (UnsignedInt)LOGICFRAMES_PER_SECOND;
+	state.framesPerSecond = (UnsignedInt)SIMULATION_TICK_RATE;
 	state.hasCycle = FALSE;
 	state.phase = 0;
 	state.night = 0.0f;

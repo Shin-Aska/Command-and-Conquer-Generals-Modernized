@@ -39,6 +39,7 @@
 
 // FORWARD REFERENCES /////////////////////////////////////////////////////////////////////////////
 class Thing;
+class Player;
 class Anim2DTemplate;
 class FXList;
 enum ScienceType : int;
@@ -110,6 +111,9 @@ protected:
 
 	/// This allows specific vetoes to certain types of crates and their data
 	virtual Bool isValidToExecute( const Object *other ) const;
+
+	/// Only a unit grant can supply a building's prerequisite from an inactive helper.
+	virtual Bool canGrantInactivePickup( const Player *player ) const { return FALSE; }
 
 };
 

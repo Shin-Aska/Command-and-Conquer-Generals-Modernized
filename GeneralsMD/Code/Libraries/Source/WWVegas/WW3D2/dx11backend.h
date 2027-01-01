@@ -320,6 +320,7 @@ public:
 		DWORD DepthFunction;	///< D3DCMPFUNC
 		unsigned FirstInstance;
 		unsigned InstanceCount;
+		DXGI_FORMAT IndexFormat = DXGI_FORMAT_R16_UINT;
 	};
 	struct ShadowSkinVertex
 	{

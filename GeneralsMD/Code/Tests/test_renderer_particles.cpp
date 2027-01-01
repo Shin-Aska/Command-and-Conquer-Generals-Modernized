@@ -1,6 +1,7 @@
 // Shared Windows arithmetic plus actual native policy, payload and refusal checks.
 #include "PosixDevice9.h"
 #include "SdlGpuFrame.h"
+#include "SdlGpuBackend.h"
 #include "Platform/RenderParticles.h"
 #include "Platform/FireWaterEffects.h"
 #include "ffshader.h"
@@ -71,7 +72,7 @@ static int gpu()
     projection._34=1;projection._43=-100.0f/99;
     CHECK(device->SetTransform(D3DTS_WORLD,&identity)==D3D_OK);CHECK(device->SetTransform(D3DTS_VIEW,&identity)==D3D_OK);
     CHECK(device->SetTransform(D3DTS_PROJECTION,&projection)==D3D_OK);
-    auto draw=[&](bool soft,bool fire,float width,float age,bool classic=false,bool reflection=false,unsigned fault=0) {
+    auto draw=[&](bool soft,bool fire,float width,float age,bool classic=false,bool reflection=false,unsigned fault=0,bool napalm=false) {
         RenderPost::Settings settings;settings.Classic=classic;device->Begin_Post(settings);
         const auto scope=device->Begin_Post_View(true,1,100,reflection);
         frame->Set_Target(frame->Back_Buffer_Target());
@@ -82,7 +83,7 @@ static int gpu()
         state(D3DRS_DESTBLEND,fire?D3DBLEND_ONE:D3DBLEND_INVSRCALPHA);
         RenderParticles::SetSoftParticles(device,soft);RenderParticles::SetFireLook(device,fire);
         device->Refuse_Next_Sprite_For_Test(fault);
-        const float packed=17+0.01f+0.98f*age;
+        const float packed=(napalm?-1.f:1.f)*(17+0.01f+0.98f*age);
         Vertex vertices[]={{-2,-2,2,0,0,1,0xFFFFFFFF,0,1,width,packed},
             {6,-2,2,0,0,1,0xFFFFFFFF,2,1,width,packed},{-2,6,2,0,0,1,0xFFFFFFFF,0,-1,width,packed}};
         const auto recorded=device->Draws_Recorded(); const auto refused=device->Draw_Refusals();
@@ -103,10 +104,102 @@ static int gpu()
     for(unsigned fault:{1u,2u,4u,8u})CHECK(draw(true,false,0.5f,0.8f,false,false,fault)==hard);
     const auto fire=draw(false,true,0.5f,0.8f);CHECK(fire!=hard);CHECK(draw(false,true,0.5f,0.2f)!=fire);
     if(fire.size()==hard.size())CHECK(fire[(8*16+8)*4+2]>fire[(8*16+8)*4]);
+    // Render the original particles without a vegetation pass. The upgraded
+    // wall stays blue as it cools and the flame breaks up like the regular one.
+    const auto blue=draw(false,true,0.5f,0.8f,false,false,0,true);
+    const auto young=draw(false,true,0.5f,0.2f,false,false,0,true);
+    CHECK(blue.size()==fire.size() && young.size()==blue.size());
+    if(blue.size()==16*16*4 && fire.size()==blue.size() && young.size()==blue.size()) {
+        const size_t centre=(8*16+8)*4;
+        CHECK(blue[centre]>blue[centre+1] && blue[centre+1]>blue[centre+2]);
+        CHECK(young[centre]>young[centre+2] && young[centre+2]>blue[centre+2]);
+        for(size_t i=0;i<blue.size();i+=4) {
+            // With a white input the distance from white to the peak channel
+            // scales with the palette's blend strength. Alpha carries breakup.
+            CHECK(blue[i+3]==fire[i+3]);
+            const float coolLoss=blue[i+3]-blue[i],warmLoss=fire[i+3]-fire[i+2];
+            CHECK(std::abs(.65f*coolLoss-.82f*warmLoss)<=1.f);
+        }
+    }
+    CHECK(draw(false,true,0.5f,0.8f,true,false,0,true)==hard);
     CHECK(draw(false,true,0.5f,0.8f,true)==hard);
     CHECK(draw(false,true,0.5f,0.8f,false,true)==fire); // original fire math is allowed in mirrors
     CHECK(draw(true,true,0.5f,0.8f)!=fire);
     for(unsigned fault:{1u,2u,4u,8u})CHECK(draw(false,true,0.5f,0.8f,false,false,fault)==hard);
+
+    // Interleave overlapping smoke and fire, with nonzero stream, base vertex and index offsets.
+    // An alias in the small state table, a buffer rewrite or a flush must not reuse stale data.
+    auto sortedParticles=[&](bool reuse,bool split) {
+        RenderPost::Settings settings;device->Begin_Post(settings);
+        const auto view=device->Begin_Post_View(true,1,100,false);
+        frame->Set_Target(frame->Back_Buffer_Target());frame->Clear_Back_Buffer(true,true,false,0,1,0);
+        RenderParticles::TakeSceneDepth(device);
+        const auto bindingsBefore=frame->Particle_Bindings_Reused();
+        constexpr unsigned runs=9, count=runs*3;
+        Vertex vertices[count+2]={};
+        uint16_t indices[count+2]={};
+        for(unsigned i=0;i<runs;++i) {
+            const unsigned colour=0x60402010u+i*0x0005070au;
+            Vertex *v=vertices+2+3*i;
+            v[0]={-2,-2,2,0,0,1,colour,0,1,.5f,17.7f};
+            v[1]={ 6,-2,2,0,0,1,colour,2,1,.5f,17.7f};
+            v[2]={-2, 6,2,0,0,1,colour,0,-1,.5f,17.7f};
+        }
+        for(unsigned i=0;i<count;++i)indices[2+i]=i;
+        IDirect3DVertexBuffer9 *vb=nullptr;IDirect3DIndexBuffer9 *ib=nullptr;
+        const auto usage=D3DUSAGE_DYNAMIC|D3DUSAGE_WRITEONLY;
+        CHECK(device->CreateVertexBuffer(sizeof(vertices),usage,0,D3DPOOL_DEFAULT,&vb,nullptr)==D3D_OK);
+        CHECK(device->CreateIndexBuffer(sizeof(indices),usage,D3DFMT_INDEX16,D3DPOOL_DEFAULT,&ib,nullptr)==D3D_OK);
+        const auto write=[](auto *buffer,const auto &data) {
+            void *dst=nullptr;CHECK(buffer->Lock(0,sizeof(data),&dst,D3DLOCK_DISCARD)==D3D_OK);
+            std::memcpy(dst,data,sizeof(data));CHECK(buffer->Unlock()==D3D_OK);
+        };
+        write(vb,vertices);write(ib,indices);
+        CHECK(device->SetStreamSource(0,vb,sizeof(Vertex),sizeof(Vertex))==D3D_OK);
+        CHECK(device->SetIndices(ib)==D3D_OK);
+        const unsigned recorded=device->Draws_Recorded();
+        {
+            RenderParticles::SortedBatch batch(count,count,reuse);
+            for(unsigned i=0;i<runs;++i) {
+                if(i==3 && split)CHECK(frame->Flush());
+                if(i==5) {
+                    for(unsigned j=2+3*i;j<count+2;++j)vertices[j].colour=0x80305010u;
+                    write(vb,vertices);
+                    CHECK(device->SetTextureStageState(0,D3DTSS_COLORARG1,D3DTA_TFACTOR)==D3D_OK);
+                }
+                if(i>=5)state(D3DRS_TEXTUREFACTOR,i%2?0xff20f040u:0xffe040c0u);
+                const bool fire=i==1 || i==4;
+                RenderParticles::SetSoftParticles(device,!fire);RenderParticles::SetFireLook(device,fire);
+                state(D3DRS_SRCBLEND,fire?D3DBLEND_ONE:D3DBLEND_SRCALPHA);
+                state(D3DRS_DESTBLEND,fire?D3DBLEND_ONE:D3DBLEND_INVSRCALPHA);
+                batch.first=3*i;
+                // After rewriting the buffer, alternate two tints on the same pipeline.
+                // The last ordinary draw must restore the tint displaced by the replay.
+                batch.state=i==8?RenderParticles::SortedBatch::Uncached:(i==6?3:fire?(i==1?2:65):1);
+                const auto before=frame->Stage_Offset_Next();
+                CHECK(device->DrawIndexedPrimitive(D3DPT_TRIANGLELIST,1,batch.first,3,2+batch.first,1)==D3D_OK);
+                if(reuse && (i==2 || i==7) && (!frame->Batch_Draw_Limit() || frame->Batch_Draw_Limit()>=512))
+                    CHECK(frame->Stage_Offset_Next()==before);
+            }
+        }
+        CHECK(!RenderParticles::SortedBatch::Current);
+        CHECK(device->SetTextureStageState(0,D3DTSS_COLORARG1,D3DTA_TEXTURE)==D3D_OK);
+        state(D3DRS_TEXTUREFACTOR,0xffffffffu);
+        CHECK(device->Draws_Recorded()==recorded+runs);
+        device->SetStreamSource(0,nullptr,0,0);device->SetIndices(nullptr);
+        vb->Release();ib->Release();
+        RenderParticles::SetSoftParticles(device,false);RenderParticles::SetFireLook(device,false);
+        std::vector<uint8_t> pixels;CHECK(frame->Read_Back(frame->Back_Buffer(),16,16,pixels));
+        const auto reused=frame->Particle_Bindings_Reused()-bindingsBefore;
+        const bool canReuse=reuse && SdlGpuBackend::ParticleBindingsSupported(frame->Device())
+            && (!frame->Batch_Draw_Limit() || frame->Batch_Draw_Limit()>=512);
+        CHECK(canReuse ? reused>=2 : reused==0);
+        device->End_Post_View(view);return pixels;
+    };
+    const auto reference=sortedParticles(false,false);
+    CHECK(reference.size()==16*16*4 && reference[0]);
+    CHECK(sortedParticles(true,false)==reference);
+    CHECK(sortedParticles(true,true)==reference);
 
     // Exercise the geometry cut on the actual native device. A quad covering the
     // target must retain its dry half and write no fragments below the waterline.
@@ -120,13 +213,12 @@ static int gpu()
             {2,-2,2,0,0,0,0xFFFFFFFF,1,1,2,17.7f},
             {2,2,2,0,0,0,0xFFFFFFFF,1,0,2,17.7f},
             {-2,2,2,0,0,0,0xFFFFFFFF,0,0,2,17.7f}};
-        const float plane[4]={0,1,0,0};
         const auto blend=[](const Vertex &a,const Vertex &b,float t) {
             Vertex v=a;
             v.x+=t*(b.x-a.x);v.y+=t*(b.y-a.y);v.z+=t*(b.z-a.z);
             v.u+=t*(b.u-a.u);v.v+=t*(b.v-a.v);return v;
         };
-        const int pieces=clip ? FireWaterEffects::clipQuad(q,plane,blend) : 1;
+        const int pieces=clip ? FireWaterEffects::clipBillboard(q,0.f,0.f,1.f,blend) : 1;
         Vertex triangles[12];unsigned count=0;
         for(int i=0;i<pieces;++i)for(int k:{0,1,2,2,3,0})triangles[count++]=q[i*4+k];
         CHECK(device->DrawPrimitiveUP(D3DPT_TRIANGLELIST,count/3,triangles,sizeof(Vertex))==D3D_OK);

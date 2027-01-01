@@ -21,6 +21,8 @@
 // The device's frame on SDL3 GPU (decision 7, phase A3a).  See SdlGpuFrame.h.
 
 #include "SdlGpuFrame.h"
+#include "Platform/GraphicsAdapters.h"
+#include <algorithm>
 #include "SdlPipelineCache.h"
 #include "SdlGpuFlushPolicy.h"
 #include "SdlGpuDepthFormat.h"
@@ -39,9 +41,7 @@
 #include <exception>
 #include <SDL3/SDL.h>
 #include "SdlSunShadowDebug.h"
-#if defined(ZH_SDL_GPU_VULKAN_SIDECAR)
-#include "SDL_gpu_vulkan_rayquery.h"
-#endif
+#include "SdlGpuBackend.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -195,7 +195,7 @@ SdlGpuFrame::SdlGpuFrame() :
 	VisiblePresentSubmissions(0),
 	ShownWidth(0),
 	ShownHeight(0),
-	FlushLimit(3),
+	FlushLimit(SdlGpuFlushPolicy::ConservativeSubmissionLimit),
 	FlushesTotal(0),
 	FlushInFlightMost(0),
 	FlushWaits(0),
@@ -253,84 +253,31 @@ SdlGpuFrame * SdlGpuFrame::Create(SDL_Window *window, unsigned int width, unsign
 }
 
 SdlGpuFrame * SdlGpuFrame::Create_With_Diagnostics(SDL_Window *window, unsigned int width, unsigned int height,
-	std::string &error, bool optionalRayQuery, bool &driverFailed)
+	std::string &error, bool optionalRayQuery, bool &driverFailed, GraphicsAdapters *adapters)
 {
 	driverFailed = true;
 	SdlGpuFrame * frame = new SdlGpuFrame();
-	// Debug validation only when asked: it is slow, and the game runs without it.
-	const bool debug = getenv("ZH_GPU_DEBUG") != NULL;
-#if defined(ZH_SDL_GPU_VULKAN)
-	const char *configuredDriver = "vulkan";
-	const char *ray = getenv("ZH_GPU_RAY_QUERY");
-	const char *hardwareSun = getenv("ZH_HARDWARE_SUN_SHADOW");
-	const char *hardwareWater = getenv("ZH_HARDWARE_WATER_REFLECTIONS");
-	const char *hardwareWaterPath = getenv("ZH_HARDWARE_WATER_PATH_TRACING");
-	const bool requiredRayQuery = (ray && strcmp(ray, "1") == 0)
-		|| (hardwareSun && strcmp(hardwareSun, "1") == 0)
-		|| (hardwareWater && strcmp(hardwareWater, "1") == 0)
-		|| (hardwareWaterPath && strcmp(hardwareWaterPath, "1") == 0);
-#elif defined(ZH_SDL_GPU_METAL)
-	const char *configuredDriver = "metal";
-	const bool requiredRayQuery = false;
-	optionalRayQuery = false;
-#else
-#error Configure exactly one SDL GPU driver capability
-#endif
-	// SDL checks this hint before the device creation property.
-	SDL_SetHintWithPriority(SDL_HINT_GPU_DRIVER, configuredDriver, SDL_HINT_OVERRIDE);
-	auto createDevice = [debug, configuredDriver](bool requireRayQuery, bool allowRayQuery) {
-		SDL_PropertiesID props = SDL_CreateProperties();
-		SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_DEBUGMODE_BOOLEAN, debug);
-		SDL_SetStringProperty(props, SDL_PROP_GPU_DEVICE_CREATE_NAME_STRING, configuredDriver);
-#if defined(ZH_SDL_GPU_VULKAN)
-		SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_SHADERS_SPIRV_BOOLEAN, true);
-#else
-		SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_SHADERS_MSL_BOOLEAN, true);
-#endif
-		if (requireRayQuery) {
-			SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_VULKAN_REQUIRE_HARDWARE_ACCELERATION_BOOLEAN, true);
-			SDL_SetBooleanProperty(props, "zhr.vulkan.ray_query", true);
-		} else if (allowRayQuery) {
-			SDL_SetBooleanProperty(props, "zhr.vulkan.ray_query_optional", true);
-		}
-		SDL_GPUDevice *device = SDL_CreateGPUDeviceWithProperties(props);
-		SDL_DestroyProperties(props);
-		return device;
-	};
-	frame->GpuDevice = createDevice(requiredRayQuery, optionalRayQuery);
-	if (!frame->GpuDevice && (requiredRayQuery || optionalRayQuery)) {
-		SDL_LogWarn(SDL_LOG_CATEGORY_GPU, "Ray-query opt-in unavailable: %s; retrying ordinary Vulkan rendering", SDL_GetError());
-		// Retry with the same driver and shader format.
-		frame->GpuDevice = createDevice(false, false);
-	}
-	if (frame->GpuDevice == NULL) {
-		error = std::string("SDL GPU ") + configuredDriver + " device creation failed: " + SDL_GetError();
+	frame->GpuDevice = SdlGpuBackend::CreateDevice(optionalRayQuery, adapters, error);
+	if (!frame->GpuDevice) {
 		delete frame;
 		return NULL;
 	}
 	const char *actualDriver = SDL_GetGPUDeviceDriver(frame->GpuDevice);
-	if (actualDriver == NULL || strcmp(actualDriver, configuredDriver) != 0) {
-		error = std::string("SDL GPU requires configured driver ") + configuredDriver + "; SDL returned "
-			+ (actualDriver ? actualDriver : "an unnamed GPU driver");
-		delete frame;
-		return NULL;
-	}
 	driverFailed = false;
 	const SDL_PropertiesID deviceProperties = SDL_GetGPUDeviceProperties(frame->GpuDevice);
+	if (adapters)
+		adapters->activeName = SDL_GetStringProperty(deviceProperties, SDL_PROP_GPU_DEVICE_NAME_STRING, "unknown");
 	fprintf(stderr, "SDL GPU driver: %s (%s), device: %s\n", actualDriver,
 		window ? "window" : "offscreen",
 		SDL_GetStringProperty(deviceProperties, SDL_PROP_GPU_DEVICE_NAME_STRING, "unknown"));
-    // Use the selected backend/adapter's advertised type, not a vendor/name guess.
-    // Unknown/shared/software devices and lower-memory hosts keep the original bound.
-#if defined(__linux__)
-    const bool linuxHost = true;
-#else
-    const bool linuxHost = false;
-#endif
-    const bool discrete = SDL_GetBooleanProperty(deviceProperties,
-        "zhr.vulkan.device.discrete", false);
-    frame->FlushLimit = SdlGpuFlushPolicy::Select(linuxHost, SDL_GetGPUDeviceDriver(frame->GpuDevice),
-        discrete, SDL_GetSystemRAM(), getenv("ZH_GPU_FLUSH_LIMIT"));
+	// Shared heaps on integrated GPUs cannot be counted separately from system RAM.
+	const bool discrete = SdlGpuBackend::IsDiscrete(frame->GpuDevice);
+	const int systemRamMiB = SDL_GetSystemRAM();
+	const int vramMiB = discrete ? SdlGpuBackend::DeviceLocalMemoryMiB(frame->GpuDevice) : 0;
+	const char *explicitLimit = getenv("ZH_GPU_FLUSH_LIMIT");
+	frame->FlushLimit = SdlGpuFlushPolicy::Select(actualDriver, discrete, systemRamMiB, vramMiB, explicitLimit);
+	fprintf(stderr, "SDL GPU mid-frame submission limit: %u (%s, RAM %d MiB, dedicated VRAM %d MiB)\n",
+		frame->FlushLimit, explicitLimit ? "override" : "automatic", systemRamMiB, vramMiB);
 	// The adapter supplies the real SDL window at the native boundary.
 	frame->Window = window;
 	if (frame->Window != NULL && !SDL_ClaimWindowForGPUDevice(frame->GpuDevice, frame->Window)) {
@@ -398,15 +345,7 @@ SdlGpuFrame::~SdlGpuFrame()
 		SDL_ReleaseGPUFence(GpuDevice, FlushFences[i]);
 	}
 	FlushFences.clear();
-#if defined(ZH_SDL_GPU_VULKAN_SIDECAR)
-	if (WaterGpuTimer) {
-		// Successful timestamp reads already waited on the covering SDL fence.
-		if (WaterGpuTimingFailed && ZHR_SDLRayWaitForRetirement(GpuDevice) == ZHR_SDLRAY_RETIRE_REFUSED)
-			std::terminate();
-		ZHR_SDLGpuTimerDestroy(WaterGpuTimer);
-		WaterGpuTimer = nullptr;
-	}
-#endif
+	Release_Water_Timestamps();
 	Discard_Pending_Work_For_Teardown();
 	Clear_Clean_Water();
 	for(auto *sampler:CleanWaterSamplers) if(sampler) SDL_ReleaseGPUSampler(GpuDevice,sampler);
@@ -430,6 +369,8 @@ SdlGpuFrame::~SdlGpuFrame()
 	if (GammaPixel != NULL) SDL_ReleaseGPUShader(GpuDevice, GammaPixel);
 	if (RampTexture != NULL) SDL_ReleaseGPUTexture(GpuDevice, RampTexture);
 	if (PointSampler != NULL) SDL_ReleaseGPUSampler(GpuDevice, PointSampler);
+	for (auto *pipeline : WaterDepthPipelines)
+		if (pipeline) SDL_ReleaseGPUGraphicsPipeline(GpuDevice, pipeline);
 	if (WaterDepthPixel) SDL_ReleaseGPUShader(GpuDevice, WaterDepthPixel);
 	if (WaterCompositePixel) SDL_ReleaseGPUShader(GpuDevice, WaterCompositePixel);
 	if (WaterLinearSampler) SDL_ReleaseGPUSampler(GpuDevice, WaterLinearSampler);
@@ -614,12 +555,15 @@ void SdlGpuFrame::Release_Water_Shading_Target(WaterShadingTarget &target)
 {
 	if (target.Surface.Colour) SDL_ReleaseGPUTexture(GpuDevice, target.Surface.Colour);
 	if (target.Surface.Depth) SDL_ReleaseGPUTexture(GpuDevice, target.Surface.Depth);
-	if (target.LoadDepth) SDL_ReleaseGPUGraphicsPipeline(GpuDevice, target.LoadDepth);
 	target = {};
 }
 
-bool SdlGpuFrame::Create_Water_Shading_Target(WaterShadingTarget &target, unsigned format, unsigned divisor)
+bool SdlGpuFrame::Prepare_Water_Shading_Pipelines(unsigned format)
 {
+	if (!DepthSampleable || (format != BACK_BUFFER_FORMAT && format != SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT))
+		return false;
+	auto &loadDepth = WaterDepthPipelines[format != BACK_BUFFER_FORMAT];
+	if (loadDepth) return true;
 	if (!Create_Scene_Depth_Pipeline()) return false;
 	auto pixel = [&](SDL_GPUShader *&shader, const char *source) {
 		if (shader) return true;
@@ -641,6 +585,29 @@ bool SdlGpuFrame::Create_Water_Shading_Target(WaterShadingTarget &target, unsign
 		if (!WaterLinearSampler) return false;
 	}
 
+	SDL_GPUColorTargetDescription colour = {};
+	colour.format = (SDL_GPUTextureFormat)format;
+	colour.blend_state.enable_color_write_mask = true;
+	colour.blend_state.color_write_mask = 0;
+	SDL_GPUGraphicsPipelineCreateInfo info = {};
+	info.vertex_shader = SceneDepthVertex;
+	info.fragment_shader = WaterDepthPixel;
+	info.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
+	info.depth_stencil_state.enable_depth_test = info.depth_stencil_state.enable_depth_write = true;
+	info.depth_stencil_state.compare_op = SDL_GPU_COMPAREOP_ALWAYS;
+	info.target_info.color_target_descriptions = &colour;
+	info.target_info.num_color_targets = 1;
+	info.target_info.has_depth_stencil_target = true;
+	info.target_info.depth_stencil_format = (SDL_GPUTextureFormat)DepthFormat;
+	loadDepth = SDL_CreateGPUGraphicsPipeline(GpuDevice, &info);
+	return loadDepth != nullptr;
+}
+
+bool SdlGpuFrame::Create_Water_Shading_Target(WaterShadingTarget &target, unsigned format, unsigned divisor)
+{
+	// Texture storage can be retired when the camera leaves the water.
+	// The depth pass remains available for the next view at either scale.
+	target.LoadDepth = WaterDepthPipelines[format != BACK_BUFFER_FORMAT];
 	SdlTarget &surface = target.Surface;
 	const SdlTarget scene = Scene_Target();
 	surface.Width = (scene.Width + divisor - 1) / divisor;
@@ -658,24 +625,22 @@ bool SdlGpuFrame::Create_Water_Shading_Target(WaterShadingTarget &target, unsign
 	texture.format = (SDL_GPUTextureFormat)DepthFormat;
 	texture.usage = SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET;
 	surface.Depth = SDL_CreateGPUTexture(GpuDevice, &texture);
-	if (!surface.Colour || !surface.Depth) return false;
+	return surface.Colour && surface.Depth;
+}
 
-	SDL_GPUColorTargetDescription colour = {};
-	colour.format = (SDL_GPUTextureFormat)format;
-	colour.blend_state.enable_color_write_mask = true;
-	colour.blend_state.color_write_mask = 0;
-	SDL_GPUGraphicsPipelineCreateInfo info = {};
-	info.vertex_shader = SceneDepthVertex;
-	info.fragment_shader = WaterDepthPixel;
-	info.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
-	info.depth_stencil_state.enable_depth_test = info.depth_stencil_state.enable_depth_write = true;
-	info.depth_stencil_state.compare_op = SDL_GPU_COMPAREOP_ALWAYS;
-	info.target_info.color_target_descriptions = &colour;
-	info.target_info.num_color_targets = 1;
-	info.target_info.has_depth_stencil_target = true;
-	info.target_info.depth_stencil_format = texture.format;
-	target.LoadDepth = SDL_CreateGPUGraphicsPipeline(GpuDevice, &info);
-	return target.LoadDepth != nullptr;
+bool SdlGpuFrame::Water_Shading_Keys(const SdlPipelineKey &key, SdlPipelineKey &shade, SdlPipelineKey &composite)
+{
+	if (!Prepare_Water_Shading_Pipelines(key.ColourFormat)) return false;
+	shade = key;
+	shade.BlendEnable = true;
+	shade.SourceColour = SDL_GPU_BLENDFACTOR_SRC_ALPHA;
+	shade.SourceAlpha = SDL_GPU_BLENDFACTOR_ONE;
+	shade.DestinationColour = shade.DestinationAlpha = SDL_GPU_BLENDFACTOR_ZERO;
+	shade.ColourOperation = shade.AlphaOperation = SDL_GPU_BLENDOP_ADD;
+	shade.WriteMask = 0xf;
+	composite = key;
+	composite.PixelShader = WaterCompositePixel;
+	return true;
 }
 
 const SdlTarget *SdlGpuFrame::Prepare_Water_Shading(const SdlTarget &target, SdlPipelineCache &cache,
@@ -696,21 +661,15 @@ const SdlTarget *SdlGpuFrame::Prepare_Water_Shading(const SdlTarget &target, Sdl
 	auto &layer = Water_Shading_Target(target, divisor);
 	if (layer.Failed) return nullptr;
 	const bool firstUse = !layer.LoadDepth;
-	if (firstUse && !Create_Water_Shading_Target(layer, format, divisor)) {
+	SdlPipelineKey shade, composite;
+	if (!Water_Shading_Keys(key, shade, composite) ||
+		(firstUse && !Create_Water_Shading_Target(layer, format, divisor))) {
 		fprintf(stderr, "SdlGpuFrame: using full water shading for format %u: %s\n", format, SDL_GetError());
 		Release_Water_Shading_Target(layer);
 		layer.Failed = true;
 		return nullptr;
 	}
 
-	SdlPipelineKey shade = key, composite = key;
-	shade.BlendEnable = true;
-	shade.SourceColour = SDL_GPU_BLENDFACTOR_SRC_ALPHA;
-	shade.SourceAlpha = SDL_GPU_BLENDFACTOR_ONE;
-	shade.DestinationColour = shade.DestinationAlpha = SDL_GPU_BLENDFACTOR_ZERO;
-	shade.ColourOperation = shade.AlphaOperation = SDL_GPU_BLENDOP_ADD;
-	shade.WriteMask = 0xf;
-	composite.PixelShader = WaterCompositePixel;
 	auto *material = cache.Pipeline(shade);
 	auto *resolve = cache.Pipeline(composite);
 	if (!material || !resolve) return nullptr;
@@ -834,20 +793,6 @@ SDL_GPURenderPass *SdlGpuFrame::Begin_Multisample_Pass(SDL_GPUCommandBuffer *com
 	return SDL_BeginGPURenderPass(commands, &colour, 1, &depth);
 }
 
-static bool Ocean_Compute_Requested(SDL_GPUDevice *device)
-{
-#if defined(ZH_SDL_GPU_VULKAN_SIDECAR)
-	static const bool enabled = [] {
-		const char *option = std::getenv("ZH_WATER_COMPUTE_FFT");
-		return !option || strcmp(option, "0") != 0;
-	}();
-	return enabled && strcmp(SDL_GetGPUDeviceDriver(device), "vulkan") == 0;
-#else
-	(void)device;
-	return false;
-#endif
-}
-
 static constexpr unsigned OceanComputeThreads = 128;
 
 static std::string Ocean_Compute_Hlsl(WaterFftSpectrum::Configuration configuration, bool vertical)
@@ -930,6 +875,20 @@ void main(uint3 group : SV_GroupID, uint thread : SV_GroupIndex) {
 )HLSL";
 }
 
+// Replacing the shoreline clears the automatic heading before publishing the
+// new one. Both steps can advance the revision even when the same wind wins.
+// Compare the inputs to CleanInitialSpectrum at the next draw boundary. The
+// resolution is already part of the owning OceanResources.
+static auto cleanSpectrumInputs()
+{
+	const auto &p = WaterCleanSpectrum::Settings();
+	const auto &v = WaterTuning::Configured();
+	return std::array{p.windSpeed, p.fetch, p.swell, p.sea2Share, p.sea2Angle,
+		p.sea2Wavelength, p.sea2Spread, p.spread, double(WaterCleanSpectrum::SpectrumSplit()),
+		v[WaterTuning::HeightLong], v[WaterTuning::HeightMedium], v[WaterTuning::HeightFine],
+		WaterTuning::WindAngle(v)};
+}
+
 // Private native float targets bypass the legacy BGRA texture mirror. The field is independent of
 // window dimensions: resizing scene targets keeps both its seed and paused frame unchanged.
 struct SdlGpuFrame::OceanResources
@@ -943,6 +902,7 @@ struct SdlGpuFrame::OceanResources
 	SDL_GPUSampler *Point=NULL,*Linear=NULL;
 	bool ArrayOutput = false, HeadedOutput = false;
 	unsigned TuningRevision=0;
+	decltype(cleanSpectrumInputs()) SpectrumInputs{};
 
 	SDL_GPUTexture *Map(unsigned index) const { return ArrayOutput?Array:Maps[index]; }
 
@@ -1115,7 +1075,7 @@ bool SdlGpuFrame::Create_Ocean(WaterFftSpectrum::Configuration configuration)
 	SDL_GPUTextureCreateInfo texture={};texture.type=SDL_GPU_TEXTURETYPE_2D;
 	texture.format=SDL_GPU_TEXTUREFORMAT_R32G32B32A32_FLOAT;texture.usage=usage;
 	texture.width=texture.height=Resolution;texture.layer_count_or_depth=texture.num_levels=1;
-	const bool computeRequested = Ocean_Compute_Requested(GpuDevice);
+	const bool computeRequested = SdlGpuBackend::UseOceanCompute(GpuDevice);
 	const auto storageUsage = usage | SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_WRITE;
 	bool compute = computeRequested;
 	auto createComputeTarget = [&] {
@@ -1272,6 +1232,7 @@ bool SdlGpuFrame::Upload_Ocean_Spectrum(bool cycle)
 	SDL_ReleaseGPUTransferBuffer(GpuDevice,transfer);
 	if(!submitted) return false;
 	Ocean->TuningRevision=WaterTuning::SpectrumRevision();
+	if (WaterCleanSpectrum::Enabled()) Ocean->SpectrumInputs = cleanSpectrumInputs();
 	WaterVesselBuoyancy::RenderSwell().Prepare(Resolution,initial);
 	return true;
 }
@@ -1297,11 +1258,15 @@ bool SdlGpuFrame::Prepare_Ocean(float time, unsigned resolution, unsigned cascad
 	const bool rebuild=!Ocean || (boundary && Ocean->Configuration.resolution!=requested.resolution
 		&& OceanFailedResolution!=requested.resolution);
 	if(OceanFailed && !Ocean && OceanFailedResolution==requested.resolution) return false;
-    if(WaterCleanSpectrum::Enabled() && boundary && !rebuild && Ocean->TuningRevision!=WaterTuning::SpectrumRevision()) {
-        if((!Commands.empty() || !Uploads.empty()) && !Flush())return false;
-        if(!Upload_Ocean_Spectrum(true))return false; // Keep the accepted resources and retry next frame.
-        OceanReady=false;OceanReadyCascades=0;++OceanGeneration;
-    }
+	if (WaterCleanSpectrum::Enabled() && boundary && !rebuild && Ocean->TuningRevision!=WaterTuning::SpectrumRevision()) {
+		if (Ocean->SpectrumInputs == cleanSpectrumInputs()) {
+			Ocean->TuningRevision = WaterTuning::SpectrumRevision();
+		} else {
+			if ((!Commands.empty() || !Uploads.empty()) && !Flush()) return false;
+			if (!Upload_Ocean_Spectrum(true)) return false; // Keep the accepted resources and retry next frame.
+			OceanReady=false; OceanReadyCascades=0; ++OceanGeneration;
+		}
+	}
 	if (!rebuild && OceanReady &&time == OceanTime && (OceanReadyCascades &cascades) == cascades)
 		return true;
 	const bool completion = !rebuild && OceanReady &&time == OceanTime;
@@ -2220,13 +2185,7 @@ bool SdlGpuFrame::Capture_Scene_Colour(const SdlTarget &source, SDL_GPUTexture *
 {
     if (!source.Colour || !source.Width || !source.Height || !destination ||
         destination == source.Colour || destination == source.Depth) return false;
-    const char *tailOption = getenv("ZH_SCENE_COLOUR_TAIL");
-#if defined(ZH_SDL_GPU_VULKAN_SIDECAR)
-    const bool tailEnabled = !tailOption || strcmp(tailOption, "0") != 0;
-#else
-    const bool tailEnabled = tailOption && strcmp(tailOption, "1") == 0;
-#endif
-    if (!SerializeSubmits && tailEnabled && Has_Pending_Work()) {
+    if (!SerializeSubmits && SdlGpuBackend::UseSceneColourTail() && Has_Pending_Work()) {
         // The copy is a tail of the pending scene, not a CPU readback. Record all
         // existing passes, then the exact copy, and submit once at the same bound.
         bool copied = false;
@@ -2455,79 +2414,6 @@ bool SdlGpuFrame::Submit(SDL_GPUCommandBuffer * commands)
 	Collect_Water_Timestamps(commands, waited);
 	SDL_ReleaseGPUFence(GpuDevice, fence);
 	return waited;
-}
-
-void SdlGpuFrame::Enable_Water_Gpu_Timing()
-{
-	if (TriedWaterGpuTiming) return;
-	TriedWaterGpuTiming = true;
-#if defined(ZH_SDL_GPU_VULKAN_SIDECAR)
-	WaterGpuTimer = ZHR_SDLGpuTimerCreate(GpuDevice, SDL_arraysize(WaterTimerPasses));
-#endif
-	fprintf(stderr, "Modern water GPU timestamps: %s\n", WaterGpuTimer ? "enabled" : "unavailable on this device");
-}
-
-void SdlGpuFrame::Reset_Water_Timestamps(SDL_GPUCommandBuffer *commands)
-{
-#if defined(ZH_SDL_GPU_VULKAN_SIDECAR)
-	if (!Water_Gpu_Timing_Enabled() || !SerializeSubmits) return;
-	WaterTimerBatch = commands;
-	WaterTimerCount = 0;
-	ZHR_SDLGpuTimerReset(WaterGpuTimer, commands);
-#else
-	(void)commands;
-#endif
-}
-
-unsigned SdlGpuFrame::Begin_Water_Timestamps(SDL_GPUCommandBuffer *commands, SdlWaterGpuTiming::Pass pass)
-{
-#if defined(ZH_SDL_GPU_VULKAN_SIDECAR)
-	if (WaterTimerBatch == commands) {
-		if (WaterTimerCount == SDL_arraysize(WaterTimerPasses)) {
-			++WaterGpuTiming.Missing;
-			return NoWaterTimestamp;
-		}
-		const unsigned scope = WaterTimerCount++;
-		WaterTimerPasses[scope] = pass;
-		ZHR_SDLGpuTimerStamp(WaterGpuTimer, commands, 2 * scope);
-		return scope;
-	}
-#else
-	(void)commands; (void)pass;
-#endif
-	return NoWaterTimestamp;
-}
-
-void SdlGpuFrame::End_Water_Timestamps(SDL_GPUCommandBuffer *commands, unsigned scope)
-{
-#if defined(ZH_SDL_GPU_VULKAN_SIDECAR)
-	if (scope != NoWaterTimestamp)
-		ZHR_SDLGpuTimerStamp(WaterGpuTimer, commands, 2 * scope + 1);
-#else
-	(void)commands; (void)scope;
-#endif
-}
-
-void SdlGpuFrame::Collect_Water_Timestamps(SDL_GPUCommandBuffer *commands, bool completed)
-{
-#if defined(ZH_SDL_GPU_VULKAN_SIDECAR)
-	if (WaterTimerBatch != commands) return;
-	WaterTimerBatch = nullptr;
-	double milliseconds[SDL_arraysize(WaterTimerPasses)];
-	if (WaterTimerCount && completed && ZHR_SDLGpuTimerRead(WaterGpuTimer, WaterTimerCount, milliseconds)) {
-		for (unsigned i = 0; i < WaterTimerCount; ++i) {
-			const auto pass = WaterTimerPasses[i];
-			WaterGpuTiming.Milliseconds[pass] += milliseconds[i];
-			++WaterGpuTiming.Scopes[pass];
-		}
-	} else {
-		WaterGpuTiming.Missing += WaterTimerCount;
-	}
-	// A refused fence leaves the pool potentially in flight. Teardown retires it.
-	if (!completed) WaterGpuTimingFailed = true;
-#else
-	(void)commands; (void)completed;
-#endif
 }
 
 SdlWaterGpuTiming SdlGpuFrame::Take_Water_Gpu_Timing()
@@ -2810,6 +2696,7 @@ bool SdlGpuFrame::Present(const uint16_t (*ramp)[256])
 	SDL_GPUCommandBuffer * commands = SDL_AcquireGPUCommandBuffer(GpuDevice);
 	if (commands == NULL) {
 		Finish_Ramp_Upload(false);
+		End_Batch();
 		return false;
 	}
 	bool ok = Record_Batch(commands) && Copy_To_Front(commands);
@@ -2829,6 +2716,8 @@ bool SdlGpuFrame::Present(const uint16_t (*ramp)[256])
 		const Uint64 acquire_start = SDL_GetTicksNS();
 		const bool acquired = SDL_WaitAndAcquireGPUSwapchainTexture(commands, Window, &swapchain, &width, &height);
 		AcquireMs += (double)(SDL_GetTicksNS() - acquire_start) / 1.0e6;
+		// A successful acquisition can return no texture while minimized.
+		if (!acquired) ok = false;
 		if (acquired && swapchain != NULL) {
 			visibleSwapchain = visible;
 			if (width != ShownWidth || height != ShownHeight) {
@@ -2884,6 +2773,7 @@ bool SdlGpuFrame::Present_To(SDL_GPUTexture * target, unsigned int width, unsign
 	SDL_GPUCommandBuffer * commands = SDL_AcquireGPUCommandBuffer(GpuDevice);
 	if (commands == NULL) {
 		Finish_Ramp_Upload(false);
+		End_Batch();
 		return false;
 	}
 	bool ok = Record_Batch(commands) && Copy_To_Front(commands);
@@ -3018,6 +2908,7 @@ void SdlGpuFrame::Clear_Clean_Water()
     for(unsigned i=0;i<2;++i) {
         if(CleanWaterTextures[i])Release_After_Batch(CleanWaterTextures[i],nullptr);
         CleanWaterTextures[i]=nullptr;CleanWaterRevisions[i]=CleanWaterFailed[i]=0;
+        CleanWaterWidth[i]=CleanWaterHeight[i]=0;
     }
 }
 
@@ -3033,7 +2924,8 @@ bool SdlGpuFrame::Prepare_Clean_Water(const WaterCleanPrecompute::Image &depth,c
     if(Batch_Is_Full() && !Flush())return false;
     SDL_GPUTexture *next[2]={nullptr,nullptr};
     auto fail=[&]() {
-        for(auto *texture:next)if(texture)SDL_ReleaseGPUTexture(GpuDevice,texture);
+        for(unsigned i=0;i<2;++i)
+            if(next[i] && next[i]!=CleanWaterTextures[i])SDL_ReleaseGPUTexture(GpuDevice,next[i]);
         CleanWaterFailed[0]=depth.revision;CleanWaterFailed[1]=rotation.revision;return false;
     };
     const SDL_GPUTextureUsageFlags usage=SDL_GPU_TEXTUREUSAGE_SAMPLER;
@@ -3051,6 +2943,19 @@ bool SdlGpuFrame::Prepare_Clean_Water(const WaterCleanPrecompute::Image &depth,c
             if(!CleanWaterSamplers[i])return fail();
         }
         if(CleanWaterRevisions[i]==image.revision && CleanWaterTextures[i])continue;
+        // All uploads precede all draws in a batch. SDL can cycle a complete
+        // rewrite for submitted work, but a recorded reader still needs the
+        // old handle until this batch is submitted.
+        auto *current=CleanWaterTextures[i];
+        if(current && CleanWaterWidth[i]==image.width && CleanWaterHeight[i]==image.height &&
+           std::none_of(Draws.begin(),Draws.end(),[current](const SdlRecordedDraw &draw) {
+               for(unsigned s=0;s<draw.SamplerCount;++s)if(draw.Textures[s]==current)return true;
+               for(unsigned s=0;s<draw.VertexSamplerCount;++s)if(draw.VertexTextures[s]==current)return true;
+               return false;
+           })) {
+            next[i]=current;
+            continue;
+        }
         SDL_GPUTextureCreateInfo info={};info.type=SDL_GPU_TEXTURETYPE_2D;
         info.format=SDL_GPU_TEXTUREFORMAT_R32G32B32A32_FLOAT;info.usage=usage;
         info.width=image.width;info.height=image.height;info.layer_count_or_depth=1;info.num_levels=1;
@@ -3064,11 +2969,13 @@ bool SdlGpuFrame::Prepare_Clean_Water(const WaterCleanPrecompute::Image &depth,c
     for(unsigned i=0;i<2;++i)if(next[i]) {
         const auto &image=*images[i];const size_t size=image.pixels.size()*sizeof(WaterCleanPrecompute::Pixel);
         memcpy(bytes,image.pixels.data(),size);
-        Queue_Texture_Upload(next[i],0,image.width,image.height,offset);
+        // Only an existing image can have earlier submitted readers.
+        Queue_Texture_Upload(next[i],0,image.width,image.height,offset,next[i]==CleanWaterTextures[i]);
         bytes+=size;offset+=uint32_t(size);
     }
     for(unsigned i=0;i<2;++i)if(next[i]) {
-        if(CleanWaterTextures[i])Release_After_Batch(CleanWaterTextures[i],nullptr);
+        if(CleanWaterTextures[i] && CleanWaterTextures[i]!=next[i])Release_After_Batch(CleanWaterTextures[i],nullptr);
+        CleanWaterWidth[i]=images[i]->width;CleanWaterHeight[i]=images[i]->height;
         CleanWaterTextures[i]=next[i];CleanWaterRevisions[i]=images[i]->revision;++CleanWaterUploads[i];
     }
     CleanWaterFailed[0]=CleanWaterFailed[1]=0;return true;

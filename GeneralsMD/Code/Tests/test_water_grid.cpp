@@ -50,6 +50,7 @@
 #include "Common/GameCommon.h"
 #include "Common/GameMemory.h"
 #include "Common/GlobalData.h"
+#include "Common/JobSystem.h"
 #include "Common/NameKeyGenerator.h"
 #include "GameLogic/WaterGridMotion.h"
 #include "Platform/WaterFoamParticlePolicy.h"
@@ -253,12 +254,135 @@ TEST(water_grid_unstepped_is_not_the_golden)
 #include "Platform/WaterHullPoseCache.h"
 #include "Platform/WaterObstacleIndex.h"
 #include "Platform/WaterOpticalContext.h"
+#include "Platform/WaterReservoir.h"
 #include <cmath>
 
 namespace {
 WaterOpticalContext::Polygon opticalRectangle(float x0,float y0,float x1,float y1,float level=4) {
 	return {{{x0,y0,level},{x1,y0,level},{x1,y1,level},{x0,y1,level}}};
 }
+}
+
+TEST(water_distant_height_change_preserves_both_optical_fields_and_cage_payloads)
+{
+	using namespace WaterOpticalContext;
+	const int width=96,height=48,border=2;
+	const std::vector<WaterOpticalContext::Polygon> polygons={opticalRectangle(-50,-50,330,510,10)};
+	const std::vector<float> levels={10,3};
+	std::vector<uint8_t> initial(width*height,20);
+	for (int y=0; y<height; ++y)
+		for (int x=0; x<30; ++x) initial[y*width+x]=uint8_t((std::max)(0,x-20));
+	auto changed=initial;
+	const int remote=22*width+80;
+	changed[remote]=19;
+	changed.back()=18;
+	auto admitted=[&]() {
+		return DistantHeightEdit(initial.data(),changed.data(),width,height,border,10,1,polygons,levels);
+	};
+	CHECK(admitted());
+	for (float level : levels) {
+		Field original,fresh;
+		CHECK(Build(initial.data(),width,height,border,10,1,level,polygons,original));
+		CHECK(Build(changed.data(),width,height,border,10,1,level,polygons,fresh));
+		CHECK(original.wet==fresh.wet && original.links==fresh.links && original.shore==fresh.shore);
+		CHECK(original.physicalShore==fresh.physicalShore && original.ocean==fresh.ocean);
+		CHECK(original.exposure==fresh.exposure && original.coast==fresh.coast);
+		std::vector<uint8_t> support;
+		WaterReservoir::WaveSupport(original,width,height,support);
+		WaterWaveCage::Field previous,cage;
+		CHECK(WaterWaveCage::Build(initial.data(),width,height,border,10,1,level,original,previous,support.data()));
+		CHECK(WaterWaveCage::Build(changed.data(),width,height,border,10,1,level,fresh,cage,support.data()));
+		for (size_t i=0; i<changed.size(); ++i)
+			CHECK_EQ((previous.texels[i]&0xff00ffffu)|(uint32_t(changed[i])<<16),cage.texels[i]);
+	}
+	CHECK(!DistantHeightEdit(initial.data(),changed.data(),width,height,border,10,1,polygons,{3}));
+	changed[remote]=9; // Crossing the reservoir's physical coast outside its polygon.
+	CHECK(!admitted());
+	initial[remote]=4;
+	changed[remote]=2; // Crossing only the grid elevation is still unsafe.
+	CHECK(!admitted());
+	changed=initial;
+	CHECK(!admitted());
+	changed[width+31]=19;
+	CHECK(!admitted());
+}
+
+TEST(water_reservoir_requires_exact_terrain_polygons_and_bridge_inputs)
+{
+	using namespace WaterReservoir;
+	Level level;
+	level.width=48;
+	level.height=36;
+	level.border=2;
+	level.elevation=10;
+	level.polygons={opticalRectangle(50,50,390,300,10)};
+	level.bridges={{{80,120},{220,120},20}};
+	level.heights.assign(level.width*level.height,20);
+	for (int y=9; y<28; ++y)
+		for (int x=10; x<36; ++x) level.heights[y*level.width+x]=0;
+	auto water=level.polygons;
+	auto spans=level.bridges;
+	auto terrain=level.heights;
+	auto matches=[&]() { return level.Matches(48,36,2,terrain,water,spans); };
+	CHECK(SingleLevel(water,10));
+	CHECK(!SingleLevel(water,9) && !SingleLevel({},10));
+	CHECK(level.Build(10,1));
+	CHECK(matches());
+	CHECK(!level.source && level.medium.depth.empty());
+	CHECK(!level.topology.Cells().empty());
+	CHECK(!level.Matches(48,36,1,terrain,water,spans));
+	terrain[0]++;
+	CHECK(!matches());
+	terrain=level.heights;
+	spans[0].width+=1;
+	CHECK(!matches());
+	spans.clear();
+	CHECK(!matches());
+	spans=level.bridges;
+	water[0].points[0].z=9;
+	CHECK(!SingleLevel(water,10) && !matches());
+	water[0].points[0].z=10;
+	water[0].points[0].x+=1;
+	CHECK(!matches());
+	water=level.polygons;
+	water.push_back(level.polygons.front());
+	CHECK(!SingleLevel(water,10) && !matches());
+
+	const auto &field=level.optical;
+	std::vector<WaterBodyAnalysis::VisualConnection> links;
+	WaterBridgeConnections::Build(field.wet.data(),field.links.data(),48,36,2,10,spans,links);
+	WaterLocalWaveField::Field ordinary;
+	CHECK(WaterLocalWaveField::Build(field.wet.data(),field.exposure.data(),field.links.data(),
+		48,36,2,10,ordinary,links,false));
+	CHECK(ordinary.texels==level.heading.texels);
+	CHECK_EQ(level.support[15*48+10],255);
+	CHECK_EQ(level.support[15*48+9],255);
+	CHECK_EQ(level.support[0],0);
+
+	level.heights.pop_back();
+	CHECK(!level.Build(10,1));
+}
+
+TEST(water_reservoir_open_edge_matches_the_ordinary_medium_and_direction)
+{
+	WaterReservoir::Level level;
+	level.width=64;
+	level.height=48;
+	level.elevation=10;
+	level.polygons={opticalRectangle(-100,-100,680,525,10)};
+	level.heights.assign(level.width*level.height,0);
+	for (int y=0; y<level.height; ++y)
+		for (int x=42; x<level.width; ++x) level.heights[y*level.width+x]=20;
+	CHECK(level.Build(10,1));
+	CHECK(level.source);
+	const auto &field=level.optical;
+	WaterMediumDepth::Field depth;
+	CHECK(WaterMediumDepth::Build(level.heights.data(),field.wet.data(),field.shore.data(),64,48,10,1,10,depth));
+	CHECK(WaterCleanShore::Build(depth,field.wet.data(),10));
+	CHECK(depth.depth==level.medium.depth && depth.shoreConfidence==level.medium.shoreConfidence);
+	WaterWaveHeading::Field sea;
+	CHECK(WaterWaveHeading::Build(field.wet.data(),field.exposure.data(),64,48,0,10,sea,nullptr,nullptr,field.links.data()));
+	CHECK(sea.prevailing.x==level.prevailing.x && sea.prevailing.y==level.prevailing.y);
 }
 
 TEST(water_optical_context_keeps_enclosed_pools_clear_inside_an_ocean_polygon)
@@ -809,6 +933,50 @@ double projectedMeshArea(const WaterProjectedMesh::Mesh &mesh,const WaterProject
 	}
 	return area;
 }
+}
+
+TEST(water_projected_concave_fan_covers_the_wet_side_of_the_bend_once)
+{
+	using namespace WaterProjectedMesh;
+	const Point bend[4]={{0,0},{80,0},{20,20},{0,80}};
+	const auto projection=testWaterProjection();
+	for(int step:{1,-1}) for(int offset=0;offset<4;++offset) {
+		Point p[4];
+		for(int j=0;j<4;++j) p[j]=bend[(4+offset+step*j)%4];
+		const int i=ConcaveCorner(p);
+		CHECK(i>=0 && i<4 && p[i].x==20 && p[i].y==20);
+		double area=0;
+		for(int j=1;j<=2;++j) {
+			const Point t[4]={p[i],p[(i+j)%4],p[(i+j+1)%4],p[i]};
+			Mesh mesh;
+			CHECK(ConcaveCorner(t)<0 && Build(t,projection,{40,32},mesh));
+			area+=projectedMeshArea(mesh,projection);
+		}
+		CHECK(std::abs(area-.16)<1.e-9);
+	}
+	const Point convex[4]={{0,0},{1,0},{1,1},{0,1}};
+	const Point crossed[4]={{0,0},{1,1},{1,0},{0,1}};
+	const Point straight[4]={{0,0},{1,0},{2,0},{0,1}};
+	CHECK(ConcaveCorner(convex)<0 && ConcaveCorner(crossed)<0 && ConcaveCorner(straight)<0);
+}
+
+TEST(water_projected_triangle_keeps_centre_fans_at_the_perimeter)
+{
+	using namespace WaterProjectedMesh;
+	const auto projection=testWaterProjection();
+	const Resolution resolution={192,128};
+	// Split bends repeat the closing corner. Odd polygon fans repeat the first one.
+	Point triangle[4]={{-91,-83},{89,-83},{-91,95},{-91,-83}};
+	for (int i=0;i<4;++i) {
+		Mesh mesh;
+		CHECK(Build(triangle,projection,resolution,mesh));
+		CHECK(std::abs(projectedMeshArea(mesh,projection)-1.602)<1.e-9);
+		// A convex boundary crosses each grid line at most twice.
+		const size_t perimeter=2u*(resolution.columns+resolution.rows);
+		CHECK(mesh.transitions.size()<=perimeter);
+		CHECK(mesh.indices.size()/3<=2*mesh.cells+2*perimeter);
+		std::rotate(triangle,triangle+1,triangle+4);
+	}
 }
 
 TEST(water_projected_lattice_limits_close_views_without_increasing_the_patch_budget)
@@ -2712,6 +2880,37 @@ TEST(water_foam_atlas_world_mapping_levels_and_inputs_are_bounded)
 	History stationary;
 	for(int i=0;i<=120;++i) {stationary.Advance(i*.25);stationary.Observe(1,foamTestHull(0,0,0,0),i*.25);}
 	CHECK(stationary.SegmentCount()==0);
+}
+
+TEST(water_foam_parallel_rows_match_serial_for_overlapping_wakes)
+{
+	using namespace WaterFoamHistory;
+	History history;
+	// Cross the last partial set of rows and include uncommitted tails.
+	for(int i=0;i<=41;++i) {
+		const double time=i*.125;
+		history.Advance(time);
+		for(unsigned id=0;id<5;++id)
+			history.Observe(id,foamTestHull(float(16*time),float(id*4),16,0,float(.1*time)),time);
+	}
+	const Mapping map={-24,-12,128,32,257,73};
+	std::vector<std::uint32_t> pixels,direction,expected,expectedDirection;
+	CHECK(history.BuildAtlas(map,7,expected,&expectedDirection));
+	CHECK(std::any_of(expected.end()-map.widthPixels,expected.end(),[](auto p){return p!=0;}));
+	JobSystem::init(3);
+	const auto allocations=JobSystem::workerAllocationCount();
+	static int jobs;
+	jobs=0;
+	auto dispatch=[](int count,int grain,Job job,void *context) {
+		jobs+=count;
+		JobSystem::parallel_for(count,grain,job,context);
+	};
+	CHECK(history.BuildAtlas(map,7,pixels,&direction,dispatch));
+	CHECK(jobs>1 && pixels==expected && direction==expectedDirection);
+	CHECK(history.BuildAtlas(map,7,pixels,nullptr,dispatch));
+	CHECK(pixels==expected);
+	CHECK(JobSystem::workerAllocationCount()==allocations);
+	JobSystem::shutdown();
 }
 
 TEST(water_foam_history_capacity_is_bounded_under_many_vessels)
@@ -6976,6 +7175,38 @@ public:
         TheWritableGlobalData->m_waterReflectionDetail=1;
         WaterPerformanceSettings::Applied()=saved;
     }
+    void checkCloudFloor() {
+        WaterPolygonForDraw river;
+        river.river=TRUE;river.riverStart=0;river.owner=1;
+        river.points={{0,0,4},{10,0,4},{10,10,8},{0,10,8}};
+        m_waterPolygonsForDraw={river};
+        m_drawnMotionEnabled=FALSE;
+        CHECK_EQ(surfaceFloor(5,5,1),6.f);
+        CHECK_EQ(surfaceFloor(5,5,14),14.f);
+        CHECK_EQ(surfaceFloor(-1,5,1),1.f);
+
+        // A rotated dam grid covers the right half of the river and part
+        // of the neighbouring bank. Its border cells are padding.
+        m_drawnTransform.Make_Identity();
+        m_drawnTransform.Rotate_Z(1.f,0.f);
+        m_drawnTransform.Set_Translation(Vector3(15,0,9));
+        m_drawnCellsX=m_drawnCellsY=1;m_drawnCellSize=10;
+        m_drawnMesh.resize(16);
+        m_drawnMesh[5].height=0;m_drawnMesh[6].height=2;
+        m_drawnMesh[9].height=4;m_drawnMesh[10].height=6;
+        m_drawnMotionEnabled=TRUE;
+        const unsigned revision=weatherSurfaceRevision();
+        CHECK_EQ(surfaceFloor(10,5,1),12.f);
+        CHECK_EQ(surfaceFloor(5,10,1),15.f);
+        CHECK_EQ(surfaceFloor(16,0,1),1.f);
+        float samples[25]={};
+        samples[7]=20;
+        raiseSurfaceGrid(samples,5,0,0,20,20);
+        for (int i=0;i<25;++i)
+            CHECK_EQ(samples[i],surfaceFloor((i%5)*5,(i/5)*5,i==7 ? 20.f : 0.f));
+        CHECK_EQ(weatherSurfaceRevision(),revision);
+        CHECK_EQ(m_drawnMesh[10].height,6.f);
+    }
     void checkSyntheticSkirtPolicy() {
         WaterPolygonForDraw authored;authored.river=FALSE;authored.riverStart=0;authored.owner=1;
         authored.points={{0,0,7},{100,0,7},{100,100,7},{0,100,7}};
@@ -7107,6 +7338,15 @@ TEST(water_synthetic_skirts_preserve_authored_optical_and_detail_policy)
     TheWaterTransparency=newInstance(WaterTransparencySetting);
     {LiveWaterStyleProbe water;water.checkSyntheticSkirtPolicy();}
     ((WaterTransparencySetting*)TheWaterTransparency.getNonOverloadedPointer())->deleteInstance();
+    TheWaterTransparency=saved;
+}
+
+TEST(cloud_floor_reads_river_and_flood_snapshots_without_mutating_them)
+{
+    boot();
+    WaterTransparencySetting *saved=(WaterTransparencySetting*)TheWaterTransparency.getNonOverloadedPointer();
+    TheWaterTransparency=newInstance(WaterTransparencySetting);
+    {LiveWaterStyleProbe water;water.checkCloudFloor();}
     TheWaterTransparency=saved;
 }
 
@@ -7817,7 +8057,7 @@ public:
         m_modernWaveSourceLevel=level;
         // A selected source is insufficient when its current terrain/depth preparation fails.
         if(failPreparation)m_modernHeightWidth=1;
-        return prepareModernWaterMedium(field,level);
+        return prepareModernWaterMedium(field,level,nullptr);
     }
 	void changeStyle() { m_useModernWater=TRUE;synchronizeWaterStyle(); }
 	void changeWaterPolygons() {
@@ -7906,6 +8146,30 @@ TEST(water_full_mirror_admits_only_hybrid_modern_map_water)
     TheWaterTransparency=saved;
 }
 #endif
+
+TEST(water_quality_matches_preload_before_first_fft_and_keeps_allocation_fallback)
+{
+	using namespace WaterPerformanceSettings;
+	const auto saved = Applied();
+	Applied() = Configuration{};
+
+	// A reloaded flood grid and spillway can be the only visible water.
+	// Neither prepares an ocean before looking up its preloaded pixel program.
+	Apply(false, 1, Simple, 0, 2);
+	CHECK_EQ(Applied().activeFftResolution, 128u);
+
+	// A later FFT draw can retain an older ocean if the new allocation fails.
+	Applied().activeFftResolution = 64;
+	Apply(true, 1, Full);
+	CHECK_EQ(Applied().requestedFftResolution, 128u);
+	CHECK_EQ(Applied().activeFftResolution, 64u);
+
+	Apply(true, 2, Full);
+	CHECK_EQ(Applied().activeFftResolution, 256u);
+	Apply(true, 0, Full);
+	CHECK_EQ(Applied().activeFftResolution, 64u);
+	Applied() = saved;
+}
 
 TEST(water_quality_keeps_scene_depth_independent_of_colour_demand)
 {

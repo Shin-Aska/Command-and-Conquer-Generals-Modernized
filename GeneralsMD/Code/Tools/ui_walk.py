@@ -130,11 +130,16 @@ SCREENS = {
     "classic": dict(args=["-skirmishlobby"], nav=[]),
     "advanced": dict(args=["-skirmishlobby"], nav=[SKIRMISH + "TabAdvancedRules"],
                      reopen=SKIRMISH + "TabAdvancedRules", accept=SKIRMISH + "ButtonAdvancedClose", parts_only=True,
-                     escape_after=SKIRMISH + "ComboBoxHandicap0",
+                     escape_after=(SKIRMISH + "ComboBoxHandicap0", SKIRMISH + "SliderSimulationTickRate"),
                      checked_if_nonzero={SKIRMISH + "ComboBoxSuperweapons": SKIRMISH + "CheckboxLimitSuperweapons"},
                      enabled_if_checked={SKIRMISH + "CheckBoxEnhancedStrategicAI": SKIRMISH + "ComboBoxAIPersona1"},
+                     independent=(SKIRMISH + "ComboBoxGameSpeed", SKIRMISH + "SliderSimulationTickRate"),
                      persist=[(SKIRMISH + "AdvancedTabMatch", SKIRMISH + "ComboBoxSuperweapons"),
                               (SKIRMISH + "AdvancedTabGameplay", SKIRMISH + "CheckBoxEnhancedAircraftFlight"),
+                              (SKIRMISH + "AdvancedTabGameplay", SKIRMISH + "CheckBoxAutoBuilding"),
+                              (SKIRMISH + "AdvancedTabGameplay", SKIRMISH + "CheckBoxRepeatProduction"),
+                              (SKIRMISH + "AdvancedTabMatch", SKIRMISH + "ComboBoxGameSpeed"),
+                              (SKIRMISH + "AdvancedTabMatch", SKIRMISH + "SliderSimulationTickRate"),
                               (SKIRMISH + "AdvancedTabPlayers", SKIRMISH + "CheckBoxEnhancedStrategicAI"),
                               (SKIRMISH + "AdvancedTabPlayers", SKIRMISH + "ComboBoxHandicap0")]),
     "ds": dict(args=[], nav=["MainMenu.wnd:ButtonSinglePlayer", "MainMenu.wnd:ButtonMods",
@@ -147,6 +152,7 @@ SCREENS = {
                     persist=[("OptionsMenu.wnd:TabControls", "OptionsMenu.wnd:CheckCameraShake"),
                              ("OptionsMenu.wnd:TabControls", "OptionsMenu.wnd:CheckGridBuild"),
                              ("OptionsMenu.wnd:TabInterface", "OptionsMenu.wnd:ComboBoxHealthBars"),
+                             ("OptionsMenu.wnd:TabInterface", "OptionsMenu.wnd:ComboBoxSelectionOutlines"),
                              ("OptionsMenu.wnd:TabControls", "OptionsMenu.wnd:SliderScrollSpeed")]),
     # the login against a server nobody answers comes up under a "could not connect" box: OK it first
     "online": dict(args=["-online", "127.0.0.1:1", "-onlinelogin"], nav=["MessageBox.wnd:ButtonOk"]),
@@ -1100,16 +1106,53 @@ class Walk(object):
         after = settle(self.game)
         return w.get("v"), named(after).get(name, {}).get("v")
 
+    def check_saved_timing(self, values, tab):
+        """Reopening Advanced reuses the controls. A new room reads Skirmish.ini."""
+        row, slider = values
+        speeds = (50, 100, 125, 150, 200)
+        if row not in range(len(speeds)) or slider not in range(15, 61):
+            self.record("Skirmish.ini timing", "lost", "missing speed or tick control", [leaf(tab)])
+            return
+        expected = (str(speeds[row]), str(slider))
+        path = os.path.join(self.game.userdir, "Skirmish.ini")
+        try:
+            with open(path, encoding="latin1") as f:
+                prefs = dict(re.findall(r"^(\w+) *= *(.*)$", f.read(), re.M))
+        except OSError as exc:
+            self.record("Skirmish.ini timing", "lost", str(exc), [leaf(tab)])
+            return
+        saved = (prefs.get("GameSpeed"), prefs.get("SimulationTickRate"))
+        # A current skirmish omits SP for the default 100 percent.
+        speed = re.search(r"(?:^|;)SP=(\d+)(?:;|$)", prefs.get("SlotList", ""))
+        slot = speed.group(1) if speed else ("100" if prefs.get("SlotList") else None)
+        self.record("Skirmish.ini timing", "ok" if saved == expected and slot == expected[0] else "lost",
+                    "selected %s, saved %s, slot speed %s" % (expected, saved, slot), [leaf(tab)])
+
+    def check_lobby_speed(self, tab, row, ticks):
+        """Move the lobby slider after choosing a non-default tick rate in Advanced."""
+        spec = self.game.spec
+        speed, rate = spec["independent"]
+        self.game.send("uiclick " + spec["accept"])
+        lobby = named(settle(self.game))
+        change = self.change_value(SKIRMISH + "SliderGameSpeed")
+        self.game.click_until(spec["reopen"])
+        self.game.send("uiclick " + tab)
+        back = named(settle(self.game))
+        actual = (back.get(speed, {}).get("v"), back.get(rate, {}).get("v"))
+        passed = rate not in lobby and change and change[0] == row and change[1] != row and actual == (change[1], ticks)
+        self.record("Lobby speed preserves simulation ticks", "ok" if passed else "lost",
+                    "Advanced %s, lobby %s, Advanced %s" % ((row, ticks), change, actual), [leaf(tab)])
+
     def walk_persist(self):
         """Values set, accepted, and read back once the screen is opened again."""
         spec = self.game.spec
         for tab, name in spec.get("persist", []):
-            escape = name == spec.get("escape_after")
+            escape = name in spec.get("escape_after", ())
             label = "%s survives %s" % (leaf(name), "Escape" if escape else leaf(spec["accept"]))
             try:
                 self.reach([])
                 self.game.send("uiclick " + tab)
-                settle(self.game)
+                before = named(settle(self.game))
                 values = self.change_value(name)
                 if values is None:
                     self.record(label, "blocked", "not on the page or disabled", [leaf(tab)])
@@ -1129,6 +1172,17 @@ class Walk(object):
                 self.game.send("uiclick " + tab)
                 back = settle(self.game)
                 read = named(back).get(name, {}).get("v")
+                pair = spec.get("independent", ())
+                if name in pair:
+                    other = pair[1] if name == pair[0] else pair[0]
+                    kept = before.get(other, {}).get("v")
+                    actual = named(back).get(other, {}).get("v")
+                    self.check_saved_timing((new, kept) if name == pair[0] else (kept, new), tab)
+                    self.record("%s preserves %s" % (leaf(name), leaf(other)),
+                                "ok" if kept is not None and kept == actual else "lost",
+                                "%s -> %s" % (kept, actual), [leaf(tab)])
+                    if name == pair[1]:
+                        self.check_lobby_speed(tab, kept, new)
                 dependent = spec.get("enabled_if_checked", {}).get(name)
                 if dependent:
                     enabled = named(back).get(dependent, {}).get("e")

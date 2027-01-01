@@ -346,6 +346,8 @@ static void check_receiver_failures()
     }
 }
 
+#include "test_large_mesh_render.inc"
+
 static void check_real_sorted_queue(PosixDevice9 *device)
 {
     WW3D::Enable_Sorting(true);
@@ -399,7 +401,60 @@ static void check_real_sorted_queue(PosixDevice9 *device)
         CHECK(left==(reverse?referenceFull:referenceOverride));CHECK(right==(reverse?referenceOverride:referenceFull));
         std::printf("real sorted environment %s: left=%d right=%d references=%d/%d\n",reverse?"reversed":"forward",left,right,referenceOverride,referenceFull);
     }
-    vb->Release_Ref();ib->Release_Ref();SortingRendererClass::Deinit();
+    vb->Release_Ref();ib->Release_Ref();
+
+    // A single sorted draw spanning four output batches. Only the final two
+    // triangles have area. One corner is 65535 relative to the first vertex,
+    // which used to mark a quad. Test a large count with both source widths.
+    constexpr unsigned firstIndex=65538, triangles=65538, indexCount=firstIndex+3*triangles;
+    for(bool wide:{false,true}) {
+        const unsigned firstVertex=wide?70000:12;
+        const unsigned corner=wide?65533:1;
+        const unsigned vertexCount=corner+6;
+        vb=new SortingVertexBufferClass(firstVertex+vertexCount);
+        ib=new SortingIndexBufferClass(indexCount,wide);
+        {
+            VertexBufferClass::WriteLockClass lock(vb);
+            auto *vertices=static_cast<VertexFormatXYZNDUV2*>(lock.Get_Vertex_Array());
+            for(unsigned i=0;i<firstVertex+vertexCount;++i) vertices[i]={};
+            for(unsigned i=0;i<6;++i) {
+                auto &v=vertices[firstVertex+corner+i];
+                v.x=plane[i].x;v.y=plane[i].y;v.z=.5f;v.nz=-1;v.diffuse=0xffffffff;
+            }
+        }
+        {
+            IndexBufferClass::WriteLockClass lock(ib);
+            const auto fill=[&](auto *indices) {
+                for(unsigned i=0;i<indexCount;++i) indices[i]=firstVertex;
+                for(unsigned i=0;i<6;++i) indices[indexCount-6+i]=firstVertex+corner+i;
+            };
+            if(wide) fill(lock.Get_Index_Array32());
+            else fill(lock.Get_Index_Array());
+        }
+        for(bool sorted:{false,true}) {
+            device->Clear(0,nullptr,D3DCLEAR_TARGET|D3DCLEAR_ZBUFFER,0,1,0);
+            DX8Wrapper::Set_Vertex_Buffer(vb);DX8Wrapper::Set_Index_Buffer(ib,0);DX8Wrapper::Set_Shader(shader);
+            environment.Reset(Vector3(0,0,0),Vector3(.2f,.3f,.4f));
+            environment.Capture_Static_Lighting();environment.Pre_Render_Update(Matrix3D(1));
+            DX8Wrapper::Set_Light_Environment(&environment);
+            if(sorted) {
+                SortingRendererClass::Reset_Flush_Profile();
+                SortingRendererClass::Insert_Triangles(firstIndex,triangles,firstVertex,vertexCount);
+                SortingRendererClass::Flush();
+                unsigned entries;float sort,copy,draw;
+                SortingRendererClass::Get_Flush_Profile(entries,sort,copy,draw);
+                CHECK(entries==triangles);
+            } else {
+                apply();
+                DX8Wrapper::Draw_Triangles(firstIndex,triangles,firstVertex,vertexCount);
+            }
+            CHECK(read(16)==referenceFull);
+            CHECK(read(48)==referenceFull);
+        }
+        vb->Release_Ref();ib->Release_Ref();
+    }
+    DX8Wrapper::Set_Light_Environment(nullptr);
+    SortingRendererClass::Deinit();
 }
 
 static void check_wrapper_cache()
@@ -448,6 +503,7 @@ static void check_wrapper_cache()
     DX8Wrapper::Set_Light_Environment(nullptr);apply();CHECK(!device->Static_Lighting_Matches());
     CHECK(device->Build_Vertex_Description(description));CHECK(description.LightCount==2);
     check_real_sorted_queue(device);
+    check_large_mesh_render(device);
     DX8Wrapper::Shutdown();
 }
 

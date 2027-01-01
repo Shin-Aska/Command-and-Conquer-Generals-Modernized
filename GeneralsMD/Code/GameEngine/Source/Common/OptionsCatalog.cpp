@@ -141,6 +141,7 @@ OPTION_INT_ACCESSORS( m_renderScale )
 OPTION_INT_ACCESSORS( m_msaaLevel )
 OPTION_BOOL_ACCESSORS( m_vsync )
 OPTION_INT_ACCESSORS( m_frameRateLimit )
+OPTION_INT_ACCESSORS( m_backgroundFrameRateLimit )
 OPTION_INT_ACCESSORS( m_waterStyle )
 #if defined(__linux__) || defined(ZH_RENDERER_SDL_VULKAN)
 static Int get_m_waterReflection() { return TheGlobalData->m_waterReflection==4 ? 3 : TheGlobalData->m_waterReflection; }
@@ -154,6 +155,7 @@ static void set_m_useHardwareRayTracing(Int value) {
 OPTION_INT_ACCESSORS( m_waterReflection )
 #endif
 OPTION_BOOL_ACCESSORS( m_waterReflectionEnabled )
+OPTION_BOOL_ACCESSORS( m_floodPhysics )
 OPTION_BOOL_ACCESSORS( m_waterShoreWaveTurning )
 OPTION_BOOL_ACCESSORS( m_waterWaveFiltering )
 OPTION_INT_ACCESSORS( m_waterFftResolution )
@@ -177,12 +179,15 @@ OPTION_INT_ACCESSORS( m_healthBarColors )
 static Int get_m_hudLayout() { return HUD_LAYOUT_RETAIL; }
 static void set_m_hudLayout( Int ) { TheWritableGlobalData->m_hudLayout = HUD_LAYOUT_RETAIL; }
 OPTION_INT_ACCESSORS( m_hudPlacement )
+OPTION_INT_ACCESSORS( m_hudScale )
+OPTION_INT_ACCESSORS( m_hudAccent )
 OPTION_BOOL_ACCESSORS( m_gridKeys )
 OPTION_INT_ACCESSORS( m_hudWidth )
 OPTION_INT_ACCESSORS( m_hotkeyScheme )
 OPTION_INT_ACCESSORS( m_playerColorScheme )
 OPTION_INT_ACCESSORS( m_textLanguage )
 OPTION_BOOL_ACCESSORS( m_showOrderLines )
+OPTION_INT_ACCESSORS( m_rallyPointStyle )
 OPTION_BOOL_ACCESSORS( m_aircraftAltitudeLine )
 OPTION_BOOL_ACCESSORS( m_selectionOutlines )
 OPTION_BOOL_ACCESSORS( m_showNetBox )
@@ -207,7 +212,8 @@ OPTION_BOOL_ACCESSORS( m_teamGlow )
 OPTION_BOOL_ACCESSORS( m_waterFoam )
 OPTION_BOOL_ACCESSORS( m_underwaterClarity )
 OPTION_BOOL_ACCESSORS( m_groundFoliage )
-OPTION_BOOL_ACCESSORS( m_enhancedGrass )
+OPTION_INT_ACCESSORS( m_grassQuality )
+OPTION_BOOL_ACCESSORS( m_interactiveVegetation )
 OPTION_BOOL_ACCESSORS( m_enhancedTrees )
 OPTION_BOOL_ACCESSORS( m_leafLightingMotion )
 OPTION_BOOL_ACCESSORS( m_terrainRelief )
@@ -225,7 +231,7 @@ OPTION_BOOL_ACCESSORS( m_structureCollapse )
 OPTION_BOOL_ACCESSORS( m_smoothMotion )
 OPTION_BOOL_ACCESSORS( m_internalHdr )
 OPTION_BOOL_ACCESSORS( m_useHeatEffects )
-OPTION_BOOL_ACCESSORS( m_fullDetailAtDistance )
+OPTION_INT_ACCESSORS( m_modelDetail )
 OPTION_INT_ACCESSORS( m_shadowQuality )
 OPTION_INT_ACCESSORS( m_graphicsQuality )
 
@@ -247,6 +253,12 @@ Int frameRateLimitForLevel( Int level )
 	if( level <= 0 || level >= FRAME_RATE_LIMIT_COUNT )
 		return 0;
 	return TheFrameRateLimits[ level ];
+}
+
+Int backgroundFrameRateLimitForLevel( Int level )
+{
+	static const Int limits[ BACKGROUND_FRAME_RATE_LIMIT_COUNT ] = { 0, 60, 45, 30 };
+	return level >= 0 && level < BACKGROUND_FRAME_RATE_LIMIT_COUNT ? limits[ level ] : 0;
 }
 
 static Bool isFrameRateLimit( const OptionDef& def )
@@ -599,7 +611,7 @@ const OptionDef TheOptionCatalog[] =
 		OPTION_ENUM, APPLY_DEVICE_RESET, 0, FULLSCREEN_SCALING_COUNT - 1,
 		get_m_fullscreenScaling, set_m_fullscreenScaling },
 
-	// Per-axis 3D scale. The HUD, window and quality presets are independent of it.
+	// Per-axis 3D scale. Presets can lower it without resizing the window or HUD.
 	{ "RenderScale", OPT_WND( "SliderRenderScale" ), "GUI:RenderScale",
 		OPTION_INT, APPLY_LIVE, 50, 100,
 		get_m_renderScale, set_m_renderScale },
@@ -628,6 +640,10 @@ const OptionDef TheOptionCatalog[] =
 		OPTION_ENUM, APPLY_LIVE, 0, FRAME_RATE_LIMIT_COUNT - 1,
 		get_m_frameRateLimit, set_m_frameRateLimit },
 
+	{ "BackgroundFrameRateLimit",	OPT_WND( "ComboBoxBackgroundFrameRateLimit" ), "GUI:BackgroundFrameRateLimit",
+		OPTION_ENUM, APPLY_LIVE, 0, BACKGROUND_FRAME_RATE_LIMIT_COUNT - 1,
+		get_m_backgroundFrameRateLimit, set_m_backgroundFrameRateLimit },
+
 #if defined(__linux__) || defined(ZH_RENDERER_SDL_VULKAN)
     // The options menu validates a pending enable on the active graphics device.
     { "UseHardwareRayTracing", OPT_WND( "CheckUseHardwareRayTracing" ), "GUI:UseHardwareRayTracing",
@@ -651,6 +667,10 @@ const OptionDef TheOptionCatalog[] =
 	{ "WaterReflectionEnabled", OPT_WND( "CheckWaterReflectionEnabled" ), "GUI:WaterReflectionEnabled",
 		OPTION_BOOL, APPLY_LIVE, 0, 1,
 		get_m_waterReflectionEnabled, set_m_waterReflectionEnabled },
+
+	{ "FloodPhysics", OPT_WND( "CheckFloodPhysics" ), "GUI:FloodPhysics",
+		OPTION_BOOL, APPLY_LIVE, 0, 1,
+		get_m_floodPhysics, set_m_floodPhysics },
 
 	// Modern water publishes the profile at a frame boundary and rebuilds profile-dependent caches.
 	{ "WaterShoreWaveTurning", OPT_WND( "CheckWaterShoreWaveTurning" ), "GUI:WaterShoreWaveTurning",
@@ -717,6 +737,13 @@ const OptionDef TheOptionCatalog[] =
 		OPTION_ENUM, APPLY_SHELL_REBUILD, HUD_LAYOUT_RETAIL, HUD_LAYOUT_RETAIL,
 		get_m_hudLayout, set_m_hudLayout },
 
+	{ "HudScale", OPT_WND( "SliderHudScale" ), "GUI:HudScale",
+		OPTION_INT, APPLY_SHELL_REBUILD, 0, HUD_SCALE_COUNT - 1,
+		get_m_hudScale, set_m_hudScale },
+	{ "HudAccent", OPT_WND( "ComboBoxHudAccent" ), "GUI:HudAccent",
+		OPTION_ENUM, APPLY_LIVE, 0, HUD_ACCENT_COUNT - 1,
+		get_m_hudAccent, set_m_hudAccent },
+
 	{ "HudPlacement", OPT_WND( "ComboBoxHudPlacement" ), "GUI:HudPlacement",
 		OPTION_ENUM, APPLY_SHELL_REBUILD, 0, HUD_PLACEMENT_COUNT - 1,
 		get_m_hudPlacement, set_m_hudPlacement },
@@ -757,6 +784,10 @@ const OptionDef TheOptionCatalog[] =
 		OPTION_BOOL, APPLY_LIVE, 0, 1,
 		get_m_showOrderLines, set_m_showOrderLines },
 
+	{ "RallyPointStyle", OPT_WND( "ComboBoxRallyPointStyle" ), "GUI:RallyPointStyle",
+		OPTION_ENUM, APPLY_LIVE, 0, RALLY_POINT_STYLE_COUNT - 1,
+		get_m_rallyPointStyle, set_m_rallyPointStyle },
+
 	// The line from each aircraft in the air down to the ground under it.  Drawn fresh every frame, so
 	// the box takes it away at once.  On by default, unlike the rows around it: the owner wants it seen
 	// and left for the player who finds it noise to turn off.  No row in the quality table, it is not
@@ -765,12 +796,9 @@ const OptionDef TheOptionCatalog[] =
 		OPTION_BOOL, APPLY_LIVE, 0, 1,
 		get_m_aircraftAltitudeLine, set_m_aircraftAltitudeLine },
 
-	// The glowing ring in its owner's colour under each selected unit, and the same line round a
-	// selected building's footprint (W3DWaypointBuffer::takeSelectionRings, recordStructureOutline).
-	// Drawn fresh every frame, so the box takes them away at once.  On by default like the altitude
-	// line: the owner keeps them and leaves the player who finds them noise to turn them off.  Health
-	// bars, order lines and the order target's red flash do not ask it.  Client only, no quality row.
-	{ "SelectionOutlines",				OPT_WND( "CheckSelectionOutlines" ), "GUI:SelectionOutlines",
+	// Keep the saved yes/no preference. Classic (no) uses the selection flash and health bar.
+	// Modern (yes) adds W3DWaypointBuffer's unit rings and building outlines.
+	{ "SelectionOutlines",				OPT_WND( "ComboBoxSelectionOutlines" ), "GUI:SelectionOutlines",
 		OPTION_BOOL, APPLY_LIVE, 0, 1,
 		get_m_selectionOutlines, set_m_selectionOutlines },
 
@@ -920,9 +948,13 @@ const OptionDef TheOptionCatalog[] =
 		OPTION_BOOL, APPLY_LIVE, 0, 1,
 		get_m_groundFoliage, set_m_groundFoliage },
 
-	{ "EnhancedGrass",						OPT_WND( "CheckEnhancedGrass" ), "GUI:EnhancedGrass",
+	{ "EnhancedGrass",						OPT_WND( "ComboBoxEnhancedGrass" ), "GUI:EnhancedGrass",
+		OPTION_ENUM, APPLY_LIVE, GRASS_OFF, GRASS_QUALITY_COUNT - 1,
+		get_m_grassQuality, set_m_grassQuality },
+
+	{ "InteractiveVegetation",		OPT_WND( "CheckInteractiveVegetation" ), "GUI:InteractiveVegetation",
 		OPTION_BOOL, APPLY_LIVE, 0, 1,
-		get_m_enhancedGrass, set_m_enhancedGrass },
+		get_m_interactiveVegetation, set_m_interactiveVegetation },
 
 	{ "EnhancedTrees",						OPT_WND( "CheckEnhancedTrees" ), "GUI:EnhancedTrees",
 		OPTION_BOOL, APPLY_LIVE, 0, 1,
@@ -1030,14 +1062,9 @@ const OptionDef TheOptionCatalog[] =
 		OPTION_BOOL, APPLY_LIVE, 0, 1,
 		get_m_useHeatEffects, set_m_useHeatEffects },
 
-	// The rebuilt models switch to lighter levels of detail as they grow small on the screen
-	// (chooseLODByScreenSize in W3DScene.cpp, every frame); on, every model draws its full level at any
-	// distance.  Retail models have one level and Classic graphics mounts no other, so neither changes.
-	// No sim reads it.  On Options > Display, in the Models group beside Detailed Models: every column of
-	// Graphics and Effects is full.
-	{ "FullDetailAtDistance",			OPT_WND( "CheckFullDetailAtDistance" ), "GUI:FullDetailAtDistance",
-		OPTION_BOOL, APPLY_LIVE, 0, 1,
-		get_m_fullDetailAtDistance, set_m_fullDetailAtDistance },
+	{ "ModelDetail", OPT_WND( "ComboBoxModelDetail" ), "GUI:ModelDetail",
+		OPTION_ENUM, APPLY_LIVE, 0, 4,
+		get_m_modelDetail, set_m_modelDetail },
 
 	// The size of the sun's depth map.  The shadow pass asks for it every frame and the backend makes
 	// the map again when the size changes, so a new level shows on the next frame.  On Options >
@@ -1073,23 +1100,18 @@ const Int TheOptionCatalogCount = (sizeof( TheOptionCatalog ) / sizeof( TheOptio
 //-----------------------------------------------------------------------------
 // The Performance / Quality slider, described in OptionsCatalog.h.
 //
-// Rows run from the cheapest setting to the dearest, and a row's values climb from step 0 to step
-// 10: the column a row first rises in is where the slider starts paying for it.  A column is what the
-// menu fills in, and saves: a preset named in Options.ini or picked for a first run sets only the
-// GameLOD fields (applyGraphicsQualityStep), so a row with no line stays at GlobalData's off.  costMs is the one
-// place the price is written down: Direct3D 11 GPU milliseconds a frame saved by turning that one
-// setting from its best to its cheapest with everything else at its best, in a 900 unit four-army
-// fight at 1920x1080 on a GeForce RTX 2060 (2026-10-25).  Anything under the 0.15 ms the baselines
-// wandered by is written 0.  The detail presets sit on steps 0, 4, 7 and 10, so the column under
-// Low, Medium, High or Ultra is that preset.
+// Low, Medium, High and Ultra are steps 0, 4, 7 and 10. Some water controls list their
+// best option first, so the entry numbers for those rows decrease as quality rises.
+// The menu fills in a column and saves the player's choices on Accept. Older Modern
+// High and Ultra profiles pick up the current column once when the presets change.
 //
-// The free rows all come on by step 3, except those that draw into the sun's shadow map: they come
-// on with cast shadows at step 5, since the map is not drawn without them.  Never Lower Detail is
-// free on a card that holds its frame rate and is what saves one that does not, so it waits for
-// Ultra. The slider leaves controls locked by the current device or graphics mode alone.
+// costMs records the savings from lowering one setting with the rest at maximum
+// in a 900-unit, four-army fight at 1920x1080 on a GeForce RTX 2060 (Direct3D 11,
+// 2026-10-25). Zero includes unmeasured settings and differences below 0.15 ms.
+// The slider leaves controls locked by the current device or graphics mode alone.
 //
-// The nine looks of 2026-10-31 all rise above High, so High stays the picture the Classic box's
-// untick has always given.  Their costs are GPU means past frame 600, on against off in two pairs on
+// The effects added on 2026-10-31 start above High.
+// Their costs are GPU means past frame 600, on against off in two pairs on
 // trailer chaos (water splashes on constant shelling), rows under 0.15 ms again written 0.  Weather
 // and Atmosphere change a map's mood, and Atmosphere, Firelight and StructureCollapse still carry
 // faults listed in docs/plans/TODO.md, so those three wait for Ultra.
@@ -1099,10 +1121,16 @@ const Int TheOptionCatalogCount = (sizeof( TheOptionCatalog ) / sizeof( TheOptio
 //-----------------------------------------------------------------------------
 const Int TheGraphicsQualityAnchors[] = { 0, 4, 7, 10 };
 
+Int maxGraphicsQualityStep( Bool classic )
+{
+	return TheGraphicsQualityAnchors[STATIC_GAME_LOD_ULTRA] - (classic ? 1 : 0);
+}
+
 const GraphicsQualityRow TheGraphicsQualityTable[] =
 {
 	// control, cost, step:			 0     1     2     3     4     5     6     7     8     9    10
-	{ "ComboBoxLightingStyle",	0.0f,  {    0,    1,    1,    1,    1,    1,    1,    1,    1,    1,    1 } },
+	{ "SliderRenderScale",			0.0f,  {   65,   65,   70,   70,   75,   85,   90,  100,  100,  100,  100 } },
+	{ "ComboBoxLightingStyle",	0.0f,  {    1,    1,    1,    1,    1,    1,    1,    1,    1,    1,    1 } },
 	{ "CheckGroundLighting",		0.0f,  {    0,    1,    1,    1,    1,    1,    1,    1,    1,    1,    1 } },
 	{ "CheckSmoothWater",				0.0f,  {    0,    1,    1,    1,    1,    1,    1,    1,    1,    1,    1 } },
 	{ "CheckCloudShadows",			0.0f,  {    0,    1,    1,    1,    1,    1,    1,    1,    1,    1,    1 } },
@@ -1123,23 +1151,21 @@ const GraphicsQualityRow TheGraphicsQualityTable[] =
 	{ "CheckInternalHdr",				0.0f,  {    0,    0,    0,    0,    0,    0,    0,    0,    1,    1,    1 } },
 	{ "CheckHemiAmbient",				0.0f,  {    0,    0,    0,    0,    0,    0,    0,    0,    1,    1,    1 } },
 	{ "CheckStructureCollapse",	0.0f,  {    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    1 } },
-	// Each vegetation layer can be switched independently. Ultra enables all four.
+	{ "CheckInteractiveVegetation",	0.0f,  {    0,    0,    0,    0,    0,    0,    0,    1,    1,    1,    1 } },
 	{ "CheckGroundFoliage",			0.0f,  {    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    1 } },
-	{ "CheckEnhancedGrass",			0.0f,  {    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    1 } },
-	{ "CheckEnhancedTrees",			0.0f,  {    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    1 } },
+	{ "ComboBoxEnhancedGrass",		0.0f,  {    0,    0,    0,    0,    1,    1,    1,    2,    2,    2,    3 } },
+	{ "CheckEnhancedTrees",			0.0f,  {    0,    0,    0,    0,    0,    0,    0,    1,    1,    1,    1 } },
 	{ "CheckLeafLightingMotion",		0.0f,  {    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    1 } },
 	// a prototype of 2026-11-27, so above High until the owner has played it.  Scene GPU means, two
 	// pairs at 1920x1080 windowed -noFPSLimit, RTX 2060: Golden Oasis 1.445 off, 1.372 on; Alpine
 	// Assault 0.696 off, 0.722 on, inside the baselines' wander
 	{ "CheckTerrainRelief",			0.0f,  {    0,    0,    0,    0,    0,    0,    0,    0,    1,    1,    1 } },
-	{ "ComboBoxTextureFilter",	0.1f,  {    0,    1,    2,    2,    2,    2,    2,    2,    2,    2,    2 } },
+	{ "ComboBoxTextureFilter",	0.1f,  {    1,    1,    2,    2,    2,    2,    2,    2,    2,    2,    2 } },
 	{ "ComboBoxBloom",					0.1f,  {    0,    1,    2,    2,    2,    2,    2,    2,    2,    2,    BLOOM_LEVEL_COUNT - 1 } },
-	{ "SliderAnisotropy",				0.1f,  {    2,    4,    8,   16,   16,   16,   16,   16,   16,   16,   16 } },
+	{ "SliderAnisotropy",				0.1f,  {    2,    4,    4,    8,    8,    8,   16,   16,   16,   16,   16 } },
 	{ "CheckParticleShadows",		0.15f, {    0,    0,    0,    0,    0,    0,    0,    1,    1,    1,    1 } },
-	// 1.81 against 1.98 ms GPU in two pairs on the sweep's fight from a far camera (2026-11-21,
-	// experiments/proofs/2026-11-21/lod-bridges/cost.ps1); the lighter levels are what a slow card's far
-	// camera is saved by, so it waits for Ultra
-	{ "CheckFullDetailAtDistance", 0.15f, {   0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    1 } },
+	// Full Geometry (4) is an explicit override, even the highest preset uses adaptive detail.
+	{ "ComboBoxModelDetail", 0.15f, { 0, 0, 0, 1, 1, 1, 2, 2, 2, 2, 3 } },
 	{ "LowResSlider",						0.2f,  {    1,    2,    2,    2,    2,    2,    2,    2,    2,    2,    2 } },
 	{ "CheckPropShadows",				0.2f,  {    0,    0,    0,    0,    0,    0,    1,    1,    1,    1,    1 } },
 	{ "CheckWaterSplashes",			0.2f,  {    0,    0,    0,    0,    0,    0,    0,    0,    1,    1,    1 } },
@@ -1171,14 +1197,19 @@ const GraphicsQualityRow TheGraphicsQualityTable[] =
 #if defined(__linux__) || defined(ZH_RENDERER_SDL_VULKAN)
 	{ "CheckUseHardwareRayTracing",   0.0f, {  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  1 } },
 #endif
-	{ "ComboBoxWaterStyle",           0.0f, {  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  1 } },
-	{ "ComboBoxWaterReflection",      0.0f, {  0,  0,  0,  0,  0,  1,  1,  2,  2,  2,  WATER_REFLECTION_COUNT - 1 } },
+	// Modern water at every step in Modern graphics. Shading divides the scaled scene
+	// dimensions by four, two or one. Wave simulation resolution is a separate choice.
+	{ "ComboBoxWaterStyle",				0.0f, {    1,    1,    1,    1,    1,    1,    1,    1,    1,    1,    1 } },
+	{ "ComboBoxWaterShadingResolution",	0.0f, {    2,    2,    2,    2,    2,    1,    1,    1,    1,    0,    0 } },
+	// High and Ultra use Hybrid (2). Path Tracing remains a manual choice.
+	{ "ComboBoxWaterReflection",			0.0f, {    0,    0,    0,    0,    0,    1,    1,    2,    2,    2,    2 } },
 	{ "CheckUnderwaterClarity",       0.0f, {  0,  0,  0,  0,  0,  0,  0,  1,  1,  1,  1 } },
-	{ "CheckWaterReflectionEnabled",		0.0f, {    0,    0,    0,    0,    1,    1,    1,    1,    1,    1,    1 } },
+	{ "CheckWaterReflectionEnabled",		0.0f, {    0,    0,    0,    0,    0,    0,    1,    1,    1,    1,    1 } },
 	{ "ComboBoxWaterRefractionQuality",	0.0f, {    1,    1,    1,    1,    1,    1,    0,    0,    0,    0,    0 } },
+	{ "CheckFloodPhysics",				0.0f, {    0,    0,    0,    0,    0,    0,    0,    1,    1,    1,    1 } },
 	// RTX 4060, 1920x1080, USA2/SWANGLE: baseline 11.85/6.09 ms; nomips alone
 	// 11.10/5.63 ms (-6/-8%); noshore alone 9.34/5.12 ms (-21/-16%).
-	{ "CheckWaterShoreWaveTurning",		0.0f, {    0,    0,    0,    0,    1,    1,    1,    1,    1,    1,    1 } },
+	{ "CheckWaterShoreWaveTurning",		0.0f, {    0,    0,    0,    0,    0,    1,    1,    1,    1,    1,    1 } },
 	{ "CheckWaterWaveFiltering",			0.0f, {    0,    0,    0,    0,    0,    0,    0,    1,    1,    1,    1 } },
 	{ "ComboBoxWaterFftResolution",			0.0f, {    0,    0,    0,    0,    1,    1,    1,    2,    2,    2,    2 } },
 	{ "ComboBoxWaterReflectionDetail",	0.0f, {    0,    0,    0,    0,    0,    0,    0,    1,    1,    1,    1 } },
@@ -1196,6 +1227,36 @@ const GraphicsQualityRow *findGraphicsQualityRow( const char *control )
 	return NULL;
 }
 
+GraphicsPresetSampling graphicsPresetSampling( Int step, Int width, Int height, Bool classic )
+{
+	GraphicsPresetSampling sampling = {
+		findGraphicsQualityRow("ComboBoxMSAA")->values[step],
+		findGraphicsQualityRow("ComboBoxWaterShadingResolution")->values[step]
+	};
+	if( classic || step <= TheGraphicsQualityAnchors[STATIC_GAME_LOD_MEDIUM] )
+		return sampling;
+
+	// High and Ultra render at native resolution. Use the same bands between
+	// anchors so moving the slider right never reduces either sampling setting.
+	const Int64 pixels = Int64(width) * height;
+	const Int band = pixels <= 2500000 ? 0 : pixels <= 4200000 ? 1 : pixels <= 6000000 ? 2 : 3;
+	// Each band steps down from 8x / 4x / 2x to Off. At 4K the water
+	// targets match the dimensions used by the same presets at 1080p.
+	sampling.msaaLevel = max(0, min(3, sampling.msaaLevel) - band);
+	if( band == 3 )
+		sampling.waterShading = min(2, sampling.waterShading + 1);
+	else if( band == 2 )
+		sampling.waterShading = max(1, sampling.waterShading);
+	return sampling;
+}
+
+Int GraphicsPresetSampling::valueFor( const GraphicsQualityRow &row, Int step ) const
+{
+	if( strcmp(row.control, "ComboBoxMSAA") == 0 ) return msaaLevel;
+	if( strcmp(row.control, "ComboBoxWaterShadingResolution") == 0 ) return waterShading;
+	return row.values[step];
+}
+
 //-----------------------------------------------------------------------------
 const OptionDef *findOptionDef( const char *iniKey )
 {
@@ -1211,6 +1272,7 @@ Bool isModernWaterOption( const OptionDef& def )
 {
 	return strcmp( def.iniKey, "WaterReflection" ) == 0
 		|| strcmp( def.iniKey, "WaterReflectionEnabled" ) == 0
+		|| strcmp( def.iniKey, "FloodPhysics" ) == 0
 		|| strcmp( def.iniKey, "WaterShoreWaveTurning" ) == 0
 		|| strcmp( def.iniKey, "WaterWaveFiltering" ) == 0
 		|| strcmp( def.iniKey, "WaterFftResolution" ) == 0
@@ -1231,24 +1293,46 @@ Int clampOptionValue( const OptionDef& def, Int value )
 	return value;
 }
 
+static Int savedGraphicsQualityStep( const UserPreferences &pref )
+{
+	const auto lod = pref.find("StaticGameLOD");
+	const Int level = lod == pref.end() ? STATIC_GAME_LOD_CUSTOM : GameLODManager::getStaticGameLODIndex(lod->second);
+	if( level >= STATIC_GAME_LOD_LOW && level < STATIC_GAME_LOD_CUSTOM )
+		return TheGraphicsQualityAnchors[level];
+	if( level == STATIC_GAME_LOD_CUSTOM && pref.find("GraphicsQuality") != pref.end() )
+		return clampOptionValue(*findOptionDef("GraphicsQuality"), pref.getInt("GraphicsQuality", 0));
+	return -1;
+}
+
 //-----------------------------------------------------------------------------
 /** Read one stored string.
 	*
 	* The option getters this replaces tested `strcasecmp(s, "yes") == 0` and called everything else
 	* false, so a hand-edited `ZoomToCursor = true` silently did nothing.  UserPreferences::getBool
 	* has always been the lenient one; the catalog follows it.  Writing still produces "yes"/"no". */
-static Int parseOptionValue( const OptionDef& def, const AsciiString& stored )
+static Int parseOptionValue( const OptionDef& def, const AsciiString& stored, const UserPreferences& pref )
 {
 	if( def.kind == OPTION_BOOL )
 	{
+		Int value = 0;
+		parseOptionText(def, stored.str(), &value);
+		return value;
+	}
+
+	if( strcmp(def.iniKey, "EnhancedGrass") == 0 )
+	{
+		// Only the old checkbox wrote words. Numeric 0 and 1 now mean Off and Low.
 		const char *s = stored.str();
-		const Bool on = strcasecmp( s, "yes" ) == 0
-									|| strcasecmp( s, "true" ) == 0
-									|| strcasecmp( s, "on" ) == 0
-									|| strcasecmp( s, "y" ) == 0
-									|| strcasecmp( s, "t" ) == 0
-									|| strcasecmp( s, "1" ) == 0;
-		return on ? 1 : 0;
+		if( !strcasecmp(s, "yes") || !strcasecmp(s, "true") || !strcasecmp(s, "on")
+			|| !strcasecmp(s, "y") || !strcasecmp(s, "t") ) return GRASS_HIGH;
+		if( !strcasecmp(s, "no") )
+		{
+			// High used to save "no" and supply grass through Interactive Vegetation.
+			const Int step = savedGraphicsQualityStep(pref);
+			const OptionDef &interactive = *findOptionDef("InteractiveVegetation");
+			const Int inherited = step < 0 ? 0 : inheritedQualityRow(interactive)->values[step];
+			return savedOptionValue(pref, interactive, inherited) ? GRASS_MEDIUM : GRASS_OFF;
+		}
 	}
 
 	if( strcmp( def.iniKey, "RenderScale" ) == 0 )
@@ -1258,6 +1342,15 @@ static Int parseOptionValue( const OptionDef& def, const AsciiString& stored )
 		if( end == stored.str() || *end != '\0' ) return RenderScale::Native;
 		if( percent < def.lo || percent > def.hi ) return percent < def.lo ? def.lo : def.hi;
 		return RenderScale::Normalize((Int)percent);
+	}
+	if( strcmp( def.iniKey, "HudScale" ) == 0 )
+	{
+		char *end;
+		const long percent = strtol( stored.str(), &end, 10 );
+		if( end == stored.str() || *end != '\0' || percent <= 0 ) return 0;
+		// Early 1.3.0 builds stored positions 1..6 for 75% through 100%.
+		if( percent <= 6 ) return hudScalePosition( 70 + 5 * (Int)percent );
+		return hudScalePosition( percent > HUD_SCALE_MAX ? HUD_SCALE_MAX : (Int)percent );
 	}
 	if( strcmp( def.iniKey, "WaterFftResolution" ) == 0 )
 	{
@@ -1298,6 +1391,19 @@ Bool parseOptionText( const OptionDef& def, const char *text, Int *value )
 
 	char *end;
 	const long number = strtol( text, &end, 10 );
+	if( strcmp( def.iniKey, "HudScale" ) == 0 )
+	{
+		if( strcasecmp( text, "auto" ) == 0 )
+		{
+			*value = 0;
+			return TRUE;
+		}
+		if( end == text || *end != '\0' || (number != 0 &&
+			(number < HUD_SCALE_MIN || number > HUD_SCALE_MAX || number % HUD_SCALE_STEP != 0)) )
+			return FALSE;
+		*value = hudScalePosition( (Int)number );
+		return TRUE;
+	}
 	if( end == text || *end != '\0' || number < def.lo || number > def.hi )
 		return FALSE;
 
@@ -1314,7 +1420,10 @@ AsciiString formatOptionValue( const OptionDef& def, Int value )
 
 	AsciiString out;
 	const Int bounded = clampOptionValue( def, value );
-	out.format( "%d", strcmp( def.iniKey, "WaterFftResolution" ) == 0 ? (64 << bounded) : bounded );
+	if( strcmp( def.iniKey, "HudScale" ) == 0 )
+		out.format( "%d", bounded == 0 ? 0 : hudScalePercent( bounded ) );
+	else
+		out.format( "%d", strcmp( def.iniKey, "WaterFftResolution" ) == 0 ? (64 << bounded) : bounded );
 	return out;
 }
 
@@ -1359,22 +1468,127 @@ static Int graphicsQualityOptionIndex( const GraphicsQualityRow &row )
 	return -1;
 }
 
+// Version the preset definitions independently of game releases.
+static const Int GRAPHICS_PRESET_VERSION = 2;
+
+void markGraphicsPresetCurrent( UserPreferences &pref )
+{
+	if( pref.getInt("GraphicsPresetVersion", 0) < GRAPHICS_PRESET_VERSION )
+		pref.setInt("GraphicsPresetVersion", GRAPHICS_PRESET_VERSION);
+}
+
+Bool upgradeGraphicsPreset( UserPreferences &pref )
+{
+	const Int version = pref.getInt("GraphicsPresetVersion", 0);
+	if( TheGlobalData->m_classicGraphics || version >= GRAPHICS_PRESET_VERSION )
+		return FALSE;
+
+	// Only the saved selection opts in. A Custom profile can have the same slider
+	// position and even the same individual values as an old named preset.
+	const auto selected = pref.find("StaticGameLOD");
+	if( selected == pref.end() ) return FALSE;
+	const Int level = GameLODManager::getStaticGameLODIndex(selected->second);
+	if( level != STATIC_GAME_LOD_HIGH && level != STATIC_GAME_LOD_ULTRA ) return FALSE;
+
+	const Int step = TheGraphicsQualityAnchors[level];
+	// Version 2 only changes High's trees. Preserve every other saved choice.
+	if( version == 1 )
+	{
+		if( level != STATIC_GAME_LOD_HIGH ) return FALSE;
+		const OptionDef &trees = *findOptionDef("EnhancedTrees");
+		const Int value = findGraphicsQualityRow("CheckEnhancedTrees")->values[step];
+		trees.set(value);
+		pref[trees.iniKey] = formatOptionValue(trees, value);
+		markGraphicsPresetCurrent(pref);
+		return TRUE;
+	}
+
+	const auto sampling = graphicsPresetSampling(step, TheGlobalData->m_xResolution, TheGlobalData->m_yResolution, FALSE);
+	for( Int i = 0; i < TheGraphicsQualityTableCount; ++i )
+	{
+		const GraphicsQualityRow &row = TheGraphicsQualityTable[i];
+		const Int entry = sampling.valueFor(row, step);
+		if( entry < 0 ) continue;
+		// The building marker is saved directly by Options, outside the catalog.
+		if( strcmp(row.control, "CheckBehindBuilding") == 0 )
+		{
+			TheWritableGlobalData->m_enableBehindBuildingMarkers = entry != 0;
+			pref["BuildingOcclusion"] = entry ? "yes" : "no";
+			continue;
+		}
+		const Int index = graphicsQualityOptionIndex(row);
+		if( index < 0 ) continue; // GameLODManager applies the named level's own fields.
+		const OptionDef &def = TheOptionCatalog[index];
+		if( (strcmp(def.iniKey,"FloodPhysics") == 0 || strcmp(def.iniKey,"EnhancedGrass") == 0
+				|| strcmp(def.iniKey,"ModelDetail") == 0)
+			&& pref.find(def.iniKey) != pref.end() ) continue;
+		const Int value = def.kind == OPTION_ENUM ? optionValueForEntry(def, entry) : entry;
+		def.set(value);
+		pref[def.iniKey] = formatOptionValue(def, value);
+	}
+	TheWritableGlobalData->m_graphicsQuality = step;
+	pref.setInt("GraphicsQuality", step);
+	markGraphicsPresetCurrent(pref);
+	return TRUE;
+}
+
+void saveCustomDetailPreferences( UserPreferences &pref )
+{
+	// GameLOD supplies these values for named presets. Its legacy preference
+	// readers expect yes/no, and ExtraAnimations is the inverse of draw module LOD.
+	const GlobalData &data = *TheGlobalData;
+	pref["StaticGameLOD"] = "Custom";
+	pref.setInt("TextureReduction", max(0, data.m_textureReductionFactor));
+	pref.setInt("MaxParticleCount", data.m_maxParticleCount);
+	pref["UseShadowVolumes"] = data.m_useShadowVolumes ? "yes" : "no";
+	pref["UseShadowDecals"] = data.m_useShadowDecals ? "yes" : "no";
+	pref["UseLightMap"] = data.m_useLightMap ? "yes" : "no";
+	pref["ShowSoftWaterEdge"] = data.m_showSoftWaterEdge ? "yes" : "no";
+	pref["ExtraAnimations"] = data.m_useDrawModuleLOD ? "no" : "yes";
+	pref["TreeSway"] = data.m_useTreeSway ? "yes" : "no";
+	pref["DynamicLOD"] = data.m_enableDynamicLOD ? "yes" : "no";
+	pref["ShowTrees"] = data.m_useTrees ? "yes" : "no";
+}
+
+static const GraphicsQualityRow *graphicsQualityRowForOption( const OptionDef &def )
+{
+	const char *name = def.widgetName ? strrchr( def.widgetName, ':' ) : NULL;
+	return name ? findGraphicsQualityRow( name + 1 ) : NULL;
+}
+
+const GraphicsQualityRow *inheritedQualityRow( const OptionDef &def )
+{
+	if( strcmp(def.iniKey, "InteractiveVegetation") && strcmp(def.iniKey, "EnhancedGrass") && strcmp(def.iniKey, "FloodPhysics")
+		&& strcmp(def.iniKey, "ModelDetail") )
+		return NULL;
+	return graphicsQualityRowForOption(def);
+}
+
+Bool graphicsOptionLockedInMatch( const OptionDef &def )
+{
+	// Newly created drawables would pick up different lighting or shadows from
+	// those already on the map. Switching graphics mode changes these too.
+	if( def.apply == APPLY_NEXT_MAP ) return graphicsQualityRowForOption(def) != NULL;
+	// Smoke also affects the live particle cap, but the particle templates
+	// for both effects are fixed when the particle manager starts.
+	return strcmp(def.iniKey, "ClassicGraphics") == 0
+		|| strcmp(def.iniKey, "Smoke") == 0 || strcmp(def.iniKey, "ParticleBounce") == 0;
+}
+
 //-----------------------------------------------------------------------------
 Int classicGraphicsValue( const OptionDef &def )
 {
-	// The water surface is selected separately. Its additional settings are dormant
-	// in Classic, including the shading resolution which is independent of presets.
+	// The Modern water controls are dormant in Classic.
 	if( isModernWaterOption( def ) ) return 0;
-	if( !def.widgetName || !*def.widgetName ) return -1;
-	const char *name = strrchr( def.widgetName, ':' );
-	const GraphicsQualityRow *row = name ? findGraphicsQualityRow( name + 1 ) : NULL;
+	const GraphicsQualityRow *row = graphicsQualityRowForOption(def);
 	if( !row || row->values[0] < 0 ) return -1;
 
 	// These also affect the original renderer or the original particle systems.
 	if( strcmp( def.iniKey, "HeatHaze" ) == 0 || strcmp( def.iniKey, "AircraftSurfaceEffects" ) == 0
 		|| strcmp( def.iniKey, "MSAA" ) == 0 || strcmp( def.iniKey, "TextureFilter" ) == 0
-		|| strcmp( def.iniKey, "Anisotropy" ) == 0 ) return -1;
-	return row->values[0];
+		|| strcmp( def.iniKey, "Anisotropy" ) == 0 || strcmp( def.iniKey, "RenderScale" ) == 0 ) return -1;
+	// Classic uses original lighting and water even when Low enables the Modern versions.
+	return 0;
 }
 
 Bool graphicsQualityRowIsReforged( const GraphicsQualityRow &row )
@@ -1386,7 +1600,16 @@ Bool graphicsQualityRowIsReforged( const GraphicsQualityRow &row )
 Int savedOptionValue( const UserPreferences &pref, const OptionDef &def, Int fallback )
 {
 	const auto value = pref.find( AsciiString( def.iniKey ) );
-	return value == pref.end() ? fallback : parseOptionValue( def, value->second );
+	return value == pref.end() ? fallback : parseOptionValue( def, value->second, pref );
+}
+
+Int savedModernOptionValue( const UserPreferences &pref, const OptionDef &def, Bool wasClassic )
+{
+	// applyGraphicsMode leaves the water settings intact. For effects it forced off,
+	// a missing key reloads the original default (e.g. Medium shadows), even if the
+	// player's new choice happens to match the live Classic value.
+	const Bool forced = wasClassic && !isModernWaterOption(def) && strcmp(def.iniKey, "WaterStyle") != 0;
+	return savedOptionValue( pref, def, forced ? optionDefaultValue(def) : def.get() );
 }
 
 //-----------------------------------------------------------------------------
@@ -1408,6 +1631,15 @@ void loadOptionsFromPreferences( UserPreferences& pref )
 		TheOptionDefaultsOwner = TheGlobalData;
 		for( Int i = 0; i < TheOptionCatalogCount; ++i )
 			TheOptionDefaults[ i ] = TheOptionCatalog[ i ].get();
+	}
+
+	// Keep a saved full-detail override. A new choice always wins over the retired checkbox.
+	if( pref.find("ModelDetail") == pref.end() && pref.find("FullDetailAtDistance") != pref.end() )
+	{
+		const Int step = savedGraphicsQualityStep(pref);
+		const auto *row = findGraphicsQualityRow("ComboBoxModelDetail");
+		pref.setInt("ModelDetail", pref.getBool("FullDetailAtDistance", FALSE) ? 4 :
+			(step < 0 ? 2 : row->values[step]));
 	}
 
 	// Migrate each missing control separately. Explicit new keys win regardless
@@ -1437,15 +1669,31 @@ void loadOptionsFromPreferences( UserPreferences& pref )
 		if( it == pref.end() )
 			continue;	// no key, so keep whatever GameData.ini's default put in GlobalData
 
-		def.set( parseOptionValue( def, it->second ) );
+		def.set( parseOptionValue( def, it->second, pref ) );
 	}
+	// Older profiles may lack individual effects. Use the same column as the
+	// menu, including Custom. Keep explicit choices independent of one another.
+	if( !TheGlobalData->m_classicGraphics )
+	{
+		const Int step = savedGraphicsQualityStep(pref);
+		if( step >= 0 )
+		{
+			for( Int i = 0; i < TheOptionCatalogCount; ++i )
+			{
+				const auto &def = TheOptionCatalog[i];
+				if( const auto *row = inheritedQualityRow(def); row && pref.find(def.iniKey) == pref.end() )
+					def.set(row->values[step]);
+			}
+		}
+	}
+
 	// Older profiles could enable either effect independently. Preserve either opt-in,
 	// and treat HeatEffects alone as the original player's preference.
 	const auto heat = pref.find( AsciiString( "HeatEffects" ) );
 	if( heat != pref.end() )
 	{
 		const OptionDef &def = *findOptionDef( "HeatHaze" );
-		const Int legacyHeat = parseOptionValue( def, heat->second );
+		const Int legacyHeat = parseOptionValue( def, heat->second, pref );
 		if( legacyHeat || pref.find( AsciiString( "HeatHaze" ) ) == pref.end() )
 			def.set( legacyHeat );
 	}

@@ -45,6 +45,7 @@
 #include "WW3D2/camera.h"
 #include "WW3D2/light.h"
 #include "WW3D2/dx8wrapper.h"
+#include "WW3D2/htree.h"
 #include "WW3D2/hlod.h"
 #include "WW3D2/mesh.h"
 #include "WW3D2/meshmdl.h"
@@ -60,6 +61,9 @@
 #include "Common/DrawModule.h"
 #include "W3DDevice/GameClient/W3DVolumetricShadow.h"
 #include "W3DDevice/GameClient/W3DShadow.h"
+#include "W3DDevice/GameClient/W3DModelLOD.h"
+#include "W3DDevice/GameClient/ShadowVolumeAdjacency.h"
+#include "W3DDevice/GameClient/ShadowVolumeProxy.h"
 #include "W3DDevice/GameClient/SunShadowCasterCull.h"
 #include "WW3D2/statistics.h"
 #include "Common/PerfTimer.h"
@@ -67,8 +71,6 @@
 #include "GameLogic/GameLogic.h"
 #include "WW3D2/dx8caps.h"
 #include "GameClient/Drawable.h"
-#include "wwshade/shdmesh.h"
-#include "wwshade/shdsubmesh.h"
 #include "WW3D2/camera.h"
 #include "WW3D2/dx8renderer.h"
 #include "WW3D2/dx11runtime.h"
@@ -92,9 +94,7 @@
 #include "Common/LogicThread.h"
 #include <algorithm>
 #include <cstddef>
-#if defined(__linux__) || defined(ZH_RENDERER_SDL_VULKAN)
 #include <cstring>
-#endif
 #include <vector>
 
 #ifdef _INTERNAL
@@ -126,7 +126,6 @@ static SphereClass casterSphere(RenderObjClass *robj)
 // (represented in degrees in the first number below)
 // is large enough the shadow info will be reconstructed
 const Real cosAngleToCare = cos ((0.2 * PI) / 180.0);	//1.5 degree difference
-#define MAX_SILHOUETTE_EDGES	1024	//maximum number of shadov volume sides or edges in silhoutte
 #define	SHADOW_EXTRUSION_BUFFER	0.1f		//amount to extend shadow volume beyond what's required to hit ground.
 #define AIRBORNE_UNIT_GROUND_DELTA 2.0f
 #define MAX_SHADOW_LENGTH_SCALE_FACTOR	1.0f //amount shadow can extend beyond the objects normal bounding sphere
@@ -248,10 +247,8 @@ int nShadowVertsInBuf=0;	//model vetices in vertex buffer
 int nShadowStartBatchVertex=0;
 int nShadowIndicesInBuf=0;	//model vetices in vertex buffer
 int nShadowStartBatchIndex=0;
-//EA's 4096 and 8192 held one volume of a retail model; a modded one with a few thousand edges on
-//its silhouette wanted more and was copied past the end.  A volume's indices are 16 bits from its
-//own first vertex, so 65536 vertices is the most one can use, and its triangles are half its
-//vertices (allocateShadowVolume).  A volume larger still is not drawn (RenderDynamicMeshVolume).
+// Volume vertices are compacted independently of the W3D vertex format. The stream
+// can draw all the edges of a complex silhouette in multiple index ranges.
 int SHADOW_VERTEX_SIZE=65536;
 int SHADOW_INDEX_SIZE=98304;
 
@@ -276,77 +273,23 @@ struct Geometry
 		STATE_INVISIBLE = CollisionMath::OUTSIDE,
 	};
 
-	Geometry(void) : m_verts(NULL),m_indices(NULL),m_numPolygon(0),m_numVertex(0),m_flags(0) {}
-	~Geometry(void) { Release();}
-
-	Int Create( Int numVertices, Int numPolygons )
+	Geometry() : m_numActivePolygon(0), m_numActiveVertex(0), m_flags(0), m_visibleState(STATE_UNKNOWN) {}
+	void Release()
 	{
-		if (numVertices)
-			if((m_verts=NEW Vector3[numVertices]) == 0)
-				return FALSE;
-		if (numPolygons)
-			if((m_indices=NEW UnsignedShort[numPolygons*3]) == 0)
-				return FALSE;
-		m_numPolygon=numPolygons;
-		m_numVertex=numVertices;
-		m_numActivePolygon=0;
-		m_numActiveVertex=0;
-		return TRUE;
+		m_verts.clear();
+		m_indices.clear();
+		m_numActivePolygon = m_numActiveVertex = 0;
 	}
-	void Release(void)
-	{	if (m_verts)
-		{	delete [] m_verts;
-			m_verts=NULL;
-		}
-		if (m_indices)
-		{	delete [] m_indices;
-			m_indices=NULL;
-		}
-		m_numActivePolygon=m_numPolygon=0;
-		m_numActiveVertex=m_numVertex=0;
-	}
+	// Static casters keep their data in W3DBufferManager. Only animated casters
+	// and static pool overflow retain the CPU copy for streaming.
+	std::vector<SHADOW_DYNAMIC_VOLUME_VERTEX> m_verts;
+	std::vector<UnsignedShort> m_indices;
 	Int GetFlags (void) { return m_flags;}
 	void SetFlags (Int flags) { m_flags = flags;}
-	Int GetNumPolygon (void) { return m_numPolygon;}
-	Int GetNumVertex (void)	{ return m_numVertex;}
 	Int GetNumActivePolygon (void) { return m_numActivePolygon;}
 	Int GetNumActiveVertex (void)	{ return m_numActiveVertex;}
 	Int SetNumActivePolygon (Int numPolygons) { return m_numActivePolygon=numPolygons;}
 	Int SetNumActiveVertex (Int numVertices)	{ return m_numActiveVertex=numVertices;}
-	UnsignedShort *GetPolygonIndex (long dwPolyId, short *psIndexList) const
-	{
-		*psIndexList++ = m_indices[dwPolyId*3];
-		*psIndexList++ = m_indices[dwPolyId*3+1];
-		*psIndexList++ = m_indices[dwPolyId*3+2];
-		return &m_indices[dwPolyId];
-	}
-	Int SetPolygonIndex (long dwPolyId, short *psIndexList)
-	{
-		m_indices[dwPolyId*3]=psIndexList[0];
-		m_indices[dwPolyId*3+1]=psIndexList[1];
-		m_indices[dwPolyId*3+2]=psIndexList[2];
-		return 3;
-	}
-	Vector3 *GetVertex (int dwVertId)
-	{
-		return &m_verts[dwVertId];
-	}
-	const Vector3 *SetVertex (int dwVertId, const Vector3 *pvVertex)
-	{
-		m_verts[dwVertId]=*pvVertex;
-		return 	pvVertex;
-	}
-	///Find a vertex within given range
-	Int	FindVertexInRange (Int start, Int end, Vector3 *pvVertex)
-	{
-		for (Int i=start; i<end; i++)
-		{
-			if ((m_verts[i]-*pvVertex).Length2() == 0)
-				return i;
-		}
-		return -1;
-	}
-
 	AABoxClass &getBoundingBox(void) {return m_boundingBox;}
 	void	setBoundingBox(const AABoxClass &box)	{m_boundingBox=box;}
 	void	setBoundingSphere(const SphereClass &sphere) {m_boundingSphere=sphere;}
@@ -355,10 +298,6 @@ struct Geometry
 	VisibleState	getVisibleState(void) {return m_visibleState;}
 
 private:
-	Vector3	*m_verts;
-	UnsignedShort *m_indices;
-	Int m_numPolygon;
-	Int m_numVertex;
 	Int m_numActivePolygon;	///<number of polygons filled with valid data
 	Int m_numActiveVertex;		///<number of vertices filled with valid data
 	Int	m_flags;				///<geometry attribute flags - static vs. dynamic, etc.
@@ -479,20 +418,19 @@ protected:
 #ifdef DO_TERRAIN_SHADOW_VOLUMES
 	virtual
 #endif
-	void GetPolygonIndex (long dwPolyId, short *psIndexList) const
-	{	const TriIndex *polyi=&m_polygons[dwPolyId];
-		*psIndexList++ = m_parentVerts[polyi->I];
-		*psIndexList++ = m_parentVerts[polyi->J];
-		*psIndexList++ = m_parentVerts[polyi->K];
+	void GetPolygonIndex(long face, short *indices) const
+	{
+		const TriIndex &t = m_polygons[face];
+		indices[0] = static_cast<short>(t.I);
+		indices[1] = static_cast<short>(t.J);
+		indices[2] = static_cast<short>(t.K);
 	}
 #ifdef DO_TERRAIN_SHADOW_VOLUMES
 	virtual
 #endif
 	const Vector3& GetVertex (int dwVertId) const
 	{
-		if (m_posedVerts)
-			return m_posedVerts[dwVertId];	//skin: this frame's deformed vertices
-		return m_verts[dwVertId];
+		return m_posedVerts ? m_posedVerts[dwVertId] : m_verts[m_sourceIndices[dwVertId]];
 	}
 
 	Bool isSkin (void) const { return m_isSkin;}
@@ -504,21 +442,21 @@ protected:
 		m_posedNormals = normals;
 	}
 
-	MeshClass *m_mesh;	///< W3D mesh for this geometry
-	Int m_meshRobjIndex;	///<index of this mesh within hlod robj
+	Int m_lod;              ///< authored shadow geometry level, independent of visible LOD
+	Int m_meshRobjIndex;    ///< mesh within that level, or -1 for a standalone mesh
+	Int m_visibilityIndex;  ///< matching full-detail part controls hide/show
 	const Vector3	*m_verts;		///<array of vertices
 	Vector3	*m_polygonNormals;	///<array of face normals
-	Int m_numVerts;	 ///< number of actual vertices after duplicates are removed.
-	Int m_numPolygons; ///<number of polygons in source geometry
-	const TriIndex	*m_polygons;	///<array of 3 vertex indices per face
-	UnsignedShort *m_parentVerts;	///<array of parent vertex indices for each vertex.
+	Int m_numVerts;   ///< compact stencil vertices
+	Int m_numPolygons;
+	std::vector<TriIndex> m_polygons;
+	std::vector<int> m_sourceIndices;  ///< compact vertex to original vertex, including posed skins
 	/// the neighbor info indexed by polygon id
 	PolyNeighbor *m_polyNeighbors;
 	Int m_numPolyNeighbors;  // length of m_polyNeighbors and the number of polygons
 							 // in our current geometry.
-	W3DShadowGeometry *m_parentGeometry; // mesh hierarchy containing this mesh.
 	Bool m_isSkin;	///<mesh deforms with the skeleton, so its silhouette must be rebuilt from the current pose.
-	Int m_numSourceVerts;	///<vertex count before duplicates were merged - the range m_parentVerts indexes into.
+	Int m_numSourceVerts;  ///< validates source references before posing a skin
 	const Vector3 *m_posedVerts;	///<this frame's deformed vertices, NULL unless a skin is being updated.
 	const Vector3 *m_posedNormals;	///<face normals matching m_posedVerts, NULL unless a skin is being updated.
 
@@ -745,12 +683,11 @@ class W3DShadowGeometry : public RefCountClass, public	HashableClass
 
 	public:
 
-		W3DShadowGeometry( void ) { };
+		W3DShadowGeometry() : m_meshCount(0) {}
 		~W3DShadowGeometry( void ) { };
 
 		virtual	const char * Get_Key( void )	{ return m_namebuf;	}
 
-		Int init (RenderObjClass *robj);
 		Int initFromHLOD (RenderObjClass *robj);	///<initialize the geometry from a W3D HLOD object.
 		Int initFromMesh (RenderObjClass *robj);///<initialize the geometry from a W3D Mesh object.
 
@@ -761,367 +698,145 @@ class W3DShadowGeometry : public RefCountClass, public	HashableClass
 		}
 		Int					getMeshCount(void)	{ return m_meshCount;}
 		W3DShadowGeometryMesh	*getMesh(Int index)	{ return &m_meshList[index];}
-
-		
-		int GetNumTotalVertex (void)	{	return m_numTotalsVerts;}	///<total number of vertices in all meshes of this geometry
+		MeshClass *liveMesh(RenderObjClass *root, int index) const;
 
 	private:
 
+		bool addMesh(MeshClass *mesh, int lod, int index, int visibilityIndex);
 		char m_namebuf[2*W3D_NAME_LEN];	///<name of model hierarchy
 
 		W3DShadowGeometryMesh m_meshList[MAX_SHADOW_CASTER_MESHES]; ///<collection of meshes for this geometry.
 		Int m_meshCount;							///<number of meshes in hierarchy
-		Int m_numTotalsVerts;						///<number of verts in entire hierarchy
 };
   
-#define MAX_SHADOW_VOLUME_VERTS 16384
+// Keep the exact topology of all previously supported meshes. For high-detail
+// assets only, use an authored lower level or a compact proxy built once per
+// prototype. These thresholds never apply to the visible or mapped-sun mesh.
+static bool needsShadowProxy(MeshModelClass *model)
+{
+	return model->Get_Vertex_Count() > 16384 || model->Get_Polygon_Count() > 65535 / 3;
+}
+
+static MeshClass *shadowCasterMesh(RenderObjClass *object)
+{
+	if (!object || object->Class_ID() != RenderObjClass::CLASSID_MESH)
+		return nullptr;
+	auto *mesh = static_cast<MeshClass *>(object);
+	MeshModelClass *model = mesh->Peek_Model();
+	if (!model || model->Get_Vertex_Count() <= 0 || model->Get_Polygon_Count() <= 0 ||
+		((mesh->Is_Alpha() || mesh->Is_Translucent()) && !model->Get_Flag(MeshGeometryClass::CAST_SHADOW)))
+		return nullptr;
+	return mesh;
+}
+
+bool W3DShadowGeometry::addMesh(MeshClass *mesh, int lod, int index, int visibilityIndex)
+{
+	if (!mesh || m_meshCount >= MAX_SHADOW_CASTER_MESHES)
+		return false;
+	MeshModelClass *model = mesh->Peek_Model();
+	W3DShadowGeometryMesh &part = m_meshList[m_meshCount];
+	const bool skin = model->Get_Flag(MeshGeometryClass::SKIN);
+	const auto *vertices = model->Get_Vertex_Array();
+	const auto *faces = model->Get_Polygon_Array();
+	const int vertexCount = model->Get_Vertex_Count(), faceCount = model->Get_Polygon_Count();
+	const bool built = needsShadowProxy(model)
+		? ShadowVolumeProxy::simplify(vertices, vertexCount, faces, faceCount,
+			part.m_sourceIndices, part.m_polygons, skin ? model->Get_Vertex_Bone_Links() : nullptr)
+		: ShadowVolumeProxy::weld(vertices, vertexCount, faces, faceCount,
+			part.m_sourceIndices, part.m_polygons);
+	if (!built)
+		return false;
+	part.m_lod = lod;
+	part.m_meshRobjIndex = index;
+	part.m_visibilityIndex = visibilityIndex;
+	part.m_numSourceVerts = vertexCount;
+	part.m_numVerts = static_cast<int>(part.m_sourceIndices.size());
+	part.m_numPolygons = static_cast<int>(part.m_polygons.size());
+	part.m_verts = vertices;
+	part.m_isSkin = skin;
+	++m_meshCount;
+	return true;
+}
 
 Int W3DShadowGeometry::initFromHLOD(RenderObjClass *robj)
 {
-	HLodClass *hlod=(HLodClass *)robj;
-	//locations of parent vertices inside the vertex array after duplicate
-	//vertices are removed.
-	UnsignedShort vertParent[MAX_SHADOW_VOLUME_VERTS];
-
-	Int i,j,k,newVertexCount;
-
-	Int top = hlod->Get_LOD_Count()-1;
-	W3DShadowGeometryMesh *geomMesh=&m_meshList[m_meshCount];
-
-	m_numTotalsVerts=0;
-
-	for (i = 0; i < hlod->Get_Lod_Model_Count(top); i++)
-	{
-		if (hlod->Peek_Lod_Model(top,i) && hlod->Peek_Lod_Model(top,i)->Class_ID() == RenderObjClass::CLASSID_MESH)
-		{
-			DEBUG_ASSERTCRASH(m_meshCount < MAX_SHADOW_CASTER_MESHES, ("Too many shadow sub-meshes"));
-
-			geomMesh->m_mesh = (MeshClass *)hlod->Peek_Lod_Model(top,i);
-			geomMesh->m_meshRobjIndex=i;
-
-//			if (!geomMesh->m_mesh->Peek_Model()->Get_Flag(MeshGeometryClass::CAST_SHADOW))
-//				continue; // CNC3 (gth) Only cast shadows from meshes with the shadow flag ENABLED!
-
-			if ((geomMesh->m_mesh->Is_Alpha() || geomMesh->m_mesh->Is_Translucent()) && !geomMesh->m_mesh->Peek_Model()->Get_Flag(MeshGeometryClass::CAST_SHADOW))
-				continue; //transparent meshes that don't have forced shadows will not cast volumetric shadows
-			// CNC3 (gth) skin meshes should never cast a volumetric shadow
-			if (geomMesh->m_mesh->Peek_Model()->Get_Flag(MeshGeometryClass::SKIN)) 
+	auto *hlod = static_cast<HLodClass *>(robj);
+	const int top = hlod->Get_LOD_Count() - 1;
+	if (top < 0)
+		return FALSE;
+	int lowest = -1;
+	bool hasCaster = false;
+	// Keep the original rigid-then-skinned ordering. Choose geometry once per
+	// part so a coarser level missing a turret or an attachment never loses it.
+	for (int skin = 0; skin <= 1; ++skin) {
+		if (skin && (!TheGlobalData || !TheGlobalData->m_useShadowVolumesForSkins))
+			break;
+		for (int i = 0; i < hlod->Get_Lod_Model_Count(top); ++i) {
+			MeshClass *full = shadowCasterMesh(hlod->Peek_Lod_Model(top, i));
+			if (!full || bool(full->Peek_Model()->Get_Flag(MeshGeometryClass::SKIN)) != bool(skin))
 				continue;
-
-			MeshModelClass *mm = geomMesh->m_mesh->Peek_Model();
-			geomMesh->m_numVerts=mm->Get_Vertex_Count();
-			geomMesh->m_numSourceVerts=geomMesh->m_numVerts;
-			geomMesh->m_verts=mm->Get_Vertex_Array();
-			geomMesh->m_numPolygons=mm->Get_Polygon_Count();
-			geomMesh->m_polygons=mm->Get_Polygon_Array();
-
-			if (geomMesh->m_numVerts > MAX_SHADOW_VOLUME_VERTS)
-				return FALSE;	//too many vertices to process
-
-			//reset index of all vertices
-			memset(vertParent,0xffffffff,sizeof(vertParent));
-			newVertexCount=geomMesh->m_numVerts;
-			//Find all duplicated vertices.
-			for (j=0; j<geomMesh->m_numVerts; j++)
-			{
-				if (vertParent[j] != 0xffff)
-					continue;	//this vertex has already been processed
-
-				const Vector3 *v_curr=&geomMesh->m_verts[j];
-
-				for (k=j+1; k<geomMesh->m_numVerts; k++)
-				{
-					Vector3 len(*v_curr - geomMesh->m_verts[k]);
-					if (len.Length2() == 0)
-					{	//found duplicate vertex
-						vertParent[k]=j;
-						newVertexCount--;	//decrease total vertices since duplicate found.
-					}
-				}
-				vertParent[j]=j;	//first instance of new vertex
-			}
-			geomMesh->m_parentVerts = NEW UnsignedShort[geomMesh->m_numVerts];
-			memcpy(geomMesh->m_parentVerts,vertParent,sizeof(UnsignedShort)*geomMesh->m_numVerts);
-			geomMesh->m_numVerts=newVertexCount;	//adjust actual vertex count to ignore duplicates
-			m_numTotalsVerts += newVertexCount;
-			geomMesh->m_parentGeometry = this;
-
-			// build our neighboring polygon information
-//			geomMesh->buildPolygonNeighbors();
-			
-			geomMesh++;
-			m_meshCount++;
-		}
-
-		
-// ponytail: off, because wwshade is not built (no .dsp ever linked wwshade.lib
-// either, and its bump shaders need the missing shdpp/NVASM tools).  ShdMeshClass
-// is the only thing that returns CLASSID_SHDMESH, so with wwshade absent this test
-// can never be true - keeping it on only costs two unresolved externals at link.
-// Turn it back to 1 the day wwshade builds.
-#if (0) //(cnc3)(gth) Support for ShaderMeshes!
-// I'm coding this as a completely independent block rather than re-factoring the code above
-// because it will probably save us pain in future merges.
-		if (hlod->Peek_Lod_Model(top,i) && hlod->Peek_Lod_Model(top,i)->Class_ID() == RenderObjClass::CLASSID_SHDMESH)
-		{
-			DEBUG_ASSERTCRASH(m_meshCount < MAX_SHADOW_CASTER_MESHES, ("Too many shadow sub-meshes"));
-
-			ShdMeshClass * shd_mesh = (ShdMeshClass *)hlod->Peek_Lod_Model(top,i);
-
-			for (int sub_mesh_index=0; sub_mesh_index < shd_mesh->Get_Sub_Mesh_Count(); sub_mesh_index++) {
-				ShdSubMeshClass * sub_mesh = shd_mesh->Peek_Sub_Mesh(sub_mesh_index);
-
-				if (!sub_mesh->Get_Flag(MeshGeometryClass::CAST_SHADOW))
-					continue; // CNC3 (gth) Only cast shadows from meshes with the shadow flag ENABLED!
-
-				//transparent meshes that don't have forced shadows will not cast volumetric shadows
-				if (shd_mesh->Is_Translucent() && !sub_mesh->Get_Flag(MeshGeometryClass::CAST_SHADOW))
-					continue; 
-
-				// skin meshes should never cast a volumetric shadow
-				if (sub_mesh->Get_Flag(MeshGeometryClass::SKIN)) 
-					continue;
-
-				geomMesh->m_mesh = NULL; //hope this doesn't cause problems!
-				geomMesh->m_meshRobjIndex=i;
-
-				// Count the polygons and vertices 
-				geomMesh->m_numVerts = sub_mesh->Get_Vertex_Count();
-				geomMesh->m_numPolygons = sub_mesh->Get_Polygon_Count();
-
-				geomMesh->m_verts=sub_mesh->Get_Vertex_Array();
-				geomMesh->m_polygons=sub_mesh->Get_Polygon_Array();
-
-				if (geomMesh->m_numVerts > MAX_SHADOW_VOLUME_VERTS)
-					return FALSE;	//too many vertices to process
-
-				//reset index of all vertices
-				memset(vertParent,0xffffffff,sizeof(vertParent));
-				newVertexCount=geomMesh->m_numVerts;
-				//Find all duplicated vertices.
-				for (j=0; j<geomMesh->m_numVerts; j++)
-				{
-					if (vertParent[j] != 0xffff)
-						continue;	//this vertex has already been processed
-
-					const Vector3 *v_curr=&geomMesh->m_verts[j];
-
-					for (k=j+1; k<geomMesh->m_numVerts; k++)
-					{
-						Vector3 len(*v_curr - geomMesh->m_verts[k]);
-						if (len.Length2() == 0)
-						{	//found duplicate vertex
-							vertParent[k]=j;
-							newVertexCount--;	//decrease total vertices since duplicate found.
+			hasCaster = true;
+			if (m_meshCount == MAX_SHADOW_CASTER_MESHES)
+				return TRUE;
+			bool added = false;
+			if (top > 0 && needsShadowProxy(full->Peek_Model())) {
+				if (lowest < 0)
+					lowest = W3DModelLOD::lowestWhole(hlod);
+				const int bone = hlod->Get_Sub_Object_Bone_Index(top, i);
+				const char *name = full->Get_Name();
+				// Container prefixes can change between levels.
+				if (const char *dot = name ? std::strrchr(name, '.') : nullptr)
+					name = dot + 1;
+				for (int level = top - 1; !added && level >= lowest; --level) {
+					for (int j = 0; j < hlod->Get_Lod_Model_Count(level); ++j) {
+						MeshClass *part = shadowCasterMesh(hlod->Peek_Lod_Model(level, j));
+						if (!part || needsShadowProxy(part->Peek_Model()) ||
+							bool(part->Peek_Model()->Get_Flag(MeshGeometryClass::SKIN)) != bool(skin) ||
+							hlod->Get_Sub_Object_Bone_Index(level, j) != bone)
+							continue;
+						if (name && *name && HLodClass::Is_Part_Or_LOD_Copy(part->Get_Name(), name) &&
+							addMesh(part, level, j, i)) {
+							added = true;
+							break;
 						}
 					}
-					vertParent[j]=j;	//first instance of new vertex
 				}
-				geomMesh->m_parentVerts = new UnsignedShort[geomMesh->m_numVerts];
-				memcpy(geomMesh->m_parentVerts,vertParent,sizeof(UnsignedShort)*geomMesh->m_numVerts);
-				geomMesh->m_numVerts=newVertexCount;	//adjust actual vertex count to ignore duplicates
-				m_numTotalsVerts += newVertexCount;
-				geomMesh->m_parentGeometry = this;
-
-				// build our neighboring polygon information
-//				geomMesh->buildPolygonNeighbors();
-				
-				geomMesh++;
-				m_meshCount++;
-
 			}
-		}
-#endif //(cnc3)(gth) Support for ShaderMeshes!
-	
-	}
-	
-	//Second pass: the skinned meshes the loop above deliberately skipped.  Their vertices move with
-	//the skeleton, so the silhouette has to be rebuilt from the posed vertices every frame instead of
-	//once here - but the topology (polygons, neighbors, welded vertex indices) never changes, so it is
-	//shared exactly like a rigid mesh's.  These are taken from the top LOD, the full model, like the
-	//rigid ones above, because that is the LOD updateVolumes() and RenderVolume() fetch the live mesh
-	//from, and Get_Deformed_Vertices() must be called on the same mesh the indices were built from.
-	if (TheGlobalData && TheGlobalData->m_useShadowVolumesForSkins)
-	{
-		for (i = 0; i < hlod->Get_Lod_Model_Count(top); i++)
-		{
-			RenderObjClass *lodModel=hlod->Peek_Lod_Model(top,i);
-
-			if (!lodModel || lodModel->Class_ID() != RenderObjClass::CLASSID_MESH)
-				continue;
-
-			MeshClass *skinMesh=(MeshClass *)lodModel;
-
-			if (!skinMesh->Peek_Model()->Get_Flag(MeshGeometryClass::SKIN))
-				continue;	//rigid meshes were handled above
-
-			if ((skinMesh->Is_Alpha() || skinMesh->Is_Translucent()) && !skinMesh->Peek_Model()->Get_Flag(MeshGeometryClass::CAST_SHADOW))
-				continue;	//transparent meshes that don't have forced shadows will not cast volumetric shadows
-
-			if (m_meshCount >= MAX_SHADOW_CASTER_MESHES)
-			{	DEBUG_ASSERTCRASH(m_meshCount < MAX_SHADOW_CASTER_MESHES, ("Too many shadow sub-meshes"));
-				break;
-			}
-
-			geomMesh->m_mesh = skinMesh;
-			geomMesh->m_meshRobjIndex = i;
-			geomMesh->m_isSkin = TRUE;
-
-			MeshModelClass *mm = skinMesh->Peek_Model();
-			geomMesh->m_numVerts=mm->Get_Vertex_Count();
-			geomMesh->m_numSourceVerts=geomMesh->m_numVerts;
-			geomMesh->m_verts=mm->Get_Vertex_Array();	//bind pose, only used to weld duplicates below
-			geomMesh->m_numPolygons=mm->Get_Polygon_Count();
-			geomMesh->m_polygons=mm->Get_Polygon_Array();
-
-			if (geomMesh->m_numVerts > MAX_SHADOW_VOLUME_VERTS)
-				return FALSE;	//too many vertices to process
-
-			//reset index of all vertices
-			memset(vertParent,0xffffffff,sizeof(vertParent));
-			newVertexCount=geomMesh->m_numVerts;
-			//Find all duplicated vertices.  A skin's duplicates are duplicated in the bind pose and stay
-			//welded in every pose, since both copies are driven by the same bone weights.
-			for (j=0; j<geomMesh->m_numVerts; j++)
-			{
-				if (vertParent[j] != 0xffff)
-					continue;	//this vertex has already been processed
-
-				const Vector3 *v_curr=&geomMesh->m_verts[j];
-
-				for (k=j+1; k<geomMesh->m_numVerts; k++)
-				{
-					Vector3 len(*v_curr - geomMesh->m_verts[k]);
-					if (len.Length2() == 0)
-					{	//found duplicate vertex
-						vertParent[k]=j;
-						newVertexCount--;	//decrease total vertices since duplicate found.
-					}
-				}
-				vertParent[j]=j;	//first instance of new vertex
-			}
-			geomMesh->m_parentVerts = NEW UnsignedShort[geomMesh->m_numVerts];
-			memcpy(geomMesh->m_parentVerts,vertParent,sizeof(UnsignedShort)*geomMesh->m_numVerts);
-			geomMesh->m_numVerts=newVertexCount;	//adjust actual vertex count to ignore duplicates
-			m_numTotalsVerts += newVertexCount;
-			geomMesh->m_parentGeometry = this;
-
-			geomMesh++;
-			m_meshCount++;
+			if (!added)
+				addMesh(full, top, i, i);
 		}
 	}
-
-//	for (i = 0; i < AdditionalModels.Count(); i++) {
-//		res |= AdditionalModels[i].Model->Cast_Ray(raytest);
-//	}
-
-	return m_meshCount != 0;
+	// Even an entirely collapsed stencil proxy must not suppress the mapped
+	// sun pass, which renders the real mesh from this same caster list.
+	return hasCaster;
 }
 
 Int W3DShadowGeometry::initFromMesh(RenderObjClass *robj)
 {
-	//locations of parent vertices inside the vertex array after duplicate
-	//vertices are removed.
-	UnsignedShort vertParent[MAX_SHADOW_VOLUME_VERTS];
-
-	Int j,k,newVertexCount;
-	W3DShadowGeometryMesh *geomMesh=&m_meshList[m_meshCount];
-
-	assert (m_meshCount < MAX_SHADOW_CASTER_MESHES);
-
-	geomMesh->m_mesh = (MeshClass *)robj;
-	geomMesh->m_meshRobjIndex = -1;	//robj is the mesh so no index needed.
-	if (((geomMesh->m_mesh->Is_Alpha() || geomMesh->m_mesh->Is_Translucent()) && !geomMesh->m_mesh->Peek_Model()->Get_Flag(MeshGeometryClass::CAST_SHADOW)))
-		return FALSE; //transparent meshes that don't have forced shadows will not cast volumetric shadows
-
-	MeshModelClass *mm = geomMesh->m_mesh->Peek_Model();
-	geomMesh->m_numVerts=mm->Get_Vertex_Count();
-	geomMesh->m_numSourceVerts=geomMesh->m_numVerts;
-	geomMesh->m_isSkin=mm->Get_Flag(MeshGeometryClass::SKIN);
-	geomMesh->m_verts=mm->Get_Vertex_Array();
-	geomMesh->m_numPolygons=mm->Get_Polygon_Count();
-	geomMesh->m_polygons=mm->Get_Polygon_Array();
-
-	if (geomMesh->m_numVerts > MAX_SHADOW_VOLUME_VERTS)
-		return FALSE;	//too many vertices to process
-
-	//reset index of all vertices
-	memset(vertParent,0xffffffff,sizeof(vertParent));
-	newVertexCount=geomMesh->m_numVerts;
-	//Find all duplicated vertices.
-	for (j=0; j<geomMesh->m_numVerts; j++)
-	{
-		if (vertParent[j] != 0xffff)
-			continue;	//this vertex has already been processed
-
-		const Vector3 *v_curr=&geomMesh->m_verts[j];
-
-		for (k=j+1; k<geomMesh->m_numVerts; k++)
-		{
-			Vector3 len(*v_curr - geomMesh->m_verts[k]);
-			if (len.Length2() == 0)
-			{	//found duplicate vertex
-				vertParent[k]=j;
-				newVertexCount--;	//decrease total vertices since duplicate found.
-			}
-		}
-		vertParent[j]=j;	//first instance of new vertex
-	}
-
-	geomMesh->m_parentVerts = NEW UnsignedShort[geomMesh->m_numVerts];
-	memcpy(geomMesh->m_parentVerts,vertParent,sizeof(UnsignedShort)*geomMesh->m_numVerts);
-	geomMesh->m_numVerts=newVertexCount;	//adjust actual vertex count to ignore duplicates
-	geomMesh->m_parentGeometry = this;
-
-	m_meshCount=1;
-	m_numTotalsVerts=newVertexCount;
-
-	// build our neighboring polygon information
-//	geomMesh->buildPolygonNeighbors();
-
+	MeshClass *mesh = shadowCasterMesh(robj);
+	if (!mesh)
+		return FALSE;
+	addMesh(mesh, 0, -1, -1);
 	return TRUE;
 }
 
-Int W3DShadowGeometry::init(RenderObjClass *robj)
+MeshClass *W3DShadowGeometry::liveMesh(RenderObjClass *root, int index) const
 {
-	return TRUE;
-//	m_robj=robj;
-/*	//code to deal with granny - don't think we'll use shadow volumes on these!?
-	granny_file *fileInfo=robj->getPrototype().m_file;
-
-	for (Int modelIndex=0; modelIndex<fileInfo->ModelCount; modelIndex++)
-	{
-		granny_model *sourceModel =  fileInfo->Models[modelIndex];
-		if (strcasecmp(sourceModel->Name,"AABOX") == 0)
-		{	//found a collision box, copy out data
-			int MeshCount = sourceModel->MeshBindingCount;
-			if (MeshCount==1)
-			{
-				granny_mesh *sourceMesh = sourceModel->MeshBindings[0].Mesh;
-				granny_pn33_vertex *Vertices = (granny_pn33_vertex *)sourceMesh->PrimaryVertexData->Vertices;
-				Vector3 points[24];
-
-				assert (sourceMesh->PrimaryVertexData->VertexCount <= 24);
-
-				for (Int boxVertex=0; boxVertex<sourceMesh->PrimaryVertexData->VertexCount; boxVertex++)
-				{	points[boxVertex].Set(Vertices[boxVertex].Position[0],
-										  Vertices[boxVertex].Position[1],
-										  Vertices[boxVertex].Position[2]);
-				}
-				box.Init(points,sourceMesh->PrimaryVertexData->VertexCount);
-			}
-		}
-		else
-		{	//mesh is part of model
-			int meshCount = sourceModel->MeshBindingCount;
-			for (Int meshIndex=0; meshIndex<meshCount; meshIndex++)
-			{
-				granny_mesh *sourceMesh = sourceModel->MeshBindings[meshIndex].Mesh;
-				if (sourceMesh->PrimaryVertexData)
-					vertexCount+=sourceMesh->PrimaryVertexData->VertexCount;
-			}
-		}
-	}*/
+	const W3DShadowGeometryMesh &part = m_meshList[index];
+	if (part.m_meshRobjIndex >= 0) {
+		if (!root || root->Class_ID() != RenderObjClass::CLASSID_HLOD)
+			return nullptr;
+		auto *hlod = static_cast<HLodClass *>(root);
+		const int top = hlod->Get_LOD_Count() - 1;
+		if (part.m_lod > top || part.m_meshRobjIndex >= hlod->Get_Lod_Model_Count(part.m_lod) ||
+			part.m_visibilityIndex >= hlod->Get_Lod_Model_Count(top))
+			return nullptr;
+		RenderObjClass *visible = hlod->Peek_Lod_Model(top, part.m_visibilityIndex);
+		if (!visible || !visible->Is_Not_Hidden_At_All())
+			return nullptr;
+		root = hlod->Peek_Lod_Model(part.m_lod, part.m_meshRobjIndex);
+	}
+	return root && root->Class_ID() == RenderObjClass::CLASSID_MESH ? static_cast<MeshClass *>(root) : nullptr;
 }
 
 ///////////////////////////////////////////////////////////////////////////////
@@ -1135,15 +850,13 @@ W3DShadowGeometryMesh::W3DShadowGeometryMesh( void )
 	// init polygon neighbor information
 	m_polyNeighbors = NULL;
 	m_numPolyNeighbors = 0;
-	m_parentVerts = NULL;
 	m_polygonNormals = NULL;
-	m_mesh = NULL;
+	m_lod = 0;
+	m_visibilityIndex = -1;
 	m_meshRobjIndex = -1;
 	m_verts = NULL;
-	m_polygons = NULL;
 	m_numVerts = 0;
 	m_numPolygons = 0;
-	m_parentGeometry = NULL;
 	m_isSkin = FALSE;
 	m_numSourceVerts = 0;
 	m_posedVerts = NULL;
@@ -1156,9 +869,6 @@ W3DShadowGeometryMesh::~W3DShadowGeometryMesh( void )
 {
 	// remove our neighbor list information allocated
 	deleteNeighbors();
-	if (m_parentVerts) {
-		delete [] m_parentVerts;
-	}
 	if (m_polygonNormals)
 		delete [] m_polygonNormals;
 
@@ -1195,7 +905,6 @@ if (!m_polyNeighbors) {
 void W3DShadowGeometryMesh::buildPolygonNeighbors( void )
 {
 	Int numPolys;
-	Int i, j;
 	// Jani: Make sure we have polygon normals BEFORE we need them...
 	buildPolygonNormals();
 
@@ -1239,139 +948,9 @@ void W3DShadowGeometryMesh::buildPolygonNeighbors( void )
 
 	}  // end if
 
-	//
-	// initialize all polygon neighbor information to none and assign our
-	// own reference to myIndex so we know who we are
-	//
-	for( i = 0; i < m_numPolyNeighbors; i++ )
-	{
-
-		// assign our own identification
-		m_polyNeighbors[ i ].myIndex = i;
-
-		// assign our neighbors to none
-		for( j = 0; j < MAX_POLYGON_NEIGHBORS; j++ )
-			m_polyNeighbors[ i ].neighbor[ j ].neighborIndex = NO_NEIGHBOR;
-
-	}  // end for i
-
-	// assign polygon data for each of our polygons
-	for( i = 0; i < m_numPolyNeighbors; i++ )
-	{
-		Short poly[ 3 ];  // vertex indices for this polygon
-		Short otherPoly[ 3 ];  // vertex indices for other polygon
-
-		// get the indices of the three triangle points for this polygon
-		GetPolygonIndex( i, poly );
-		const Vector3& vNorm=GetPolygonNormal(i);
-
-		// find the neighbors of this polygon
-		for( j = 0; j < m_numPolyNeighbors; j++ )
-		{
-			Int a, b;
-			Int index1, index2;
-			Int index1Pos[2]; //positions of shared edge vertices in triangle list. (0,1 or 2)
-			Int diff1,diff2;
-
-			// ignore our own polygon
-			if( i == j )
-				continue;
-
-			// get the vertex index information for this other polygon
-			GetPolygonIndex( j, otherPoly );
-
-			//
-			// if 2 of the 3 vertex indices are the same then these polygons
-			// are neighbors
-			//
-			//Also check if winding order of vertices on edge is opposite.
-			//If vertices are in same order as our polygon, then it's
-			//not a valid edge because the neighbor is flipped.
-
-			index1 = -1;
-			index2 = -1;
-			for( a = 0; a < 3; a++ )
-				for( b = 0; b < 3; b++ )
-					if( poly[ a ] == otherPoly[ b ] )
-					{
-
-						if( index1 == -1 )
-						{	index1 = poly[ a ];  // record matching index1
-							index1Pos[0]=a;
-							index1Pos[1]=b;
-						}
-						else if( index2 == -1 )
-						{	//Check direction of edge in each polygon.  If they are same direction skip it.
-							diff1 = a-index1Pos[0];
-							diff2 = b-index1Pos[1];
-							if ( ((diff1&0x80000000)^((abs(diff1)&2)<<30)) != ((diff2&0x80000000)^((abs(diff2)&2)<<30)))
-							{
-
-								const Vector3& vOtherNorm=GetPolygonNormal(j);
-								
-								//Check if the 2 polygons face in exactly opposite directions - don't allow this type of neighbor.
-								if (fabs(Vector3::Dot_Product(vOtherNorm,vNorm) + 1.0f) <= 0.01f)
-									continue;
-
-								index2 = poly[ a ];  // record matching index2
-							}
-							else
-								continue;
-						}
-						else
-						{//This is the same poly facing opposite direction.	//assert( 0 );  // should never match 3 vertices!
-							index1=index2=-1;
-							continue; 
-						}
-					}  // end if
-			if( index1 != -1 && index2 != -1  )
-			{
-				//
-				// the polygon j is a neighbor of our polygon i, put the j
-				// index into the first free neighbor slot for polygon i
-				//
-				for( a = 0; a < MAX_POLYGON_NEIGHBORS; a++ )
-					if( m_polyNeighbors[ i ].neighbor[ a ].neighborIndex == NO_NEIGHBOR )
-					{
-
-						// record the neighbor index
-						m_polyNeighbors[ i ].neighbor[ a ].neighborIndex = j;
-
-						// record the sharded edge vertex indices
-						m_polyNeighbors[ i ].neighbor[ a ].neighborEdgeIndex[ 0 ] = index1;
-						m_polyNeighbors[ i ].neighbor[ a ].neighborEdgeIndex[ 1 ] = index2;
-
-						break;  // exit for a
-
-					}  // end if
-
-				//
-				// error condition, if our counter a is at the max number
-				// of neighbors, which is 3 for a triangle mesh, we did something
-				// wrong here because that would mean we found a 4th match!
-				//
-				if (a == MAX_POLYGON_NEIGHBORS)
-				{
-//					Vector3 pv[3];
-//					char errorText[255];
-
-//					GetVertex (poly[0], &pv[0]);
-//					GetVertex (poly[1], &pv[1]);
-//					GetVertex (poly[2], &pv[2]);
-
-//					pv[0] = pv[0] + pv[1] + pv[2];
-//					pv[0] /= 3.0f;	//find center of polygon
-
-//					sprintf(errorText,"%s: Shadow Polygon with too many neighbors at %f,%f,%f",m_parentGeometry->Get_Name(),pv[0].X,pv[0].Y,pv[0].Z);
-//					DEBUG_LOG(("****%s Shadow Polygon with too many neighbors at %f,%f,%f\n",m_parentGeometry->Get_Name(),pv[0].X,pv[0].Y,pv[0].Z));
-//					DEBUG_ASSERTCRASH(a != MAX_POLYGON_NEIGHBORS,(errorText));
-				}
-
-			}  // end if
-
-		}  // end for j
-
-	}  // end for i
+	ShadowVolumeAdjacency::build(m_polyNeighbors, m_numPolyNeighbors,
+		[this](int face, short *out) { GetPolygonIndex(face, out); },
+		[this](int a, int b) { return Vector3::Dot_Product(GetPolygonNormal(a), GetPolygonNormal(b)); });
 
 }  // end buildPolygonNeighbors
 
@@ -1569,20 +1148,12 @@ void W3DVolumetricShadow::getRenderCost(RenderCost & rc) const
 	{
 		Int i,j;
 
-		HLodClass *hlod=(HLodClass *)m_robj;
-		MeshClass *mesh;
-		Int meshIndex;
 
 		for( i = 0; i < MAX_SHADOW_LIGHTS; i++ )
 		{
 			for (j=0; j<m_geometry->getMeshCount(); j++)
 			{
-				meshIndex=m_geometry->getMesh(j)->m_meshRobjIndex;
-
-				if (meshIndex >= 0)
-					mesh = (MeshClass *)hlod->Peek_Lod_Model(hlod->Get_LOD_Count()-1,meshIndex);
-				else
-					mesh = (MeshClass *)m_robj;
+				MeshClass *mesh = m_geometry->liveMesh(m_robj, j);
 
 				if (mesh && mesh->Is_Not_Hidden_At_All())
 						drawCount++;
@@ -1597,22 +1168,13 @@ void W3DVolumetricShadow::getRenderCost(RenderCost & rc) const
 /************************************ New Buffered Rendering Code ************************/
 void W3DVolumetricShadow::RenderVolume(Int meshIndex, Int lightIndex)
 {
-	HLodClass *hlod=(HLodClass *)m_robj;
-	MeshClass *mesh=NULL;
-
 	//RenderDynamicMeshVolume and RenderMeshVolumeBounds lock these, and ReAcquireResources leaves
 	//them null when the device refuses the allocation after a reset (it logs SHADOW VOLUME BUFFERS).
 	//The projected decals locked their own null buffer that way after a resolution change in v2.4.0.
 	if (shadowVertexBufferD3D == NULL || shadowIndexBufferD3D == NULL)
 		return;
 
-	Int meshRobjIndex=m_geometry->getMesh(meshIndex)->m_meshRobjIndex;
-
-	// the top LOD, which initFromHLOD built the geometry from
-	if (meshRobjIndex >= 0)
-		mesh = (MeshClass *)hlod->Peek_Lod_Model(hlod->Get_LOD_Count()-1,meshRobjIndex);
-	else
-		mesh = (MeshClass *)m_robj;
+	MeshClass *mesh = m_geometry->liveMesh(m_robj, meshIndex);
 
 	if (mesh)
 	{
@@ -1624,7 +1186,7 @@ void W3DVolumetricShadow::RenderVolume(Int meshIndex, Int lightIndex)
 #ifdef SV_DEBUG_BOUNDS
 			RenderMeshVolumeBounds(meshIndex,lightIndex, meshXform);
 #endif
-			if (m_shadowVolume[0][ meshIndex ]->GetFlags() & SHADOW_DYNAMIC)
+			if (m_shadowVolume[lightIndex][meshIndex]->GetFlags() & SHADOW_DYNAMIC)
 				RenderDynamicMeshVolume(meshIndex,lightIndex,meshXform);
 			else
 				RenderMeshVolume(meshIndex,lightIndex,meshXform);
@@ -1740,10 +1302,7 @@ void W3DVolumetricShadow::RenderDynamicMeshVolume(Int meshIndex, Int lightIndex,
 	numPolys = geometry->GetNumActivePolygon();
 	numIndex = numPolys * 3;
 
-	// reject shadows with no data, and a volume the streaming buffers cannot hold at all: the room
-	// checks below only start a buffer over, and a volume that does not fit an empty one was copied
-	// past its end
-	if( numVerts == 0 || numPolys == 0 || numVerts > SHADOW_VERTEX_SIZE || numIndex > SHADOW_INDEX_SIZE )
+	if (numVerts == 0 || numPolys == 0 || numVerts > SHADOW_VERTEX_SIZE)
 		return;
 
 
@@ -1752,7 +1311,7 @@ void W3DVolumetricShadow::RenderDynamicMeshVolume(Int meshIndex, Int lightIndex,
 		 them, with Direct3D 9 drawing nothing: a quarter of the shadow pass went in d3d9.dll alone. */
 	const UnsignedInt vertexStride = sizeof(SHADOW_DYNAMIC_VOLUME_VERTEX);
 	const Bool vertexDiscard = nShadowVertsInBuf > (SHADOW_VERTEX_SIZE-numVerts);	//check if room for model verts
-	if (!uploadStreamingRange(shadowVertexBufferD3D, shadowVertexTwin, geometry->GetVertex(0),
+	if (!uploadStreamingRange(shadowVertexBufferD3D, shadowVertexTwin, geometry->m_verts.data(),
 			vertexDiscard ? 0 : nShadowVertsInBuf*vertexStride, numVerts*vertexStride,
 			vertexDiscard ? D3DLOCK_DISCARD : D3DLOCK_NOOVERWRITE))
 		return;
@@ -1762,25 +1321,18 @@ void W3DVolumetricShadow::RenderDynamicMeshVolume(Int meshIndex, Int lightIndex,
 		nShadowStartBatchVertex=0;
 	}
 
-	short firstPolygonIndices[3];
-	const Bool indexDiscard = nShadowIndicesInBuf > (SHADOW_INDEX_SIZE-numIndex);	//check if room for model verts
-	if (!uploadStreamingRange(shadowIndexBufferD3D, shadowIndexTwin, geometry->GetPolygonIndex(0,firstPolygonIndices),
-			indexDiscard ? 0 : nShadowIndicesInBuf*sizeof(short), numIndex*sizeof(short),
-			indexDiscard ? D3DLOCK_DISCARD : D3DLOCK_NOOVERWRITE))
-		return;
-	if (indexDiscard)
-	{
-		nShadowIndicesInBuf=0;
-		nShadowStartBatchIndex=0;
-	}
-
+	// A heavily disconnected mesh may have more edge indices than one stream
+	// buffer, even though its point pairs fit easily. Keep one base vertex
+	// across complete triangle ranges and discard the index buffer as needed.
+	const int vertexBase = nShadowStartBatchVertex;
+	nShadowVertsInBuf += numVerts;
+	nShadowStartBatchVertex = nShadowVertsInBuf;
 	Matrix4x4 mWorld(*meshXform);
 	Matrix4x4 mWorldTransposed = mWorld.Transpose();
 
 	// D3D9 takes the base vertex index on the draw call, not here.
 	if (!LegacyNativeRendererPresents())
 	{
-		m_pDev->SetIndices(shadowIndexBufferD3D);
 		m_pDev->SetTransform(D3DTS_WORLD,(D3DMATRIX *)&mWorldTransposed);
 		if (shadowVertexBufferD3D != lastActiveVertexBuffer)
 		{	m_pDev->SetStreamSource(0,shadowVertexBufferD3D,0,vertexStride);
@@ -1788,26 +1340,32 @@ void W3DVolumetricShadow::RenderDynamicMeshVolume(Int meshIndex, Int lightIndex,
 		}
 	}
 #if !defined(ZH_RENDERER_SDL_GPU)
-	Direct3D11_Mirror_Indices(shadowIndexTwin);
 	Direct3D11_Mirror_Transform(D3DTS_WORLD,(const float *)&mWorldTransposed);
 	Direct3D11_Mirror_Stream_Source(shadowVertexTwin, vertexStride, 0);
 #endif
 
-	if (DX8Wrapper::_Is_Triangle_Draw_Enabled())
-	{
-		Debug_Statistics::Record_DX8_Polys_And_Vertices(numPolys,numVerts,ShaderClass::_PresetOpaqueShader);
-		if (!LegacyNativeRendererPresents())
-			m_pDev->DrawIndexedPrimitive(D3DPT_TRIANGLELIST,nShadowStartBatchVertex,0,numVerts,nShadowStartBatchIndex,numPolys);
+	for (int first = 0; first < numIndex; ) {
+		const int count = (std::min)(numIndex - first, SHADOW_INDEX_SIZE);
+		const bool discard = nShadowIndicesInBuf > SHADOW_INDEX_SIZE - count;
+		const int start = discard ? 0 : nShadowIndicesInBuf;
+		if (!uploadStreamingRange(shadowIndexBufferD3D, shadowIndexTwin, geometry->m_indices.data() + first,
+				start * sizeof(UnsignedShort), count * sizeof(UnsignedShort),
+				discard ? D3DLOCK_DISCARD : D3DLOCK_NOOVERWRITE))
+			return;
+		nShadowStartBatchIndex = nShadowIndicesInBuf = start + count;
+		if (DX8Wrapper::_Is_Triangle_Draw_Enabled()) {
+			Debug_Statistics::Record_DX8_Polys_And_Vertices(count / 3, numVerts, ShaderClass::_PresetOpaqueShader);
+			if (!LegacyNativeRendererPresents()) {
+				m_pDev->SetIndices(shadowIndexBufferD3D);
+				m_pDev->DrawIndexedPrimitive(D3DPT_TRIANGLELIST, vertexBase, 0, numVerts, start, count / 3);
+			}
 #if !defined(ZH_RENDERER_SDL_GPU)
-		Direct3D11_Draw_Indexed_Triangles(numIndex,nShadowStartBatchIndex,nShadowStartBatchVertex);
+			Direct3D11_Mirror_Indices(shadowIndexTwin);
+			Direct3D11_Draw_Indexed_Triangles(count, start, vertexBase);
 #endif
+		}
+		first += count;
 	}
-
-	nShadowVertsInBuf += numVerts;
-	nShadowStartBatchVertex=nShadowVertsInBuf;
-
-	nShadowIndicesInBuf += numIndex;
-	nShadowStartBatchIndex=nShadowIndicesInBuf;
 }
 
 /** A volume already in world space, through the same streaming buffers and states as a dynamic mesh
@@ -2037,13 +1595,6 @@ W3DVolumetricShadow::W3DVolumetricShadow( void )
 	m_isEnabled = TRUE;
 	m_isInvisibleEnabled = FALSE;
 
-	for (j=0; j < MAX_SHADOW_CASTER_MESHES; j++)
-	{	m_numSilhouetteIndices[j] = 0;
-		m_maxSilhouetteEntries[j] = 0;
-		m_silhouetteIndex[j] = NULL;
-		m_shadowVolumeCount[j] = 0;
-	}
-
 	for( i = 0; i < MAX_SHADOW_LIGHTS; i++ )
 	{
 		for (j=0; j < MAX_SHADOW_CASTER_MESHES; j++)
@@ -2069,10 +1620,6 @@ W3DVolumetricShadow::~W3DVolumetricShadow( void )
 {
 	Int i,j;
 
-	// we must free any silhouette data allocated
-	for (j = 0; j < MAX_SHADOW_CASTER_MESHES; j++)
-		deleteSilhouette(j);
-
 	// free any shadow volume data
 	for( i = 0; i < MAX_SHADOW_LIGHTS; i++ )
 	{	for (j = 0; j < MAX_SHADOW_CASTER_MESHES; j++)
@@ -2095,43 +1642,7 @@ W3DVolumetricShadow::~W3DVolumetricShadow( void )
 
 void W3DVolumetricShadow::SetGeometry( W3DShadowGeometry *geometry )
 {
-
-	Short numPrevVertices = 0;
-	Short numNewVertices = 0;
-
-	//
-	// our geometry has changed, we need to allocate enough memory for the
-	// silhouette data.  If silhouette data is present it must be reallocated
-	// to accomoddate the new size if smaller
-	//
-
-	// if we had previous geometry how many vertices did it have
-
-	for (Int i=0; i<MAX_SHADOW_CASTER_MESHES; i++)
-	{
-		if( m_geometry )
-			numPrevVertices = m_geometry->getMesh(i)->GetNumVertex();
-
-		// now many vertices does our new geometry have
-		if( geometry )
-			numNewVertices = geometry->getMesh(i)->GetNumVertex();
-
-		//
-		// TODO: Colin, may want to change this in the future
-		// if our new geometry requires more memory allocate it, if it requires
-		// less we'll leave it around for future switches in geometry
-		//
-		if( numNewVertices > numPrevVertices )
-		{
-
-			deleteSilhouette(i);
-			if( allocateSilhouette(i, numNewVertices ) == FALSE )
-				return;
-
-		}  // end if
-	}
-
-	// assign the new geometry, possible over an old geometry
+	// Geometry is shared by name. Only the active stencil path needs edges.
 	m_geometry = geometry;
 
 }  // end SetGeometry
@@ -2240,16 +1751,13 @@ void W3DVolumetricShadow::updateVolumes(Real zoffset)
 {
 	Int i,j;
 
-	HLodClass *hlod=(HLodClass *)m_robj;
-	MeshClass *mesh;
 	static AABoxClass aaBox;
 	static SphereClass sphere;
-	Int meshIndex;
 	//A skinned mesh is drawn with an identity world transform - the skinning already put its
 	//vertices in world space - so its shadow volume is built and rendered in world space too.
 	static const Matrix3D identityXform(1);
 
-	DEBUG_ASSERTCRASH(hlod != NULL,("updateVolumes : hlod is NULL!"));
+	DEBUG_ASSERTCRASH(m_robj != NULL,("updateVolumes : render object is NULL!"));
 
 	Bool parentVis=m_robj->Is_Really_Visible();
 
@@ -2257,12 +1765,7 @@ void W3DVolumetricShadow::updateVolumes(Real zoffset)
 	{
 		for (j=0; j<m_geometry->getMeshCount(); j++)
 		{
-			meshIndex=m_geometry->getMesh(j)->m_meshRobjIndex;
-
-			if (meshIndex >= 0)
-				mesh = (MeshClass *)hlod->Peek_Lod_Model(hlod->Get_LOD_Count()-1,meshIndex);
-			else
-				mesh = (MeshClass *)m_robj;
+			MeshClass *mesh = m_geometry->liveMesh(m_robj, j);
 
 			if (mesh)
 			{
@@ -2343,29 +1846,24 @@ void W3DVolumetricShadow::releaseSkinScratch(void)
 	skinPosedNormalsSize = 0;
 }
 
-/**Pose a skinned mesh into the shared scratch buffers and point the geometry's vertex/normal
-accessors at them.  Get_Deformed_Vertices() hands back world-space positions - the same ones the
-renderer draws with an identity world transform - so the silhouette and the extruded volume come out
-in world space.  Returns FALSE if the scratch could not be grown, in which case nothing was posed.*/
+// Apply the same bone transform as MeshGeometryClass::get_deformed_vertices,
+// but pose only the vertices retained by the stencil mesh. A high-detail skin
+// can reference vertices above 65535 without a full-size pose buffer.
 Bool W3DVolumetricShadow::poseSkinMesh(W3DShadowGeometryMesh *geomMesh, MeshClass *mesh)
 {
-	Int numVerts = geomMesh->getNumSourceVerts();
-	Int numPolys = geomMesh->GetNumPolygon();
-
-	if (numVerts <= 0 || numPolys <= 0 || mesh == NULL)
+	const int numVerts = geomMesh->GetNumVertex();
+	const int numPolys = geomMesh->GetNumPolygon();
+	if (numVerts <= 0 || numPolys <= 0 || !mesh || !mesh->Get_Container())
 		return FALSE;
-
-	//The polygon indices were welded against this exact vertex array.  If the mesh we are being asked
-	//to pose is a different one (a different LOD, say) the indices would run off the end of the
-	//scratch, so bail instead of corrupting memory.  Class_ID first: updateVolumes casts whatever sits
-	//at the index, and a box's name lies where a mesh keeps its Model.
-	//A rigid mesh has no bone links for Get_Deformed_Vertices to read.
-	if (mesh->Class_ID() != RenderObjClass::CLASSID_MESH || mesh->Peek_Model() == NULL || !mesh->Peek_Model()->Get_Flag(MeshGeometryClass::SKIN) || mesh->Peek_Model()->Get_Vertex_Count() != numVerts)
-	{	static Bool reported = FALSE;	//the same mismatch comes back every frame
-		DEBUG_ASSERTCRASH(reported, ("shadow skin mesh at this index is not the one the geometry was built from"));
-		reported = TRUE;
+	const HTreeClass *tree = mesh->Get_Container()->Get_HTree();
+	MeshModelClass *model = mesh->Peek_Model();
+	if (!tree || !model || !model->Get_Flag(MeshGeometryClass::SKIN) ||
+		model->Get_Vertex_Count() != geomMesh->getNumSourceVerts())
 		return FALSE;
-	}
+	const Vector3 *positions = model->Get_Vertex_Array();
+	const uint16 *bones = model->Get_Vertex_Bone_Links();
+	if (!positions || !bones)
+		return FALSE;
 
 	if (numVerts > skinPosedVertsSize)
 	{	delete [] skinPosedVerts;
@@ -2379,8 +1877,13 @@ Bool W3DVolumetricShadow::poseSkinMesh(W3DShadowGeometryMesh *geomMesh, MeshClas
 		skinPosedNormalsSize = numPolys;
 	}
 
-	//world-space positions for the current animation frame
-	mesh->Get_Deformed_Vertices(skinPosedVerts);
+	for (int i = 0; i < numVerts; ++i) {
+		const int source = geomMesh->m_sourceIndices[i];
+		const int bone = bones[source];
+		if (bone >= tree->Num_Pivots())
+			return FALSE;
+		Matrix3D::Transform_Vector(tree->Get_Transform(bone), positions[source], &skinPosedVerts[i]);
+	}
 
 	//the accessors must already see the posed vertices while the face normals are computed
 	geomMesh->setPosedData(skinPosedVerts, NULL);
@@ -2657,54 +2160,15 @@ void W3DVolumetricShadow::updateMeshVolume(Int meshIndex, Int lightIndex, MeshCl
 				if (!poseSkinMesh(geomMesh, mesh))
 					return;
 			}
-			else
-			if (m_numSilhouetteIndices[meshIndex] != 0)
-			{	//this silhouette was built before and is being updated.
-				//this probably means it will change again in the future.
-				//make future updates faster by pre-caching face normals.
-				geomMesh->buildPolygonNormals();
-			}
-			resetSilhouette(meshIndex);
 			buildSilhouette(meshIndex, &lightPosObject);
 
-			//
-			// in a multiple shadow situation we would be allocating a volume
-			// for this current shadow light, not the 0 index volume all the time
-			//
-			if (!m_shadowVolume[ lightIndex ][meshIndex])
-				allocateShadowVolume( lightIndex,meshIndex );
-			if (isSkin && !(m_shadowVolume[ lightIndex ][meshIndex]->GetFlags() & SHADOW_DYNAMIC))
-			{	//a skin is animated by definition - never bother with static vertex buffers
-				m_shadowVolume[ lightIndex ][meshIndex]->SetFlags(
-					m_shadowVolume[ lightIndex ][meshIndex]->GetFlags() | SHADOW_DYNAMIC);
-				resetShadowVolume( lightIndex,meshIndex );
-				allocateShadowVolume( lightIndex,meshIndex );	//now allocates system memory for the volume
-			}
-			if( m_shadowVolumeVB[ lightIndex ][meshIndex] )
-			{	//Updating an existing vertex buffer shadow volume.  This means we're
-				//probably dealing with an animated mesh.  Update flags to reflect this fact.
-				if (isMeshRotating || isLightMoving)
-				{
-					if (isMeshRotating)
-					{	//rotating meshes will most likely need updates each frame, so stop using static vertex buffers.
-						m_shadowVolume[ lightIndex ][meshIndex]->SetFlags(
-							m_shadowVolume[ lightIndex ][meshIndex]->GetFlags() | SHADOW_DYNAMIC);
-					}
-					//release memory used to store vertices/polygons
-					resetShadowVolume( lightIndex,meshIndex );	//free vertex buffers since not used for dynamic.
-					//Resize the shadow volume since we'll need room to store the vertices in memory instead of VB.
-					allocateShadowVolume( lightIndex,meshIndex );
-				}
-			}
-
-			//
-			// construct the shadow volume at this light position in the
-			// passed shadow volume geometry index
-			//
-			if (m_shadowVolume[ lightIndex ][meshIndex]->GetFlags() & SHADOW_DYNAMIC)
-				constructVolume( &lightPosObject, vectorScaleMax, lightIndex, meshIndex );
-			else
-				constructVolumeVB( &lightPosObject, vectorScaleMax, lightIndex, meshIndex );
+			Geometry *&volume = m_shadowVolume[lightIndex][meshIndex];
+			if (!volume)
+				volume = NEW Geometry;
+			if (isSkin || (isMeshRotating && m_shadowVolumeVB[lightIndex][meshIndex]))
+				volume->SetFlags(volume->GetFlags() | SHADOW_DYNAMIC);
+			resetShadowVolume(lightIndex, meshIndex);
+			constructVolume(&lightPosObject, vectorScaleMax, lightIndex, meshIndex);
 
 			if (isSkin)
 				geomMesh->setPosedData(NULL,NULL);	//scratch is shared - never leave it hooked up
@@ -2820,7 +2284,7 @@ void W3DVolumetricShadow::addSilhouetteEdge(Int meshIndex, PolyNeighbor *visible
 	}  // end if
 
 	// add to silhouette edge list
-	addSilhouetteIndices(meshIndex, edgeStart, edgeEnd );
+	addSilhouetteIndices(edgeStart, edgeEnd);
 
 }  // end addSilhouetteEdge
 
@@ -2887,7 +2351,7 @@ void W3DVolumetricShadow::addNeighborlessEdges(Int meshIndex, PolyNeighbor *us )
 		if( addEdge == TRUE )
 		{
 
-			addSilhouetteIndices(meshIndex, edgeStart, edgeEnd );
+			addSilhouetteIndices(edgeStart, edgeEnd);
 
 		}  // end if
 
@@ -2895,22 +2359,11 @@ void W3DVolumetricShadow::addNeighborlessEdges(Int meshIndex, PolyNeighbor *us )
 
 }  // end addNeighborlessEdges
 
-// addSilhouetteIndices =======================================================
-// Add these two indices to the silhouette data
-// ============================================================================
-void W3DVolumetricShadow::addSilhouetteIndices(Int meshIndex, Short edgeStart, Short edgeEnd )
+void W3DVolumetricShadow::addSilhouetteIndices(Short edgeStart, Short edgeEnd)
 {
-
-//	DBGPRINTF(( "addSilhouetteIndices: Adding (%d,%d), the storage before the add is = (%d/%d)\n",
-//							edgeStart, edgeEnd, m_numSilhouetteIndices, m_maxSilhouetteEntries ));
-
-	// add to silhouette edge list
-	assert( m_numSilhouetteIndices[meshIndex] < m_maxSilhouetteEntries[meshIndex] );
-	m_silhouetteIndex[meshIndex][ m_numSilhouetteIndices[meshIndex]++ ] = edgeStart;
-	assert( m_numSilhouetteIndices[meshIndex] < m_maxSilhouetteEntries[meshIndex] );
-	m_silhouetteIndex[meshIndex][ m_numSilhouetteIndices[meshIndex]++ ] = edgeEnd;
-
-}  // end if
+	m_silhouette.push_back(edgeStart);
+	m_silhouette.push_back(edgeEnd);
+}
 
 // buildSilhouette ============================================================
 // Given a light position, and our polygon neighbor information this will
@@ -2924,7 +2377,7 @@ void W3DVolumetricShadow::buildSilhouette(Int meshIndex, Vector3 *lightPosObject
 	Int numPolys;  // number of polys in our geometry
 	W3DShadowGeometryMesh *geomMesh;
 	Int i, j;
-	Int meshEdgeStart=0; //index to first edge contributed by specific mesh
+	m_silhouette.clear();
 
 	//
 	// go through each of our shadow geometry polygon info and find out
@@ -2932,9 +2385,6 @@ void W3DVolumetricShadow::buildSilhouette(Int meshIndex, Vector3 *lightPosObject
 	//
 
 	geomMesh = m_geometry->getMesh(meshIndex);
-
-	//record where this meshes indices will begin.
-	meshEdgeStart=m_numSilhouetteIndices[meshIndex];
 
 	numPolys = geomMesh->GetNumPolygon();
 	for( i = 0; i < numPolys; i++ )
@@ -3072,701 +2522,68 @@ void W3DVolumetricShadow::buildSilhouette(Int meshIndex, Vector3 *lightPosObject
 		BitSet( polyNeighbor->status, POLY_PROCESSED );
 
 	}  // end for i
-	
-	//record number of edge indices contrinuted by this mesh
-	m_numIndicesPerMesh[meshIndex]=m_numSilhouetteIndices[meshIndex]-meshEdgeStart;
-	
 }  // end buildSilhouette
 
-// constructVolume ============================================================
-// Given a fresh new geometry class called "shadowVolume" to hold the actual
-// shadow volume data, this method will create the shadow volume polygons
-// given the information in the current silhouette of this Shadow and the
-// light source position.  
-//
-// The light source should be in object space and the shadow volume polygon 
-// data is also constructed in object space.
-//
-// The polygon we will create for a given edge will be that edge extruded
-// out in the direction away from the light source.  This conceptual 4 sided
-// polygon is however broken up into two triangles for storage.
-//
-// This version is designed to construct the volume inside a system memory
-// buffer - to be rendered via a dynamic vertex buffer.
-//
-// ============================================================================
-void W3DVolumetricShadow::constructVolume( Vector3 *lightPosObject,Real shadowExtrudeDistance, Int volumeIndex, Int meshIndex )
+// All silhouette edges incident on a vertex use the same extrusion. Generating
+// those pairs once avoids quadratic edge-strip searches and makes the storage
+// requirement exact, including on disconnected or double-sided meshes.
+void W3DVolumetricShadow::constructVolume(Vector3 *light, Real distance, Int volumeIndex, Int meshIndex)
 {
-	Geometry *shadowVolume;
-	Vector3 extrude2;  // the polypoints extruded from edge and light
-	Short indexList[ 3 ];
-	Int i,k;
-	Int vertexCount;
-	Int polygonCount;
-	Int indicesPerMesh;
-	W3DShadowGeometryMesh *geomMesh;
-
-	// sanity
-	if( volumeIndex < 0 || 
-			volumeIndex >= MAX_SHADOW_LIGHTS ||
-			lightPosObject == NULL )
-	{
-
-		assert( 0 );
+	Geometry *volume = m_shadowVolume[volumeIndex][meshIndex];
+	W3DShadowGeometryMesh *mesh = m_geometry->getMesh(meshIndex);
+	// The render thread finishes one complete volume before posing the next.
+	static ShadowVolumeAdjacency::Extrusion layout;
+	if (!layout.build(m_silhouette, mesh->GetNumVertex()) || layout.indices.empty())
 		return;
-
-	}  // end if
-
-	// get the geometry struct we're storing the actual shadow volume data in
-	shadowVolume = m_shadowVolume[ volumeIndex ][meshIndex];
-
-	if( shadowVolume == NULL )
-	{
-
-//		DBGPRINTF(( "No volume allocated at index '%d'\n", volumeIndex ));
-		assert( 0 );
-		return;
-
-	}  // end if
-
-	// step through each of the silhouette pairs
-	vertexCount = 0;
-	polygonCount = 0;
-
-	indicesPerMesh=m_numIndicesPerMesh[meshIndex];
-	if (!indicesPerMesh)
-		return;	//nothing to draw
-
-	geomMesh = m_geometry->getMesh(meshIndex);
-
-	shadowVolume->SetNumActivePolygon(0);
-	shadowVolume->SetNumActiveVertex(0);
-
-#ifdef RECORD_SHADOW_STRIP_STATS
-	Int numStrips=0;	//keeps track of number of strips generated.
-	Int stripLength=1;	//keeps track of segments in strip (each being 2 triangles).
-	Int maxStripLength=0;	//keeps track of longest strip generated.
-#endif
-
-	Short *silhouetteIndices=m_silhouetteIndex[meshIndex];
-
-	//Initialize first strip info
-	Short stripStartIndex=silhouetteIndices[ 0 ];
-	Short stripStartVertex=0;
-
-	//Insert the first vertex and extrusion into strip.
-	// get edge point
-	const Vector3& ev2=  // second edge of silhouette
-		geomMesh->GetVertex( silhouetteIndices[ 0 ] );
-
-	// take one edge point and extrude away from the light
-	extrude2 = ev2 - *lightPosObject;
-	extrude2 *= shadowExtrudeDistance;
-	extrude2 += ev2;
-
-	shadowVolume->SetVertex( vertexCount, &ev2 );
-	shadowVolume->SetVertex( vertexCount + 1, &extrude2 );
-
-	vertexCount=2;
-	Int lastEdgeVertex2Index=0;
-	Int lastExtrude2Index=1;
-
-	for( i = 0; i < indicesPerMesh; i += 2 )
-	{
-		Short currentEdgeEnd=silhouetteIndices[i+1];
-
-		//look for edge connected to this one and move it next to this edge
-		//in index list.  Rendering edges back-to-back improves vertex cache usage.
-		for (k=i+2; k<indicesPerMesh; k+=2)
-			if (silhouetteIndices[k]==currentEdgeEnd)
-			{	//swap the two edges
-				Int tempIndex=*(Int *)(&silhouetteIndices[i+2]);
-				*(Int *)&silhouetteIndices[i+2]=*(Int *)&silhouetteIndices[k];
-				*(Int *)&silhouetteIndices[k]=tempIndex;
-				break;
-			}
-
-		if (k >= indicesPerMesh)
-		{	//reached end of strip. Insert final edge.
-			//Check if last edge wraps around to start.
-			if (currentEdgeEnd == stripStartIndex)
-			{	//add end of strip that wraps around to start (forming closed cylinder/shape)
-				//
-				// add the polygon consisting of the two edge vertices and the
-				// first extruded point
-				//
-				indexList[ 0 ] = lastEdgeVertex2Index;  // lastedgeVertex2 index
-				indexList[ 1 ] = lastExtrude2Index;  // lastextrude2 index
-				indexList[ 2 ] = stripStartVertex;  // edgeVertex2 index
-				shadowVolume->SetPolygonIndex( polygonCount, indexList );
-
-				indexList[ 0 ] = stripStartVertex;  // edgeVertex2 index
-				indexList[ 1 ] = lastExtrude2Index;  // extrude1 index
-				indexList[ 2 ] = stripStartVertex+1;  // extrude2 index
-				shadowVolume->SetPolygonIndex( polygonCount + 1, indexList );
-			}
-			else
-			{	//add end of strip.  Finishes the last 2 polygons.
-				const Vector3& ev=geomMesh->GetVertex(currentEdgeEnd);
-				shadowVolume->SetVertex( vertexCount, &ev );
-
-				//
-				// add the polygon consisting of the two edge vertices and the
-				// first extruded point
-				//
-				indexList[ 0 ] = lastEdgeVertex2Index;  // lastedgeVertex2 index
-				indexList[ 1 ] = lastExtrude2Index;  // lastextrude2 index
-				indexList[ 2 ] = vertexCount;  // edgeVertex2 index
-				shadowVolume->SetPolygonIndex( polygonCount, indexList );
-
-				// take the other edge point and extrude away from light
-				extrude2 = ev - *lightPosObject;
-				extrude2 *= shadowExtrudeDistance;
-				extrude2 += ev;
-				// add the one new vertex
-				shadowVolume->SetVertex( vertexCount + 1, &extrude2 );
-
-				indexList[ 0 ] = vertexCount;  // edgeVertex2 index
-				indexList[ 1 ] = lastExtrude2Index;  // extrude1 index
-				indexList[ 2 ] = vertexCount+1;  // extrude2 index
-				shadowVolume->SetPolygonIndex( polygonCount + 1, indexList );
-
-				lastEdgeVertex2Index=vertexCount;
-				lastExtrude2Index=vertexCount+1;
-				vertexCount += 2;
-			}
-
-			if ((i+2) >= indicesPerMesh)
-			{	//finished with all silhouette edges
-				polygonCount += 2;
-#ifdef RECORD_SHADOW_STRIP_STATS
-				numStrips++;
-#endif
-				break;	//reached end of all edges
-			}
-	
-			//Start a new strip by adding first vertex and extrusion.
-			const Vector3& ev=geomMesh->GetVertex( silhouetteIndices[ i+2 ] );
-			// take one edge point and extrude away from the light
-			extrude2 = ev - *lightPosObject;
-			extrude2 *= shadowExtrudeDistance;
-			extrude2 += ev;
-
-			lastEdgeVertex2Index=vertexCount;
-			lastExtrude2Index=vertexCount + 1;
-			//record start of new strip info
-			stripStartIndex=silhouetteIndices[ i+2 ];
-			stripStartVertex=lastEdgeVertex2Index;
-
-			shadowVolume->SetVertex( lastEdgeVertex2Index, &ev );
-			shadowVolume->SetVertex( lastExtrude2Index, &extrude2 );
-			vertexCount += 2;
-
-			polygonCount += 2;
-#ifdef RECORD_SHADOW_STRIP_STATS
-			numStrips++;
-			stripLength=1;
-#endif
-			continue;
+	const int vertexCount = static_cast<int>(layout.origins.size()) * 2;
+	const int indexCount = static_cast<int>(layout.indices.size());
+	const auto writeVertices = [&](auto *out) {
+		for (short origin : layout.origins) {
+			const Vector3 &point = mesh->GetVertex(origin);
+			const Vector3 farPoint = (point - *light) * distance + point;
+			*out++ = {point.X, point.Y, point.Z};
+			*out++ = {farPoint.X, farPoint.Y, farPoint.Z};
 		}
-		else
-		{	//continue existing strip by adding extra vertex and extrusion
+	};
 
-			const Vector3& ev=geomMesh->GetVertex( currentEdgeEnd );
-			shadowVolume->SetVertex( vertexCount, &ev );
-			//
-			// add the polygon consisting of the two edge vertices and the
-			// first extruded point
-			//
-			indexList[ 0 ] = lastEdgeVertex2Index;  // lastedgeVertex2 index
-			indexList[ 1 ] = lastExtrude2Index;  // lastextrude2 index
-			indexList[ 2 ] = vertexCount;  // edgeVertex2 index
-			shadowVolume->SetPolygonIndex( polygonCount, indexList );
-
-			// take the other edge point and extrude away from light
-			extrude2 = ev - *lightPosObject;
-			extrude2 *= shadowExtrudeDistance;
-			extrude2 += ev;
-
-			// add the one new vertex
-			shadowVolume->SetVertex( vertexCount + 1, &extrude2 );
-
-			indexList[ 0 ] = vertexCount;  // edgeVertex2 index
-			indexList[ 1 ] = lastExtrude2Index;  // extrude1 index
-			indexList[ 2 ] = vertexCount+1;  // extrude2 index
-			shadowVolume->SetPolygonIndex( polygonCount + 1, indexList );
-
-			lastEdgeVertex2Index=vertexCount;
-			lastExtrude2Index=vertexCount+1;
-
-			vertexCount += 2;
-			polygonCount += 2;
+	// A static pool can fill on a large map. Stream the complete volume if
+	// either slot was unavailable or the index list exceeds its size class.
+	bool uploaded = false;
+	if (!(volume->GetFlags() & SHADOW_DYNAMIC) && indexCount <= MAX_IB_SIZES * MIN_SLOT_SIZE) {
+		auto *vb = TheW3DBufferManager->getSlot(W3DBufferManager::VBM_FVF_XYZ, vertexCount);
+		auto *ib = vb ? TheW3DBufferManager->getSlot(indexCount) : nullptr;
+		// Slots can survive a device reset with no native buffer. A scratch
+		// lock would accept the data but leave nothing for the draw.
+		auto *vertices = vb ? vb->m_VB->m_DX8VertexBuffer : nullptr;
+		auto *elements = ib ? ib->m_IB->m_DX8IndexBuffer : nullptr;
+		if (vertices && elements && vertices->Get_DX8_Vertex_Buffer() && elements->Get_DX8_Index_Buffer()) {
+			DX8VertexBufferClass::AppendLockClass vertexLock(vertices, vb->m_start, vertexCount);
+			DX8IndexBufferClass::AppendLockClass indexLock(elements, ib->m_start, indexCount);
+			auto *points = reinterpret_cast<SHADOW_STATIC_VOLUME_VERTEX *>(vertexLock.Get_Vertex_Array());
+			auto *indices = indexLock.Get_Index_Array();
+			if (points && indices) {
+				writeVertices(points);
+				std::memcpy(indices, layout.indices.data(), indexCount * sizeof(UnsignedShort));
+				m_shadowVolumeVB[volumeIndex][meshIndex] = vb;
+				m_shadowVolumeIB[volumeIndex][meshIndex] = ib;
+				uploaded = true;
+			}
 		}
-#ifdef RECORD_SHADOW_STRIP_STATS
-		//Continuing strip.
-		stripLength++;
-		maxStripLength=__max(maxStripLength,stripLength);
-#endif
-	}
-
-	shadowVolume->SetNumActivePolygon(polygonCount);
-	shadowVolume->SetNumActiveVertex(vertexCount);
-}  // end constructVolume
-
-// constructVolumeVB ==========================================================
-// Given a fresh new geometry class called "shadowVolume" to hold the actual
-// shadow volume data, this method will create the shadow volume polygons
-// given the information in the current silhouette of this Shadow and the
-// light source position.  
-//
-// The light source should be in object space and the shadow volume polygon 
-// data is also constructed in object space.
-//
-// The polygon we will create for a given edge will be that edge extruded
-// out in the direction away from the light source.  This conceptual 4 sided
-// polygon is however broken up into two triangles for storage.
-//
-// This version is designed to construct the volume directly inside a vertex
-// buffer so it's optimal for static geometry.  Since it's assumed to be called
-// only once per model, we can use some more expensive computations to generate
-// the volume.
-//
-// ============================================================================
-void W3DVolumetricShadow::constructVolumeVB( Vector3 *lightPosObject,Real shadowExtrudeDistance, Int volumeIndex, Int meshIndex )
-{
-	Geometry *shadowVolume;
-	Vector3 extrude2;  // the polypoints extruded from edge and light
-	Vector3 edgeVertex2;  // second edge of silhouette
-	Int i,k;
-	Int vertexCount;
-	Int polygonCount;
-	Int indicesPerMesh;
-	W3DShadowGeometryMesh *geomMesh;
-
-	W3DBufferManager::W3DVertexBufferSlot *vbSlot;
-	W3DBufferManager::W3DIndexBufferSlot *ibSlot;
-
-	// sanity
-	if( volumeIndex < 0 || 
-			volumeIndex >= MAX_SHADOW_LIGHTS ||
-			lightPosObject == NULL )
-	{
-
-		assert( 0 );
-		return;
-
-	}  // end if
-
-	// get the geometry struct we're storing the actual shadow volume data in
-	shadowVolume = m_shadowVolume[ volumeIndex ][meshIndex];
-
-	if( shadowVolume == NULL )
-	{
-
-//		DBGPRINTF(( "No volume allocated at index '%d'\n", volumeIndex ));
-		assert( 0 );
-		return;
-
-	}  // end if
-
-	//*****************************************************************************************/
-	//Do an initial pass through silhouette data to determine the actual vertex/polygon counts.
-	//This number can't be determined any other way since it depends on degree of vertex sharing
-	//in model.  We don't want to overallocate because vertex buffer space is limited.
-	//This pass is also used to sort the edges so they are all connected in strip order.
-	{
-		#ifdef RECORD_SHADOW_STRIP_STATS
-			Int numStrips=0;	//keeps track of number of strips generated.
-			Int stripLength=1;	//keeps track of segments in strip (each being 2 triangles).
-			Int maxStripLength=0;	//keeps track of longest strip generated.
-		#endif
-
-		// step through each of the silhouette pairs
-		vertexCount = 0;
-		polygonCount = 0;
-
-		indicesPerMesh=m_numIndicesPerMesh[meshIndex];
-		if (!indicesPerMesh)
-			return;	//nothing to draw
-
-		Short *silhouetteIndices=m_silhouetteIndex[meshIndex];
-
-		//Initialize first strip info
-		Short stripStartIndex=silhouetteIndices[ 0 ];
-		Short stripStartVertex=0;
-
-		vertexCount=2;
-		Int lastEdgeVertex2Index=0;
-		Int lastExtrude2Index=1;
-
-		for( i = 0; i < indicesPerMesh; i += 2 )
-		{
-			Short currentEdgeEnd=silhouetteIndices[i+1];
-
-			//look for edge connected to this one and move it next to this edge
-			//in index list.  Rendering edges back-to-back improves vertex cache usage.
-			for (k=i+2; k<indicesPerMesh; k+=2)
-				if (silhouetteIndices[k]==currentEdgeEnd)
-				{	//swap the two edges
-					Int tempIndex=*(Int *)(&silhouetteIndices[i+2]);
-					*(Int *)&silhouetteIndices[i+2]=*(Int *)&silhouetteIndices[k];
-					*(Int *)&silhouetteIndices[k]=tempIndex;
-					break;
-				}
-
-			if (k >= indicesPerMesh)
-			{	//reached end of strip. Insert final edge.
-				//Check if last edge wraps around to start.
-				if (currentEdgeEnd == stripStartIndex)
-				{	//add end of strip that wraps around to start (forming closed cylinder/shape)
-					//
-					// add the polygon consisting of the two edge vertices and the
-					// first extruded point
-					//
-				}
-				else
-				{	//add end of strip.  Finishes the last 2 polygons.
-					lastEdgeVertex2Index=vertexCount;
-					lastExtrude2Index=vertexCount+1;
-					vertexCount += 2;
-				}
-
-				if ((i+2) >= indicesPerMesh)
-				{	//finished with all silhouette edges
-					polygonCount += 2;
-	#ifdef RECORD_SHADOW_STRIP_STATS
-					numStrips++;
-	#endif
-					break;	//reached end of all edges
-				}
-		
-				lastEdgeVertex2Index=vertexCount;
-				lastExtrude2Index=vertexCount + 1;
-				//record start of new strip info
-				stripStartIndex=silhouetteIndices[ i+2 ];
-				stripStartVertex=lastEdgeVertex2Index;
-
-				vertexCount += 2;
-
-				polygonCount += 2;
-	#ifdef RECORD_SHADOW_STRIP_STATS
-				numStrips++;
-				stripLength=1;
-	#endif
-				continue;
-			}
-			else
-			{	//continue existing strip by adding extra vertex and extrusion
-
-				lastEdgeVertex2Index=vertexCount;
-				lastExtrude2Index=vertexCount+1;
-
-				vertexCount += 2;
-				polygonCount += 2;
-			}
-	#ifdef RECORD_SHADOW_STRIP_STATS
-			//Continuing strip.
-			stripLength++;
-			maxStripLength=__max(maxStripLength,stripLength);
-	#endif
-		}
-	}	//initial pass to determine vertex/polygon counts.
-	//***********************************************************************************************
-
-	DEBUG_ASSERTCRASH(m_shadowVolumeVB[ volumeIndex ][meshIndex] == NULL,("Updating Existing Static Vertex Buffer Shadow"));
-	vbSlot=m_shadowVolumeVB[ volumeIndex ][meshIndex] = TheW3DBufferManager->getSlot(W3DBufferManager::VBM_FVF_XYZ,
-		vertexCount);
-
-	DEBUG_ASSERTCRASH(vbSlot != NULL, ("Can't allocate vertex buffer slot for shadow volume"));
-
-	DEBUG_ASSERTCRASH(vbSlot->m_size >= vertexCount,("Overflowing Shadow Vertex Buffer Slot"));
-
-	DEBUG_ASSERTCRASH(m_shadowVolume[ volumeIndex ][meshIndex]->GetNumPolygon() == 0,("Updating Existing Static Shadow Volume"));
-
-	DEBUG_ASSERTCRASH(m_shadowVolumeIB[ volumeIndex ][meshIndex] == NULL,("Updating Existing Static Index Buffer Shadow"));
-	ibSlot=m_shadowVolumeIB[ volumeIndex ][meshIndex] = TheW3DBufferManager->getSlot(polygonCount*3);
-
-	DEBUG_ASSERTCRASH(ibSlot != NULL, ("Can't allocate index buffer slot for shadow volume"));
-
-	DEBUG_ASSERTCRASH(ibSlot->m_size >= (polygonCount*3),("Overflowing Shadow Index Buffer Slot"));
-
-	if (!ibSlot || !vbSlot)
-	{	//could not allocate storage to hold buffers
-		if (ibSlot)
-			TheW3DBufferManager->releaseSlot(ibSlot);
-		if (vbSlot)
-			TheW3DBufferManager->releaseSlot(vbSlot);
-
-		m_shadowVolumeIB[ volumeIndex ][meshIndex]=NULL;
-		m_shadowVolumeVB[ volumeIndex ][meshIndex]=NULL;
-		return; 
-	}
-
-	geomMesh = m_geometry->getMesh(meshIndex);
-
-	DX8VertexBufferClass::AppendLockClass lockVtxBuffer(vbSlot->m_VB->m_DX8VertexBuffer,vbSlot->m_start,vertexCount);
-	VertexFormatXYZ *vb = (VertexFormatXYZ*)lockVtxBuffer.Get_Vertex_Array();
-
-	if (vb == NULL)
-		return;
-
-	DX8IndexBufferClass::AppendLockClass lockIdxBuffer(ibSlot->m_IB->m_DX8IndexBuffer,ibSlot->m_start,polygonCount*3);
-	UnsignedShort *ib = (UnsignedShort*)lockIdxBuffer.Get_Index_Array();
-
-	if (ib == NULL)
-		return;
-
-	shadowVolume->SetNumActivePolygon(polygonCount);
-	shadowVolume->SetNumActiveVertex(vertexCount);
-
-	Short *silhouetteIndices=m_silhouetteIndex[meshIndex];
-
-	//Initialize first strip info
-	Short stripStartIndex=silhouetteIndices[ 0 ];
-	Short stripStartVertex=0;
-
-	//Insert the first vertex and extrusion into strip.
-	// get edge point
-	const Vector3& ev=geomMesh->GetVertex( silhouetteIndices[ 0 ] );
-
-	// take one edge point and extrude away from the light
-	extrude2 = ev - *lightPosObject;
-	extrude2 *= shadowExtrudeDistance;
-	extrude2 += ev;
-
-	*vb++ = *(VertexFormatXYZ *)&ev;
-	*vb++ = *(VertexFormatXYZ *)&extrude2;
-
-	vertexCount=2;
-	polygonCount=0;
-	Int lastEdgeVertex2Index=0;
-	Int lastExtrude2Index=1;
-
-	for( i = 0; i < indicesPerMesh; i += 2 )
-	{
-		Short currentEdgeEnd=silhouetteIndices[i+1];
-
-		//Check if another edge is connected to this one, edges were sorted in initial
-		//pass so only need to check the next one.
-		if (((i+2) >= indicesPerMesh) || silhouetteIndices[i+2] != currentEdgeEnd)
-		{	//reached end of strip. Insert final edge.
-			//Check if last edge wraps around to start.
-			if (currentEdgeEnd == stripStartIndex)
-			{	//add end of strip that wraps around to start (forming closed cylinder/shape)
-				//
-				// add the polygon consisting of the two edge vertices and the
-				// first extruded point
-				//
-				ib[ 0 ] = lastEdgeVertex2Index;  // lastedgeVertex2 index
-				ib[ 4 ] = ib[ 1 ] = lastExtrude2Index;  // lastextrude2 index
-				ib[ 3 ] = ib[ 2 ] = stripStartVertex;  // edgeVertex2 index
-				ib[ 5 ] = stripStartVertex+1;  // extrude2 index
-				ib += 6;	//skip past 2 triangles just added.
-			}
-			else
-			{	//add end of strip.  Finishes the last 2 polygons.
-				const Vector3& ev=geomMesh->GetVertex( currentEdgeEnd );
-				*vb++ = *(VertexFormatXYZ *)&ev;
-
-				//
-				// add the polygon consisting of the two edge vertices and the
-				// first extruded point
-				//
-				ib[ 0 ] = lastEdgeVertex2Index;  // lastedgeVertex2 index
-				ib[ 4 ] = ib[ 1 ] = lastExtrude2Index;  // lastextrude2 index
-				ib[ 3 ] = ib[ 2 ] = vertexCount;  // edgeVertex2 index
-				ib[ 5 ] = vertexCount+1;  // extrude2 index
-				ib += 6;	//skip past 2 triangles just added.
-
-				// take the other edge point and extrude away from light
-				extrude2 = ev - *lightPosObject;
-				extrude2 *= shadowExtrudeDistance;
-				extrude2 += ev;
-				// add the one new vertex
-				*vb++ = *(VertexFormatXYZ *)&extrude2;
-
-				lastEdgeVertex2Index=vertexCount;
-				lastExtrude2Index=vertexCount+1;
-				vertexCount += 2;
-			}
-
-			if ((i+2) >= indicesPerMesh)
-			{	//finished with all silhouette edges
-				polygonCount += 2;
-				break;	//reached end of all edges
-			}
-	
-			//Start a new strip by adding first vertex and extrusion.
-			const Vector3& evb=geomMesh->GetVertex( silhouetteIndices[ i+2 ] );
-			// take one edge point and extrude away from the light
-			extrude2 = evb - *lightPosObject;
-			extrude2 *= shadowExtrudeDistance;
-			extrude2 += evb;
-
-			lastEdgeVertex2Index=vertexCount;
-			lastExtrude2Index=vertexCount + 1;
-			//record start of new strip info
-			stripStartIndex=silhouetteIndices[ i+2 ];
-			stripStartVertex=lastEdgeVertex2Index;
-
-			*vb++ = *(VertexFormatXYZ *)&evb;
-			*vb++ = *(VertexFormatXYZ *)&extrude2;
-			vertexCount += 2;
-
-			polygonCount += 2;
-			continue;
-		}
-		else
-		{	//continue existing strip by adding extra vertex and extrusion
-
-			const Vector3& ev=geomMesh->GetVertex( currentEdgeEnd );
-			*vb++ = *(VertexFormatXYZ *)&ev;
-			//
-			// add the polygon consisting of the two edge vertices and the
-			// first extruded point
-			//
-			ib[ 0 ] = lastEdgeVertex2Index;  // lastedgeVertex2 index
-			ib[ 4 ] = ib[ 1 ] = lastExtrude2Index;  // lastextrude2 index
-			ib[ 3 ] = ib[ 2 ] = vertexCount;  // edgeVertex2 index
-			ib[ 5 ] = vertexCount+1;  // extrude2 index
-			ib += 6;	//skip past 2 triangles just added
-
-			// take the other edge point and extrude away from light
-			extrude2 = ev - *lightPosObject;
-			extrude2 *= shadowExtrudeDistance;
-			extrude2 += ev;
-
-			// add the one new vertex
-			*vb++ = *(VertexFormatXYZ *)&extrude2;
-			
-			lastEdgeVertex2Index=vertexCount;
-			lastExtrude2Index=vertexCount+1;
-
-			vertexCount += 2;
-			polygonCount += 2;
+		if (!uploaded) {
+			if (ib) TheW3DBufferManager->releaseSlot(ib);
+			if (vb) TheW3DBufferManager->releaseSlot(vb);
 		}
 	}
-
-//	DEBUG_ASSERTLOG(polygonCount == vertexCount, ("WARNING***Shadow volume mesh not optimal: %s\n",m_geometry->Get_Name()));
-}  // end constructVolume
-
-// allocateShadowVolume =======================================================
-// Allocate a space for us to construct the shadow volume in
-// ============================================================================
-Bool W3DVolumetricShadow::allocateShadowVolume( Int volumeIndex, Int meshIndex )
-{
-	Int numVertices, numPolygons;
-	Geometry *shadowVolume;
-
-	// sanity
-	if( volumeIndex < 0 || volumeIndex >= MAX_SHADOW_LIGHTS )
-	{
-
-//		DBGPRINTF(( "Illegal allocate shadow volume index '%d'\n", volumeIndex ));
-		assert( 0 );
-		return FALSE;
-
-	}  // end if
-
-	if ((shadowVolume = m_shadowVolume[ volumeIndex ][meshIndex]) == 0)
-	{	
-		// poolify
-		shadowVolume = NEW Geometry;		// create the new geometry
-		// we now have one more valid geometry volume
-		m_shadowVolumeCount[meshIndex]++;
+	if (!uploaded) {
+		volume->SetFlags(volume->GetFlags() | SHADOW_DYNAMIC);
+		volume->m_verts.resize(vertexCount);
+		writeVertices(volume->m_verts.data());
+		volume->m_indices = layout.indices;
 	}
+	volume->SetNumActiveVertex(vertexCount);
+	volume->SetNumActivePolygon(indexCount / 3);
+}
 
-	if( shadowVolume == NULL )
-	{
-
-//		DBGPRINTF(( "Unable to allocate '%d' shadow volume\n", volumeIndex ));
-		assert( 0 );
-		// we now have one more valid geometry volume
-		m_shadowVolumeCount[meshIndex]--;
-		return FALSE;
-
-	}  // end if
-
-	// assign to list
-	m_shadowVolume[ volumeIndex ][meshIndex] = shadowVolume;
-
-	//
-	// polygons are determined from the edges extruded from the light.
-	// since we have a list of disjoint edge pairs we will have a 4 sided
-	// polygon for each edge pair, however we will be splitting the
-	// 4 sided polys into 2 triangles so it just works out that num polys
-	// is the number of silhouette indices
-	//
-	numPolygons = m_maxSilhouetteEntries[meshIndex];
-
-	//
-	// vertices are an extrusion of the edges, and since we have disjoint
-	// pairs of edge indices we will have num indices * 2 actual vertex
-	// points.  it may be a good future optimization to not duplicate
-	// any vertices that appear twice here, but then again the cost over
-	// optimizing this routine over the rendering and transformation
-	// optimization may not be worth it
-	//
-	numVertices = m_maxSilhouetteEntries[meshIndex] * 2;
-
-	//Only allocate space here for dynamic shadows.  Shadows for static/non-animated
-	//models will be stored in vertex buffers which are allocated once exact size
-	//is known.
-	if (shadowVolume->GetFlags() & SHADOW_DYNAMIC)
-	{
-		//for dynamic shadow casters, we need to allocate the maximum amount of vertices that could ever be required.
-//		if (m_shadowVolumeVB[ volumeIndex ][meshIndex])
-//			TheW3DBufferManager->releaseSlot(m_shadowVolumeVB[ volumeIndex ][meshIndex]);
-//		m_shadowVolumeVB[ volumeIndex ][meshIndex] = TheW3DVertexBufferManager->getSlot(W3DVertexBufferManager::VBM_FVF_XYZ, numVertices);
-
-		// allocate memory for the vertices and polygons
-		if( shadowVolume->Create( numVertices, numPolygons ) == FALSE )
-		{
-
-	//		DBGPRINTF(( "Unable to create shadow volume\n" ));
-			assert( 0 );
-			delete shadowVolume;
-			return FALSE;
-
-		}  // end if
-	}
-
-	return TRUE;  // success
-
-}  // end allocateShadowVolume
-
-// deleteShadowVolume =========================================================
-// Free all resources allocated to the shadow volume(s)
-// ============================================================================
-void W3DVolumetricShadow::deleteShadowVolume( Int volumeIndex )
-{
-
-	// sanity
-	if( volumeIndex < 0 || volumeIndex >= MAX_SHADOW_LIGHTS )
-	{
-
-//		DBGPRINTF(( "Illegal delete shadow volume index '%d'\n", volumeIndex ));
-		assert( 0 );
-		return;
-
-	}  // end if
-
-	// delete it!
-	for (Int meshIndex=0; meshIndex<MAX_SHADOW_CASTER_MESHES; meshIndex++)
-	{
-		if( m_shadowVolume[ volumeIndex ][meshIndex] )
-		{
-
-			delete m_shadowVolume[ volumeIndex ][meshIndex];
-			m_shadowVolume[ volumeIndex ][meshIndex] = NULL;
-
-			// we now have one less shadow volume
-			m_shadowVolumeCount[meshIndex]--;
-
-		}  // end if
-	}
-
-}  // end deleteShadowVolume
 
 // resetShadowVolume ==========================================================
 // Reset the contents of the shadow volume information.  Since we're using
@@ -3804,66 +2621,6 @@ void W3DVolumetricShadow::resetShadowVolume( Int volumeIndex, Int meshIndex )
 	}
 
 }  // end resetShadowVolume
-
-// allocateSilhouette =========================================================
-// Allocate space for new silhouette storage, the number of vertices passed
-// in is the total vertices in the model, a silhouette must be able to
-// accomodate that as a series of disjoint edge pairs, otherwise known
-// as numVertices * 2
-// ============================================================================
-Bool W3DVolumetricShadow::allocateSilhouette(Int meshIndex, Int numVertices )
-{
-	Int numEntries = numVertices * 5;	///@todo: HACK, HACK... Should be 2!
-
-	// sanity
-	assert( m_silhouetteIndex[meshIndex] == NULL && 
-					m_numSilhouetteIndices[meshIndex] == 0 &&
-					numEntries > 0 );
-
-	// allocate memory
-	m_silhouetteIndex[meshIndex] = NEW short[ numEntries ];
-	if( m_silhouetteIndex[meshIndex] == NULL )
-	{
-	
-//		DBGPRINTF(( "Unable to allcoate silhouette storage '%d'\n", numEntries ));
-		assert( 0 );
-		return FALSE;
-
-	}  // end if
-		
-	// set our list to empty just to be clean
-	m_numSilhouetteIndices[meshIndex] = 0;
-	
-	// save the size of our silhouette list
-	m_maxSilhouetteEntries[meshIndex] = numEntries;
-
-	return TRUE;  // success
-
-}  // end allocateSilhouette
-
-// deleteSilhouette ===========================================================
-// Delete all silhouette data and memory allocated
-// ============================================================================
-void W3DVolumetricShadow::deleteSilhouette( Int meshIndex )
-{
-
-	if( m_silhouetteIndex[meshIndex])
-		delete [] m_silhouetteIndex[meshIndex];
-	m_silhouetteIndex[meshIndex] = NULL;
-	m_numSilhouetteIndices[meshIndex] = 0;
-
-}  // end deletesilhouette
-
-// resetSilhouette ============================================================
-// Resets the silhouette to empty, it does NOT free any of the memory
-// allocated for silhouette data
-// ============================================================================
-void W3DVolumetricShadow::resetSilhouette( Int meshIndex )
-{
-
-	m_numSilhouetteIndices[meshIndex] = 0;
-
-}  // end resetSilhouette
 
 // renderStencilShadows =======================================================
 // The stencil buffer now has our shadow information in it, take that
@@ -5232,7 +3989,7 @@ void W3DVolumetricShadowManager::renderShadows( Bool forceStencilFill )
  	beY = bbox.Extent.Y;
  	beZ = bbox.Extent.Z;
 
-	if (m_shadowList && TheGlobalData->m_useShadowVolumes)
+	if (m_shadowList && TheGlobalData->m_useShadowVolumes && shadowVertexBufferD3D && shadowIndexBufferD3D)
 	{
 
 		LPDIRECT3DDEVICE9 m_pDev=DX8Wrapper::_Get_D3D_Device();

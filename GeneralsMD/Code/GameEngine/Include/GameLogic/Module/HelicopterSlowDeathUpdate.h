@@ -98,6 +98,13 @@ public:
 	virtual void beginSlowDeath( const DamageInfo *damageInfo );	///< begin the slow death cycle
 	virtual UpdateSleepTime update();
 
+	// Boats using this fall may float above the bottom until the original
+	// destruction deadline. A real impact owns the rubble sequence instead.
+	UnsignedInt pendingImpactDeadlineForDraw() const
+	{
+		return isSlowDeathActivated() && !m_hitGroundFrame ? getDestructionFrame() : 0;
+	}
+
 protected:
 
 	Int m_orbitDirection;			 ///< -1 or +1 ... use ORBIT_DIRECTION_LEFT/RIGHT

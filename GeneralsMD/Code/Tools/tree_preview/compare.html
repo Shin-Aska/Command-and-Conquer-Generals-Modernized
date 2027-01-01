@@ -1,0 +1,316 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Dogwood · Generals Modernized</title>
+<style>
+:root{color-scheme:dark;--ink:#f3f4ec;--small:#aeb8b4;--leaf:#c9eb97;--edge:#36403a;--panel:#1b221f}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0;background:#101613;color:var(--ink);font:15px/1.5 system-ui,sans-serif}
+main{margin:auto;width:min(94%,1180px);padding:26px 0 30px}
+header,.brand,.heading,nav,.tools,.control,footer,.info{display:flex;align-items:center;gap:14px}
+header,.heading,footer,.info{justify-content:space-between}
+header{color:var(--small);font:600 12px/1.4 system-ui;letter-spacing:.14em;text-transform:uppercase}
+.brand{color:var(--leaf);gap:11px}
+.brand svg{width:25px;height:25px}
+code{font:13px/1.4 ui-monospace,monospace;color:var(--small);text-transform:none;letter-spacing:0}
+.heading{margin:17px 0 22px;flex-wrap:wrap}
+h1{font-size:clamp(30px,3.5vw,46px);line-height:1.12;font-weight:600;letter-spacing:-.045em;margin:0}
+h2{margin:0;font-size:18px;line-height:1.2;font-weight:600;letter-spacing:-.018em}
+button,select{font:inherit;font-size:14px;font-weight:550;border:1px solid var(--edge);background:transparent;color:var(--ink);padding:8px 13px;border-radius:7px;cursor:pointer}
+button:hover,select:hover{background:#303931}
+button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid var(--leaf);outline-offset:3px}
+nav{gap:4px;flex-wrap:wrap}
+nav button{color:var(--small);border-color:transparent}
+button[aria-pressed=true]{background:var(--leaf);border-color:var(--leaf);color:#182311}
+.pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
+article{background:var(--panel);border:1px solid var(--edge);border-radius:13px;overflow:hidden}
+.view{position:relative;isolation:isolate;height:clamp(300px,55vh,526px);overflow:hidden;background:#323933;touch-action:none}
+.view img,.view canvas{display:block;width:100%;height:100%;object-fit:cover;transform-origin:center}
+.view img{user-select:none;-webkit-user-drag:none}
+.view .sheet{object-fit:contain;image-rendering:pixelated}
+[data-mode=atlas] .view{background-color:#343935;background-image:conic-gradient(#282f2b 25%,transparent 0 50%,#282f2b 0 75%,transparent 0);background-size:32px 32px}
+.live .view{cursor:grab;background:radial-gradient(ellipse at 50% 45%,#879187,#59645c)}
+.live .view:active{cursor:grabbing}
+[data-mode=canopy] .view{height:clamp(230px,33vh,405px);min-height:min(26vw,330px)}
+[data-mode=canopy] .info{padding:12px 16px}
+[data-mode=canopy] .pair article:nth-child(even) h2{color:var(--leaf)}
+[data-mode=canopy] .heading{margin-bottom:0}
+[data-mode=canopy] .tools{border:none;padding:14px 0}
+.info{padding:17px 19px;flex-wrap:wrap;gap:7px}
+.info span,.tools,footer{font-size:14px;color:var(--small);font-variant-numeric:tabular-nums}
+.info b{font-weight:400;margin:0 7px;color:#74817b}
+.tools{padding:18px 0;flex-wrap:wrap;gap:16px 22px;border-bottom:1px solid var(--edge)}
+.control{gap:10px}
+input{accent-color:var(--leaf);margin:0;cursor:pointer}
+input[type=range]{width:clamp(110px,15vw,200px)}
+output{min-width:42px;color:var(--ink)}
+select{background-color:var(--panel)}
+#reset{margin-left:auto}
+footer{align-items:flex-start;gap:20px;padding:16px 0}
+footer p{margin:0;max-width:760px}
+footer strong{color:var(--ink);font-weight:500}
+#source{color:var(--leaf);white-space:nowrap;font-size:13px}
+#warning{color:#f9d28e}
+@media(max-width:800px){.info{padding:12px}.heading{margin:12px 0}.view{height:46vw}main{padding:14px 0}.info span{font-size:12px}footer{display:block}#source{margin-top:9px}nav button{padding:7px}header{font-size:10px}.tools{gap:12px}.brand{gap:5px}}
+@media(max-width:540px){h2{font-size:15px}.pair{gap:6px}.info b{display:none}.info span span{display:block}.info{padding:9px}.view{height:52vw}nav{gap:0}nav button{font-size:13px}.tools{padding:12px 0 14px}header code{font-size:11px}}
+@media(max-width:800px){[data-mode=canopy] .view{height:45vw}[data-mode=canopy] .info{padding:10px}nav button{font-size:13px;padding:6px}}
+@media(max-width:540px){[data-mode=canopy] .info h2{font-size:14px}[data-mode=canopy] .info{padding:8px;gap:3px}nav button{font-size:12px;padding:5px}}
+</style>
+<main data-mode="game">
+<header>
+  <div class="brand"><svg viewBox="0 0 26 26" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true"><path d="M4 18C3 6 14 6 23 3c0 12-3 20-16 18M2 25 18 9M10 17l.5-5M10 17l6-.5"/></svg> Generals Modernized</div>
+  <code>PTDogwod01.w3d</code>
+</header>
+<div class="heading"><h1>Dogwood</h1>
+<nav aria-label="Comparison">
+  <button data-mode="game" aria-pressed="true">In game</button>
+  <button data-mode="canopy" hidden>Canopy</button>
+  <button data-mode="lab">Texture test</button>
+  <button data-mode="atlas">Texture sheets</button>
+  <button data-mode="trial" hidden>My edit</button>
+</nav></div>
+<div class="pair">
+  <article><div class="view"></div><div class="info"><h2></h2><span></span></div></article>
+  <article><div class="view"></div><div class="info"><h2></h2><span></span></div></article>
+</div>
+<div class="tools">
+  <label class="control" hidden>Foliage <select id="density"><option value="light">Light</option><option value="full" selected>Full</option></select></label>
+  <label class="control" hidden><input type="checkbox" id="live"> Rotate in 3D</label>
+  <label class="control">Zoom <input id="zoom" type="range" min="75" max="235" value="100"><output id="percent">100%</output></label>
+  <label class="control" hidden>Left texture <select id="size"></select></label>
+  <label class="control" hidden>Rotation <input id="turn" type="range" min="0" max="359" value="0"><output id="angle">0°</output></label>
+  <label class="control" hidden><input type="checkbox" id="lines"> Show UVs</label>
+  <button id="reset">Reset view</button>
+</div>
+<footer><p id="note"></p><p id="source"></p></footer>
+<p hidden id="warning" role="alert"></p>
+</main>
+<script>
+"use strict";
+const assets = /*ASSETS*/;
+const main = document.querySelector("main");
+const byId = name => document.getElementById(name);
+const zoom = byId("zoom"), turn = byId("turn"), size = byId("size"), lines = byId("lines");
+const buttons = [...document.querySelectorAll("nav button")];
+const cards = [...document.querySelectorAll("article")];
+const density=byId("density"), live=byId("live");
+const pair=main.querySelector(".pair"), controls=main.querySelector(".tools");
+if(assets.hd_full){
+  for(const source of ["original","hd"]){
+    for(const level of ["light","full"]) assets[source+"_"+level].pixels=assets[source].pixels;
+    const card=cards[0].cloneNode(true);
+    pair.append(card);
+    cards.push(card);
+  }
+}
+const sizeLabel = n => n+" × "+n;
+for (let n=64; n<=assets.hd.size; n*=2) size.add(new Option(sizeLabel(n),n));
+main.querySelector("button[data-mode=trial]").hidden=!assets.trial;
+main.querySelector("button[data-mode=canopy]").hidden=!assets.hd_full;
+let mode = "game", dragging;
+const nativeNote = "<strong>Matched game captures.</strong> Same camera, daylight and ground. The HD mod changes both the model and its texture.";
+const notes = {
+  game: [nativeNote,"Linux · Vulkan · 1440 × 900"],
+  canopy: ["<strong>Same textures, fuller crowns.</strong> Each row keeps its own bark and leaves. Full adds small sprays around the edges of the Light model.","In game · Vulkan"],
+  rotating: ["<strong>Drag any tree to rotate all four.</strong> Switch off Rotate in 3D for the matching game captures. Lighting here approximates the game.","Live WebGL"],
+  lab: ["<strong>Drag either tree to rotate both.</strong> The same HD model, UVs and lighting appear on each side. Only the left texture’s mip level changes. The lighting here approximates the game.","Live WebGL · HD mesh"],
+  atlas: ["<strong>One sheet per model.</strong> The bark moves from the right edge to the left. The HD model uses four foliage patches. Show UVs to see which parts of the image each triangle uses.","PTDogwod01.tga"],
+  trial: ["<strong>Isolated edit.</strong> Compare your working copy with the unchanged HD reference at the same camera pose.","Linux · Vulkan · 1440 × 900"]
+};
+function sheet(data) {
+  // W3D V is bottom-up. Read the actual uncompressed tree TGA in file order.
+  const raw = Uint8Array.from(atob(data.pixels), ch=>ch.charCodeAt(0));
+  const n=data.size, pixels=new Uint8ClampedArray(raw.length);
+  for(let y=0;y<n;y++) for(let x=0;x<n;x++){
+    const j=4*(y*n+x), i=4*((n-y-1)*n+x);
+    pixels[j]=raw[i+2];pixels[j+1]=raw[i+1];pixels[j+2]=raw[i];pixels[j+3]=raw[i+3];
+  }
+  return new ImageData(pixels,n,n);
+}
+function drawSheet(canvas,data) {
+  const ctx=canvas.getContext("2d"), n=canvas.width=canvas.height=1024;
+  const input=document.createElement("canvas");
+  input.width=input.height=data.size;
+  input.getContext("2d").putImageData(sheet(data),0,0);
+  ctx.imageSmoothingEnabled=false;
+  ctx.drawImage(input,0,0,n,n);
+  if(!lines.checked) return;
+  ctx.beginPath();
+  data.indices.forEach((index,i)=>{
+    const x=n*data.vertices[8*index+6], y=n*(1-data.vertices[8*index+7]);
+    if(i%3===0) ctx.moveTo(x,y); else ctx.lineTo(x,y);
+    if(i%3===2) ctx.closePath();
+  });
+  ctx.lineWidth=2; ctx.strokeStyle="#b6f4ff"; ctx.stroke();
+}
+function makeLab(canvas) {
+  const gl=canvas.getContext("webgl2",{alpha:true,antialias:true});
+  if(!gl) throw Error("Enable WebGL 2 for the live texture test. In game and Texture sheets work without it.");
+  const program=gl.createProgram();
+  function compile(type,src){
+    const s=gl.createShader(type);
+    gl.shaderSource(s,"#version 300 es\n"+src);
+    gl.compileShader(s);
+    if(!gl.getShaderParameter(s,gl.COMPILE_STATUS)) throw Error(gl.getShaderInfoLog(s));
+    gl.attachShader(program,s);
+  }
+  compile(gl.VERTEX_SHADER,`
+    precision highp float;
+    layout(location=0) in vec3 pos;
+    layout(location=1) in vec3 normal;
+    layout(location=2) in vec2 uv;
+    layout(location=3) in float shade;
+    uniform float yaw, aspect;
+    out vec2 coord;
+    out float light;
+    void main(){
+      vec2 ahead=vec2(cos(yaw),sin(yaw));
+      vec3 p=pos-vec3(0,0,17);
+      float t=dot(p.xy,ahead), s=sin(radians(31.)), c=cos(radians(31.));
+      float d=87.+t*c-p.z*s;
+      vec2 xy=vec2(dot(p.xy,vec2(ahead.y,-ahead.x))/aspect,t*s+p.z*c);
+      gl_Position=vec4(xy*3.43,d-3.,d);
+      coord=uv;
+      light=shade*(.44+.61*max(dot(normal,normalize(vec3(.65,-.32,1.))),0.));
+    }`);
+  compile(gl.FRAGMENT_SHADER,`
+    precision highp float;
+    in vec2 coord;
+    in float light;
+    uniform sampler2D leaves;
+    uniform float mip;
+    out vec4 color;
+    void main(){
+      vec4 texel=textureLod(leaves,coord,mip);
+      if(texel.a<.5) discard;
+      color=vec4(texel.rgb*light,1.);
+    }`);
+  gl.linkProgram(program);
+  if(!gl.getProgramParameter(program,gl.LINK_STATUS)) throw Error(gl.getProgramInfoLog(program));
+  gl.useProgram(program);
+  const geometry=gl.createBuffer(), shading=gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER,geometry);
+  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,gl.createBuffer());
+  [3,3,2].forEach((count,i)=>{
+    gl.enableVertexAttribArray(i);
+    gl.vertexAttribPointer(i,count,gl.FLOAT,false,32,12*i);
+  });
+  gl.bindBuffer(gl.ARRAY_BUFFER,shading);
+  gl.enableVertexAttribArray(3);
+  gl.vertexAttribPointer(3,1,gl.UNSIGNED_BYTE,true,0,0);
+  gl.bindTexture(gl.TEXTURE_2D,gl.createTexture());
+  gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL,true);
+  for(const axis of [gl.TEXTURE_WRAP_S,gl.TEXTURE_WRAP_T])
+    gl.texParameteri(gl.TEXTURE_2D,axis,gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR_MIPMAP_NEAREST);
+  gl.enable(gl.DEPTH_TEST);
+  const uniform=name=>gl.getUniformLocation(program,name);
+  let loaded;
+  return (data,n)=>{
+    if(data!==loaded){
+      gl.bindBuffer(gl.ARRAY_BUFFER,geometry);
+      gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(data.vertices),gl.STATIC_DRAW);
+      gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,new Uint16Array(data.indices),gl.STATIC_DRAW);
+      gl.bindBuffer(gl.ARRAY_BUFFER,shading);
+      const shades=data.shade ? new Uint8Array(data.shade) : new Uint8Array(data.vertices.length/8).fill(255);
+      gl.bufferData(gl.ARRAY_BUFFER,shades,gl.STATIC_DRAW);
+      gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,sheet(data));
+      gl.generateMipmap(gl.TEXTURE_2D);
+      loaded=data;
+    }
+    const width=canvas.clientWidth*2, height=canvas.clientHeight*2;
+    if(!width || !height) return;
+    if(canvas.width!==width || canvas.height!==height){ canvas.width=width; canvas.height=height; }
+    gl.viewport(0,0,width,height);
+    gl.uniform1f(uniform("yaw"),(207+Number(turn.value))*Math.PI/180+.328967);
+    gl.uniform1f(uniform("aspect"),width/height);
+    gl.uniform1f(uniform("mip"),Math.log2(data.size/n));
+    gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
+    gl.drawElements(gl.TRIANGLES,data.indices.length,gl.UNSIGNED_SHORT,0);
+  };
+}
+const panels=cards.map(card=>{
+  const view=card.querySelector(".view");
+  const image=new Image(), atlas=document.createElement("canvas"), lab=document.createElement("canvas");
+  atlas.className="sheet";
+  let draw;
+  return (key,label,n)=>{
+    const data=assets[key];
+    const target=main.classList.contains("live")? lab : mode==="atlas"? atlas : image;
+    if(view.firstChild!==target) view.replaceChildren(target);
+    target.style.transform="scale("+(Number(zoom.value)/100*(mode==="atlas"? .9:1.24))+")";
+    card.querySelector("h2").textContent=label;
+    card.querySelector(".info span").innerHTML=sizeLabel(n)+" px <b>·</b> <span>"+data.indices.length/3+" triangles</span>";
+    if(target===image){
+      image.alt=label+" dogwood in Generals Modernized";
+      if(image.dataset.key!==key){image.src=data.image;image.dataset.key=key;}
+    }else if(target===atlas) drawSheet(atlas,data);
+    else {
+      try {
+        if(!draw) draw=makeLab(lab);
+        draw(data,n);
+      }catch(e){
+        byId("warning").textContent=e.message;
+        byId("warning").hidden=false;
+      }
+    }
+  };
+});
+function update() {
+  const canopy=mode==="canopy", rotating=canopy && live.checked;
+  main.classList.toggle("live",mode==="lab" || rotating);
+  turn.parentElement.hidden=mode!=="lab" && !rotating;
+  const note=notes[rotating?"rotating":mode];
+  byId("note").innerHTML=note[0]; byId("source").textContent=note[1];
+  byId("warning").hidden=true;
+  byId("percent").value=zoom.value+"%";
+  byId("angle").value=turn.value+"°";
+  if(canopy){
+    const level=density.value==="full"?"Full":"Light";
+    for(const [key,label,i] of [["original","Zero Hour",0],["hd","Zero Hour HD",2]]){
+      panels[i](key,label+" · Before",assets[key].size);
+      panels[i+1](key+"_"+density.value,label+" · "+level,assets[key].size);
+    }
+    return;
+  }
+  const left=mode==="lab" || mode==="trial" ? "hd":"original";
+  const right=mode==="trial" ? "trial":"hd";
+  panels[0](left,mode==="lab"?"HD at "+size.value+" px":left==="hd"?"Zero Hour HD":"Original Zero Hour",
+             mode==="lab"?Number(size.value):assets[left].size);
+  panels[1](right,right==="trial"?"My edit":"Zero Hour HD",assets[right].size);
+}
+function select(modeName){
+  mode=main.dataset.mode=modeName;
+  buttons.forEach(b=>b.setAttribute("aria-pressed",b.dataset.mode===mode));
+  for(const card of cards.slice(2)) card.hidden=mode!=="canopy";
+  if(mode==="canopy") pair.before(controls); else pair.after(controls);
+  density.parentElement.hidden=live.parentElement.hidden=mode!=="canopy";
+  density.value="full"; live.checked=false;
+  size.parentElement.hidden=mode!=="lab";
+  lines.parentElement.hidden=mode!=="atlas";
+  byId("warning").hidden=true;
+  zoom.value=100; turn.value=0; size.value=64; lines.checked=false;
+  update();
+}
+buttons.forEach(b=>b.onclick=()=>select(b.dataset.mode));
+for(const input of [zoom,size,turn,lines,live,density]) input.oninput=update;
+byId("reset").onclick=()=>select(mode);
+for(const view of document.querySelectorAll(".view")){
+  view.onpointerdown=e=>{
+    if(!main.classList.contains("live"))return;
+    view.setPointerCapture(e.pointerId);
+    dragging={x:e.clientX,angle:Number(turn.value)};
+  };
+  view.onpointermove=e=>{
+    if(!dragging || !view.hasPointerCapture(e.pointerId))return;
+    turn.value=((dragging.angle+(e.clientX-dragging.x)*.55)%360+360)%360;
+    update();
+  };
+  view.onlostpointercapture=()=>{dragging=null;};
+}
+window.onresize=()=>{if(main.classList.contains("live"))update();};
+select(assets.trial?"trial":assets.hd_full?"canopy":"game");
+</script>
+</html>

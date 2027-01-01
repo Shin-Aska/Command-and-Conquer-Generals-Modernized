@@ -118,13 +118,15 @@ package_license_entries() {
 		echo "$unlicensed"
 		return 1
 	fi
-	{ for lib in "$@"; do awk -v l="$lib" '$1 == l { print $2 }' "$table"; done; awk '$1 == "+" { print $2 }' "$table"; } | sort -u
+	# Windows checkouts can give the shared licence table CRLF endings.
+	{ for lib in "$@"; do awk -v l="$lib" '$1 == l { print $2 }' "$table"; done; awk '$1 == "+" { print $2 }' "$table"; } | tr -d '\r' | sort -u
 }
 
 license_entry() {
 	local L="$2" s="$CODE/Libraries/Source"
 	case "$1" in
 		game) cp "$REPO/LICENSE.md" "$L/Generals-Modernized-LICENSE.md";;
+		archive) python3 "$CODE/Tools/archive_licenses.py" "$L";;
 		ffmpeg)
 			cp "$BUILD/ffmpeg/LICENSE.txt" "$L/FFmpeg-LICENSE.txt" || return 1
 			local v; v="$(awk -F= '/^version=/ {print $2; exit}' "$CODE/Tools/ffmpeg-build-posix.sh")"

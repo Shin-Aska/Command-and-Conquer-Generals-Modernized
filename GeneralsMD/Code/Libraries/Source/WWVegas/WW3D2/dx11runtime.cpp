@@ -550,15 +550,20 @@ DX11BufferTwinClass * Direct3D11_Twin_Vertex_Buffer(unsigned byte_count, bool dy
 		byte_count);
 }
 
-DX11BufferTwinClass * Direct3D11_Twin_Index_Buffer(unsigned byte_count, bool dynamic)
+DX11BufferTwinClass * Direct3D11_Twin_Index_Buffer(unsigned byte_count, bool dynamic, bool wide_indices)
 {
 	if (!Active) {
 		return NULL;
 	}
 	return count_twin(
 		DX11Twin_Create_Index_Buffer(Device.Get_Device(), Device.Get_Context(), byte_count,
-			dynamic),
+			dynamic, wide_indices),
 		byte_count);
+}
+
+static DXGI_FORMAT index_format(const DX11BufferTwinClass * twin)
+{
+	return twin && twin->Has_Wide_Indices() ? DXGI_FORMAT_R32_UINT : DXGI_FORMAT_R16_UINT;
 }
 
 void Direct3D11_Mark_Surface_Dirty(struct IDirect3DSurface9 * surface)
@@ -813,6 +818,7 @@ bool Direct3D11_Draw_Shadow_Casters(const DX11ShadowCasterRun * runs, unsigned r
 		backend_run.Stride = run.Stride;
 		backend_run.TextureOffset = run.TextureOffset;
 		backend_run.Indices = run.Indices->Buffer();
+		backend_run.IndexFormat = index_format(run.Indices);
 		backend_run.StartIndex = run.StartIndex;
 		backend_run.IndexCount = run.IndexCount;
 		backend_run.BaseVertex = run.BaseVertex;
@@ -1545,7 +1551,7 @@ void Direct3D11_Mirror_Stream_Source(DX11BufferTwinClass * twin, unsigned stride
 void Direct3D11_Mirror_Indices(DX11BufferTwinClass * twin)
 {
 	if (Active) {
-		Backend.Set_Indices(twin ? twin->Buffer() : NULL, DXGI_FORMAT_R16_UINT);
+		Backend.Set_Indices(twin ? twin->Buffer() : NULL, index_format(twin));
 	}
 }
 

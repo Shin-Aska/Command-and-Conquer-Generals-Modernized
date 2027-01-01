@@ -22,6 +22,7 @@
 #include "test_harness.h"
 
 #include "W3DDevice/GameClient/W3DSmoothMotion.h"
+#include "W3DDevice/GameClient/W3DProjectileTrail.h"
 #include "W3DDevice/GameClient/W3DDrawableUpdate.h"
 #include "W3DDevice/GameClient/W3DSmoothMotionRate.h"
 
@@ -60,6 +61,78 @@ TEST(smooth_motion_translation_is_lerped)
 	CHECK_NEAR(out.Get_Translation().X, 2.0f, EPS);
 	CHECK_NEAR(out.Get_Translation().Y, -1.0f, EPS);
 	CHECK_NEAR(out.Get_Translation().Z, 0.5f, EPS);
+}
+
+TEST(projectile_nozzle_follows_rendered_tail_at_30_60_120_fps)
+{
+	// Deliberately offset the pivot from the centre of the model.
+	const OBBoxClass local(Vector3(2, 0, 0), Vector3(7, 2, 1));
+	for (int frames = 1; frames <= 4; frames *= 2)
+	{
+		for (int frame = 1; frame <= frames; ++frame)
+		{
+			const float alpha = float(frame) / frames;
+			Matrix3D shown;
+			SmoothMotion_Blend(at(20, 30, 0, 90, 2), at(20, 46, 0, 90, 2), alpha, shown);
+			OBBoxClass box;
+			OBBoxClass::Transform(shown, local, &box);
+			ProjectileTrail::Nozzle nozzle;
+			CHECK(ProjectileTrail::nozzleFromBox(box, nozzle));
+			CHECK_NEAR(nozzle.position.X, 20.0f, EPS);
+			CHECK_NEAR(nozzle.position.Y, 30.0f + 16 * alpha - 10.4f, EPS);
+			CHECK_NEAR(nozzle.position.Z, 0.0f, EPS);
+		}
+	}
+}
+
+TEST(projectile_smoke_meets_nozzle_without_moving_old_puffs)
+{
+	const ProjectileTrail::Nozzle nozzle = {Vector3(14, 0, 0), Vector3(1, 0, 0), 16, 4};
+	Vector3 pos[] = {Vector3(0, 0, 0), Vector3(8, 0, 0), Vector3(0, 0, 0)};
+	Vector4 color[] = {Vector4(1, 1, 1, .6f), Vector4(1, .8f, .5f, 0), Vector4(0, 0, 0, 0)};
+	float width[] = {3, 2, 0};
+	unsigned id[] = {0, 1, 0};
+	CHECK_EQ(ProjectileTrail::join(nozzle, pos, width, color, id, 2, 3, true), 3);
+	CHECK_NEAR(pos[1].X, 8.0f, EPS);
+	CHECK_NEAR(pos[2].X, 14.0f, EPS);
+	CHECK_NEAR(width[2], 2.0f, EPS);
+	CHECK_NEAR(color[2].Y, .8f, EPS);
+	CHECK(color[1].W > color[2].W && color[2].W > 0 && color[1].W < color[0].W);
+	CHECK((id[1] & 1u) != (id[2] & 1u));
+}
+
+TEST(projectile_trail_clips_inside_points_and_respects_snaps_and_capacity)
+{
+	ProjectileTrail::Nozzle nozzle = {Vector3(10, 0, 0), Vector3(1, 0, 0), 16, 4};
+	Vector3 pos[] = {Vector3(3, 0, 0), Vector3(12, 0, 0), Vector3(15, 0, 0)};
+	Vector4 color[] = {Vector4(1, 1, 1, 1), Vector4(1, 1, 1, 0), Vector4(1, 0, 0, 0)};
+	float width[] = {3, 2, 1};
+	unsigned id[] = {1, 0, 1};
+	CHECK_EQ(ProjectileTrail::join(nozzle, pos, width, color, id, 3, 3, false), 2);
+	CHECK_NEAR(pos[1].X, 10.0f, EPS);
+	CHECK_NEAR(color[1].W, 0.0f, EPS);
+	nozzle.position.X = 100;
+	CHECK_EQ(ProjectileTrail::join(nozzle, pos, width, color, id, 2, 2, true), 2);
+	CHECK_NEAR(pos[1].X, 10.0f, EPS);
+	nozzle.position.X = 14;
+	CHECK_EQ(ProjectileTrail::join(nozzle, pos, width, color, id, 2, 2, true), 2);
+	CHECK_NEAR(pos[1].X, 14.0f, EPS);
+	CHECK_NEAR(pos[2].X, 15.0f, EPS);
+	nozzle.position.X = 0;
+	CHECK_EQ(ProjectileTrail::join(nozzle, pos, width, color, id, 2, 3, true), 0);
+	pos[0].Y = 8; // older smoke beside the turning missile stays in place
+	CHECK_EQ(ProjectileTrail::join(nozzle, pos, width, color, id, 2, 3, true), 2);
+	CHECK_NEAR(pos[0].Y, 8.0f, EPS);
+}
+
+TEST(projectile_smoke_fills_only_sparse_continuous_intervals)
+{
+	CHECK_EQ(ProjectileTrail::extraPuffs(0, 2), 0);
+	CHECK_EQ(ProjectileTrail::extraPuffs(4, 2), 0);
+	CHECK_EQ(ProjectileTrail::extraPuffs(16, 2), 1);
+	CHECK_EQ(ProjectileTrail::extraPuffs(36, 2), 2);
+	CHECK_EQ(ProjectileTrail::extraPuffs(900, 1), (int)ProjectileTrail::MaxExtraPuffs);
+	CHECK_EQ(ProjectileTrail::extraPuffs(10000, 1), 0);
 }
 
 TEST(smooth_motion_alpha_zero_and_one_are_the_ends)

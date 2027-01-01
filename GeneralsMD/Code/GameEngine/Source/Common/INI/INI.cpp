@@ -1795,6 +1795,19 @@ void INI::initFromINIMulti( void *what, const MultiIniFieldParse& parseTableList
 }
 
 //-------------------------------------------------------------------------------------------------
+// Mods use very large positive delays for "longer than a match". Scanning straight into
+// 32 bits with %u or %d gives platform-dependent results, including zero and UINT_MAX.
+// strtoll saturates even for inputs beyond 64 bits. Preserve explicit negatives such as -1.
+/*static*/ Int INI::scanDurationMsec(const char* token)
+{
+	char *end;
+	const long long msec = strtoll(token, &end, 10);
+	if (end == token || msec < INT_MIN)
+		throw INI_INVALID_DATA;
+	return msec > MAX_INI_DURATION_MSEC ? MAX_INI_DURATION_MSEC : (Int)msec;
+}
+
+//-------------------------------------------------------------------------------------------------
 /*static*/ Real INI::scanReal(const char* token)
 {
 	Real value;
@@ -1902,9 +1915,7 @@ void INI::parseGameClientRandomVariable( INI* ini, void * /*instance*/, void *st
 }
 
 //-------------------------------------------------------------------------------------------------
-// The SpeedScaled fields (GameCommon.h): the number is kept as the INI wrote it, scanned as the old
-// baking parser scanned it, and converted on every read.  A duration was scanned unsigned whatever
-// field it went into, so an Int field keeps the unsigned number's bits as the old store did.
+// SpeedScaled fields (GameCommon.h) store raw units and convert each time they are read.
 static void scanSpeedRaw( INI *ini, Real *raw ) { *raw = INI::scanReal( ini->getNextToken() ); }
 static void scanSpeedRaw( INI *ini, Int *raw ) { *raw = INI::scanInt( ini->getNextToken() ); }
 static void scanSpeedRaw( INI *ini, UnsignedInt *raw ) { *raw = INI::scanUnsignedInt( ini->getNextToken() ); }
@@ -1914,25 +1925,17 @@ template < SpeedKind K, typename T >
 void SpeedScaled< K, T >::parse( INI *ini, void * /*instance*/, void *store, const void * /*userData*/ )
 {
 	T raw;
-	scanSpeedRaw( ini, &raw );
+	if constexpr ( K == SPEED_DURATION && std::is_integral<T>::value )
+	{
+		const Int msec = INI::scanDurationMsec( ini->getNextToken() );
+		// The 16-bit field stores milliseconds too. Keep its existing range check.
+		if ( std::is_same<T, UnsignedShort>::value && (UnsignedInt)msec > USHRT_MAX )
+			throw INI_INVALID_DATA;
+		raw = (T)msec;
+	}
+	else
+		scanSpeedRaw( ini, &raw );
 	*(SpeedScaled *)store = fromRaw( raw );
-}
-
-template <>
-void SpeedScaled< SPEED_DURATION, Int >::parse( INI *ini, void * /*instance*/, void *store, const void * /*userData*/ )
-{
-	*(SpeedScaled *)store = fromRaw( (Int)INI::scanUnsignedInt( ini->getNextToken() ) );
-}
-
-// The old parser converted the msec and then narrowed the frames; this keeps the msec, so it has to
-// fit.  Nothing the game ships comes near 65535 msec.
-template <>
-void SpeedScaled< SPEED_DURATION, UnsignedShort >::parse( INI *ini, void * /*instance*/, void *store, const void * /*userData*/ )
-{
-	const UnsignedInt val = INI::scanUnsignedInt( ini->getNextToken() );
-	if( val > 0xFFFF )
-		throw INI_INVALID_DATA;
-	*(SpeedScaled *)store = fromRaw( (UnsignedShort)val );
 }
 
 template class SpeedScaled< SPEED_DURATION, UnsignedInt >;

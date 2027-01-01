@@ -15878,7 +15878,7 @@ GUI:GraphicsQuality
 END
 
 TOOLTIP:GraphicsQuality
-"À gauche l'image la plus rapide, à droite la plus belle. Le faire glisser règle les cases de cette page et de la page Effets, les moins coûteuses d'abord ; les quatre préréglages sont des points sur ce curseur. Modifiez ensuite une case et le préréglage indique Personnalisé. S'applique quand vous cliquez sur Accepter ; certains réglages attendent la carte suivante ou le prochain lancement."
+"Vers la droite, la qualité augmente. Les préréglages ajustent l’échelle 3D et le rendu de l’eau. Désactivez le rendu d’origine pour accéder à Ultra et à l’eau moderne. Cliquez sur Accepter pour appliquer."
 END
 
 GUI:OptionsRestartTitle
@@ -15893,20 +15893,24 @@ GUI:OptionsRestartSmoke
 "Densité de la fumée"
 END
 
+GUI:UltraRequiresModern
+"Ultra (désactivez le rendu d’origine)"
+END
+
 GUI:DetailNote0
-"Toutes les cases cochées, le plus de particules et une fumée épaisse, et les détails ne baissent jamais dans une grande bataille. Le choisir ne fait que remplir les cases ; Accepter l'applique."
+"Échelle 3D à 100 pour cent, reflets hybrides et traçage matériel si disponible."
 END
 
 GUI:DetailNote1
-"Toutes les ombres et les textures en pleine taille, avec la fumée d'origine. Le choisir ne fait que remplir les cases ; Accepter l'applique."
+"Échelle 3D à 100 pour cent, ombres portées et textures en taille réelle. Reflets hybrides sur l’eau moderne."
 END
 
 GUI:DetailNote2
-"Des ombres plates au lieu des ombres portées et moins de particules, pour une carte graphique modeste. Le choisir ne fait que remplir les cases ; Accepter l'applique."
+"Échelle 3D à 75 pour cent et ombres plates. Eau moderne au quart de la résolution, sans reflets."
 END
 
 GUI:DetailNote3
-"Aucune ombre, des textures en demi-taille et le moins de particules, pour une machine ancienne. Le choisir ne fait que remplir les cases ; Accepter l'applique."
+"Échelle 3D à 65 pour cent, textures réduites de moitié, sans ombres. Eau moderne au quart de la résolution, sans reflets."
 END
 
 GUI:DetailNote4
@@ -16147,6 +16151,30 @@ END
 
 TOOLTIP:FullscreenScaling
 "La façon dont le plein écran remplit un moniteur dont la forme n'est pas celle de votre résolution, comme du 1920x1080 sur un écran 1920x1200 ou du 1024x768 sur un écran large. Étirer remplit chaque pixel ; l'autre garde les proportions de l'image avec des bandes noires."
+END
+
+GUI:OptionsGroupHardware
+"Matériel"
+END
+
+GUI:GraphicsAdapter
+"Carte graphique"
+END
+
+GUI:GraphicsAdapterAuto
+"Automatique"
+END
+
+GUI:GraphicsAdapterUnavailable
+"Indisponible"
+END
+
+GUI:GraphicsAdapterNote0
+"GPU actif\n%ls"
+END
+
+TOOLTIP:GraphicsAdapter
+"Choisissez le GPU à utiliser après le redémarrage. Le mode automatique privilégie une carte dédiée compatible. Ce réglage se modifie dans le menu principal."
 END
 
 GUI:Monitor
@@ -16551,6 +16579,34 @@ END
 
 TOOLTIP:ChromaLighting
 "Pendant une partie, un clavier, une souris et un tapis Razer affichent la barre de commandes, l'énergie, les superarmes et l'argent. Dans les menus, Synapse garde son propre éclairage."
+END
+
+GUI:RallyPointStyle
+"Points de ralliement"
+END
+
+GUI:RallyPointStyle0
+"Automatique"
+END
+
+GUI:RallyPointStyle1
+"Haute visibilité"
+END
+
+GUI:RallyPointStyle2
+"Pointillés fins"
+END
+
+GUI:RallyPointStyle3
+"Classique"
+END
+
+TOOLTIP:RallyPointStyle
+"Le mode automatique affiche de grandes flèches et un drapeau agrandi avec les graphismes modernes, ou le drapeau et la ligne d’origine avec les graphismes classiques. Les pointillés fins rétablissent le style moderne précédent."
+END
+
+OPTIONTIP:RallyPointStyle
+"Le mode automatique suit les graphismes. Haute visibilité affiche les flèches au-dessus de l’herbe. Les pointillés fins rétablissent le style moderne précédent."
 END
 
 GUI:OrderLines
@@ -19077,6 +19133,18 @@ TOOLTIP:WaterReflectionEnabled
 "Reflète la scène dans l’eau moderne. Désactivez cette option pour améliorer les performances tout en conservant la couleur du ciel et les éclats du soleil. Le mode de réflexion reste mémorisé. Appliqué quand vous cliquez sur Accepter."
 END
 
+GUI:FloodPhysics
+"Effets de crue"
+END
+
+TOOLTIP:FloodPhysics
+"Lors de la rupture d’un barrage, le courant emporte les arbres et les restes des unités détruites. Effet visuel uniquement. Nécessite l’eau moderne."
+END
+
+OPTIONTIP:FloodPhysics
+"Le courant emporte les arbres et les unités détruites. Effet visuel uniquement."
+END
+
 GUI:WaterShoreWaveTurning
 "Vers le rivage"
 END
@@ -19358,27 +19426,55 @@ OPTIONTIP:LeafLightingMotion
 END
 
 GUI:EnhancedTrees
-"Éclairage du feuillage"
+"Arbres améliorés"
 END
 
 TOOLTIP:EnhancedTrees
-"Assombrit les branches basses et éclaire les cimes exposées au soleil. Le MSAA lisse les bords des feuilles. Nécessite les graphismes modernes."
+"Étoffe les cimes des arbres compatibles et éclaire les branches selon leur exposition au soleil. Nécessite les graphismes modernes."
 END
 
 OPTIONTIP:EnhancedTrees
-"Varie les teintes des arbres et assombrit les branches basses. Fonctionne indépendamment de l’herbe 3D et de la végétation au sol."
+"Utilise les modèles et les textures de la carte pour étoffer les cimes. Varie les teintes des arbres et assombrit les branches basses."
+END
+
+GUI:InteractiveVegetation
+"Végétation interactive"
+END
+
+TOOLTIP:InteractiveVegetation
+"Les véhicules couchent l’herbe, les explosions abattent les arbres et le feu brûle le sol. Ajoute des flammes et de la fumée volumétriques. Nécessite les graphismes modernes et le niveau de détail du terrain maximal."
+END
+
+OPTIONTIP:InteractiveVegetation
+"Les véhicules laissent des traces, les explosions abattent les arbres et le feu brûle le sol."
 END
 
 GUI:EnhancedGrass
 "Herbe 3D"
 END
 
+GUI:EnhancedGrass0
+"Désactivé"
+END
+
+GUI:EnhancedGrass1
+"Faible"
+END
+
+GUI:EnhancedGrass2
+"Moyen"
+END
+
+GUI:EnhancedGrass3
+"Élevé"
+END
+
 TOOLTIP:EnhancedGrass
-"Ajoute des brins d’herbe qui ondulent au vent et s’adaptent au terrain. Remplace les touffes de l’option Végétation. Nécessite le rendu moderne et le niveau de détail maximal du terrain."
+"Les niveaux élevés densifient l’herbe et gardent les brins visibles de plus loin. Nécessite les graphismes modernes et le niveau de détail maximal du terrain."
 END
 
 OPTIONTIP:EnhancedGrass
-"La couleur, la hauteur et la forme de l’herbe varient selon la texture du sol. Les unités peuvent la traverser."
+"Réduisez la qualité de l’herbe pour améliorer les performances, surtout en vue rapprochée."
 END
 
 GUI:GroundFoliage
@@ -19442,11 +19538,19 @@ GUI:OptionsGroupModels
 END
 
 GUI:SelectionOutlines
-"Contour sélect."
+"Sélection"
+END
+
+GUI:SelectionOutlines0
+"Classique"
+END
+
+GUI:SelectionOutlines1
+"Moderne"
 END
 
 TOOLTIP:SelectionOutlines
-"Un anneau lumineux à la couleur de son propriétaire sous chaque unité sélectionnée, et le même trait autour d'un bâtiment sélectionné. Désactivé, ni l'un ni l'autre n'est dessiné ; les lignes d'ordre et les marques de clic restent."
+"Le style classique fait brièvement briller les unités et bâtiments sélectionnés. Le style moderne ajoute un cercle sous chaque unité et un contour autour de chaque bâtiment aux couleurs du joueur. Les barres de vie et les lignes d'ordre se règlent séparément."
 END
 
 GUI:SmoothMotion
@@ -19498,7 +19602,7 @@ GUI:WaterSplashes
 END
 
 TOOLTIP:WaterSplashes
-"Quand le Rendu d’origine est désactivé, les obus et les débris soulèvent des gerbes dans l’eau d’origine. Si les Effets aériens sont activés dans l’onglet Effets, un avion qui s’écrase produit des gerbes et de l’écume avec les deux styles d’eau. Les avions à réaction qui volent à basse altitude soulèvent aussi des embruns dans l’eau moderne."
+"Quand le Rendu d’origine est désactivé, les obus et les débris soulèvent des gerbes avec les deux styles d’eau. Si les Effets aériens sont activés dans l’onglet Effets, un avion qui s’écrase produit des gerbes et de l’écume avec les deux styles d’eau. Les avions à réaction qui volent à basse altitude soulèvent aussi des embruns dans l’eau moderne."
 END
 
 GUI:Weather
@@ -23076,6 +23180,22 @@ END
 
 GUI:AdvancedSupport
 "Économie et soutien"
+END
+
+GUI:AutoBuilding
+"Construction automatique"
+END
+
+TOOLTIP:AutoBuilding
+"Les bulldozers et ouvriers libres reprennent les chantiers inachevés à proximité. Ceux qui construisent déjà terminent d’abord le bâtiment en cours."
+END
+
+GUI:RepeatProduction
+"Production en boucle"
+END
+
+TOOLTIP:RepeatProduction
+"Maintenez Ctrl+Alt et cliquez sur une unité ou utilisez son raccourci pour la produire en boucle. La production reprend dès que les fonds le permettent."
 END
 
 GUI:AdvancedPersonalityHelp

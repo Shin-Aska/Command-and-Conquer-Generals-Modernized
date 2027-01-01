@@ -47,6 +47,9 @@
 
 #include <algorithm>
 #include <map>
+#include <fstream>
+#include <filesystem>
+#include "Common/ModManager.h"
 #include <string>
 #include <vector>
 
@@ -478,6 +481,178 @@ void write_hd_gate_big(const std::string &path, bool portraits = false)
 	CHECK(fp != NULL);
 	if (fp) { CHECK_EQ(fwrite(bytes.data(), 1, bytes.size(), fp), bytes.size()); fclose(fp); }
 }
+}
+
+TEST(large_big_reads_both_sides_of_the_signed_offset_limit)
+{
+	ensure_memory();
+	const std::string root = temp_root("large_big_fixture");
+	CHECK_EQ(mkdir(root.c_str(), 0700), 0);
+	const std::string path = root + "/Large.big";
+	// Sparse BIG at the 3.5 GiB limit. Only the first and last blocks occupy disk.
+	constexpr unsigned length = 0xe0000000u, start = 128, movieSize = length - start - 4;
+	std::ofstream out(path, std::ios::binary);
+	auto be = [&](unsigned n) { for (int i = 3; i >= 0; --i) out.put(char(n >> (8*i))); };
+	out << "BIGF";
+	for (int i = 0; i < 4; ++i) out.put(char(length >> (8*i)));
+	be(2); be(start);
+	be(start); be(movieSize); out << "Data\\Movies\\Large.bik" << '\0';
+	be(length - 4); be(4); out << "Data\\Tail.ini" << '\0';
+	out.seekp(start);
+	out << "head";
+	out.seekp(length - 8);
+	out << "lasttail";
+	out.close();
+	CHECK(out.good());
+	const auto inventory = Mods::inspect(root, nullptr, false, {}, false);
+	CHECK_EQ(inventory.members.size(), 2u);
+
+	HDGateLocalFileSystem local;
+	LocalFileSystem *saved = TheLocalFileSystem;
+	TheLocalFileSystem = &local;
+	File *backing = local.openFile(path.c_str(), File::READ | File::BINARY);
+	CHECK(backing != NULL);
+	if (backing) {
+		CHECK_EQ(backing->seek64(length - 4, File::START), Int64(length) - 4);
+		CHECK_EQ(backing->size64(), Int64(length));
+		CHECK_EQ(backing->size(), 0);
+		char bytes[5] = {};
+		CHECK_EQ(backing->read(bytes, 4), 4);
+		CHECK_STR(bytes, "tail");
+		backing->close();
+	}
+	HDGateBigFileSystem fs(0);
+	ArchiveFile *archive = fs.openArchiveFile(path.c_str());
+	CHECK(archive != NULL);
+	if (archive) {
+		File *movie = archive->openFile("Data\\Movies\\Large.bik", File::READ);
+		CHECK(movie != NULL);
+		if (movie) {
+			CHECK(movie->getAccess() & File::STREAMING);
+			char bytes[8] = {};
+			CHECK_EQ(movie->read(bytes, 4), 4);
+			CHECK_STR(bytes, "head");
+			CHECK_EQ(movie->seek64(-4, File::END), Int64(movieSize) - 4);
+			CHECK_EQ(movie->size64(), Int64(movieSize));
+			CHECK(!movie->eof());
+			CHECK_EQ(movie->read(bytes, sizeof(bytes)), 4);
+			CHECK_STR(bytes, "last");
+			CHECK(movie->eof());
+			movie->close();
+		}
+		for (int access : {int(File::READ), File::READ | File::STREAMING}) {
+			File *tail = archive->openFile("Data\\Tail.ini", access);
+			CHECK(tail != NULL);
+			if (!tail) continue;
+			char bytes[5] = {};
+			CHECK_EQ(tail->read(bytes, 4), 4);
+			CHECK_STR(bytes, "tail");
+			tail->close();
+		}
+		delete archive;
+	}
+	TheLocalFileSystem = saved;
+	remove(path.c_str());
+	rmdir(root.c_str());
+}
+
+TEST(mod_layers_share_one_index_for_reads_case_variants_loose_files_and_listings)
+{
+    ensure_memory();
+    namespace path = std::filesystem;
+    const path::path root=temp_root("mod_layer_index_fixture");
+    path::create_directories(root/"user");
+    auto put=[](const path::path &file,const std::string &bytes) {
+        path::create_directories(file.parent_path());
+        std::ofstream out(file,std::ios::binary);out.write(bytes.data(),bytes.size());
+    };
+    auto big=[](const std::vector<std::pair<std::string,std::string>> &files) {
+        std::vector<unsigned char> bytes(16,0);
+        memcpy(bytes.data(),"BIGF",4);
+        unsigned directory=16;
+        for (const auto &f:files) directory+=8+unsigned(f.first.size())+1;
+        auto setBE=[&](size_t at,unsigned value) {for(unsigned i=0;i<4;++i)bytes[at+i]=static_cast<unsigned char>(value>>(8*(3-i)));};
+        auto append=[&](unsigned value) {for(int i=3;i>=0;--i)bytes.push_back(static_cast<unsigned char>(value>>(8*i)));};
+        setBE(8,unsigned(files.size()));setBE(12,directory);
+        unsigned offset=directory;
+        for(const auto &f:files) {
+            append(offset);append(unsigned(f.second.size()));offset+=unsigned(f.second.size());
+            bytes.insert(bytes.end(),f.first.begin(),f.first.end());bytes.push_back(0);
+        }
+        for(const auto &f:files)bytes.insert(bytes.end(),f.second.begin(),f.second.end());
+        for(unsigned i=0;i<4;++i)bytes[4+i]=static_cast<unsigned char>(bytes.size()>>(8*i));
+        return std::string(bytes.begin(),bytes.end());
+    };
+    put(root/"parent/parent.big",big({{"Data\\INI\\Object\\ModTestDup.ini","parent"},{"Data\\INI\\ModTestKeep.ini","keep"}}));
+    put(root/"parent/obsolete.big",big({{"Data\\INI\\Object\\ModTestExcluded.ini","obsolete"}}));
+    auto patch=big({{"Data\\*",""},{"Data\\INI\\ModTestPatch.ini","patch"}});
+    patch.replace(16,4,4,'\0'); // Project Raptor's empty marker also has zero offset.
+    put(root/"parent/PatchZH.big",patch);
+    put(root/"child/!!!ZHECommandSet.big",big({{"\\Data\\INI\\ModTestVirtual.ini","virtual"}}));
+    put(root/"child/child.big",big({{"data\\ini\\object\\ModTestDup.INI","child"},{"Data\\INI\\ModTestShared.ini","archived"}}));
+    put(root/"child/Data/INI/ModTestShared.ini","loose");
+    Mods::Manager manager(root/"user/generals-modernized",root/"user");
+    Mods::Progress progress;
+    const auto parent=manager.importMod(root/"parent",progress), child=manager.importMod(root/"child",progress);
+    Mods::PackageRules rules;rules.digest=child.digest;rules.requirements={{parent.digest,""}};
+    rules.exclusions={{parent.digest,"obsolete.big"}};
+    manager.configure(child.id,rules);manager.select(child.id);
+    const char *forced=getenv("ZH_USER_DATA_DIR");
+    const bool hadForced=forced!=NULL;const std::string previousForced=forced ? forced : "";
+    setenv("ZH_USER_DATA_DIR",(root/"user").c_str(),1);
+    Mods::startup((root/"user").string(),false);
+    CHECK_EQ(Mods::running(),child.id);
+    HDGateLocalFileSystem local;
+    LocalFileSystem *savedLocal=TheLocalFileSystem;
+    ArchiveFileSystem *savedArchives=TheArchiveFileSystem;
+    TheLocalFileSystem=&local;
+    {
+        HDGateBigFileSystem mounted(0);TheArchiveFileSystem=&mounted;
+        const auto &archives=Mods::current().archives;
+        for(auto it=archives.rbegin();it!=archives.rend();++it) {
+            ArchiveFile *archive=mounted.openArchiveFile(it->c_str());CHECK(archive!=NULL);
+            if(!archive)continue;
+            FileInfo info;
+            if(path::path(*it).filename()=="parent.big") CHECK(!archive->getFileInfo("Data\\INI\\Object\\ModTestDup.ini",&info));
+            if(path::path(*it).filename()=="child.big") CHECK(!archive->getFileInfo("Data\\INI\\ModTestShared.ini",&info));
+            mounted.mount(archive,it->c_str());
+        }
+        auto read=[&](const char *name) {
+            File *file=mounted.openFile(name,File::READ|File::BINARY);CHECK(file!=NULL);
+            std::string bytes;
+            if(file) {char data[32];Int n;while((n=file->read(data,sizeof(data)))>0)bytes.append(data,n);file->close();}
+            return bytes;
+        };
+        CHECK_STR(read("Data\\INI\\Object\\ModTestDup.ini").c_str(),"child");
+        CHECK_STR(read("Data\\INI\\ModTestKeep.ini").c_str(),"keep");
+        CHECK_STR(read("Data\\INI\\ModTestPatch.ini").c_str(),"patch");
+        CHECK_STR(read("Data\\INI\\ModTestVirtual.ini").c_str(),"virtual");
+        CHECK(!mounted.doesFileExist("Data\\*"));
+        const auto loosePath=Mods::current().loose.at("data/ini/modtestshared.ini");
+        CHECK(Mods::current().members.count("data/ini/modtestshared.ini"));
+        CHECK(mounted.getArchiveFilenameForFile("data/ini/modtestshared.ini").isEmpty());
+        File *looseFile=local.openFile(loosePath.c_str(),File::READ|File::BINARY);
+        CHECK(looseFile!=NULL);
+        if(looseFile) {char bytes[6]={};CHECK_EQ(looseFile->read(bytes,5),5);CHECK_STR(bytes,"loose");looseFile->close();}
+        CHECK(!mounted.doesFileExist("Data\\INI\\Object\\ModTestExcluded.ini"));
+        FilenameList files;
+        mounted.getFileListInDirectory("","Data\\INI\\","*.ini",files,TRUE);
+        unsigned duplicates=0, loose=0, excluded=0;
+        for(const auto &file:files) {
+            const auto name=lower(file.str());
+            if(name.find("modtestdup.ini")!=std::string::npos)++duplicates;
+            if(name.find("modtestshared.ini")!=std::string::npos)++loose;
+            if(name.find("modtestexcluded.ini")!=std::string::npos)++excluded;
+        }
+        CHECK_EQ(duplicates,1u);CHECK_EQ(loose,0u);CHECK_EQ(excluded,0u);
+        const auto winner=Mods::current().members.at("data/ini/object/modtestdup.ini");
+        CHECK_STR(mounted.getArchiveFilenameForFile("Data\\INI\\Object\\ModTestDup.ini").str(),archives.at(winner).c_str());
+        TheArchiveFileSystem=savedArchives;
+    }
+    TheLocalFileSystem=savedLocal;
+    Mods::menuReady();Mods::startup((root/"user").string(),true);
+    if(hadForced)setenv("ZH_USER_DATA_DIR",previousForced.c_str(),1);else unsetenv("ZH_USER_DATA_DIR");
+    path::remove_all(root);
 }
 
 TEST(base_game_menu_preflight_uses_metadata_and_preserves_selected_provider_fallback)

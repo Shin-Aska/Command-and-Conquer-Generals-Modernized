@@ -30,6 +30,20 @@
 
 #include <limits.h>
 
+TEST(shore_waves_resume_at_the_same_phase_at_any_tick_rate)
+{
+	for (int hz : {15, 30, 37, 45, 60}) {
+		const Int64 frame=13*hz;
+		CHECK(wakWavePhase(frame*1000/hz,0,5000)==3000);
+		CHECK(wakWavePhase(frame*1000/hz,2500,5000)==500);
+		CHECK(wakWavePhase((frame+1)*1000/hz,2500,5000)==500+1000/hz);
+	}
+	CHECK(wakWavePhase(-1,500,5000)==500);
+	CHECK(wakWavePhase(15000,0,5000)==0);
+	CHECK(wakWavePhase(15000,0,0)==0);
+	CHECK(wakWavePhase(Int64(5000)*INT_MAX+55,500,5000)==555);
+}
+
 // The names the game's executable supplies, as test_install_textures supplies them.
 static char s_noAppPrefix[] = "";
 const Char *g_strFile = "data\\Generals.str";

@@ -1,5 +1,6 @@
 #include "GameClient/OriginalMainMenu.h"
 #include "GameClient/OptionsRestartNotice.h"
+#include "Platform/GraphicsAdapters.h"
 #include "GameClient/Image.h"
 #include "GameClient/GUICallbacks.h"
 
@@ -231,7 +232,7 @@ TEST(options_restart_notice_lists_only_new_changes_once_and_skips_reverts)
 	notice.record(bounce, 0, 1);
 	bounce.set(1);
 	const auto first = notice.take();
-	CHECK(first.size() == 2 && first[0] == &smoke && first[1] == &bounce);
+	CHECK(first.size() == 2 && !strcmp(first[0], "GUI:OptionsRestartSmoke") && !strcmp(first[1], bounce.labelKey));
 	CHECK(notice.take().empty());
 
 	// Accepting the same values again, or returning to the running settings,
@@ -241,13 +242,49 @@ TEST(options_restart_notice_lists_only_new_changes_once_and_skips_reverts)
 	smoke.set(1);
 	notice.record(portraits, 1, 0);
 	const auto second = notice.take();
-	CHECK(second.size() == 2 && second[0] == &smoke && second[1] == &portraits);
+	CHECK(second.size() == 2 && !strcmp(second[0], "GUI:OptionsRestartSmoke") && !strcmp(second[1], portraits.labelKey));
 	notice.record(portraits, 0, 1);
 	notice.record(smoke, 1, 0);
 	notice.record(bounce, 1, 0);
 	CHECK(notice.take().empty());
 	delete scratch;
 	TheWritableGlobalData = saved;
+}
+
+TEST( graphics_adapter_identity_survives_reordering_and_duplicate_model_names )
+{
+	GraphicsAdapters list;
+	list.devices = {{"12345678b", "Same GPU"}, {"12345678a", "Same GPU"}, {"abc", "Other GPU"}};
+	list.activeId = "12345678b";
+	CHECK_EQ(list.indexOf(""), 0);
+	CHECK_EQ(list.indexOf("disconnected"), -1);
+	CHECK_EQ(list.indexOf(list.activeId), 1);
+	CHECK(list.label(list.devices[2]) == "Other GPU");
+	CHECK(list.label(list.devices[0]) != list.label(list.devices[1]));
+	const auto active = list.activeLabel();
+	std::swap(list.devices[0], list.devices[1]);
+	CHECK_EQ(list.indexOf(list.activeId), 2);
+	CHECK(list.activeLabel() == active);
+	list.devices[1].name = "Same GPU (chip revision)";
+	CHECK(list.label(list.devices[1]) == active);
+	CHECK(list.activeLabel() == active + " (chip revision)");
+	list.devices.clear();
+	list.activeName = "Automatic device";
+	CHECK(list.activeLabel() == list.activeName);
+}
+
+TEST( graphics_adapter_restart_notice_skips_repeats_and_reverting_to_the_active_choice )
+{
+	OptionsRestartNotice notice;
+	notice.recordAdapter("", "", "intel");
+	const auto first = notice.take();
+	CHECK(first.size() == 1 && !strcmp(first.front(), "GUI:GraphicsAdapter"));
+	notice.recordAdapter("", "intel", "intel");
+	notice.recordAdapter("", "intel", "");
+	notice.recordAdapter("nvidia", "intel", "nvidia");
+	CHECK(notice.take().empty());
+	notice.recordAdapter("nvidia", "nvidia", "");
+	CHECK_EQ(notice.take().size(), 1u);
 }
 
 TEST( native_options_keep_filter_and_reflection_preferences_independent )

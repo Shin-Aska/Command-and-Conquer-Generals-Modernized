@@ -54,6 +54,14 @@
 
 namespace {
 
+// With ZH_GPU_CREATION_LOG, count cache builds inside water draws even on
+// warm drivers where timing alone cannot distinguish a miss from a hit.
+struct WaterBuilds
+{
+	unsigned Main = 0, Other = 0, Rivers = 0, Scaled = 0, Events = 0;
+	unsigned Programs = 0, Pipelines = 0;
+};
+
 struct TimingState
 {
 	bool Asked;
@@ -66,6 +74,8 @@ struct TimingState
 	std::vector<double> Frame, Work, DrawMs, FlushMs, PresentMs, AcquireMs, OffscreenMs, FenceMs, Draws, Flushes;
 	bool WaterGpu = false;
 	std::vector<SdlWaterGpuTiming> WaterGpuTimes;
+	WaterBuilds Water;
+	std::vector<WaterBuilds> WaterFrames;
 	unsigned int NotVisible;	///< measured frames presented to a window that was not visible
 	unsigned int NotShown;		///< measured frames with no drawable
 	bool Offscreen;
@@ -226,6 +236,28 @@ bool PosixDevice9::Timing_Is_Asked()
 	return timing_state().Asked;
 }
 
+bool PosixDevice9::Timing_Defers_Log()
+{
+	const TimingState &state = timing_state();
+	if (!state.Asked || state.Reported) return false;
+	if (!state.Frame.empty()) return true;
+	if (state.ColdMode) return state.ColdSequence.armed;
+	return state.LogicMode && state.StampValid && state.StampFrame >= state.LogicWindow.first;
+}
+
+void PosixDevice9::Timing_Water_Draw(bool river, bool mainLevel, bool scaled, bool events,
+	unsigned programs, unsigned pipelines)
+{
+	auto &water = timing_state().Water;
+	if (river) ++water.Rivers;
+	else if (mainLevel) ++water.Main;
+	else ++water.Other;
+	if (scaled) ++water.Scaled;
+	if (events) ++water.Events;
+	water.Programs += programs;
+	water.Pipelines += pipelines;
+}
+
 void PosixDevice9::Timing_Frame_Start()
 {
 	if (Gpu != NULL) {
@@ -251,10 +283,15 @@ void PosixDevice9::Timing_Present(double present_ms, unsigned int draws)
 	if (state.LastPresent != 0 && (double)(now - state.LastPresent) / 1.0e6 > 50.0) {
 		// A long frame, split into the device's parts: what is left is the engine's.
 		const double frame_ms = (double)(now - state.LastPresent) / 1.0e6;
-		fprintf(stderr, "PosixDevice9 timing: LONG FRAME %.1f ms at %.1f s: device draw %.2f, flushes %u (%.2f ms), present %.2f"
-			" (swapchain wait %.2f, offscreen wait %.2f), %u draws; the engine's own %.1f ms\n", frame_ms,
+		// A synchronous debug write here can stall the following sample. Share
+		// the creation log's bounded buffer, including in timing-only captures.
+		char line[512];
+		snprintf(line, sizeof(line), "PosixDevice9 timing: LONG FRAME %.1f ms at %.1f s: device draw %.2f, flushes %u (%.2f ms), present %.2f"
+			" (swapchain wait %.2f, offscreen wait %.2f), %u draws; the engine's own %.1f ms", frame_ms,
 			(double)(state.LastPresent - state.FirstPresent) / 1.0e9, TimingDrawMs, flushes, flush_ms, present_ms, acquire_ms,
 			offscreen_ms, draws, frame_ms - TimingDrawMs - flush_ms - present_ms);
+		if (Timing_Defers_Log()) Sdl_Creation_Log_Line(line);
+		else fprintf(stderr, "%s\n", line);
 	}
 	const bool stampValid = state.StampValid;
 	state.StampValid = false;
@@ -267,9 +304,11 @@ void PosixDevice9::Timing_Present(double present_ms, unsigned int draws)
 		if (state.ColdMode &&state.Frame.empty()) {
 			state.ColdFirstPresentNs = now;
 			state.ColdPreviousPresentNs = state.LastPresent;
-			fprintf(stderr, "PosixDevice9 cold-marker: first-gameplay-present logic=%u present_monotonic_ns=%llu previous_present_ns=%llu load_ready_to_present_ms=%.9f\n",
+			char line[320];
+			snprintf(line, sizeof(line), "PosixDevice9 cold-marker: first-gameplay-present logic=%u present_monotonic_ns=%llu previous_present_ns=%llu load_ready_to_present_ms=%.9f",
 				state.StampFrame, (unsigned long long) now, (unsigned long long) state.LastPresent,
 				(double)(now - state.ColdLoadReadyNs) / 1.0e6);
+			Sdl_Creation_Log_Line(line);
 		}
 		const double frame_ms = (double)(now - state.LastPresent) / 1.0e6;
 		state.Frame.push_back(frame_ms);
@@ -287,6 +326,7 @@ void PosixDevice9::Timing_Present(double present_ms, unsigned int draws)
 		if (state.LogicMode || state.ColdMode) {
 			state.LogicFrames.push_back(state.StampFrame);
 			state.PresentNs.push_back(now);
+			if (Sdl_Creation_Log_Asked()) state.WaterFrames.push_back(state.Water);
 		}
 		if (not_visible > 0) {
 			++state.NotVisible;
@@ -296,6 +336,7 @@ void PosixDevice9::Timing_Present(double present_ms, unsigned int draws)
 		}
 	}
 	state.LastPresent = now;
+	state.Water = {};
 	TimingDrawMs = 0.0;
 	if (!state.Reported && (state.Frame.size() == state.Count
 		|| (state.LogicMode &&stampValid && state.StampFrame >= state.LogicWindow.last)
@@ -319,6 +360,9 @@ void PosixDevice9::Timing_Report()
 		return;
 	}
 	state.Reported = true;
+	// The last timestamp is now final. Preserve the ordering of the buffered
+	// creation, slow-frame and first-present records before printing the summary.
+	Sdl_Creation_Log_Flush();
 	if (state.LogicMode || state.ColdMode) {
 		if (state.ColdMode) {
 			fprintf(stderr, "PosixDevice9 timing: COLD first=%u samples=%zu expected=%u rejected=%u status=%s failure=%s; first interval includes the loading transition%s\n",
@@ -358,6 +402,8 @@ void PosixDevice9::Timing_Report()
 			if (csv) {
 				fprintf(csv, "logic_frame,present_monotonic_ns,frame_ms,work_ms,device_draw_ms,device_flush_ms,device_present_ms,swapchain_wait_ms,offscreen_wait_ms,fence_ms,draws,flushes%s",
 					state.ColdMode ? ",cold_transition" : "");
+				if (Sdl_Creation_Log_Asked())
+					fprintf(csv, ",water_main,water_other,water_rivers,water_scaled,water_events,water_programs_built,water_pipelines_built");
 				if (state.WaterGpu) {
 					for (const char *pass : waterPasses)
 						fprintf(csv, ",water_%s_gpu_ms,water_%s_scopes", pass, pass);
@@ -371,6 +417,11 @@ void PosixDevice9::Timing_Report()
 						state.Draws[i], state.Flushes[i]);
 					if (state.ColdMode)
 						fprintf(csv, ",%u", i == 0 ? 1u : 0u);
+					if (Sdl_Creation_Log_Asked()) {
+						const auto &w = state.WaterFrames[i];
+						fprintf(csv, ",%u,%u,%u,%u,%u,%u,%u", w.Main, w.Other, w.Rivers, w.Scaled, w.Events,
+							w.Programs, w.Pipelines);
+					}
 					if (state.WaterGpu) {
 						const auto &water = state.WaterGpuTimes[i];
 						for (unsigned pass = 0; pass < SdlWaterGpuTiming::Count; ++pass)

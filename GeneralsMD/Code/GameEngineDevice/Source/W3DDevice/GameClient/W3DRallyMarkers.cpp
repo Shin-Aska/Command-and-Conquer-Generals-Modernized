@@ -1,15 +1,7 @@
-// The rally point (docs: the 2026-11-24 rally DESIGN.md; in the mouse cursors' hand since 2026-11-26, the
-// pennant since that evening, the owner's pick of three in experiments/rally-refined).  A production
-// building's rally point is a hairline pole with the side's slim pennant on it, a fine ring on the ground
-// round its foot, and a dashed rail from the building's door to it, the dashes creeping towards the
-// point; several buildings on one point share one ring.  Every stroke holds its width on the screen: an
-// offset towards the screen's top is drawn 1/foreshortening long on the ground, and anything standing
-// upright on the screen as tall.  Every piece comes out of ReforgedRallyMarkers.dds and is laid
-// on the ground the ground markers' way (W3DGroundMarkers): textured quads in the terrain pass, depth
-// tested with each vertex pulled towards the eye, never depth written, one texture stage times the
-// vertex colour, alpha blended and the ping added, so fixed-function on every device.  The quads that
-// stand on water go after the water, at its surface.  The shroud only dims it: a rally point is the
-// player's own and is never blacked out.
+// A production building's rally path ends at a ring and the side's pennant. Buildings sharing a
+// point share its ring. Thin Dashes lays the quads on the terrain and water. High Visibility draws
+// an outlined path with moving arrows after foliage and water, scaling with camera distance.
+// Both use ReforgedRallyMarkers.dds and the same heights and shroud samples.
 //
 // W3DWaypointBuffer reads the selected buildings at the sync point and hands their paths over
 // (W3DRallyMarkers_addPath); the take keeps them with the ground under them, notes a rally point that
@@ -29,7 +21,7 @@
 #include "GameLogic/Module/BodyModule.h"	// BODY_RUBBLE: a fallen bridge takes no rail
 #include "Common/Debug.h"
 #include "Common/FileSystem.h"
-#include "Common/GlobalData.h"
+#include "Common/OptionsCatalog.h"
 #include "Common/Player.h"
 #include "Common/PlayerList.h"
 #include "GameClient/CinemaDirector.h"
@@ -41,6 +33,7 @@
 #include "GameLogic/GameLogic.h"
 #include "GameLogic/PartitionManager.h"
 #include "GameLogic/TerrainLogic.h"
+#include "Platform/SunShadow.h"
 #include "W3DDevice/GameClient/BaseHeightMap.h"
 #include "WW3D2/assetmgr.h"
 #include "WW3D2/dx8wrapper.h"
@@ -57,11 +50,8 @@ namespace {
 ///////////////////////////////////////////////////////////////////////////////////////////////////
 
 const Real RALLY_PI = 3.14159265358979f;
-/// world units a k: K_BASE times GROUND_MARKS_ZOOM, the size the rally point drew at the closest zoom while
-/// it followed the camera, now the same in the world at every zoom (owner, 2026-11-26).  Until then it was
-/// 0.8 times the zoom held to 1 to 3.5
-const Real K_BASE = 0.45f;
-const Real K_WORLD = K_BASE * GROUND_MARKS_ZOOM;
+const Real K_WORLD = 0.45f * GROUND_MARKS_ZOOM;	///< Thin Dashes keeps its original world size
+const Real K_VISIBLE = 0.63f;					///< world units per k at normal zoom for High Visibility
 const Real LIFT = 0.35f;								///< world units out of the dirt
 const Real PULL = 3.0f;									///< world units towards the eye at zoom 1, times the zoom past it (depth only)
 const Real GROUND_STEP = 10.0f;					///< world units: no quad laid on the ground is longer
@@ -81,6 +71,10 @@ const Real DASH_ACROSS = 1.9f;
 const Real DASH_LEN = 3.1f, DASH_GAP = 2.2f;	///< along the rail, on the ground
 const Real DASH_SPEED = 12.0f;					///< k a second they creep towards the point
 const Real DASH_RUSH = 30.0f;						///< k they run extra in the first 0.6 s after a click
+const Real PATH_ACROSS = 2.3f;
+const Real ARROW_SPACING = 28.0f;
+const Real ARROW_SIZE = 4.0f;						///< length and half-width of a chevron
+const Real ARROW_ACROSS = 2.8f;
 const Real FRAME_REACH = RING_R + 1.0f;	///< the ring's outer edge, about
 const Real RAIL_STOP = RING_R + 2.5f;		///< the rail stops this short of the point, just off the ring
 const Real FS_MIN = 0.45f;							///< the least foreshortening a stroke is held against
@@ -420,6 +414,7 @@ struct Rail
 	UnsignedInt clickMs;					///< 0, or the click its chevrons rush after
 	Real alpha;
 	Real stop;										///< world units short of the end it stops
+	Bool arrows;									///< previews stay dashed even in High Visibility
 	Bool wet;
 };
 
@@ -427,7 +422,6 @@ struct Rail
 struct Beacon
 {
 	Real x, y, z;
-	Bool deck;
 	Int finish;
 	Tint tint;
 	UnsignedInt clickMs;			///< 0, or the click it snapped on
@@ -454,8 +448,9 @@ std::vector<Handed> s_handed;
 std::vector<Seen> s_seen;
 std::vector<Rail> s_rails;
 std::vector<Beacon> s_beacons;
-const Real s_k = K_WORLD;
-Real s_zoom = 1.0f;			///< the camera's at the take, for the depth pull alone
+Bool s_highVisibility = FALSE;
+Real s_k = K_WORLD;
+Real s_zoom = 1.0f;
 Bool s_taken = FALSE;
 Bool s_wet = FALSE;
 
@@ -475,7 +470,7 @@ Seen *findSeen( ObjectID id )
 
 /// a rail along the given points, its ground and its shade along it taken now
 void makeRail( const std::vector<Real> &x, const std::vector<Real> &y, const Tint &tint, UnsignedInt growMs,
-							 UnsignedInt clickMs, Real alpha, Real stop )
+							 UnsignedInt clickMs, Real alpha, Real stop, Bool arrows = FALSE )
 {
 	if( x.size() < 2 )
 		return;
@@ -492,9 +487,10 @@ void makeRail( const std::vector<Real> &x, const std::vector<Real> &y, const Tin
 	r.clickMs = clickMs;
 	r.alpha = alpha;
 	r.stop = stop;
+	r.arrows = arrows;
 	r.wet = FALSE;
-	// a dash held to its screen width is at most DASH_ACROSS / FS_MIN across on the ground, its cap a dark line out
-	const Real half = ( 0.5f * DASH_ACROSS / FS_MIN + KEY ) * s_k + 2.0f;
+	// Include the arrow tips and their outlines in the sampled band on slopes and bridges.
+	const Real half = ( arrows ? ARROW_SIZE + ARROW_ACROSS / FS_MIN : 0.5f * DASH_ACROSS / FS_MIN + KEY ) * s_k + 2.0f;
 	for( size_t i = 0; i + 1 < x.size(); ++i )
 	{
 		r.patches.push_back( Patch() );
@@ -532,8 +528,8 @@ void makeBeacon( Real x, Real y, Real z, Int finish, const Tint &tint, UnsignedI
 	b.x = x;
 	b.y = y;
 	const Real ground = groundHeight( x, y );
-	b.deck = z > ground + 2.0f;		// a point well over the ground is a bridge's deck: flat there
-	b.z = b.deck ? z : ground;
+	const Bool deck = z > ground + 2.0f;
+	b.z = deck ? z : ground;
 	b.finish = MAX( 0, MIN( (Int)FINISH_COUNT - 1, finish ) );
 	b.tint = tint;
 	b.clickMs = clickMs;
@@ -542,8 +538,15 @@ void makeBeacon( Real x, Real y, Real z, Int finish, const Tint &tint, UnsignedI
 	b.scale = scale;
 	b.ghost = ghost;
 	b.flag = flag;
-	// the ring grows by up to SNAP_GROW on a click (drawRing); the flag never does
-	if( !b.deck )
+	// Anchor the overlay at the destination. Sampling the whole pennant across a steep bank
+	// folds it into the slope, especially when zoomed out. Thin Dashes still follows the ground.
+	if( s_highVisibility )
+	{
+		Real waterZ;
+		if( InGameUI::isOrderMarkOnWater( x, y, &waterZ ) )
+			b.z = MAX( b.z, waterZ );
+	}
+	else if( !deck )
 		fillSquare( b.patch, x, y, MAX( BEACON_REACH * ( 1.0f + SNAP_GROW ), flag ? FLAG_REACH : 0.0f )
 														* s_k * MAX( 1.0f, scale ) );
 	s_wet = s_wet || b.patch.wet;
@@ -667,6 +670,9 @@ void setState( Bool additive )
 	DX8Wrapper::Set_Texture( 0, theAtlas.texture );
 	DX8Wrapper::Set_Texture( 1, NULL );
 	ShaderClass shader( SC_RALLY_MARKER );
+	// Match the unit order lines. Grass already wrote depth, including at the foot of the flag.
+	if( s_highVisibility )
+		shader.Set_Depth_Compare( ShaderClass::PASS_ALWAYS );
 	if( additive )
 		shader.Set_Dst_Blend_Func( ShaderClass::DSTBLEND_ONE );
 	DX8Wrapper::Set_Shader( shader );
@@ -751,7 +757,7 @@ void emit( Int piece, const Real *x, const Real *y, const Real *pu, const Real *
 		if( onWater )
 			++wet;
 	}
-	if( ( wet >= 2 ) != ( s_ctx.waterPass != FALSE ) )
+	if( !s_highVisibility && ( wet >= 2 ) != ( s_ctx.waterPass != FALSE ) )
 		return;
 	const Real u0 = theAtlas.u0[ piece ], du = theAtlas.u1[ piece ] - u0;
 	const Real v0 = theAtlas.v0[ piece ], dv = theAtlas.v1[ piece ] - v0;
@@ -973,8 +979,43 @@ Real railShade( const Rail &r, Real s )
 	return r.shade[ i ];
 }
 
-/** The rail: dashes of the owner's colour in their dark line, from the door to just off the ring, creeping
-	* towards the point and running on after a click; it grows out of the door when new. */
+// A continuous team-coloured path with white chevrons. Keep an arrow at the destination even
+// on a short path, and fade the moving arrows before they reach it.
+void drawArrowPath( const Rail &r, Real visible, Real travelled )
+{
+	enum { MAX_POINTS = 8 };
+	Real px[ MAX_POINTS ], py[ MAX_POINTS ];
+	const Int n = railSpan( r, 0.0f, visible, px, py, MAX_POINTS );
+	const Real width = PATH_ACROSS * s_k;
+	polyStrip( P_BAND_SHELL, px, py, n, FALSE, width, FlatColour( TINT_WHITE, r.alpha, FALSE ) );
+	polyStrip( P_BAND_INLAY, px, py, n, FALSE, width, [&r]( Real s, Real ) {
+		return argb( scaled( r.tint, railShade( r, s ) ), r.alpha );
+	} );
+
+	const Real size = ARROW_SIZE * s_k;
+	const Real pitch = ARROW_SPACING * s_k;
+	auto arrow = [&]( Real tip, Real opacity )
+	{
+		if( tip < size || opacity <= 0.0f )
+			return;
+		// Sample both ends along the route so the arrow turns with it at a building corner.
+		const Int count = railSpan( r, tip - size, tip, px, py, MAX_POINTS );
+		if( count < 2 )
+			return;
+		const Real dx = px[ count - 1 ] - px[ 0 ], dy = py[ count - 1 ] - py[ 0 ];
+		const Real x[ 3 ] = { px[ 0 ] - dy, px[ count - 1 ], px[ 0 ] + dy };
+		const Real y[ 3 ] = { py[ 0 ] + dx, py[ count - 1 ], py[ 0 ] - dx };
+		const Real alpha = opacity * r.alpha;
+		polyStrip( P_BAND_SHELL, x, y, 3, FALSE, ARROW_ACROSS * s_k, FlatColour( TINT_WHITE, alpha, FALSE ) );
+		polyStrip( P_BAND_INLAY, x, y, 3, FALSE, ARROW_ACROSS * s_k,
+							 FlatColour( scaled( TINT_WHITE, railShade( r, tip ) ), alpha, FALSE ) );
+	};
+	arrow( visible, 1.0f );
+	for( Real s = fmodf( travelled, pitch ); s < visible - 2.0f * size; s += pitch )
+		arrow( s, clamp01( ( visible - s ) / size - 2.0f ) );
+}
+
+/** Both styles grow from the door and speed up briefly after a click. */
 void drawRail( const Rail &r )
 {
 	s_ctx.patches = r.patches.empty() ? NULL : &r.patches[ 0 ];
@@ -988,8 +1029,13 @@ void drawRail( const Rail &r )
 
 	const Real t = animationSeconds();
 	const Real tl = r.clickMs ? secondsSince( s_ctx.now, r.clickMs ) : 10.0f;
-	const Real pitch = ( DASH_LEN + DASH_GAP ) * k;
 	const Real travelled = ( DASH_SPEED * t + DASH_RUSH * MIN( 0.6f, MAX( 0.0f, tl ) ) / 0.6f ) * k;
+	if( r.arrows )
+	{
+		drawArrowPath( r, visible, travelled );
+		return;
+	}
+	const Real pitch = ( DASH_LEN + DASH_GAP ) * k;
 	const FlatColour line( TINT_WHITE, 0.85f * r.alpha, FALSE );
 	enum { MAX_POINTS = 8 };
 	Real px[ MAX_POINTS ], py[ MAX_POINTS ];
@@ -1032,7 +1078,7 @@ void drawRing( const Beacon &b, Real tl )
 		px[ i ] = b.x + radius * (Real)cos( ang );
 		py[ i ] = b.y + radius * (Real)sin( ang );
 	}
-	const Real across = RING_ACROSS * b.scale * k;
+	const Real across = ( s_highVisibility && b.flag ? PATH_ACROSS : RING_ACROSS ) * b.scale * k;
 	polyStrip( P_BAND_SHELL, px, py, SIDES, TRUE, across, FlatColour( TINT_WHITE, 0.85f * a, FALSE ) );
 	polyStrip( P_BAND_INLAY, px, py, SIDES, TRUE, across, FlatColour( tint, a, FALSE ) );
 
@@ -1104,8 +1150,8 @@ void drawFlag( const Beacon &b, Real t, Real tl )
 
 void drawBeacon( const Beacon &b )
 {
-	s_ctx.patches = b.deck ? NULL : &b.patch;
-	s_ctx.patchCount = b.deck ? 0 : 1;
+	s_ctx.patches = &b.patch;
+	s_ctx.patchCount = b.patch.ground.valid() ? 1 : 0;
 	s_ctx.flatZ = b.z;
 	const Real t = animationSeconds();
 	Real tl = b.clickMs ? secondsSince( s_ctx.now, b.clickMs ) : -1.0f;
@@ -1161,7 +1207,7 @@ void drawPass( Bool waterPass )
 	s_ctx.additive = FALSE;
 	// the pull grows with the zoom as the order marks' does (W3DInGameUI's ORDER_MARK_PULL): the depth
 	// buffer is coarser that far out, and a fixed pull let the ground bite into the mark's edges
-	const Real pull = PULL * MAX( 1.0f, s_zoom );
+	const Real pull = s_highVisibility ? 0.0f : PULL * MAX( 1.0f, s_zoom );
 	theQuads.begin( eye, pull );
 	theAddQuads.begin( eye, pull );
 
@@ -1172,6 +1218,8 @@ void drawPass( Bool waterPass )
 		if( !waterPass || s_beacons[ i ].patch.wet )
 			drawBeacon( s_beacons[ i ] );
 
+	// Like order lines, the overlay keeps its shroud tint but takes no shadows from foliage.
+	SunShadow::ReceiverExclusion sunReceivers( DX8Wrapper::_Get_D3D_Device(), s_highVisibility );
 	if( !theQuads.empty() )
 	{
 		setState( FALSE );
@@ -1197,7 +1245,7 @@ void drawPass( Bool waterPass )
 
 Bool W3DRallyMarkers_on( void )
 {
-	if( TheGlobalData == NULL || TheGlobalData->m_classicGraphics )
+	if( InGameUI::rallyPointStyle() == RALLY_POINT_CLASSIC )
 		return FALSE;
 	if( !loadAtlas() )
 		return FALSE;
@@ -1278,6 +1326,9 @@ void W3DRallyMarkers_endTake( void )
 	}
 	const UnsignedInt now = MAX( 1u, (UnsignedInt)Clock_Milliseconds() );
 	s_zoom = TheTacticalView->getZoom();
+	// Capture the style with the paths so the terrain and water passes always agree.
+	s_highVisibility = InGameUI::rallyPointStyle() == RALLY_POINT_HIGH_VISIBILITY;
+	s_k = s_highVisibility ? K_VISIBLE * MAX( GROUND_MARKS_ZOOM, MIN( 4.5f, s_zoom ) ) : K_WORLD;
 
 	// each building's point: a new one grows its rail, a moved one is a click
 	struct Point
@@ -1334,7 +1385,9 @@ void W3DRallyMarkers_endTake( void )
 		if( !h.hasRally )
 			continue;
 		const UnsignedInt growMs = MAX( seen->firstMs, seen->clickMs );
-		makeRail( h.x, h.y, h.tint, growMs, seen->clickMs, 1.0f, RAIL_STOP * s_k );
+		// Leave room for the tip of the last arrow outside the ring.
+		const Real stop = RAIL_STOP + ( s_highVisibility ? ARROW_ACROSS : 0.0f );
+		makeRail( h.x, h.y, h.tint, growMs, seen->clickMs, 1.0f, stop * s_k, s_highVisibility );
 
 		// buildings sharing a point share its ring: their rails meeting there say how many
 		Bool shared = FALSE;
@@ -1405,12 +1458,15 @@ void W3DRallyMarkers_endTake( void )
 
 void W3DRallyMarkers_draw( void )
 {
-	drawPass( FALSE );
+	if( !s_highVisibility )
+		drawPass( FALSE );
 }
 
-void W3DRallyMarkers_drawOnWater( void )
+void W3DRallyMarkers_drawAfterWater( void )
 {
-	if( s_wet )
+	if( s_highVisibility )
+		drawPass( FALSE );	// land and water together, over the grass
+	else if( s_wet )
 		drawPass( TRUE );
 }
 

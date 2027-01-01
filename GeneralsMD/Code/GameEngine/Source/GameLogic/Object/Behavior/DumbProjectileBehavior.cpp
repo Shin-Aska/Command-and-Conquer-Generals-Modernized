@@ -39,6 +39,7 @@
 #include "Common/Xfer.h"
 #include "GameClient/Drawable.h"
 #include "GameClient/FXList.h"
+#include "GameClient/WaterInteractions.h"
 #include "GameLogic/GameLogic.h"
 #include "GameLogic/Object.h"
 #include "GameLogic/PartitionManager.h"
@@ -1052,6 +1053,10 @@ UpdateSleepTime DumbProjectileBehavior::update()
 		}
 	}
 
+	// The scripted path is authoritative here. Physics velocity was cleared above.
+	const Coord3D &from = m_currentFlightPathStep ? m_flightPath[m_currentFlightPathStep-1] : m_flightPathStart;
+	WaterInteractions::waterEntry(*getObject(), from, flightStep, from.z-flightStep.z,
+		m_detonationWeaponTmpl, m_flightPath.data(), m_currentFlightPathStep);
 	++m_currentFlightPathStep;
 
 	return UPDATE_SLEEP_NONE;//This no longer flys with physics, so it needs to not sleep

@@ -340,8 +340,11 @@ SDL_GPUTexture * SdlResourceMirrors::Texture(IDirect3DBaseTexture9 * base, std::
 			uint32_t offset = 0;
 			uint8_t * space = Frame->Upload_Space(Sdl_Level_Upload_Size(image, copy.Native), offset);
 			Sdl_Convert_Level(image, copy.Native, space);
+			// SDL's Vulkan backend can still be transitioning a new image.
+			// Its first upload has no old pixels or readers to preserve, so
+			// keep that image instead of cycling to a second full allocation.
 			Frame->Queue_Texture_Upload(copy.Texture, level, image.width(), image.height(), offset,
-				completeChain && level == 0);
+				!created && completeChain && level == 0);
 			copy.Versions[level] = image.version();
 		}
 		if (++copy.Generation == 0) ++copy.Generation;

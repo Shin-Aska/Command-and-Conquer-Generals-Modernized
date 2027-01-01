@@ -48,6 +48,7 @@
 #include "Common/QuickTrig.h"
 
 #include "GameClient/Drawable.h"
+#include "W3DDevice/GameClient/FloodPhysics.h"
 #include "GameClient/ClientRandomValue.h"
 
 #include "GameLogic/Object.h"
@@ -1224,4 +1225,29 @@ void W3DTerrainVisual::loadPostProcess( void )
 	TerrainVisual::loadPostProcess();
 
 }  // end loadPostProcess
+
+#if ZH_VULKAN_WATER
+bool W3DTerrainVisual::FloodSnapshot::empty() const
+{
+	return FloodPhysics::empty();
+}
+
+void W3DTerrainVisual::FloodSnapshot::xfer(Xfer *xfer)
+{
+	FloodPhysics::xfer(xfer);
+}
+#endif
+
+#if defined(ZH_RENDERER_SDL_GPU)
+bool W3DTerrainVisual::MotionSnapshot::empty() const
+{
+	return !TheTerrainRenderObject || !TheTerrainRenderObject->hasVegetationMotion();
+}
+
+void W3DTerrainVisual::MotionSnapshot::xfer(Xfer *xfer)
+{
+	if (!TheTerrainRenderObject) throw XFER_INVALID_PARAMETERS;
+	TheTerrainRenderObject->xferVegetationMotion(xfer);
+}
+#endif
 

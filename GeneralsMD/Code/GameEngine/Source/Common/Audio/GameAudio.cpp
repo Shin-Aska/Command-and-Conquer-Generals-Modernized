@@ -1537,6 +1537,14 @@ void AudioManager::loseFocus( void )
 }
 
 //-------------------------------------------------------------------------------------------------
+Bool AudioManager::shouldPlayLoadingSpeech()
+{
+	const Real volume = m_savedValues ? m_savedValues[3] * m_scriptSpeechVolume * m_systemMasterVolume
+	                                  : getVolume(AudioAffect_Speech);
+	return isOn(AudioAffect_Speech) && volume > 0.0f;
+}
+
+//-------------------------------------------------------------------------------------------------
 void AudioManager::regainFocus( void )
 {
 	if (!m_savedValues) {

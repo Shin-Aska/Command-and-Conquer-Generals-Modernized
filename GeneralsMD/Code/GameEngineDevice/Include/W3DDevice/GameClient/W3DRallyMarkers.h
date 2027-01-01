@@ -14,8 +14,7 @@
 #include "Common/GameType.h"
 #include "WWMath/vector3.h"
 
-/// drawn here and not as EA's flag, laser and puck: Reforged graphics, the sheet loaded (tried once,
-/// on the first call), in a match, icons shown
+/// A style using the atlas is selected, the sheet loaded, and the match shows icons.
 Bool W3DRallyMarkers_on( void );
 /// the flag and frame a building of this side plants (its template's Side: America, China, GLA, Turkiye
 /// and their generals); anything else is America's
@@ -30,10 +29,10 @@ void W3DRallyMarkers_addPath( ObjectID building, const Vector3 *points, Int coun
 void W3DRallyMarkers_addPlacement( const Vector3 &door, const Vector3 &natural, Int finish, const Vector3 &color );
 /// after the last building: the clicks, the cursor's ghost and the ground under all of it
 void W3DRallyMarkers_endTake( void );
-/// in the terrain pass, after the shroud (W3DInGameUI::drawOrderRings): the quads on land
+/// In the terrain pass, after the shroud, draw Thin Dashes on land.
 void W3DRallyMarkers_draw( void );
-/// after the water (RTS3DScene::Flush): the quads on water, at its surface
-void W3DRallyMarkers_drawOnWater( void );
+/// Draw Thin Dashes on water or the entire High Visibility overlay.
+void W3DRallyMarkers_drawAfterWater( void );
 /// a new match, or the shell
 void W3DRallyMarkers_reset( void );
 

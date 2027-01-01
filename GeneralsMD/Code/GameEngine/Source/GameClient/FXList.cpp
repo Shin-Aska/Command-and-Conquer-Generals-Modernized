@@ -34,6 +34,7 @@
 
 #include "GameClient/FXList.h"
 #include "GameClient/AircraftEffects.h"
+#include "GameClient/WaterInteractions.h"
 
 #include "Common/DrawModule.h"
 #include "Common/LogicThread.h"
@@ -70,15 +71,22 @@
 FXListStore *TheFXListStore = NULL;					///< the FXList store definition
 
 //-------------------------------------------------------------------------------------------------
-// Nested bone FX execute in their parent's client-only crash context. Deferred calls capture it,
-// so changing the preference before the queue drains is handled at execution, nugget by nugget.
-static thread_local Bool theAircraftCrashFX = FALSE;
-class AircraftCrashFXScope
+// Capture the cause before a dying source can be removed at tick end.
+// Nested lists at bones inherit it, including lists deferred to the client.
+struct FXDeathContext
 {
-	Bool m_previous;
+	Bool aircraftCrash, flooded;
+	bool hideVisuals() const {
+		return flooded || (aircraftCrash && !AircraftEffects_surfaceEffectsEnabled());
+	}
+};
+static thread_local FXDeathContext theDeathFX = {};
+class DeathFXScope
+{
+	FXDeathContext m_previous;
 public:
-	explicit AircraftCrashFXScope(Bool crash) : m_previous(theAircraftCrashFX) { theAircraftCrashFX = crash; }
-	~AircraftCrashFXScope() { theAircraftCrashFX = m_previous; }
+	explicit DeathFXScope(FXDeathContext death) : m_previous(theDeathFX) { theDeathFX = death; }
+	~DeathFXScope() { theDeathFX = m_previous; }
 };
 
 static void adjustVector(Coord3D *vec, const Matrix3D* mtx)
@@ -136,7 +144,7 @@ public:
 	virtual Bool isVisual() const { return FALSE; }
 	virtual AsciiString getAudioEventName() const { return m_soundName; }
 
-	virtual void doFXPos(const Coord3D *primary, const Matrix3D* /*primaryMtx*/, const Real /*primarySpeed*/, const Coord3D * /*secondary*/, const Real /*overrideRadius*/ ) const
+	virtual void doFXPos(const Coord3D *primary, const Matrix3D* /*primaryMtx*/, const Real /*primarySpeed*/, const Coord3D * /*secondary*/, FXRadii /*radii*/ ) const
 	{
 		AudioEventRTS sound(m_soundName);
 		
@@ -206,7 +214,7 @@ public:
 		m_probability = 1.0f;
 	}
 
-	virtual void doFXPos(const Coord3D *primary, const Matrix3D* primaryMtx, const Real primarySpeed, const Coord3D *secondary, const Real /*overrideRadius*/ ) const
+	virtual void doFXPos(const Coord3D *primary, const Matrix3D* primaryMtx, const Real primarySpeed, const Coord3D *secondary, FXRadii /*radii*/ ) const
 	{
 		if (m_probability <= GameClientRandomValueReal(0, 1))
 			return;
@@ -304,7 +312,7 @@ public:
 		m_secondaryOffset.x = m_secondaryOffset.y = m_secondaryOffset.z = 0;
 	}
 
-	virtual void doFXPos(const Coord3D *primary, const Matrix3D* /*primaryMtx*/, const Real /*primarySpeed*/, const Coord3D * secondary, const Real /*overrideRadius*/ ) const
+	virtual void doFXPos(const Coord3D *primary, const Matrix3D* /*primaryMtx*/, const Real /*primarySpeed*/, const Coord3D * secondary, FXRadii /*radii*/ ) const
 	{
 		const ThingTemplate* tmpl = TheThingFactory->findTemplate(m_templateName);
 		DEBUG_ASSERTCRASH(tmpl, ("RayEffect %s not found\n",m_templateName.str()));
@@ -378,7 +386,7 @@ public:
 		}
 	}
 
-	virtual void doFXPos(const Coord3D *primary, const Matrix3D* /*primaryMtx*/, const Real /*primarySpeed*/, const Coord3D * /*secondary*/, const Real /*overrideRadius*/ ) const
+	virtual void doFXPos(const Coord3D *primary, const Matrix3D* /*primaryMtx*/, const Real /*primarySpeed*/, const Coord3D * /*secondary*/, FXRadii /*radii*/ ) const
 	{
 		if (primary)
 		{
@@ -439,7 +447,7 @@ public:
 		}
 	}
 
-	virtual void doFXPos(const Coord3D *primary, const Matrix3D* /*primaryMtx*/, const Real /*primarySpeed*/, const Coord3D * /*secondary*/, const Real /*overrideRadius*/ ) const
+	virtual void doFXPos(const Coord3D *primary, const Matrix3D* /*primaryMtx*/, const Real /*primarySpeed*/, const Coord3D * /*secondary*/, FXRadii /*radii*/ ) const
 	{
 		if (primary)
 		{
@@ -507,7 +515,7 @@ public:
 		m_info.m_waveWidth = 0.0f;
 	}
 
-	virtual void doFXPos(const Coord3D *primary, const Matrix3D* /*primaryMtx*/, const Real /*primarySpeed*/, const Coord3D * /*secondary*/, const Real /*overrideRadius*/ ) const
+	virtual void doFXPos(const Coord3D *primary, const Matrix3D* /*primaryMtx*/, const Real /*primarySpeed*/, const Coord3D * /*secondary*/, FXRadii /*radii*/ ) const
 	{
 		if (TheTacticalView)
 			TheTacticalView->addScreenDistortion(primary, m_info);
@@ -549,7 +557,7 @@ public:
 	virtual Real blastMarkRadius() const { return -max(m_radius, 1.0f); }
 	virtual Bool isDryGroundVisual(Bool = FALSE) const { return TRUE; }
 
-	virtual void doFXPos(const Coord3D *primary, const Matrix3D* /*primaryMtx*/, const Real /*primarySpeed*/, const Coord3D * /*secondary*/, const Real /*overrideRadius*/ ) const
+	virtual void doFXPos(const Coord3D *primary, const Matrix3D* /*primaryMtx*/, const Real /*primarySpeed*/, const Coord3D * /*secondary*/, FXRadii /*radii*/ ) const
 	{
 		if (primary)
 		{
@@ -659,7 +667,7 @@ public:
 		m_footprintBox = 0.0f;
 	}
 
-	virtual void doFXPos(const Coord3D *primary, const Matrix3D* primaryMtx, const Real /*primarySpeed*/, const Coord3D *secondary, const Real overrideRadius ) const
+	virtual void doFXPos(const Coord3D *primary, const Matrix3D* primaryMtx, const Real /*primarySpeed*/, const Coord3D *secondary, FXRadii radii ) const
 	{
 		// AtTarget plays the system where the shot lands rather than at the muzzle: a FireFX is
 		// played with the victim's position as its secondary, the same point a Tracer flies to,
@@ -667,11 +675,11 @@ public:
 		if (m_atTarget)
 		{
 			DEBUG_ASSERTCRASH(secondary, ("ParticleSystem %s is AtTarget but the FX has no target\n", m_name.str()));
-			reallyDoFX(secondary, NULL, INVALID_ID, overrideRadius);
+			reallyDoFX(secondary, NULL, INVALID_ID, radii);
 		}
 		else if (primary)
 		{
-			reallyDoFX(primary, primaryMtx, INVALID_ID, overrideRadius);
+			reallyDoFX(primary, primaryMtx, INVALID_ID, radii);
 		}
 		else
 		{
@@ -730,15 +738,31 @@ public:
 			{ 0, 0, 0, 0 }
 		};
 
-		ParticleSystemFXNugget* nugget = newInstance( ParticleSystemFXNugget );	
+		ParticleSystemFXNugget* nugget = newInstance( ParticleSystemFXNugget );
 		ini->initFromINI(nugget, myFieldParse);
+		// Classify the material once, independently of the weapon, faction
+		// or FX list that uses it. Leave custom particle systems alone.
+		nugget->m_landParticle = nugget->isDryGroundVisual() ||
+			nugget->m_name == "ArtilleryBarrageDebris" || nugget->m_name == "ArtilleryBarrageShockwave";
+		nugget->m_wreckWave = nugget->m_name == "TrainWreckExplosionWave" || nugget->m_name == "TrainWreckSplashWave";
 		((FXList*)instance)->addFXNugget(nugget);
 	}
 
 protected:
 
-	void reallyDoFX(const Coord3D *primary, const Matrix3D* mtx, ObjectID thingToAttachTo, Real overrideRadius, const Coord2D *footprint = NULL ) const
+	void reallyDoFX(const Coord3D *primary, const Matrix3D* mtx, ObjectID thingToAttachTo, FXRadii radii, const Coord2D *footprint = NULL ) const
 	{
+		// Prefer a travelling wave at each splash bone. Keep the vertical
+		// spray and fall back to the authored decals away from water.
+		if (m_wreckWave && !theDeathFX.aircraftCrash && WaterInteractions::debrisSplash(*primary)) return;
+		// Only replace dirt at the point of contact. The light, sound,
+		// projectile and any effects on a bridge deck still play.
+		if (m_landParticle && !theDeathFX.aircraftCrash && WaterInteractions::enabled() && TheTerrainLogic) {
+			Real level=0;
+			if (TheTerrainLogic->isUnderwater(primary->x,primary->y,&level) &&
+				primary->z<=level+2.f && !(primary->z>level && TheTerrainLogic->findBridgeAt(primary)))
+				return;
+		}
 		Coord3D offset = m_offset;
 		if (mtx)
 		{
@@ -754,7 +778,7 @@ protected:
 				ParticleSystem *sys = TheParticleSystemManager->createParticleSystem(tmp);
 				if (sys)
 				{
-					if (theAircraftCrashFX) sys->setAircraftSurfaceEffect();
+					if (theDeathFX.aircraftCrash) sys->setAircraftSurfaceEffect();
 					Coord3D newPos;
 					Real radius = m_radius.getValue();
 					Real angle = GameClientRandomValueReal( 0.0f, 2.0f * PI );
@@ -822,14 +846,15 @@ protected:
 						sys->setInitialDelay(delayInFrames);
 					}
 
-					if( m_useCallersRadius  &&  overrideRadius )
+					sys->setHazardRadius(radii.hazard);
+					if( m_useCallersRadius && radii.caller )
 					{
 						ParticleSystemInfo::EmissionVolumeType type = sys->getEmisionVolumeType();
 
 						if( type == ParticleSystemInfo::EmissionVolumeType::SPHERE )
-							sys->setEmissionVolumeSphereRadius( overrideRadius );
+							sys->setEmissionVolumeSphereRadius( radii.caller );
 						else if( type == ParticleSystemInfo::EmissionVolumeType::CYLINDER )
-							sys->setEmissionVolumeCylinderRadius( overrideRadius );
+							sys->setEmissionVolumeCylinderRadius( radii.caller );
 					}
 				}
 			}
@@ -852,6 +877,8 @@ private:
 	Bool						m_useCallersRadius;
 	Bool						m_atTarget;
 	Bool						m_ricochet;
+	Bool						m_landParticle = FALSE;
+	Bool						m_wreckWave = FALSE;
 };  
 EMPTY_DTOR(ParticleSystemFXNugget)
 
@@ -870,7 +897,7 @@ public:
     m_orientToBone = true;
 	}
 
-	virtual void doFXPos(const Coord3D *primary, const Matrix3D* primaryMtx, const Real /*primarySpeed*/, const Coord3D * /*secondary*/, const Real /*overrideRadius*/ ) const
+	virtual void doFXPos(const Coord3D *primary, const Matrix3D* primaryMtx, const Real /*primarySpeed*/, const Coord3D * /*secondary*/, FXRadii /*radii*/ ) const
 	{
 		DEBUG_CRASH(("You must use the object form for this effect"));
 	}
@@ -964,7 +991,7 @@ static const FieldParse TheFXListFieldParse[] =
 };
 
 //-------------------------------------------------------------------------------------------------
-FXList::FXList() : m_markRadius(0.0f), m_splashRadius(0.0f), m_craterRadius(0.0f)
+FXList::FXList() : m_markRadius(0.0f), m_splashRadius(0.0f), m_pressesVegetation(FALSE), m_craterRadius(0.0f)
 {
 }
 
@@ -986,6 +1013,7 @@ void FXList::clear()
 	m_markRadius = 0.0f;
 	m_splashRadius = 0.0f;
 	m_craterRadius = 0.0f;
+	m_pressesVegetation = FALSE;
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -1004,9 +1032,10 @@ void FXList::noteBlastByName(const char *name)
 	Bool isBlast = FALSE;
 	for (size_t i = 0; i < ARRAY_SIZE(blasts); ++i)
 		isBlast = isBlast || strstr(name, blasts[i]) != NULL;
-	Bool burns = isBlast;
+	Bool excluded = FALSE;
 	for (size_t i = 0; i < ARRAY_SIZE(notBurns); ++i)
-		burns = burns && strstr(name, notBurns[i]) == NULL;
+		excluded = excluded || strstr(name, notBurns[i]) != NULL;
+	const Bool burns = isBlast && !excluded;
 
 	Real radius = 10.0f;
 	Bool scorches = FALSE;
@@ -1024,17 +1053,26 @@ void FXList::noteBlastByName(const char *name)
 	const Real CRATER_FROM_RADIUS = 12.0f;
 	const Bool digs = burns && (scorches || radius >= CRATER_FROM_RADIUS || strstr(name, "Detonation") != NULL);
 	m_craterRadius = digs ? min(0.8f * radius, 24.0f) : 0.0f;
+	// FX_Nuke has a large authored scorch but no blast keyword. A toxin
+	// explosion can shake the view just as hard without a physical impact.
+	m_pressesVegetation = digs || (scorches && radius >= 30.0f && !excluded);
 }
 
 //-------------------------------------------------------------------------------------------------
 void FXList::leaveBlastMark(const Coord3D *at) const
 {
-	if ((m_markRadius <= 0.0f && m_craterRadius <= 0.0f) || !TheGlobalData->m_groundMarks)
+	// A blast with a crater or a large authored scorch can press vegetation
+	// independently of the Battle Marks option. Tiny hits and exhaust cannot.
+	const Bool presses = TheGlobalData->m_interactiveVegetation && m_pressesVegetation;
+	if (!presses && ((m_markRadius <= 0.0f && m_craterRadius <= 0.0f) || !TheGlobalData->m_groundMarks))
 		return;
 	// any higher is a blast in the air or on a roof, and nothing of it lands
 	const Real MAX_HEIGHT_OVER_GROUND = 15.0f;
 	if (at->z - TheTerrainLogic->getGroundHeight(at->x, at->y) > MAX_HEIGHT_OVER_GROUND)
 		return;
+	if (presses)
+		TheGameClient->vegetationBlast(at, m_splashRadius);
+	if (!TheGlobalData->m_groundMarks) return;
 	if (m_craterRadius > 0.0f)
 		TheGameClient->addCrater(at, m_craterRadius);
 	if (m_markRadius <= 0.0f)
@@ -1045,12 +1083,13 @@ void FXList::leaveBlastMark(const Coord3D *at) const
 }
 
 //-------------------------------------------------------------------------------------------------
-void FXList::doFXPos(const Coord3D *primary, const Matrix3D* primaryMtx, const Real primarySpeed, const Coord3D *secondary, const Real overrideRadius, Bool aircraftCrash ) const
+void FXList::doFXPos(const Coord3D *primary, const Matrix3D* primaryMtx, const Real primarySpeed, const Coord3D *secondary, FXRadii radii, Bool aircraftCrash, ObjectID source ) const
 {
-	aircraftCrash = aircraftCrash || theAircraftCrashFX;
+	const FXDeathContext death = {aircraftCrash || theDeathFX.aircraftCrash, theDeathFX.flooded ||
+		(source != INVALID_ID && TheGameLogic && WaterInteractions::floodedStructure(TheGameLogic->findObjectByID(source)))};
 	if (!LogicThread::defersEffects())
 	{
-		doFXPosNow(primary, primaryMtx, primarySpeed, secondary, overrideRadius, aircraftCrash);
+		doFXPosNow(primary, primaryMtx, primarySpeed, secondary, radii, death, source);
 		return;
 	}
 
@@ -1061,25 +1100,51 @@ void FXList::doFXPos(const Coord3D *primary, const Matrix3D* primaryMtx, const R
 	const Matrix3D mtx = hasMtx ? *primaryMtx : Matrix3D(1);
 	const Bool hasSecondary = secondary != NULL;
 	const Coord3D s = hasSecondary ? *secondary : p;
-	LogicThread::callAfterTick( [this, p, hasMtx, mtx, primarySpeed, hasSecondary, s, overrideRadius, aircraftCrash]() {
-		doFXPosNow(&p, hasMtx ? &mtx : NULL, primarySpeed, hasSecondary ? &s : NULL, overrideRadius, aircraftCrash);
+	LogicThread::callAfterTick( [this, p, hasMtx, mtx, primarySpeed, hasSecondary, s, radii, death, source]() {
+		doFXPosNow(&p, hasMtx ? &mtx : NULL, primarySpeed, hasSecondary ? &s : NULL, radii, death, source);
 	} );
 }
 
 //-------------------------------------------------------------------------------------------------
-void FXList::doFXPosNow(const Coord3D *primary, const Matrix3D* primaryMtx, const Real primarySpeed, const Coord3D *secondary, const Real overrideRadius, Bool aircraftCrash ) const
+// Keep the heading and projected height of authored offsets. The pitch of
+// a diving round would push its flare sideways off the rim.
+static Matrix3D waterBlastTransform(const Matrix3D &shot, const Coord3D &surface)
 {
-	AircraftCrashFXScope crashScope(aircraftCrash);
+	Matrix3D result(1);
+	result.Rotate_Z(shot.Get_Z_Rotation());
+	result.Scale(1.f, 1.f, (std::max)(.2f, std::abs(shot.Get_Z_Vector().Z)));
+	result.Set_Translation(Vector3(surface.x, surface.y, surface.z));
+	return result;
+}
+
+void FXList::doFXPosNow(const Coord3D *primary, const Matrix3D* primaryMtx, const Real primarySpeed, const Coord3D *secondary, FXRadii radii, FXDeathContext death, ObjectID source ) const
+{
+	DeathFXScope scope(death);
 	LOGIC_CENSUS( CENSUS_FXLIST );
 	if (ThePartitionManager->getShroudStatusForPlayer(TheObserverCamera.getShroudPlayerIndex(), primary) != CELLSHROUD_CLEAR)
 		return;
 
+	// Keep sound, camera shake, marks and the physical disturbance at the
+	// actual blast. Only its visible components share the water entry.
+	Coord3D surface;
+	const bool wet = !death.aircraftCrash && !death.flooded && source != INVALID_ID &&
+		WaterInteractions::blastOrigin(source, *primary, surface) && TheGlobalData->m_waterSplashes;
+	Matrix3D surfaceMtx;
+	if (wet && primaryMtx) surfaceMtx = waterBlastTransform(*primaryMtx, surface);
+	const bool sameTarget = wet && secondary && secondary->x == primary->x &&
+		secondary->y == primary->y && secondary->z == primary->z;
 	for (FXNuggetList::const_iterator it = m_nuggets.begin(); it != m_nuggets.end(); ++it)
 	{
-		if (aircraftCrash && !AircraftEffects_surfaceEffectsEnabled() && (*it)->isVisual()) continue;
-		(*it)->doFXPos(primary, primaryMtx, primarySpeed, secondary, overrideRadius);
+		if (death.hideVisuals() && (*it)->isVisual()) continue;
+		if (wet && (*it)->isVisual() && !(*it)->isDryGroundVisual())
+		{
+			// AtTarget systems may use the same detonation as their secondary.
+			(*it)->doFXPos(&surface, primaryMtx ? &surfaceMtx : NULL, primarySpeed, sameTarget ? &surface : secondary, radii);
+		}
+		else
+			(*it)->doFXPos(primary, primaryMtx, primarySpeed, secondary, radii);
 	}
-	if (aircraftCrash && !AircraftEffects_surfaceEffectsEnabled()) return;
+	if (death.hideVisuals()) return;
 	leaveBlastMark(primary);
 	if (m_splashRadius > 0.0f)
 		TheGameClient->splashInWater(primary, m_splashRadius);
@@ -1103,7 +1168,8 @@ Bool FXList::doFXAircraftCrashBlast(const FXList *fx, const Object *helper)
 //-------------------------------------------------------------------------------------------------
 void FXList::doFXObj(const Object* primary, const Object* secondary, Bool aircraftImpact, Bool emitSplash, Bool aircraftCrash) const
 {
-	aircraftCrash = aircraftCrash || theAircraftCrashFX;
+	const FXDeathContext death = {aircraftCrash || theDeathFX.aircraftCrash,
+		theDeathFX.flooded || WaterInteractions::floodedStructure(primary)};
 	FXObjectView p = {}, s = {};
 	if (primary)
 		p.take(primary);
@@ -1118,20 +1184,20 @@ void FXList::doFXObj(const Object* primary, const Object* secondary, Bool aircra
 	// LOGIC-THREAD.md phase 2, M5: inside a tick the FX plays after it, as the objects stood here
 	if (!LogicThread::defersEffects())
 	{
-		doFXObjNow(primary ? &p : NULL, secondary ? &s : NULL, primary, aircraftImpact, emitSplash, aircraftCrash);
+		doFXObjNow(primary ? &p : NULL, secondary ? &s : NULL, primary, aircraftImpact, emitSplash, death);
 		return;
 	}
 	const Bool hasPrimary = primary != NULL;
 	const Bool hasSecondary = secondary != NULL;
-	LogicThread::callAfterTick( [this, p, s, hasPrimary, hasSecondary, aircraftImpact, emitSplash, aircraftCrash]() {
-		doFXObjNow(hasPrimary ? &p : NULL, hasSecondary ? &s : NULL, hasPrimary ? TheGameLogic->findObjectByID(p.id) : NULL, aircraftImpact, emitSplash, aircraftCrash);
+	LogicThread::callAfterTick( [this, p, s, hasPrimary, hasSecondary, aircraftImpact, emitSplash, death]() {
+		doFXObjNow(hasPrimary ? &p : NULL, hasSecondary ? &s : NULL, hasPrimary ? TheGameLogic->findObjectByID(p.id) : NULL, aircraftImpact, emitSplash, death);
 	} );
 }
 
 //-------------------------------------------------------------------------------------------------
-void FXList::doFXObjNow(const FXObjectView* primary, const FXObjectView* secondary, const Object* primaryObject, Bool aircraftImpact, Bool emitSplash, Bool aircraftCrash) const
+void FXList::doFXObjNow(const FXObjectView* primary, const FXObjectView* secondary, const Object* primaryObject, Bool aircraftImpact, Bool emitSplash, FXDeathContext death) const
 {
-	AircraftCrashFXScope crashScope(aircraftCrash);
+	DeathFXScope scope(death);
 	LOGIC_CENSUS( CENSUS_FXLIST );
 	if (primary)
 	{
@@ -1186,15 +1252,34 @@ void FXList::doFXObjNow(const FXObjectView* primary, const FXObjectView* seconda
 			primary->velocity.y * LOGICFRAMES_PER_GAME_SECOND,
 			primary->velocity.length() * LOGICFRAMES_PER_GAME_SECOND);
 
+	// Some projectiles put their blast in a death FX list instead of the weapon.
+	Coord3D surface;
+	const bool hitWater = primary && !death.aircraftCrash && !death.flooded && !aircraftImpact &&
+		WaterInteractions::blastOrigin(primary->id, primary->position, surface);
+	const bool wetProjectile = hitWater && TheGlobalData->m_waterSplashes;
+	// A neighbouring shell can destroy a round after it enters the water.
+	// Keep its death sound without lifting the airburst fireball through the spray.
+	const bool submergedMissileDeath = hitWater && primary->position.z < surface.z - 1.0f &&
+		TheFXListStore && this == TheFXListStore->findFXList("FX_GenericMissileDeath");
+	FXObjectView visual;
+	if (wetProjectile)
+	{
+		visual = *primary;
+		visual.position = surface;
+		visual.transform = waterBlastTransform(primary->transform, surface);
+	}
+
 	for (FXNuggetList::const_iterator it = m_nuggets.begin(); it != m_nuggets.end(); ++it)
 	{
-		if (aircraftCrash && !AircraftEffects_surfaceEffectsEnabled() && (*it)->isVisual()) continue;
+		if (death.hideVisuals() && (*it)->isVisual()) continue;
 		if (wetImpact && (*it)->isDryGroundVisual(!emitSplash)) continue;
+		if (submergedMissileDeath && (*it)->isVisual()) continue;
 
 		// HERE THE PRIMARY IS THE GUY RECEIVING THE FX, AND SECONDARY MIGHT BE THE GUY DEALING IT
-		(*it)->doFXObj(primary, secondary);
+		const bool atSurface = wetProjectile && (*it)->isVisual() && !(*it)->isDryGroundVisual();
+		(*it)->doFXObj(atSurface ? &visual : primary, secondary);
 	}
-	if (primary && !wetImpact && (!aircraftCrash || AircraftEffects_surfaceEffectsEnabled()))
+	if (primary && !wetImpact && !death.hideVisuals())
 	{
 		leaveBlastMark(&primary->position);
 		if (m_splashRadius > 0.0f)

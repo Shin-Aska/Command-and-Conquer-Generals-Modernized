@@ -12,6 +12,16 @@
 
 using namespace HazardCloudPolicy;
 
+TEST(hazard_cloud_surface_follows_the_shore_but_preserves_elevated_sources)
+{
+    CHECK(followsSurface(11.f, 10.f, 37.f, 10.f));  // lingering owner on bed
+    CHECK(followsSurface(38.f, 10.f, 37.f, 10.f));  // emitter at surface
+    CHECK(!followsSurface(43.f, 10.f, 37.f, 10.f)); // elevated deck
+    CHECK(!followsSurface(80.f, 10.f, 37.f, 10.f)); // airborne
+    CHECK(followsSurface(45.f, 37.f, 37.f, 10.f));
+    CHECK(!followsSurface(47.f, 37.f, 37.f, 10.f));
+}
+
 TEST(hazard_cloud_recognizes_only_known_particle_templates)
 {
     const char *const names[][3] = {
@@ -167,14 +177,23 @@ TEST(hazard_cloud_invalid_buildup_is_hidden_and_finite)
     CHECK_EQ(visualBuildup(-1, true, 1.0f, 30.0f).density, 0.0f);
 }
 
-TEST(hazard_cloud_fringe_covers_original_rotated_breathing_quads)
+TEST(hazard_cloud_uses_damage_radius_independently_of_particle_spread)
 {
-    CHECK_EQ(visualFringe(0.0f), 0.0f);
-    CHECK_NEAR(visualFringe(42.82f), std::sqrt(2.0f) * 1.04f * 42.82f, 0.000001f);
-    CHECK(visualFringe(50.0f) > 50.0f * std::sqrt(2.0f));
-    CHECK_EQ(visualFringe(-1.0f), 0.0f);
-    CHECK_EQ(visualFringe(std::numeric_limits<float>::infinity()), 0.0f);
-    CHECK_EQ(visualFringe((std::numeric_limits<float>::max)()), 0.0f);
+    CHECK_EQ(cloudRadius(10, 5), 10.f);   // primary impact
+    CHECK_EQ(cloudRadius(75, 70), 75.f);  // Contaminate pulse
+    CHECK_EQ(cloudRadius(12, 50), 12.f);  // smaller weapon with reused graphics
+    CHECK_EQ(cloudRadius(0, 55), 55.f);   // attached emitter
+    CHECK_EQ(cloudRadius(std::numeric_limits<float>::infinity(), 15), 15.f);
+    for (const char *name : {"ToxinPuddle", "ToxinPuddleLarge", "ToxinPuddleContinuous",
+            "AnthraxPuddle", "GC_Chem_ToxinPuddle", "PoisonFieldMedium", "RadiationFieldMedium",
+            "RadiationFieldLarge", "NukeRadiationInitial"})
+        CHECK_EQ(visualFringe(name, 95.f), 0.f);
+
+    const char *leak = "ToxinTankPuddle";
+    CHECK_NEAR(visualFringe(leak, 42.82f), std::sqrt(2.0f) * 1.04f * 42.82f, 0.000001f);
+    CHECK_EQ(visualFringe(leak, -1.0f), 0.0f);
+    CHECK_EQ(visualFringe(leak, std::numeric_limits<float>::infinity()), 0.0f);
+    CHECK_EQ(visualFringe(leak, (std::numeric_limits<float>::max)()), 0.0f);
 }
 
 TEST(hazard_cloud_admission_rejects_invalid_values_without_changing_footprints)

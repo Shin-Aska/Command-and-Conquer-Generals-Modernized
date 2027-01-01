@@ -248,13 +248,21 @@ static void check_sorted_coverage(PosixDevice9 *device, bool reverse)
     DX8Wrapper::Invalidate_Cached_Render_States();
 }
 
-static void check_instanced_depth(PosixDevice9 *device)
+static void check_instanced_depth(PosixDevice9 *device, bool wide)
 {
-    auto *vb = new DX8VertexBufferClass(D3DFVF_XYZ | D3DFVF_NORMAL | D3DFVF_DIFFUSE | D3DFVF_TEX2, 6);
-    auto *ib = new DX8IndexBufferClass(6);
+    // Put the only nondegenerate list triangle last. Truncating the start, count,
+    // or vertex indices loses the depth coverage even if both paths do it.
+    const unsigned firstVertex = wide ? 65536 : 0;
+    const unsigned firstIndex = wide ? 65538 : 0;
+    const unsigned triangles = wide ? 65537 : 1;
+    const unsigned stripStart = firstIndex + triangles * 3;
+    auto *vb = new DX8VertexBufferClass(D3DFVF_XYZ | D3DFVF_NORMAL | D3DFVF_DIFFUSE | D3DFVF_TEX2, firstVertex + 6);
+    auto *ib = new DX8IndexBufferClass(stripStart + 3, DX8IndexBufferClass::USAGE_DEFAULT, wide);
     {
         VertexBufferClass::WriteLockClass lock(vb);
         auto *vertices = static_cast<VertexFormatXYZNDUV2 *>(lock.Get_Vertex_Array());
+        if (wide) std::memset(vertices, 0, firstVertex * sizeof(*vertices));
+        vertices += firstVertex;
         for (unsigned i = 0; i < 6; ++i) {
             vertices[i] = {};
             vertices[i].x = i % 3 == 1 ? .125f : -.125f;
@@ -264,7 +272,14 @@ static void check_instanced_depth(PosixDevice9 *device)
     }
     {
         IndexBufferClass::WriteLockClass lock(ib);
-        for (unsigned i = 0; i < 6; ++i) lock.Get_Index_Array()[i] = i;
+        if (wide) {
+            auto *indices = lock.Get_Index_Array32();
+            std::memset(indices, 0, firstIndex * sizeof(*indices));
+            for (unsigned i = firstIndex; i < stripStart - 3; ++i) indices[i] = firstVertex;
+            for (unsigned i = 0; i < 6; ++i) indices[stripStart - 3 + i] = firstVertex + i;
+        } else {
+            for (unsigned i = 0; i < 6; ++i) lock.Get_Index_Array()[i] = i;
+        }
     }
     Matrix3D left(1), identity(1), right(1);
     left.Set_Translation(Vector3(-.5f, 0, -.125f));
@@ -273,9 +288,9 @@ static void check_instanced_depth(PosixDevice9 *device)
     const float *worlds[] = { &left[0][0], nullptr, &right[0][0] };
     const unsigned stride = vb->FVF_Info().Get_FVF_Size();
     const SunShadow::InstancedCasterRun runs[] = {
-        { vb->Get_DX8_Vertex_Buffer(), ib->Get_DX8_Index_Buffer(), stride, 0, 3, 0, 2,
+        { vb->Get_DX8_Vertex_Buffer(), ib->Get_DX8_Index_Buffer(), stride, firstIndex, triangles * 3, 0, 2,
             D3DCULL_NONE, D3DCMP_LESSEQUAL, false },
-        { vb->Get_DX8_Vertex_Buffer(), ib->Get_DX8_Index_Buffer(), stride, 3, 3, 2, 1,
+        { vb->Get_DX8_Vertex_Buffer(), ib->Get_DX8_Index_Buffer(), stride, stripStart, 3, 2, 1,
             D3DCULL_NONE, D3DCMP_LESSEQUAL, true },
     };
     const auto capture = [&](bool instanced) {
@@ -307,11 +322,11 @@ static void check_instanced_depth(PosixDevice9 *device)
             CHECK(device->Draws_Recorded() == before + 2);
         } else {
             DX8Wrapper::Set_Transform(D3DTS_WORLD, left);
-            DX8Wrapper::Draw_Triangles(0, 1, 0, 3);
+            DX8Wrapper::Draw_Triangles(firstIndex, triangles, firstVertex, 3);
             DX8Wrapper::Set_Transform(D3DTS_WORLD, identity);
-            DX8Wrapper::Draw_Triangles(0, 1, 0, 3);
+            DX8Wrapper::Draw_Triangles(firstIndex, triangles, firstVertex, 3);
             DX8Wrapper::Set_Transform(D3DTS_WORLD, right);
-            DX8Wrapper::Draw_Strip(3, 1, 3, 3);
+            DX8Wrapper::Draw_Strip(stripStart, 1, firstVertex + 3, 3);
             CHECK(device->Draws_Recorded() == before + 3);
         }
         DX8Wrapper::Invalidate_Cached_Render_States();
@@ -484,7 +499,8 @@ int main()
     WW3D::Enable_Sorting(true);
     check_sorted_coverage(device, false);
     check_sorted_coverage(device, true); // Reuses recycled nodes and reverses the final effect.
-    check_instanced_depth(device);
+    check_instanced_depth(device, false);
+    check_instanced_depth(device, true);
     check_repeat_mapper_admission();
     check_repeat_geometry_depth(device);
     check_sorted_model_packets(device);
