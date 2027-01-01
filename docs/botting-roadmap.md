@@ -115,7 +115,8 @@ a compatible bot and faction. A mod can suggest a default in
    One target must match the ruleset, its version when specified, and the
    selected faction. An unknown version fails an exact version check.
    Check requirements against the final definitions, map and match
-   rules. Recheck on changes. Show the reason a choice is
+   rules. A required command can be defined but locked at match start.
+   Recheck on lobby changes. Show the reason a choice is
    unavailable, such as `Raider requires public starts`.
 3. **Resolve the exact package.** Use `id@version` for lobby defaults.
    Collapse identical copies. If the same ID and version have different
@@ -153,7 +154,7 @@ flowchart TD
 | Slot | Who decides what to do | Who directs individual units |
 | --- | --- | --- |
 | `controller = "human"` | The player | The player and normal unit behaviors |
-| `controller = "ai", ai = "Warden"` | The engine follows a profile from `ai.lua` | The engine handles combat micro |
+| `controller = "ai", ai = "Warden"` | The engine follows the slot's [AI personality](modding-roadmap.md#two-ai-personalities-for-one-faction) from `ai.lua` | The engine handles combat micro |
 | `controller = "bot", bot = "coast.raider@1.0.0"` | The selected bot package | The bot can issue orders to every unit on every tick |
 
 ### Warden against Raider
@@ -215,10 +216,18 @@ rejections.
 | --- | --- |
 | Game content | `g.ruleset.id`, `g.ruleset.version` and `g.me.faction` identify the selected game and army. Expose the resolved unit, weapon and command definitions to the bot whether they came from retail INI, a mod adapter or Lua. |
 | Player and map | `g.me` exposes credits, power, upgrades and allies. Query visible resources, explored ground, height, passability, path length and legal build sites. `g.map` supplies public waypoints. The lobby decides whether `g.enemyStart` is known. |
+| Technology | `g:tech()` lists the player's visible options and grants by ID. Show prerequisites, costs, research time, roster effects and whether a choice can be changed. Each option identifies its producer type (`at`), command ID (`command`) and status (`active`, `pending`). |
+| Production | `g:commands(id)` returns the producer's current command definitions by ID. A train command's `target` is the unit type. With a full queue or insufficient funds, the command stays listed and `g:canIssue` returns `false, reason`. |
 | Unit inspection | `g:mine(type)`, `g:enemies()`, `g:near(point, radius)` and `g:unit(id)` return read-only records. Inspect type, owner, position, health, velocity, order, target, weapon range, cooldown and production queue where observable. Lists use stable unit ID order. |
 | Events | `onUnitCreate`, `onUnitComplete`, `onUnitShow`, `onUnitHide`, `onUnitDamage`, `onUnitDestroy` and `onOwnerChange` receive `(g, s, id)` for observable changes. IDs are stable for the match. A hidden enemy's ID stops resolving. Its death in fog sends no event. |
-| Orders | Inspect `g:commands(id)`, check `g:canIssue(id, command, target)`, then submit with `g:issue(id, command, target)`. The optional target is a unit ID or position. Move, stop, attack, attack-move, gather, build, train, research, use abilities or cancel. Use the active game's command IDs. |
+| Orders | Check `g:canIssue(id, command, target)`, then submit with `g:issue(id, command, target)`. The optional target is a unit ID or position. Move, stop, attack, attack-move, gather, build, train, choose a branch, research, use abilities or cancel. Use the active game's command IDs. |
 | Results | Submission returns a ticket or `nil, reason`. Recheck ownership, visibility, funds and prerequisites at execution. Report through `onCommandResult(g, s, ticket, tick, ok, reason)`. Accepted training enters the queue. `onUnitComplete` signals the actual spawn. |
+
+Send `onTechChange(g, s)` when the bot's choices or grants change and
+`onCommandsChange(g, s, id)` when an owned producer's roster changes.
+Deliver both before `onFrame` with the updated player view. A hidden
+enemy unlock sends no event. If an order loses its command before
+execution, report the rejection without charging or substituting a unit.
 
 The existing [Strategic AI](../GeneralsMD/Code/GameEngine/Source/GameLogic/AI/AIPlayer.cpp)
 scouts, retreats and handles some kiting. It must never issue orders for
@@ -421,6 +430,72 @@ return Raider
 | Lose the builder and yard | Train a replacement builder and rebuild. Count pending work and pay ordinary costs. |
 | An enemy moves or dies entirely in fog | The bot receives identical observations and makes identical decisions until new evidence appears. |
 
+### Choosing a tech branch and adapting production
+
+To leave scouting and unit control to the engine, set
+[tech and production priorities in `ai.lua`](modding-roadmap.md#tech-choices-for-the-built-in-ai).
+
+In a mod with the [Marines tech tree](modding-roadmap.md#changing-factory-rosters-during-a-match),
+a variant of Raider could choose a doctrine using its route reports.
+The original Breakwater match needs no tech tree. In the variant, call
+`chooseTech(g, defenders)` from `plan` after `chooseRoute`. Set
+`s.rethink = true` in `onTechChange` and `onCommandsChange` so Raider
+revisits its plan on the next `onFrame` instead of waiting 15 ticks.
+
+```lua
+local function chooseTech(g, defenders)
+  local tech = g:tech()
+  local branch = "Marines"
+  if tech.Marines and tech.Marines.active then
+    if defenders == nil then return end  -- Keep scouting.
+    branch = defenders > 0 and "Siege" or "Raiding"
+  end
+  local pick = tech[branch]
+  if not pick or pick.active or pick.pending then return end
+  for _, center in ipairs(g:mine(pick.at)) do
+    if g:canIssue(center.id, pick.command) then
+      return g:issue(center.id, pick.command)
+    end
+  end
+end
+```
+
+When Raider needs reinforcements, `reinforce` checks every factory that
+could train its preferred unit. If none offers the command, Raider tries
+the next unit. If the factories are busy or funds are low, it waits.
+
+```lua
+local priorities = {
+  { at = "WarFactory", command = "TrainSiegeTank" },
+  { at = "WarFactory", command = "TrainScoutCar" },
+  { at = "Barracks", command = "TrainMarine" },
+}
+
+local function reinforce(g)
+  for _, order in ipairs(priorities) do
+    local offered = false
+    for _, b in ipairs(g:mine(order.at)) do
+      local cmd = g:commands(b.id)[order.command]
+      if cmd then
+        offered = true
+        if g:pending(cmd.target) > 0 then return end
+        if b.idle and g:canIssue(b.id, order.command) then
+          return g:issue(b.id, order.command)
+        end
+      end
+    end
+    if offered then return end
+  end
+end
+```
+
+| Change during play | Raider's response |
+| --- | --- |
+| The best known approach is defended | Choose Siege. Train Marines while looking for the arsenal plans. |
+| Collect the plans with two War Factories and one heavy bay | Issue `TrainSiegeTank` only at the upgraded factory. A second pickup adds no duplicate order. |
+| Lose the plans while Siege is active | Check the other producers. With scout cars still unavailable, fall back to Marines at the Barracks. |
+| Scout a clear route and switch to Raiding | Stop requesting tanks and train scout cars. Let a queued tank finish and keep using tanks in the field. |
+
 ## Saves, replays and updates
 
 Keep the existing game content checks. Exclude bot packages from the
@@ -461,3 +536,8 @@ any bot code.
 4. Put Warden against Raider and swap their starts. Compare bot memory,
    orders, queues, credits and victory at the same tick in live play,
    replay and a resumed save.
+5. In the [tech variant](#choosing-a-tech-branch-and-adapting-production),
+   revoke the plans between submission and execution, then repeat just
+   after the tank enters the queue. Verify that only the accepted tank
+   costs credits and completes. Compare both runs with their replays and
+   resumed saves.

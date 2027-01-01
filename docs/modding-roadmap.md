@@ -18,6 +18,7 @@ flowchart LR
     main --> content["Game content<br/>No .big required"]
     content --> roster["Maps, factions, buildings,<br/>units and weapons"]
     content --> orders["commands.lua<br/>Build and train orders"]
+    content -.-> tech["tech.lua<br/>Tech choices and factory rosters"]
     content -.-> players["ai.lua<br/>Engine AI profiles"]
     content -.-> effects["effects.lua<br/>Named effects"]
     main --> environment["Environment"]
@@ -26,7 +27,7 @@ flowchart LR
     classDef entry fill:#ddf5ec,stroke:#258269,color:#104b3b,stroke-width:2px
     classDef module fill:#e8f0fc,stroke:#5279a9,color:#173b64
     class main entry
-    class skirmish,campaign,challenge,orders,players,effects,vegetation,water module
+    class skirmish,campaign,challenge,orders,tech,players,effects,vegetation,water module
 ```
 
 Dotted lines mark optional extensions. The modder defines the menus,
@@ -372,10 +373,12 @@ End
 
 ### Engine AI profiles
 
-The second slot in `skirmish.lua` selects Warden from `ai.lua`.
+Each named profile in `ai.lua` defines an AI personality. A faction can
+have several. The second slot in `skirmish.lua` selects Warden by name.
 The mod sets the build plan, priorities and tactics. The engine chooses
 sites, assigns builders, assembles groups and handles combat. The profile
-is read once. It needs no frame callback.
+is read once. It needs no frame callback. Mods with a tech tree can also
+set [branch and production priorities](#tech-choices-for-the-built-in-ai).
 
 <details open>
 <summary>ai.lua — Warden's priorities and default tactics</summary>
@@ -384,6 +387,7 @@ is read once. It needs no frame callback.
 -- ai.lua
 return {
   Warden = {
+    faction = "HarborGuard",
     priorities = { "defend_base", "rebuild", "attack" },
     maintain = {
       { actor = "HQ", command = "TrainBuilder", minimum = 1 },
@@ -463,6 +467,144 @@ foliage and waves leave movement and collision rules alone.
 
 </details>
 
+## Changing factory rosters during a match
+
+In **Empire of the Pacific Alliance (EPA)**, a building can collect a
+[crate](../GeneralsMD/Code/GameEngine/Source/GameLogic/Object/Collide/CrateCollide/UnitCrateCollide.cpp)
+when its owner has the right science. One reward, `NavalArsenal`, satisfies
+a prerequisite for the Yamato. In **The End of Days**, choosing the USMC
+replaces Rangers with Marines at the Barracks. Upgrading an individual
+War Factory adds the M270 to that factory's USMC command set.
+
+With an optional `tech.lua`, players could choose a subfaction during a
+match and make further choices within its tech tree. Each branch can add,
+remove or replace train commands at any producer. Authors can reuse one
+[command set](../GeneralsMD/Code/GameEngine/Source/GameLogic/Object/Upgrade/CommandSetUpgrade.cpp)
+across branches. The mod supplies the buildings, upgrade, crate and
+train commands in this example.
+
+```lua
+-- tech.lua
+return {
+  choices = {
+    { at = "CommandCenter", options = { "Marines", "Airborne" } },
+    { at = "CommandCenter", requires = "Marines", switchable = true,
+      options = { "Siege", "Raiding" } },
+  },
+  pickups = {
+    { crate = "ArsenalPlans", requires = "Siege", grant = "NavalGuns" },
+  },
+  production = {
+    { at = "Barracks", requires = "Marines",
+      replace = { "TrainRifleman", "TrainMarine" } },
+    { at = "CommandCenter", requires = "Siege", add = "TrainSpotter" },
+    { at = "WarFactory", requires = "Siege", remove = "TrainScoutCar" },
+    { at = "WarFactory", requires = "NavalGuns", localUpgrade = "HeavyBay",
+      add = "TrainSiegeTank" },
+  },
+}
+```
+
+Choose **Marines → Siege** and collect the plans. Of two War Factories,
+only the one with a heavy bay can train siege tanks. Switch to **Raiding**
+and both factories get their scout cars back. The siege tank and spotter
+orders disappear, but the Barracks still trains Marines.
+
+- A player picks one option per choice. Any option can open further choices.
+  Keep checking `requires` after a pickup. Switching back to Siege restores
+  the plans unless they were revoked. If research, crates or mission scripts
+  grant the same technology, removing one source leaves other grants intact.
+- When technology changes, apply active rules in file order to each
+  building's base commands. Replace in place and append new commands only
+  once. Use the current owner's choices for existing, newly built and
+  captured buildings. Check `localUpgrade` on the individual building.
+- Use the same roster for the HUD, engine AI and
+  [Lua bots](botting-roadmap.md#what-a-bot-can-see-and-do).
+  [Recheck each order](../GeneralsMD/Code/GameEngine/Source/Common/System/BuildAssistant.cpp)
+  by command ID before charging, including hotkeys and repeat production.
+  Removing a command stops new orders. Units already in the
+  [queue](../GeneralsMD/Code/GameEngine/Source/GameLogic/Object/Update/ProductionUpdate.cpp)
+  can finish and units in the field stay in play.
+
+### Tech choices for the built-in AI
+
+`tech.lua` defines the choices available to every player. In a Harbor
+Guard mod with the Marines tech tree above, `ai.lua` can give Vanguard
+and Corsair different priorities. The engine handles scouting, orders
+and combat for both without a bot package.
+
+```lua
+-- ai.lua
+return {
+  Vanguard = {
+    faction = "HarborGuard",
+    priorities = { "defend_base", "rebuild", "attack" },
+    tech = {
+      { choose = "Marines" },
+      { choose = "Siege", when = { approach = "defended" } },
+      { choose = "Raiding", when = { approach = "clear" } },
+    },
+    production = {
+      { actor = "Barracks", command = "TrainMarine",
+        when = { baseUnderAttack = true } },
+      { actor = "WarFactory", command = "TrainSiegeTank" },
+      { actor = "WarFactory", command = "TrainScoutCar" },
+      { actor = "Barracks", command = "TrainMarine" },
+    },
+    tactics = { focusFire = true, retreatBelow = 0.5 },
+  },
+  Corsair = {
+    faction = "HarborGuard",
+    priorities = { "attack", "rebuild", "defend_base" },
+    tech = { { choose = "Marines" }, { choose = "Raiding" } },
+    production = {
+      { actor = "WarFactory", command = "TrainScoutCar" },
+      { actor = "Barracks", command = "TrainMarine" },
+    },
+    attack = { unit = "ScoutCar", minimum = 2, target = "enemy_start" },
+    tactics = { kite = true, retreatBelow = 0.3 },
+  },
+}
+```
+
+For each choice in `tech.lua`, the engine takes the first matching
+preference in profile order. A rule without `when` always matches.
+Vanguard picks Marines at the Command Center, then uses its scouts'
+reports on the planned attack route. With no report, it keeps its current
+doctrine. The engine checks prerequisites and costs, skips active or
+pending choices and switches only when `switchable` allows it.
+
+Recheck production whenever a condition or factory roster changes. Use
+the first matching row whose command an owned producer offers. Try every
+eligible building before waiting for space or funds. If none offers the
+command, try the next row.
+
+### Two AI personalities for one faction
+
+Set the defaults for each AI slot in `skirmish.lua`. The lobby lets
+players choose among profiles for that slot's faction. Validate the
+profile name and faction together before starting the match.
+
+```lua
+slots = {
+  { team = 1, start = 1, faction = "HarborGuard", controller = "ai", ai = "Vanguard" },
+  { team = 2, start = 2, faction = "HarborGuard", controller = "ai", ai = "Corsair" },
+}
+```
+
+Give both players the same report of a defended approach.
+
+- **Vanguard** chooses Siege and trains Marines until it has the plans
+  and a War Factory with a heavy bay. It then orders siege tanks. Losing
+  the plans or coming under attack at home brings Marines back to the
+  top of the list.
+- **Corsair** commits to Raiding, attacks with its first two scout cars
+  and keeps them fighting until they fall below 30% health.
+
+Keep scouting reports, tech choices and pending orders separate per slot,
+even when both players use the same profile. Record each slot's profile
+ID in saves and replays. Restore its decisions and pending orders on load.
+
 ## What Generals Modernized needs to supply
 
 Today, [Windows](../GeneralsMD/Code/Main/WinMain.cpp) and
@@ -503,3 +645,19 @@ and its artwork fixed and change only the files beside it.
    graphics give the same simulation result.
 4. Extend the [campaign manager](../GeneralsMD/Code/GameEngine/Source/GameClient/System/CampaignManager.cpp)
    beyond one fixed `NextMission`. Save and resume both routes from Harbor.
+5. Verify that EPA and The End of Days still work with their original INI
+   files. In the [Lua example](#changing-factory-rosters-during-a-match),
+   give two players the same faction. Have one collect the plans twice,
+   queue one siege tank, enable repeat and switch to Raiding. Confirm the
+   tank finishes and repeat stops. Switch back to Siege, then have the
+   other player capture the upgraded factory without gaining the plans.
+   Compare both players' rosters, queues and credits at the same tick in
+   the original match, a reloaded save and a replay.
+6. Run [Vanguard](#tech-choices-for-the-built-in-ai) without a bot package.
+   Scout a defended route, collect the plans and verify that only the
+   upgraded factory gets tank orders. Change just the defended route's
+   preference to Raiding in `ai.lua` and repeat. Expect scout cars instead.
+7. Run [Vanguard against Corsair](#two-ai-personalities-for-one-faction)
+   at the same difficulty. Swap only the two `ai` values and repeat with
+   the same scouting reports. The doctrines and attack plans should follow
+   the profiles across starting positions.
