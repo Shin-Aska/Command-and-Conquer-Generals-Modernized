@@ -73,12 +73,15 @@ cbuffer View : register(b0,space1) {
     float4 Bends[2]; // previous/current world origin, reciprocal spacing, first row
     float4 BendSizes; // previous and current extents in texels
     float4 Breeze; // prevailing XY direction, phase, intensity
+    float4 FloodRows[2];
 #endif
 };
 #ifdef GAME_VEGETATION
 #ifdef SURFACE_VERTEX
 Texture2D<float4> Shroud:register(t1,space0);
 SamplerState FogSampler:register(s1,space0);
+Texture2D<float4> FloodMap:register(t2,space0);
+SamplerState FloodSampler:register(s2,space0);
 float visibility(float2 xy) {return Shroud.SampleLevel(FogSampler,(xy+Fog.xy)*Fog.zw,0).r;}
 // Decode GrassNormal and apply the same three terrain lights as lightOn().
 // Only the slope and unlit paint persist across a camera move.
@@ -214,7 +217,7 @@ UVOut swayingBlade(float3 p,float3 colour,float height,float facing,float tip,fl
 
 constexpr char instanced[]=R"(
 #ifdef GAME_VEGETATION
-StructuredBuffer<uint4> Plants : register(t2,space0);
+StructuredBuffer<uint4> Plants : register(t3,space0);
 #elif defined(SURFACE_VERTEX)
 StructuredBuffer<uint4> Plants : register(t1,space0);
 #else
@@ -387,6 +390,7 @@ UVOut main(uint vertex:SV_VertexID,uint instance:SV_InstanceID) {
         float give=meadow?.97:fine?.34:seeded?.78:bloom?.66:crop?.70:.23;
         float4 wind=Wind[(flags>>25)&15u]*(1-stiff);
         sway=grassSway(unitBend(anchor.xy),meadowWind(anchor.xy,wind,give*(1.-stiff)*(.78+.32*stretch)));
+        sway=floodSway(floodBend(anchor.xyz,FloodRows[0],FloodRows[1]),sway);
     }
 #else
 #ifdef SURFACE_VERTEX
@@ -416,7 +420,7 @@ float4 main([[vk::location(0)]] float2 uv:TEXCOORD0,[[vk::location(1)]] float4 c
 // depth until its individual fade has finished. Only the crossover needs all
 // three representations, and no instance data changes as the camera moves.
 constexpr char fieldInstance[]=R"(
-StructuredBuffer<uint4> Plants:register(t2,space0);
+StructuredBuffer<uint4> Plants:register(t3,space0);
 struct FieldOut {
     float4 p:SV_Position;
     [[vk::location(0)]] float2 uv:TEXCOORD0;
@@ -505,6 +509,7 @@ FieldOut main([[vk::location(0)]] uint vertex:TEXCOORD0,uint instance:SV_Instanc
     }
     float4 scar;
     float4 mask=impression(sheet(anchor.xy),scar);
+    float3 flow=floodBend(anchor.xyz,FloodRows[0],FloodRows[1]);
     float4 pressure=0;
     if(scar.b==0 && (h>0 || Detail.w>0)) pressure=unitBend(anchor.xy);
 #if defined(FIELD_GROUND) || defined(FIELD_DISTANT)
@@ -512,7 +517,7 @@ FieldOut main([[vk::location(0)]] uint vertex:TEXCOORD0,uint instance:SV_Instanc
     // and flattened plants out of the moving highlights.
     if(Detail.w>0 && !extra && !dormant && !snow && scar.b==0) {
         float standing=1.-saturate(max(max(length(mask.xy),mask.z),pressure.a));
-        float strength=Detail.w*standing;
+        float strength=Detail.w*standing*(1.-flow.z);
         float3 sun=float3(LightDir[0].xy,Params.x);
 #ifdef FIELD_GROUND
         float tip=.46;
@@ -542,7 +547,7 @@ FieldOut main([[vk::location(0)]] uint vertex:TEXCOORD0,uint instance:SV_Instanc
     float2 delta=float2(int(a.y<<16)>>16,int(a.y)>>16)*(side/2048.)*width;
     float foot=anchor.z+side*asfloat(a.z)*width;
     float2 lean=Forward.xy/max(length(Forward.xy),.01);
-    float3 p=float3(anchor.xy+delta*(1+Params.y)+lean*(h>0?Params.w:0),foot+h);
+    float3 p=float3(anchor.xy+delta*(1+Params.y)+lean*(h>0?Params.w*(1.-flow.z):0),foot+h);
     if(scar.b==0 && h>0) {
         float4 wind=Wind[(a.w>>25)&15u]*(1-((a.w>>16)&255u)/255.);
         float give=style==6?.96:style==7?.34:style==3?.65:style==4?.70:.23;
@@ -553,7 +558,7 @@ FieldOut main([[vk::location(0)]] uint vertex:TEXCOORD0,uint instance:SV_Instanc
             wind.z=sqrt(max(.55,1.-dot(wind.xy,wind.xy)))-1.;
         }
 #endif
-        p+=grassSway(pressure,wind).xyz*h;
+        p+=floodSway(flow,grassSway(pressure,wind)).xyz*h;
     }
     float3 c=float3(a.x&255u,(a.x>>8)&255u,(a.x>>16)&255u)*(2./255.);
     c*=grassLight(a.x,a.w);
@@ -583,6 +588,7 @@ FieldOut main([[vk::location(0)]] uint vertex:TEXCOORD0,uint instance:SV_Instanc
                 style==3?float3(.355,.52,.15):style==4?float3(.58,.486,.149):float3(.69,.525,.242);
     if(style==6) body=float3(.286,.455,.152);
     if(style==7) body=float3(.286,.475,.167);
+    o.phase.x*=1.-flow.z;
     if(dormant) o.phase.x*=.12;
     o.c=float4(c*body*tonal*visibility(anchor.xy),visible);
 #else
@@ -596,7 +602,7 @@ FieldOut main([[vk::location(0)]] uint vertex:TEXCOORD0,uint instance:SV_Instanc
 // The same leaf and branch mesh is reused at every site. Only a root,
 // yaw, tint and size are streamed. The moving mask is sampled in world space.
 constexpr char coverVertex[]=R"(
-StructuredBuffer<uint4> Plants:register(t2,space0);
+StructuredBuffer<uint4> Plants:register(t3,space0);
 struct CoverOut {
     float4 p:SV_Position;
     [[vk::location(0)]] float2 uv:TEXCOORD0;
@@ -615,6 +621,11 @@ CoverOut main(Input i,uint instance:SV_InstanceID) {
     float4 scar;
     float4 mask=impression(sheet(root.xy),scar);
     float load=length(mask.xy);
+    float3 flow=floodBend(root.xyz,FloodRows[0],FloodRows[1]);
+    if(flow.z>load) {
+        mask.xy=flow.xy;
+        load=flow.z;
+    }
     float2 axis=mask.xy/max(.001,load),yaw,fall;
     sincos((a.z&255u)*.0245436926,yaw.y,yaw.x);
     sincos(saturate(load)*1.12,fall.x,fall.y);
@@ -623,8 +634,8 @@ CoverOut main(Input i,uint instance:SV_InstanceID) {
     float3 local=i.p;
     float4 motion=0;
     if(scar.b==0) {
-        motion=unitBend(root.xy)*(1-mask.z)*fall.y;
-        local.xy+=Wind[a.w>>25].xy*local.z*local.z*.133*(1-mask.z)*fall.y*(1-motion.a);
+        motion=unitBend(root.xy)*(1-mask.z)*fall.y*(1.-flow.z);
+        local.xy+=Wind[a.w>>25].xy*local.z*local.z*.133*(1-mask.z)*fall.y*(1-motion.a)*(1.-flow.z);
     }
     float scale=root.w*(1-.47*saturate(load)-.25*mask.z);
     float3 branch=orientCover(local,yaw,axis,fall);

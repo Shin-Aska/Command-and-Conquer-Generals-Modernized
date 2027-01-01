@@ -1575,8 +1575,9 @@ RenderResult PosixDevice9::Gpu_Draw(const DrawCall &call, bool allowTerrainRelie
 	}
     if (pixel_program->SamplerSlots > SdlRecordedDraw::MAXIMUM_SAMPLERS && !retry_without_sprites() && !retry_without_model_look() && !retry_without_foam())
         retry_without_sun("receiver sampler count");
+	const bool grassFlow = vertex_engine == ENGINE_SHADER_GRASS && vertex_program->SamplerSlots == 1;
 	if (pixel_program->SamplerSlots > SdlRecordedDraw::MAXIMUM_SAMPLERS
-		|| vertex_program->SamplerSlots > (fft_water ? (WaterCleanSpectrum::Enabled()?7u:5u) : 0u)) {
+		|| vertex_program->SamplerSlots > (fft_water ? (WaterCleanSpectrum::Enabled()?7u:5u) : grassFlow ? 1u : 0u)) {
 		Refuse_Draw("more sampler slots than a draw binds");
 		return D3D_OK;
 	}
@@ -1784,7 +1785,7 @@ RenderResult PosixDevice9::Gpu_Draw(const DrawCall &call, bool allowTerrainRelie
 	coastal_view=coastal_view && coastal_texture && coastal_sampler
 		&& coastal_texture!=target.Colour && coastal_texture!=target.Depth;
 	draw.VertexSamplerCount = vertex_program->SamplerSlots;
-	for (unsigned int slot = 0; slot < draw.VertexSamplerCount && slot < 3; ++slot) {
+	for (unsigned int slot = 0; !grassFlow && slot < draw.VertexSamplerCount && slot < 3; ++slot) {
 		draw.VertexTextures[slot] = river_fft ? Gpu->Ocean_Array() : Gpu->Ocean_Map(slot * 2);
 		draw.VertexSamplers[slot] = Gpu->Ocean_Sampler();
 	}
@@ -2015,14 +2016,15 @@ RenderResult PosixDevice9::Gpu_Draw(const DrawCall &call, bool allowTerrainRelie
 				return D3D_OK;
 			}
 		}
-		if (draw.VertexSamplerCount > 3) {
-			// The cage reads the same terrain resource as pixel stage 2. Resolve it
+		if (draw.VertexSamplerCount > 3 || grassFlow) {
+			// Stage 2 holds the dam current for grass or terrain for the water cage. Resolve it
 			// inside this retry loop: updating a mirror can flush the current batch.
+			const unsigned slot=grassFlow ? 0 : 3;
 			const double texture_since=phases.Now();
-			draw.VertexTextures[3]=Textures[2] ? Mirrors->Texture(Textures[2],refusal) : Mirrors->White();
+			draw.VertexTextures[slot]=Textures[2] ? Mirrors->Texture(Textures[2],refusal) : Mirrors->White();
 			phases.Part(0,texture_since);
-			if (!draw.VertexTextures[3]) { Refuse_Draw("the vertex terrain texture: "+refusal);return D3D_OK; }
-			if (draw.VertexTextures[3]==target.Colour || draw.VertexTextures[3]==target.Depth) {
+			if (!draw.VertexTextures[slot]) { Refuse_Draw("the vertex terrain texture: "+refusal);return D3D_OK; }
+			if (draw.VertexTextures[slot]==target.Colour || draw.VertexTextures[slot]==target.Depth) {
 				Refuse_Draw("sampling the render target as vertex terrain");return D3D_OK;
 			}
 			RenderUInt32 terrain_sampler[SAMPLER_STATE_COUNT];
@@ -2031,9 +2033,9 @@ RenderResult PosixDevice9::Gpu_Draw(const DrawCall &call, bool allowTerrainRelie
 			terrain_sampler[D3DSAMP_MINFILTER]=terrain_sampler[D3DSAMP_MAGFILTER]=D3DTEXF_LINEAR;
 			terrain_sampler[D3DSAMP_MIPFILTER]=D3DTEXF_NONE;
 			const double sampler_since=phases.Now();
-			draw.VertexSamplers[3]=Samplers->Sampler(terrain_sampler);
+			draw.VertexSamplers[slot]=Samplers->Sampler(terrain_sampler);
 			phases.Part(1,sampler_since);
-			if (!draw.VertexSamplers[3]) { Refuse_Draw("the vertex terrain sampler: "+Samplers->Refusal());return D3D_OK; }
+			if (!draw.VertexSamplers[slot]) { Refuse_Draw("the vertex terrain sampler: "+Samplers->Refusal());return D3D_OK; }
 		}
 		const double buffers_since = phases.Now();
 		if (!directTerrain && !stage_vertices) {

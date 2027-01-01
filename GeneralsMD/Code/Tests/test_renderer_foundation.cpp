@@ -1533,6 +1533,21 @@ static void check_vegetation_gpu(PosixDevice9 *device, SdlGpuFrame &frame)
         }
     }
     grass.bladeAtlas=bladeAtlas;
+    IDirect3DTexture9 *flood=nullptr;
+    CHECK(device->CreateTexture(2,2,1,0,D3DFMT_A8R8G8B8,D3DPOOL_MANAGED,&flood,nullptr)==D3D_OK);
+    if(flood) {
+        D3DLOCKED_RECT lock{};
+        CHECK(flood->LockRect(0,&lock,nullptr,0)==D3D_OK);
+        if(lock.pBits) {
+            // Eastbound current. Left column has ten units of water over
+            // the roots, right column is two units below them.
+            const unsigned row[]={0x80ff8082u,0x80ff807fu};
+            for(int y=0;y<2;++y) std::memcpy(static_cast<uint8_t*>(lock.pBits)+y*lock.Pitch,row,sizeof(row));
+            CHECK(flood->UnlockRect(0)==D3D_OK);
+        }
+    }
+    grass.floodRows[0][0]=grass.floodRows[1][1]=.025f;
+    grass.floodRows[0][3]=grass.floodRows[1][3]=.5f;
     for(auto *plant:{&blades,&crop,&tuft,&fern,&cover,&large}) {
         Battlefield meadow(12,12,0,{},0);
         grass.surface=&meadow.surface;
@@ -1540,6 +1555,29 @@ static void check_vegetation_gpu(PosixDevice9 *device, SdlGpuFrame &frame)
         grass.batches={{plant,0,1,1}};
         for(auto& w:grass.wind) {w[0]=-.6f;w[1]=w[3]=0;}
         const auto west=capture();
+        // Move the flood under a resident batch without rebuilding it.
+        grass.flood=flood;
+        grass.floodRows[0][2]=-.5f;
+        CHECK(capture()!=west);
+        grass.floodRows[0][2]=.5f;
+        CHECK(capture()==west);
+        grass.floodRows[0][2]=-1.f;
+        CHECK(capture()==west);
+        grass.flood=nullptr;
+        CHECK(capture()==west);
+        if(plant==&tuft) {
+            const float nearSpan=grass.span;
+            grass.span=800;
+            grass.farField=1;
+            const auto distant=capture();
+            grass.floodRows[0][2]=-.5f;
+            grass.flood=flood;
+            CHECK(capture()!=distant);
+            grass.flood=nullptr;
+            CHECK(capture()==distant);
+            grass.span=nearSpan;
+            grass.farField=0;
+        }
         // Changing only the atlas must affect both blade topologies, while
         // distant tufts and Ground Foliage keep their own materials.
         grass.bladeAtlas=nullptr;
@@ -1676,6 +1714,7 @@ static void check_vegetation_gpu(PosixDevice9 *device, SdlGpuFrame &frame)
 
     grass.bladeAtlas=nullptr;
     if(bladeAtlas) bladeAtlas->Release();
+    if(flood) flood->Release();
 
     HazardCloud::Camera camera{};
     camera.view[0]=camera.view[5]=camera.view[10]=camera.view[15]=1;

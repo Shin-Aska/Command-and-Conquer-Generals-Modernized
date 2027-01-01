@@ -40,6 +40,7 @@
 #include "W3DDevice/GameClient/FoliagePlacement.h"
 #include "W3DDevice/GameClient/GrassDetail.h"
 #if defined(ZH_RENDERER_SDL_GPU)
+#include "Platform/ModernWaterBuild.h"
 #include "Vegetation/VegetationEvents.h"
 #include "Vegetation/VegetationPlanting.h"
 #include "Platform/WeaponMark.h"
@@ -59,6 +60,7 @@ class AABoxClass;
 class Drawable;
 class RenderObjClass;
 class W3DTreeBuffer;
+namespace FloodPhysics { struct Surface; }
 
 class W3DGrassBuffer
 {
@@ -91,6 +93,9 @@ public:
 #if defined(ZH_RENDERER_SDL_GPU)
 	// Called with current observation and water data, before the next logic tick.
 	void beginInteractions(std::unique_ptr<veg::Motion> &resume);
+#if ZH_VULKAN_WATER
+	void takeFloodForDraw(const FloodPhysics::Surface &water);
+#endif
 	bool takingUnits() const { return m_takeUnits; }
 	bool takingInfantry() const { return m_takeUnits && !m_instanceFailed && m_field->surface.bends.samplingUnits(); }
 	void visibleUnit(Drawable &draw);
@@ -174,6 +179,8 @@ private:
 	bool m_takeUnits = false;
 	bool m_instanced = false, m_instanceFailed = false;
 	veg::SceneGrass m_sceneGrass;
+	TextureClass *m_flood = nullptr;
+	int m_floodFrame = -1, m_floodViewer = -1;
 	FoliagePlacement::GrassDetail::ZoomBlend m_fieldCoverage, m_fieldSpread;
 	veg::Marks m_marks;
 	std::vector<int> m_visiblePages, m_lastPages;

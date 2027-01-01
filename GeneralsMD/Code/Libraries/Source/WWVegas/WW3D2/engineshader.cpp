@@ -22,6 +22,7 @@
 #include "ffvertex.h"
 #include "leafshader.h"
 #include "Platform/GrassFieldShader.h"
+#include "Platform/FloodFoliageShader.h"
 #include "sdl3target.h"
 #include "Platform/WaterSurfaceModel.h"
 #include "Platform/WaterAircraftRippleShader.h"
@@ -200,11 +201,15 @@ static void write_unused_coordinates(std::string & hlsl, unsigned first)
 ** Grass also uses field tuft projection and optional blade lighting. The fir
 ** needles in the ground-cover batch use the same leaf weights as map trees.
 */
-static void write_trees(std::string & hlsl, bool grass = false)
+static void write_trees(std::string & hlsl, bool grass = false, bool flood = false)
 {
 	write_preamble(hlsl);
 	hlsl += LeafVertexShader;
 	if (grass) hlsl += GrassFieldShader;
+	if (flood) {
+		hlsl += "Texture2D FloodMap : register(t0);\nSamplerState FloodSampler : register(s0);\n";
+		hlsl += FloodFoliageShader;
+	}
 	hlsl +=
 		"struct Input\n"
 		"{\n"
@@ -224,20 +229,32 @@ static void write_trees(std::string & hlsl, bool grass = false)
 		"    float suppression = saturate(frac(input.Sway.x) * 4.0);\n"
 		"    float3 sway = lerp(c[8 + sway_type].xyz, c[8].xyz, suppression);\n"
 		"    float4 swayed = float4(height * sway + input.Position, 1.0);\n";
+	if (grass) hlsl += "    float standing = 1.0;\n";
+	if (flood) hlsl += R"(
+    if (c[24].w>0. && height>0.) {
+        float2 root=input.Position.xy;
+        if (c[20].w>0.) root-=float2(floor(input.Sway.y)/64.,(frac(input.Sway.y)-.5)*8.);
+        float3 flow=floodBend(float3(root,input.Sway.z),c[24],c[25]);
+        standing=1.-flow.z;
+        sway=floodSway(flow,float4(sway,0.)).xyz;
+        suppression=max(suppression,flow.z);
+        swayed.xyz=input.Position+height*sway;
+    }
+)";
 	if (grass) {
 		// Field tufts use the colour factor for their offset from the root.
 		// Grow their footprint when the field hits its triangle budget.
 		hlsl +=
 			"    if (c[20].w > 0.0) {\n"
 			"        float2 side = float2(floor(input.Sway.y)/64.0, (frac(input.Sway.y)-0.5)*8.0);\n"
-			"        swayed.xy += side*c[20].x + c[19].xy*step(0.001, height);\n"
+			"        swayed.xy += side*c[20].x + c[19].xy*step(0.001, height)*standing;\n"
 			R"(
         if (c[23].w > 0.) {
             float2 root = input.Position.xy-side;
             uint2 tile = uint2(input.TexCoord0*8.);
             float tip = step(.001,height);
             GrassField f = grassField(root,tile.y,tile.x,fieldVariation(root),tip,c[22],c[23].xyz);
-            float amount = c[23].w;
+            float amount = c[23].w*standing;
             // The expanded field already draws opaque cutouts at full size.
             swayed.xy += amount*(height*f.bend+.14*f.clump*side);
             swayed.z += amount*.26*f.clump*height;
@@ -732,6 +749,13 @@ bool EngineShader_Vertex_Program(EngineShaderProgram program, std::string & hlsl
 		return false;
 	}
 	if (target == VERTEX_SHADER_TARGET_SDL3_GPU) {
+#if ZH_VULKAN_WATER
+		if (program == ENGINE_SHADER_GRASS) {
+			hlsl.clear();
+			write_trees(hlsl, true, true);
+			return SDL3_Shader_Retarget(hlsl, true);
+		}
+#endif
 		return EngineShader_Vertex_Program(program, hlsl, VERTEX_SHADER_TARGET_D3D11)
 			&& SDL3_Shader_Retarget(hlsl, true);
 	}

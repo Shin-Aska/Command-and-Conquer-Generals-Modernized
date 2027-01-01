@@ -177,6 +177,15 @@ namespace FoliagePlacement
 		return nameHas(name, "grass");
 	}
 
+	// Stock bushes opt out of vehicle toppling. A breaking dam can still
+	// lift them. Leave stumps and other anchored scenery in place.
+	inline bool floodCanLift(const char *name, bool topples, float height)
+	{
+		if (!name || nameHas(name, "stump")) return false;
+		if (nameHas(name, "bush") || nameHas(name, "shrub")) return height >= 2.f;
+		return topples && height >= 9.f;
+	}
+
 	/// A tree model that drops needles: its name says pine, fir, spruce, conifer, or a snowy or alpine tree.
 	inline bool coniferName(const char *name)
 	{

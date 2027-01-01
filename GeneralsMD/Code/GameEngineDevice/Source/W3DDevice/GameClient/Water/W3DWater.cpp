@@ -52,6 +52,7 @@
 #include <future>
 #include <system_error>
 #include "W3DDevice/GameClient/FloodPhysics.h"
+#include "W3DDevice/GameClient/W3DGrassBuffer.h"
 #include "Platform/RenderTiming.h"
 #endif
 #include "Platform/WaterAircraftRipple.h"
@@ -7140,8 +7141,11 @@ void WaterRenderObjClass::prepareFloodForRender()
 			[&](WaterFlood::Vec p){return -WaterTerrainDepth(map,p.x,p.y,0.f);},raised);
 	}
 	if(TheTerrainRenderObject) {
-		FloodPhysics::step({m_mappedFlood?m_damField.get():nullptr,m_drawnMesh.data()},
-			TheTerrainRenderObject->treeBuffer());
+		const FloodPhysics::Surface water{m_mappedFlood?m_damField.get():nullptr,m_drawnMesh.data()};
+		FloodPhysics::step(water,TheTerrainRenderObject->treeBuffer());
+#if defined(ZH_RENDERER_SDL_GPU)
+		if(auto *grass=TheTerrainRenderObject->grassBuffer()) grass->takeFloodForDraw(water);
+#endif
 	}
 }
 #endif

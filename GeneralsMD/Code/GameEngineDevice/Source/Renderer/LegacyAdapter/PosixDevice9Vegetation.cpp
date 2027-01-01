@@ -9,6 +9,7 @@
 #include "SdlResourceMirror.h"
 #include "Platform/HazardCloud.h"
 #include "Platform/GrassFieldShader.h"
+#include "Platform/FloodFoliageShader.h"
 #include <cstdio>
 #include <cstdlib>
 
@@ -24,9 +25,9 @@ struct Uniform {
     Float4 params,detail;
     float wind[fp::SWAY_TYPES+1][4];
     Float4 marks,fog,lightDir[SceneGrass::LightCount],diffuse[SceneGrass::LightCount],ambient;
-    Float4 bends[2],bendSizes,breeze;
+    Float4 bends[2],bendSizes,breeze,floodRows[2];
 };
-static_assert(sizeof(Uniform)==30*16);
+static_assert(sizeof(Uniform)==32*16);
 static_assert(sizeof(MarkVertex)==16 && MaxRadiationZones==8);
 
 
@@ -96,7 +97,7 @@ class SceneRenderer : public PlantBuffer {
         static_assert(Surface::Side==34 && Surface::Columns==16 && Surface::Cells==4);
         static_assert(art::Tufts::variants==8 && fp::SWAY_TYPES==10);
         const std::string game="#define GAME_VEGETATION\n";
-        const std::string marked=game+"#define SURFACE_VERTEX\n"+shader::surface+shader::common;
+        const std::string marked=game+"#define SURFACE_VERTEX\n"+shader::surface+shader::common+FloodFoliageShader;
         auto build=[&](Layer kind,const std::string& vs,const std::string& ps) {
             materials[kind].vertex=compile(f,vs,true,kind!=MarksLayer);
             materials[kind].pixel=compile(f,ps,false,false);
@@ -256,14 +257,16 @@ public:
         unsigned bushes=0;
         if(stream.size()) {
             auto *shroud=sample(device,data.fog);
+            auto *flood=sample(device,data.flood);
+            if(data.flood) std::memcpy(u.floodRows,data.floodRows,sizeof(u.floodRows));
             auto *stamp=mask.active?mask.texture.get():device.Get_Mirrors()->White();
             SdlRecordedDraw blades{},crops{},understory{};
             auto submit=[&](unsigned shape,SdlRecordedDraw draw) {
                 draw.IndexSize=2;
                 draw.InstanceCount=stream.count(shape);
-                draw.VertexSamplerCount=2;
-                draw.VertexTextures[0]=stamp;draw.VertexTextures[1]=shroud;
-                draw.VertexSamplers[0]=draw.VertexSamplers[1]=sampler.get();
+                draw.VertexSamplerCount=3;
+                draw.VertexTextures[0]=stamp;draw.VertexTextures[1]=shroud;draw.VertexTextures[2]=flood;
+                draw.VertexSamplers[0]=draw.VertexSamplers[1]=draw.VertexSamplers[2]=sampler.get();
                 draw.VertexStorageCount=1;draw.VertexStorageBuffers[0]=storage.get();
                 u.detail.x=float(stream.base(shape));
                 u.detail.w=shape==0 ? data.farField : shape==artwork::coverShape(artwork::Fern)?1.f:0.f;

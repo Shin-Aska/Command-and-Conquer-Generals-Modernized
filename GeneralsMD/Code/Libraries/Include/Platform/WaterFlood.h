@@ -249,6 +249,9 @@ class Field {
     int prepared=-1;
     bool fine=false;
     static float speed(float span) { return std::clamp(.56f*span,26.f,88.f); }
+    Vec worldVelocity(Vec v) const {
+        return (grid.axis*(v.x/toX)+grid.axis.left()*(v.y/toY))*grid.cell;
+    }
 
     template<class Ground>
     void prepare(const Grid &g,const Flow &f,float rise,bool ultra,Ground ground) {
@@ -416,8 +419,49 @@ public:
         Vec velocity;
         float z=0,depth=0,rise=0;
         bool wet() const { return depth>.5f && rise>1.f; }
+        // Short plants yield before the current can uproot a tree.
+        Vec bend() const {
+            if(!wet() || !(velocity.norm2()>4.f)) return {};
+            const float speed=std::sqrt(velocity.norm2());
+            return velocity*(ease((speed-2.f)/22.f)/speed);
+        }
     };
     bool flowing() const { return !bed.empty() && prepared>=0; }
+
+    // One texel per foam node, at most 256 on the long side. The two rows
+    // map world XY to the grid's unit square, even on a rotated dam.
+    struct FoliageGrid {
+        int width,height;
+        float rows[2][4];
+    };
+    FoliageGrid foliageGrid() const {
+        if(!flowing()) return {};
+        const Vec x=grid.axis*(1.f/((grid.w-1)*grid.cell));
+        const Vec y=grid.axis.left()*(1.f/((grid.h-1)*grid.cell));
+        return {foam.width,foam.height,{{x.x,x.y,-x.dot(grid.origin),1.f/foam.width},
+                                        {y.x,y.y,-y.dot(grid.origin),1.f/foam.height}}};
+    }
+
+    // Same node, wetness and map-space velocity as drive()/current(). Keep
+    // surface height on dry nodes too, so interpolation stops at the bank.
+    // A8R8G8B8 stores signed XY in RG and world height in BA (1/64 unit).
+    template<class MeshPoint,class Visible>
+    void foliage(const MeshPoint *mesh,unsigned *pixels,int stride,Visible visible) const {
+        if(!flowing() || !mesh || !pixels || stride<foam.width) return;
+        for(int j=0;j<foam.height;++j) for(int i=0;i<foam.width;++i) {
+            const int x=int(.5f+i/toX),y=int(.5f+j/toY);
+            const auto &node=mesh[(y+1)*(grid.w+2)+1+x];
+            const float rise=node.height+sample(x,y,node.height,node.velocity).offset;
+            const float z=grid.level+rise;
+            const auto &c=foam.cells[j*foam.width+i];
+            const Current water{worldVelocity(c.velocity*c.wet),z,z-bed[y*grid.w+x].ground,rise};
+            Vec bend=water.bend();
+            if(bend.norm2()>0 && !visible(grid.world(x,y))) bend={};
+            const unsigned height=unsigned(std::clamp(z*64.f+32768.5f,0.f,65535.f));
+            pixels[j*stride+i]=((height&255)<<24) | (unsigned(128.5f+127.f*bend.x)<<16) |
+                               (unsigned(128.5f+127.f*bend.y)<<8) | (height>>8);
+        }
+    }
 
     template<class MeshPoint>
     Current current(Vec p,const MeshPoint *mesh) const {
@@ -442,8 +486,7 @@ public:
             result.depth+=(grid.level+rise-bed[v*grid.w+u].ground)*weight;
         }
         result.z=grid.level+result.rise;
-        result.velocity=(grid.axis*(result.velocity.x/toX)+grid.axis.left()*(result.velocity.y/toY))*grid.cell;
-        if(!result.wet()) result.velocity={};
+        result.velocity=result.wet() ? worldVelocity(result.velocity) : Vec{};
         return result;
     }
 

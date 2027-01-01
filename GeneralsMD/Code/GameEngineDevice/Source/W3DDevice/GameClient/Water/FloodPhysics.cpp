@@ -13,6 +13,7 @@
 #include "GameLogic/PartitionManager.h"
 #include "Platform/WaterFloodDrift.h"
 #include "W3DDevice/GameClient/FloodPhysics.h"
+#include "W3DDevice/GameClient/FoliagePlacement.h"
 #include "W3DDevice/GameClient/W3DGameClient.h"
 #include "W3DDevice/GameClient/W3DTreeBuffer.h"
 #include "W3DDevice/GameClient/Module/W3DModelDraw.h"
@@ -184,7 +185,7 @@ void place(Piece &p,Field &field,const WaterGridMotion::MeshPoint *mesh) {
             const auto up=mat.Get_Z_Vector();
             const Vec tip=xy+Vec{up.X,up.Y}*(.76f*m.extent);
             if(clearAt(tip)) field.contact(tip,m.velocity,m.extent*.27f,.58f*strength);
-            field.contact(xy,m.velocity,8.f,.32f*strength);
+            field.contact(xy,m.velocity,(std::min)(8.f,m.extent*.5f),.32f*strength);
         } else if(m.kind==Cargo::Vehicle) {
             field.contact(xy,m.velocity,m.extent*1.52f,.85f*strength);
         } else {
@@ -222,7 +223,10 @@ void capture(Drawable *draw,const Coord3D &at,float heading) {
         }
         if(index==modules.getCount() || index>4096) continue;
         const auto &box=model->Get_Bounding_Box();
-        if(kind==Cargo::Tree && box.Extent.Z<5.f) continue;
+        // Standalone tree props have already passed the ToppleUpdate or
+        // shrub check in WaterInteractions::flooded.
+        if(kind==Cargo::Tree && !FoliagePlacement::floodCanLift(
+            draw->getTemplate()->getName().str(),true,2*box.Extent.Z)) continue;
         const auto &geometry=draw->getTemplate()->getTemplateGeometryInfo();
         const float radius=geometry.getMajorRadius()*draw->getScale();
         auto &p=state.pieces[id];
@@ -267,7 +271,7 @@ TreeState tree(const Surface &water,unsigned id,float x,float y,float z,float ex
     const auto i=state.pieces.find(id);
     if(i!=state.pieces.end())
         return i->second.visible ? TreeState::Floating : TreeState::Gone;
-    if(state.pieces.size()>=MaxActive || state.swept.size()>=MaxSwept || extent<9.f) return TreeState::Standing;
+    if(state.pieces.size()>=MaxActive || state.swept.size()>=MaxSwept) return TreeState::Standing;
     const auto c=water.field->current({x,y},water.mesh);
     if(!Drift::catches(c,z,Cargo::Tree) || !clearAt({x,y}) || !state.roomForTree()) return TreeState::Standing;
     auto &p=state.pieces[id];

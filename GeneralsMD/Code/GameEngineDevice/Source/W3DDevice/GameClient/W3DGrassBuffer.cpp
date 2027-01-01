@@ -45,6 +45,9 @@
 #include "GameClient/Drawable.h"
 #include "GameClient/TerrainVisual.h"
 #include "GameClient/WaterInteractions.h"
+#include "GameLogic/PartitionManager.h"
+#include "Platform/WaterFlood.h"
+#include "W3DDevice/GameClient/FloodPhysics.h"
 #include "GameLogic/Module/PhysicsUpdate.h"
 #include "W3DDevice/GameClient/W3DSmoothMotion.h"
 #include "Vegetation/VegetationCover.h"
@@ -496,6 +499,8 @@ void W3DGrassBuffer::clear(void)
 {
 	m_grassZoom = {};
 #if defined(ZH_RENDERER_SDL_GPU)
+	m_sceneGrass.flood = nullptr;
+	REF_PTR_RELEASE(m_flood);
 	if (m_field) resetInteractiveGrass();
 #endif
 	m_classifiedMap = NULL;
@@ -541,6 +546,8 @@ void W3DGrassBuffer::freeGrassBuffers(void)
 	// The terrain survives a display change. Release only native resources
 	// here so its track and scorch history can be uploaded on the new device.
 	if (m_field) veg::releaseScene(DX8Wrapper::_Get_D3D_Device());
+	m_sceneGrass.flood = nullptr;
+	REF_PTR_RELEASE(m_flood);
 	m_instanceFailed = false;
 #endif
 	for (Slot &slot : m_slots) releaseSlot(slot);
@@ -1363,6 +1370,45 @@ void W3DGrassBuffer::beginInteractions(std::unique_ptr<veg::Motion> &resume)
 	}
 }
 
+#if ZH_VULKAN_WATER
+// Capture flow once at render sync. The planted meshes, their shadows and
+// all grass detail levels share it without rebuilding any terrain chunks.
+void W3DGrassBuffer::takeFloodForDraw(const FloodPhysics::Surface &water)
+{
+	if (!water.field || !water.field->flowing() || !water.mesh || !WaterInteractions::enabled() ||
+		!TheGlobalData->m_floodPhysics || !TheGameLogic || !ThePartitionManager || !drawable() || m_cells.empty()) {
+		m_sceneGrass.flood = nullptr;
+		REF_PTR_RELEASE(m_flood);
+		return;
+	}
+	const int now = int(TheGameLogic->getFrame());
+	const int viewer = TheObserverCamera.getShroudPlayerIndex();
+	if (m_sceneGrass.flood && m_floodFrame == now && m_floodViewer == viewer) return;
+	m_sceneGrass.flood = nullptr;
+	const auto grid = water.field->foliageGrid();
+	if (m_flood && (m_flood->Get_Width()!=grid.width || m_flood->Get_Height()!=grid.height))
+		REF_PTR_RELEASE(m_flood);
+	if (!m_flood)
+		m_flood = MSGNEW("TextureClass") TextureClass(grid.width,grid.height,WW3D_FORMAT_A8R8G8B8,MIP_LEVELS_1);
+	if (!m_flood->Peek_D3D_Base_Texture()) return;
+	SurfaceClass *surface = m_flood->Get_Surface_Level();
+	if (!surface) return;
+	Int pitch;
+	if (auto *pixels = static_cast<unsigned *>(surface->Lock(&pitch))) {
+		water.field->foliage(water.mesh,pixels,pitch/sizeof(unsigned),[viewer](WaterFlood::Vec p) {
+			const Coord3D at = {p.x,p.y,0.f};
+			return ThePartitionManager->getShroudStatusForPlayer(viewer,&at)==CELLSHROUD_CLEAR;
+		});
+		surface->Unlock();
+		memcpy(m_sceneGrass.floodRows,grid.rows,sizeof(grid.rows));
+		m_sceneGrass.flood = m_flood->Peek_D3D_Base_Texture();
+		m_floodFrame = now;
+		m_floodViewer = viewer;
+	}
+	REF_PTR_RELEASE(surface);
+}
+#endif
+
 bool W3DGrassBuffer::fireGround(float x,float y,float radius) const
 {
 	if (!m_field) return false;
@@ -1633,8 +1679,10 @@ Bool W3DGrassBuffer::addCards(Real x, Real y, Real yaw, Int planes, Real height,
 		VertexFormatXYZNDUV1 v[4];
 		putVertex(v[0], x - ax, y - ay, z0, sway, z0, root, u0, v1);
 		putVertex(v[1], x + ax, y + ay, z1, sway, z1, root, u1, v1);
-		putVertex(v[2], x + ax, y + ay, rootZ + height, sway, rootZ, top, u1, v0);
-		putVertex(v[3], x - ax, y - ay, rootZ + height, sway, rootZ, top, u0, v0);
+		// A stump has no flexible height, even in a dam current.
+		const Real foot = sway ? rootZ : rootZ + height;
+		putVertex(v[2], x + ax, y + ay, rootZ + height, sway, foot, top, u1, v0);
+		putVertex(v[3], x - ax, y - ay, rootZ + height, sway, foot, top, u0, v0);
 		const UnsignedShort first = (UnsignedShort)m_vertices.size();
 		m_vertices.insert(m_vertices.end(), v, v + 4);
 		const UnsignedShort quad[6] = { first, (UnsignedShort)(first + 1), (UnsignedShort)(first + 2),
@@ -1729,7 +1777,7 @@ Bool W3DGrassBuffer::addPlantMesh(const TreeMesh &mesh, Real x, Real y, Real gro
 		VertexFormatXYZNDUV1 v;
 		// Juniper needles have their own motion. The lighter plants sway as a clump.
 		const Real pz = rootZ + t.z * height;
-		putVertex(v, x + (t.x * c - t.y * s) * height, y + (t.x * s + t.y * c) * height, pz, sway, juniper ? pz : rootZ,
+		putVertex(v, x + (t.x * c - t.y * s) * height, y + (t.x * s + t.y * c) * height, pz, sway, rootZ,
 			colour, u0 + (u1 - u0) * t.u, v0 + (v1 - v0) * t.v);
 		m_vertices.push_back(v);
 	}
@@ -3159,6 +3207,11 @@ void W3DGrassBuffer::beginDraw(const Matrix3D &world, Bool sunPass, Layer layer,
 	DX8Wrapper::Set_Shader(grassShader);
 	DX8Wrapper::Set_Texture(0, blades ? m_bladeAtlas : field ? m_tufts : m_texture);
 	DX8Wrapper::Set_Texture(1, NULL);
+#if defined(ZH_RENDERER_SDL_GPU) && ZH_VULKAN_WATER
+	const float dry[2][4] = {};
+	DX8Wrapper::Set_Texture(2, m_sceneGrass.flood ? m_flood : nullptr);
+	DX8Wrapper::Set_Vertex_Shader_Constant(24, m_sceneGrass.flood ? m_sceneGrass.floodRows : dry, 2);
+#endif
 	DX8Wrapper::Set_DX8_Texture_Stage_State(0, D3DTSS_TEXCOORDINDEX, 0);
 	DX8Wrapper::Set_DX8_Texture_Stage_State(1, D3DTSS_TEXCOORDINDEX, 1);
 	DX8Wrapper::Apply_Render_State_Changes();

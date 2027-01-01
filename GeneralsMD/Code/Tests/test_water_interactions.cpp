@@ -469,6 +469,43 @@ TEST(flood_render_copy_tapers_exposed_banks_and_reconstructs_a_settled_pool) {
     CHECK(!field.update(g,flow,37,true,wet,bed));
 }
 
+TEST(flood_foliage_follows_rotated_currents_and_respects_dry_ground_and_shroud) {
+    using namespace WaterFlood;
+    const Grid grid{49,241,{100,0},{0,1},10,3};
+    const Flow flow{{100,240,120},-1,0,110,6,1};
+    struct Node { float height,velocity; };
+    std::vector<Node> mesh((grid.w+2)*(grid.h+2),{37,0});
+    Field field;
+    CHECK(!field.foliageGrid().width);
+    CHECK(field.update(grid,flow,37,false,[](int,int){return 37.f;},[](Vec){return 6.f;}));
+    const auto map=field.foliageGrid();
+    CHECK(map.height==128 && map.width>2 && map.width<grid.w);
+    const int x=map.width/2,y=15,pitch=map.width+3;
+    const Vec p=grid.world(48.f*x/(map.width-1),240.f*y/(map.height-1));
+    const auto uv=[&](int i){const auto &row=map.rows[i];return p.x*row[0]+p.y*row[1]+row[2];};
+    CHECK(std::abs(uv(0)*(map.width-1)-x)<.001f && std::abs(uv(1)*(map.height-1)-y)<.001f);
+    CHECK(map.rows[0][3]==1.f/map.width && map.rows[1][3]==1.f/map.height);
+    std::vector<unsigned> pixels(pitch*map.height,0xabababab);
+    const auto sample=[&](bool clear) {
+        field.foliage(mesh.data(),pixels.data(),pitch,[=](Vec){return clear;});
+        CHECK(pixels[y*pitch+map.width]==0xabababab);
+        return pixels[y*pitch+x];
+    };
+    const auto packed=sample(true);
+    CHECK(((packed>>16)&255)<15 && std::abs(int((packed>>8)&255)-128)<45);
+    const float level=(((packed&255)<<8)+(packed>>24))/64.f-512.f;
+    CHECK(std::abs(level-field.current(p,mesh.data()).z)<.5f);
+    CHECK((sample(false)&0xffff00)==0x808000);
+    for(auto &node:mesh) node.height=0;
+    CHECK((sample(true)&0xffff00)==0x808000);
+    Field::Current still{{2,0},30,10,16};
+    CHECK(still.bend().norm2()==0);
+    still.velocity={12,0};
+    CHECK(still.bend().x>0 && still.bend().x<1);
+    still.rise=0;
+    CHECK(still.bend().norm2()==0);
+}
+
 TEST(flood_drift_reads_rotated_reduced_currents_and_rejects_standing_water) {
     using namespace WaterFlood;
     const Grid grid{49,241,{100,0},{0,1},10,3};

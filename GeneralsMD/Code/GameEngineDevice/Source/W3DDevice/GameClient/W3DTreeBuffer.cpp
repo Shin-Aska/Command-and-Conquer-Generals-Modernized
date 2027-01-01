@@ -2845,9 +2845,8 @@ void W3DTreeBuffer::stepFloodTrees(const FloodPhysics::Surface &water, bool rebi
 		if (water.field && (t.flood!=TreeState::Standing || submerged || restored)) {
 			const auto &type=m_treeTypes[t.treeType];
 			const char *name=type.m_data ? type.m_data->m_modelName.str() : nullptr;
-			if (name && type.m_data->m_doTopple && !FoliagePlacement::nameHas(name,"stump") &&
-				!FoliagePlacement::nameHas(name,"bush") && !FoliagePlacement::nameHas(name,"shrub")) {
-				const float height=(type.m_bounds.Center.Z+type.m_bounds.Radius)*t.scale;
+			const float height=(type.m_bounds.Center.Z+type.m_bounds.Radius)*t.scale;
+			if (FoliagePlacement::floodCanLift(name,type.m_data && type.m_data->m_doTopple,height)) {
 				state=FloodPhysics::tree(water,t.drawableID,t.location.X,t.location.Y,t.location.Z,height);
 			}
 		}

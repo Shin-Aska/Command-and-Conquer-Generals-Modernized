@@ -593,9 +593,12 @@ void flooded(const Object &object) {
         // the existing damage call, never the visual condition or water depth.
         if(!object.isEffectivelyDead() || isVessel(object)) return;
     } else {
-        // Only topplable tree props. Client-only trees use the terrain batch.
+        // Client-only trees use the terrain batch. Older maps also place
+        // non-toppling bushes as standalone models.
         static const NameKeyType topple=NAMEKEY("ToppleUpdate");
-        if(!object.isKindOf(KINDOF_SHRUBBERY) || !object.findUpdateModule(topple)) return;
+        if(!object.isKindOf(KINDOF_SHRUBBERY)) return;
+        const auto &name=object.getTemplate()->getName();
+        if(!object.findUpdateModule(topple) && !name.startsWithNoCase("Bush") && !name.startsWithNoCase("Shrub")) return;
     }
     auto *draw=object.getDrawable();
     if(!draw) return;

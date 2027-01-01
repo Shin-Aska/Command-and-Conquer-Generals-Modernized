@@ -98,6 +98,8 @@
   Cannon leave permanent marks on the shallow bottom. Saves keep waves in
   motion and restore the map's shoreline surf.
 
+- With **Flood Physics** on, dam floods bend grass and sweep away shrubs.
+
 - **Interactive Vegetation** reads mod weapons and timed hazards automatically.
   Blast waves flatten grass and topple trees. Saves preserve falling trees,
   stumps, tracks and scorch marks without growing new shrubs around the damage.

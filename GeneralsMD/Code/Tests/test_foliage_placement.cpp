@@ -30,6 +30,13 @@ TEST(foliage_class_density_follows_the_name_only_for_region_sets)
 	CHECK(!nameHasGrass("SwissRock"));
 	CHECK(!nameHasGrass("gras"));
 	CHECK(!nameHasGrass(0));
+	CHECK(floodCanLift("PTBush01", false, 5.f));
+	CHECK(floodCanLift("SnowSHRUB", false, 3.f));
+	CHECK(floodCanLift("PTPine01", true, 25.f));
+	CHECK(!floodCanLift("PTPine01", false, 25.f));
+	CHECK(!floodCanLift("BushStump", true, 12.f));
+	CHECK(!floodCanLift("Bush", true, 1.f));
+	CHECK(!floodCanLift("Sapling", true, 4.f));
 }
 
 TEST(terrain_grass_shape_tracks_the_painting_not_the_map_or_tile_number)
