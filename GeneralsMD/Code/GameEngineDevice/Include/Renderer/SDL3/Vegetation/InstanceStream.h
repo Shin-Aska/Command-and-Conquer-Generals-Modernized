@@ -17,6 +17,7 @@ class InstanceStream {
     static_assert(BladeSide*BladeSide*detail::DENSE_ROUNDS<=1<<LocalBits);
     struct Source {
         const Plant* data=nullptr; // borrowed only until this frame is packed
+        const GrassFade* fade=nullptr;
         uint64_t revision=0;
         unsigned wanted=0;
         std::vector<unsigned> places; // local plant -> row * Shapes + shape
@@ -31,10 +32,12 @@ class InstanceStream {
     unsigned total=0,extent=0;
     bool full=false;
 
-    const Plant& plant(uint32_t key) const {
+    Plant plant(uint32_t key) const {
         const Source& s=sources[(key&~Dirty)>>LocalBits];
         assert(s.data && (key&LocalMask)<s.wanted);
-        return s.data[key&LocalMask];
+        Plant out=s.data[key&LocalMask];
+        if(s.fade) s.fade->pack(out,key&LocalMask);
+        return out;
     }
     void shrink(Source& source) {
         while(source.places.size()>source.wanted) {
@@ -134,7 +137,7 @@ public:
         touched.clear();
         full=false;
     }
-    void select(unsigned id,const Plant* data,unsigned count,uint64_t revision=0) {
+    void select(unsigned id,const Plant* data,unsigned count,uint64_t revision=0,const GrassFade* fade=nullptr) {
         if(!count) return;
         auto& s=sources[id];
         assert(!s.wanted && count<=LocalMask+1);
@@ -147,6 +150,15 @@ public:
         }
         s.wanted=count;
         s.data=data;
+        s.fade=fade;
+        if(fade) {
+            assert(fade->count()==count);
+            for(unsigned i=fade->firstChanged;i<count && i<s.places.size();++i) {
+                const unsigned pos=s.places[i];
+                buckets[pos%Shapes].keys[pos/Shapes]|=Dirty;
+                touched.push_back(pos);
+            }
+        }
         selected.push_back(id);
     }
     void finish(bool sorted,unsigned expected=0) {
@@ -159,7 +171,7 @@ public:
             const Source& s=sources[id];
             if(s.wanted>s.places.size()) added+=s.wanted-unsigned(s.places.size());
         }
-        if(!added && !removed) return;
+        if(!added && !removed && touched.empty()) return;
         if(!sorted) std::sort(selected.begin(),selected.end());
         const unsigned previous=total;
         total=previous+added-removed;
@@ -205,7 +217,8 @@ public:
             unsigned offset=b.base;
             for(auto& key:b.keys) {
                 key&=~Dirty;
-                std::memcpy(static_cast<uint8_t*>(dst)+offset++*sizeof(Plant),&plant(key),sizeof(Plant));
+                const Plant row=plant(key);
+                std::memcpy(static_cast<uint8_t*>(dst)+offset++*sizeof(Plant),&row,sizeof(Plant));
             }
         }
     }
@@ -219,7 +232,8 @@ public:
             const auto& b=buckets[pos%Shapes];
             uint32_t dest=b.base+row;
             std::memcpy(out+4*i,&dest,4);
-            std::memcpy(out+header+i*sizeof(Plant),&plant(b.keys[row]),sizeof(Plant));
+            const Plant value=plant(b.keys[row]);
+            std::memcpy(out+header+i*sizeof(Plant),&value,sizeof(Plant));
         }
     }
     uint64_t hostBytes() const {
@@ -249,8 +263,9 @@ public:
                 const auto key=b.keys[row],id=key>>LocalBits,j=key&LocalMask;
                 if(id>=sources.size()) return false;
                 const auto& s=sources[id];
-                if(j>=s.wanted || s.places[j]!=row*Shapes+k || s.data[j].shape()!=k ||
-                    std::memcmp(data+(b.base+row)*sizeof(Plant),&s.data[j],sizeof(Plant))) return false;
+                if(j>=s.wanted || s.places[j]!=row*Shapes+k || s.data[j].shape()!=k) return false;
+                const Plant value=plant(key);
+                if(std::memcmp(data+(b.base+row)*sizeof(Plant),&value,sizeof(Plant))) return false;
             }
             actual+=b.keys.size();
         }

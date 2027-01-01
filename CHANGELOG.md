@@ -38,8 +38,11 @@
   campaign scenery. High and Ultra enable it in Modern graphics.
 
 - **3D Grass** follows the planted rows on crop fields. Grass, flowers
-  and ferns have new textures. With **Interactive Vegetation** on, active
-  fires burn nearby ground cover and enhanced trees.
+  and ferns have new textures. On High and Ultra, fields look fuller at
+  a distance. Taller clumps, flowers and ripples in the grass stay visible
+  even when fully zoomed out. Grass detail fades in and out over 100 ms
+  as you zoom, preserving the close-up view. With **Interactive Vegetation**
+  on, active fires burn nearby ground cover and enhanced trees.
 
 - Switching windows no longer skips campaign movies. Briefings and
   mission loading continue in the background. Hold Escape for one second

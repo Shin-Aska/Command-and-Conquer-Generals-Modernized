@@ -22,11 +22,49 @@ inline float fade(float t)
 	return t < 0 ? 0 : t > 1 ? 1 : t*t*(3-2*t);
 }
 
+constexpr unsigned FADE_MS = 100;
+
+// Smooth only the grass view. Each wheel step finishes in 100 ms, even
+// when more steps arrive during the fade. A stationary view is exact.
+struct ZoomBlend
+{
+	struct Step { unsigned start; float change; };
+	std::vector<Step> steps;
+	unsigned last = 0, elapsed = FADE_MS;
+	float target = -1.f;
+
+	float advance(float span, unsigned now)
+	{
+		elapsed = target < 0 ? FADE_MS : now-last;
+		if (elapsed >= FADE_MS) {
+			steps.clear();
+		} else if (span != target) {
+			if (!steps.empty() && steps.back().start == last)
+				steps.back().change += span-target;
+			else
+				steps.push_back({last,span-target});
+		}
+		last = now;
+		target = span;
+		float view = span;
+		unsigned live = 0;
+		for (const Step step : steps) {
+			const unsigned age = now-step.start;
+			if (age >= FADE_MS) continue;
+			view -= step.change*(1.f-fade(float(age)/FADE_MS));
+			steps[live++] = step;
+		}
+		steps.resize(live);
+		return view;
+	}
+};
+
 // Span is measured at the ground, so window size and aspect ratio do
 // not shift the transition. Preserve the original cutout at gameplay zoom.
+constexpr float GROUND_START = 318.f, GROUND_END = 733.f;
 inline float groundBlend(float span)
 {
-	return fade((span-318.f)/415.f);
+	return fade((span-GROUND_START)/(GROUND_END-GROUND_START));
 }
 
 // Original paired-blade reference for side-by-side comparisons in the preview.
@@ -108,14 +146,22 @@ constexpr int DENSE_TARGET = 36000; // curved blades cost more than the preview'
 struct DenseLevel
 {
 	// Medium is the original budget. High shares the preview's Ultra profile.
-	struct Budget { float fadeSpan; int clumps, tufts; };
-	static constexpr Budget Low    { 245.f * .6f,  DENSE_TARGET / 2, FIELD_TARGET / 2 };
-	static constexpr Budget Medium { 245.f,        DENSE_TARGET,     FIELD_TARGET };
-	static constexpr Budget High   { 245.f * 1.8f, DENSE_TARGET * 3, FIELD_TARGET };
+	struct Budget { float fadeSpan; int clumps, tufts; float fieldStrength; };
+	static constexpr Budget Low    { 245.f * .6f,  DENSE_TARGET / 2, FIELD_TARGET / 2, 0.f };
+	static constexpr Budget Medium { 245.f,        DENSE_TARGET,     FIELD_TARGET,     .45f };
+	static constexpr Budget High   { 245.f * 1.8f, DENSE_TARGET * 3, FIELD_TARGET,     1.f };
+	// Bring up the field during the final quarter of High's blade fade.
+	// Use camera span, not the density-limited blade count on busy maps.
+	static constexpr float bladeStart = 110.f;
+	static constexpr float fieldStart = bladeStart + .75f*High.fadeSpan;
+	static constexpr float fieldFull = bladeStart + High.fadeSpan;
+	static_assert(GROUND_START < fieldStart && fieldFull < GROUND_END);
 
-	float blades, rounds = ROUNDS;
+	float blades, rounds = ROUNDS, farField;
 	explicit DenseLevel(float span, Budget budget = Medium)
-		: blades(1.f-fade((span-110.f)/budget.fadeSpan)), target(budget.clumps), fieldTarget(budget.tufts) {}
+		: blades(1.f-fade((span-bladeStart)/budget.fadeSpan)),
+		  farField(budget.fieldStrength*fade((span-fieldStart)/(fieldFull-fieldStart))),
+		  target(budget.clumps), fieldTarget(budget.tufts) {}
 	void limitDensity(int cells, float density = 1.f)
 	{
 		if (cells>0 && blades*DENSE_ROUNDS*cells>density*target)

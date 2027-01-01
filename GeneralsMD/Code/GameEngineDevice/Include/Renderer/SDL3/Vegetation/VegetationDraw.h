@@ -30,6 +30,7 @@ struct Batch {
     const Plant* plants;
     unsigned slot,count;
     uint64_t revision;
+    const GrassFade* fade=nullptr;
 };
 struct MarkVertex {Vec position;float material;}; // -1 submerged, 0 soil, 1 snow
 struct Marks {
@@ -47,7 +48,7 @@ struct SceneGrass {
     IDirect3DBaseTexture9 *fog=nullptr,*tufts=nullptr,*bladeAtlas=nullptr;
     const Surface *surface=nullptr;
     const Marks *marks=nullptr;
-    float span=0,bendMix=1;
+    float span=0,grassSpan=-1,farField=0,bendMix=1;
     float zones[MaxRadiationZones][4]{};
     int tick=0;
     unsigned tracks=0,scorches=0,blasts=0,toppled=0,singed=0,structures=0;

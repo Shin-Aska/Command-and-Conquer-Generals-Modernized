@@ -39,8 +39,8 @@
 #include "Common/Geometry.h"
 #include "Common/GlobalData.h"
 #include "Common/OptionsCatalog.h"
-#if defined(ZH_RENDERER_SDL_GPU)
 #include "Common/GameEngine.h"
+#if defined(ZH_RENDERER_SDL_GPU)
 #include "Common/file.h"
 #include "GameClient/Drawable.h"
 #include "GameClient/TerrainVisual.h"
@@ -494,6 +494,7 @@ void W3DGrassBuffer::takeGrid(const W3DGrassBuffer &from)
 
 void W3DGrassBuffer::clear(void)
 {
+	m_grassZoom = {};
 #if defined(ZH_RENDERER_SDL_GPU)
 	if (m_field) resetInteractiveGrass();
 #endif
@@ -520,6 +521,7 @@ void W3DGrassBuffer::releaseSlot(Slot &slot)
 {
 #if defined(ZH_RENDERER_SDL_GPU)
 	std::vector<veg::Plant>().swap(slot.plants);
+	slot.fade = {};
 #endif
 	std::vector<Slot::PropSite>().swap(slot.propSites);
 	REF_PTR_RELEASE(slot.contact);
@@ -1164,6 +1166,8 @@ void W3DGrassBuffer::resetInteractiveGrass()
 	for (Slot &slot : m_slots) slot.key=-1;
 	m_marksTerrain = -1;
 	m_sceneGrass = {};
+	m_fieldCoverage = {};
+	m_fieldSpread = {};
 	m_marks = {};
 	m_visiblePages.clear();
 	m_lastPages.clear();
@@ -1460,6 +1464,10 @@ void W3DGrassBuffer::weaponGroundHit(const WeaponMark &mark, unsigned source, bo
 
 void W3DGrassBuffer::takeBreezeForDraw(void)
 {
+	// Sample the camera clock at render sync, before logic can advance.
+	// Panning and zooming also work while the simulated breeze is paused.
+	const bool recording = GameEngine_isVideoFrame() || GameEngine_isShadowCaptureClock();
+	m_grassTime = recording ? GameEngine_pictureMilliseconds() : Clock_Milliseconds();
 	Bool pause = TheScriptEngine && (TheScriptEngine->isTimeFrozenScript() || TheScriptEngine->isTimeFrozenDebug());
 	if (TheGameLogic && TheGameLogic->isGamePaused()) {
 		pause = TRUE;
@@ -1919,6 +1927,9 @@ void W3DGrassBuffer::buildBlades(Slot &slot, Int key, Bool field)
 	static_assert(GrassDetail::PATCH_CELLS * GrassDetail::PATCH_CELLS * (GrassDetail::ROUNDS + GrassDetail::Site::CropRounds) * 6 <= 65535 - BUFFER_STEP,
 		"field buffer overflow");
 	slot.contactCells = 0;
+#if defined(ZH_RENDERER_SDL_GPU)
+	if (slot.key != key) slot.fade = {};
+#endif
 	slot.key = key;
 	slot.dirty = FALSE;
 	slot.ends.clear();
@@ -2093,7 +2104,7 @@ void W3DGrassBuffer::buildBlades(Slot &slot, Int key, Bool field)
 				const auto seed = uint32_t(sx)*0x8da6b343u ^ uint32_t(sy)*0xd8163841u;
 				const Real z = m_terrain->getDrawnHeight(x,y)-.12f;
 				shade.add(x-originX,y-originY,height);
-				slot.plants.push_back({{x,y,z},height,tint(root),tint(tip),seed,flags});
+				slot.plants.push_back({{x,y,z},height,tint(root),tint(tip)|0xff000000u,seed,flags});
 				c.normal.pack(slot.plants.back());
 				return;
 			}
@@ -2587,16 +2598,21 @@ void W3DGrassBuffer::drawGrass(CameraClass *camera, Int contentVersion, const Ma
 	Vector2 lo, hi;
 	camera->Get_View_Plane(lo,hi);
 	const Real span = distance*(hi.Y-lo.Y);
+	const Real grassSpan = m_grassZoom.advance(span,m_grassTime);
 #if defined(ZH_RENDERER_SDL_GPU)
 	if (interactive) {
 		m_sceneGrass.span=span;
+		m_sceneGrass.grassSpan=grassSpan;
 		gatherCover(camera);
 	}
 #endif
 	using GrassDetail::DenseLevel;
 	const auto budget = TheGlobalData->m_grassQuality == GRASS_HIGH ? DenseLevel::High :
 		TheGlobalData->m_grassQuality == GRASS_LOW ? DenseLevel::Low : DenseLevel::Medium;
-	DenseLevel lod(span, budget);
+	// Instanced roots fade individually as their target counts change.
+	// Expanded meshes use the blended span for the draw counts as well.
+	DenseLevel lod(grassSpan, budget);
+	if (interactive) lod.blades = DenseLevel(span,budget).blades;
 	if (withProps) {
 		const Real detail = 1.f-GrassDetail::fade((span-150.f)/280.f);
 		drawChunks(camera, world, focus, PROPS, deadline, lod, detail);
@@ -2612,7 +2628,7 @@ void W3DGrassBuffer::drawGrass(CameraClass *camera, Int contentVersion, const Ma
 		m_instanceFailed = true;
 		m_instanced = false;
 		for (Slot &slot : m_slots) slot.key=-1;
-		lod=DenseLevel(span, budget);
+		lod=DenseLevel(grassSpan, budget);
 		blades=useGrass && !grassChunks().blades.empty();
 		for (Slot &slot : m_bladeSlots) releaseSlot(slot);
 		for (Slot &slot : m_fieldSlots) releaseSlot(slot);
@@ -2716,8 +2732,30 @@ void W3DGrassBuffer::gatherMarks(CameraClass *camera)
 	}
 }
 
+void W3DGrassBuffer::queueGrass(Slot &slot, unsigned id, unsigned wanted)
+{
+	// A rebuilt patch can lose roots immediately to a building or road.
+	if (slot.fade.count()>slot.plants.size())
+		slot.fade.advance(unsigned(slot.plants.size()), GrassDetail::FADE_MS);
+	slot.fade.advance(wanted,m_grassZoom.elapsed);
+	if (!slot.fade.count()) return;
+	slot.lastUsed=m_drawFrame;
+	m_sceneGrass.batches.push_back({slot.plants.data(),id,slot.fade.count(),slot.revision,&slot.fade});
+}
+
 bool W3DGrassBuffer::drawInstances(CameraClass *camera, const Matrix3D &world, const GrassDetail::DenseLevel &lod)
 {
+	// When an entire layer switches off, finish fading its last visible
+	// patches without baking new ones or retaining a stale building mask.
+	auto finishLayer = [&](Slot *slots, unsigned count, unsigned base) {
+		for (unsigned i=0; i<count; ++i) {
+			Slot &slot=slots[i];
+			if (slot.lastUsed==m_drawFrame-1 && slot.key>=0 && !slot.footprintChanged && slot.fade.count())
+				queueGrass(slot,base+i,0);
+		}
+	};
+	if (lod.blades==0.f) finishLayer(m_bladeSlots.data(),unsigned(m_bladeSlots.size()),0);
+	if (lod.tufts()==0.f) finishLayer(m_fieldSlots,FIELD_SLOTS,NATIVE_SLOTS);
 	m_field->finish();
 	gatherMarks(camera);
 	auto &scene = m_sceneGrass;
@@ -2792,8 +2830,9 @@ bool W3DGrassBuffer::drawInstances(CameraClass *camera, const Matrix3D &world, c
 	}
 	const auto &sun = lights[0].diffuse;
 	scene.sunlight = WWMath::Clamp((sun.red+sun.green+sun.blue)*.66f,0.f,1.f);
-	scene.spread = lod.spread();
-	scene.cutoff = 1.f-lod.tufts()*(144.f+36.f*scene.spread)/255.f;
+	scene.spread = m_fieldSpread.advance(lod.spread(),m_grassTime);
+	scene.farField = lod.farField;
+	scene.cutoff = 1.f-m_fieldCoverage.advance(lod.tufts(),m_grassTime)*(144.f+36.f*scene.spread)/255.f;
 	scene.lean = .42f+1.04f*GrassDetail::fade((fabsf(view._33)-.6f)*2.5f)+.55f*scene.spread;
 	return veg::drawGrass(DX8Wrapper::_Get_D3D_Device(),scene);
 }
@@ -2929,7 +2968,7 @@ void W3DGrassBuffer::drawChunks(CameraClass *camera, const Matrix3D &world, cons
 			const float fraction = field ? lod.rounds / GrassDetail::ROUNDS : lod.blades;
 			const auto count = unsigned(fraction*slot->plants.size()+.5f);
 			const auto id = unsigned(slot-slots) + (field ? NATIVE_SLOTS : 0);
-			if (count) m_sceneGrass.batches.push_back({slot->plants.data(),id,count,slot->revision});
+			queueGrass(*slot,id,count);
 			continue;
 		}
 #endif
@@ -2947,7 +2986,7 @@ void W3DGrassBuffer::drawChunks(CameraClass *camera, const Matrix3D &world, cons
 	const Real budget = wantedThin > MAX_DRAWN_THIN ? (Real)MAX_DRAWN_THIN / wantedThin : 1.0f;
 
 	const Real fraction = field ? lod.rounds / GrassDetail::ROUNDS : lod.blades;
-	beginDraw(world, FALSE, layer, lod.tufts(), lod.spread());
+	beginDraw(world, FALSE, layer, lod.tufts(), lod.spread(), lod.farField);
 	for (Slot *entry : m_drawSlots) {
 		Slot &slot = *entry;
 		if (blades) {
@@ -3102,7 +3141,7 @@ void W3DGrassBuffer::endDraw(void)
 	reading the transforms back, or the device hands over whatever was drawn last. */
 //-------------------------------------------------------------------------------------------------
 void W3DGrassBuffer::beginDraw(const Matrix3D &world, Bool sunPass, Layer layer,
-	Real coverage, Real spread)
+	Real coverage, Real spread, Real farField)
 {
 	const Bool blades = layer == DETAIL_GRASS;
 	const Bool field = layer == FIELD_GRASS;
@@ -3162,6 +3201,14 @@ void W3DGrassBuffer::beginDraw(const Matrix3D &world, Bool sunPass, Layer layer,
 		const float lean = .42f + 1.04f*GrassDetail::fade((fabsf(matView._33)-.6f)*2.5f) + .55f*spread;
 		const float scale = lean / max(length, .01f);
 		projection.Set(mat._41*scale, mat._42*scale, 0, 0);
+		const auto &sun = TheGlobalData->m_terrainLighting[TheGlobalData->m_timeOfDay][0];
+		const auto &ray = sun.lightPos;
+		const auto dir = GrassArt::normalized({-ray.x,-ray.y,-ray.z});
+		const auto &rgb = sun.diffuse;
+		const Vector4 breeze(m_swayDirX,m_swayDirY,m_phase,info.m_intensity);
+		const Vector4 light(dir.x,dir.y,WWMath::Clamp((rgb.red+rgb.green+rgb.blue)*.66f,0.f,1.f),farField);
+		DX8Wrapper::Set_Vertex_Shader_Constant(22, &breeze, 1);
+		DX8Wrapper::Set_Vertex_Shader_Constant(23, &light, 1);
 	}
 	DX8Wrapper::Set_Vertex_Shader_Constant(19, &projection, 1);
 	// c20.y selects regular foliage (zero), sunlit blades (positive) or contacts

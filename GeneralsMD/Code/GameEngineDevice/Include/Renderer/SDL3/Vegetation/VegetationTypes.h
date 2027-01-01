@@ -30,6 +30,42 @@ struct Plant {
     unsigned shape() const {return flags&511;}
 };
 static_assert(sizeof(Plant)==32 && offsetof(Plant,base)==16);
+
+// A patch draws a ranked prefix. Only its changing tail needs updates,
+// including when the player reverses the zoom partway through a fade.
+struct GrassFade {
+    unsigned solid=0,firstChanged=0;
+    std::vector<uint8_t> age;
+    unsigned count() const { return unsigned(age.size()); }
+    void advance(unsigned wanted,unsigned ms) {
+        firstChanged=(std::min)(wanted,solid);
+        if(firstChanged==wanted && count()==wanted) return;
+        if(ms>=detail::FADE_MS) {
+            age.resize(firstChanged);
+            age.resize(wanted,detail::FADE_MS);
+            solid=wanted;
+            return;
+        }
+        if(!ms) {firstChanged=count();return;}
+        if(wanted>count()) age.resize(wanted,0);
+        solid=firstChanged;
+        for(unsigned i=firstChanged;i<count();++i) {
+            const unsigned t=age[i];
+            age[i]=uint8_t(i<wanted ? (std::min)(detail::FADE_MS,t+ms) : t>ms ? t-ms : 0);
+            if(age[i]==detail::FADE_MS) ++solid;
+        }
+        while(count()>wanted && !age.back()) age.pop_back();
+    }
+    // The shape has already been selected when packing the GPU record.
+    // Tufts can reuse its zero low byte. Blades only need RGB in the tip.
+    void pack(Plant& plant,unsigned i) const {
+        if(i<solid) return;
+        const uint32_t alpha=(std::max)(1u,uint32_t(detail::fade(float(age[i])/detail::FADE_MS)*255.f+.5f));
+        if(plant.shape()==0) plant.flags|=255u-alpha;
+        else plant.tip=(plant.tip&0xffffffu)|(alpha<<24);
+    }
+};
+
 constexpr int Shapes=512;
 unsigned topology(int kind,int x,int y,bool heads,float flowers);
 std::vector<uint16_t> templateIndices(unsigned shape);

@@ -65,7 +65,7 @@ constexpr char common[]=R"(
 cbuffer View : register(b0,space1) {
     float4 Eye, Right, Up, Forward;
     float4 Params;  // sun, field spread, field cutoff, field lean
-    float4 Detail;  // game: instance base, directory width, motion blend, fern flag
+    float4 Detail;  // game: instance base, directory width, motion blend, far field or fern flag
     float4 Wind[11];
     float4 Marks; // world offset, reciprocal tile width, directory rows, reciprocal texture height
 #ifdef GAME_VEGETATION
@@ -120,8 +120,7 @@ float4 meadowWind(float2 root,float4 ambient,float give) {
     float z=sqrt(max(.55,1.-dot(bend,bend)))-1.;
     return float4(bend,z,ambient.w+give*(.026*crest+.008*ripple));
 }
-float4 grassSway(float2 root,float4 wind) {
-    float4 m=unitBend(root);
+float4 grassSway(float4 m,float4 wind) {
     // Vertical shortening for the .56 and .80 horizontal tilts.
     float drop=.171507*(m.a-m.b)+.4*m.b;
     return wind*(1-m.a)+float4(m.xy,-drop,0);
@@ -387,7 +386,7 @@ UVOut main(uint vertex:SV_VertexID,uint instance:SV_InstanceID) {
     if(scar.b==0) {
         float give=meadow?.97:fine?.34:seeded?.78:bloom?.66:crop?.70:.23;
         float4 wind=Wind[(flags>>25)&15u]*(1-stiff);
-        sway=grassSway(anchor.xy,meadowWind(anchor.xy,wind,give*(1.-stiff)*(.78+.32*stretch)));
+        sway=grassSway(unitBend(anchor.xy),meadowWind(anchor.xy,wind,give*(1.-stiff)*(.78+.32*stretch)));
     }
 #else
 #ifdef SURFACE_VERTEX
@@ -395,7 +394,11 @@ UVOut main(uint vertex:SV_VertexID,uint instance:SV_InstanceID) {
 #endif
     float4 sway=Wind[flags>>25]*(1-stiff);
 #endif
-    return swayingBlade(p,col*shade,p.z-anchor.z,facing,tip,sway,leaf);
+    UVOut o=swayingBlade(p,col*shade,p.z-anchor.z,facing,tip,sway,leaf);
+#ifdef GAME_VEGETATION
+    o.c.a=(material.y>>24)/255.;
+#endif
+    return o;
 }
 )";
 
@@ -405,7 +408,7 @@ SamplerState Linear:register(s0,space2);
 float4 main([[vk::location(0)]] float2 uv:TEXCOORD0,[[vk::location(1)]] float4 c:COLOR0):SV_Target0 {
     float4 leaf=Leaves.Sample(Linear,uv);
     clip(leaf.a-.5);
-    return float4(c.rgb*(1.45*leaf.rgb),1);
+    return float4(c.rgb*(1.45*leaf.rgb),c.a);
 }
 )";
 
@@ -418,7 +421,7 @@ struct FieldOut {
     float4 p:SV_Position;
     [[vk::location(0)]] float2 uv:TEXCOORD0;
     [[vk::location(1)]] float4 c:COLOR0;
-    [[vk::location(2)]] nointerpolation float2 phase:TEXCOORD1;
+    [[vk::location(2)]] nointerpolation float4 phase:TEXCOORD1; // opacity, wheat or cutout visibility, far cover, blooms
 };
 uint fieldHash(float2 root) {
     uint j=asuint(root.x)*1664525u+asuint(root.y)*1013904223u;
@@ -433,17 +436,6 @@ float fieldPhase(float2 root,float fade) {
     float t=fade+.03*fade*(1.-fade);
     return smoothstep(max(0.,rank-.22),min(1.,rank+.22),t);
 }
-float fieldVariation(float2 root) {
-    float band=.48+.23*sin(root.x*.046+root.y*.023)+.19*sin(root.y*.071-root.x*.017)
-                  +.10*sin(root.x*.102-root.y*.083);
-    float ribbon=smoothstep(.29,.82,band);
-    float2 cell=root/float2(64.,49.)+4.38;
-    float2 t=smoothstep(0.,1.,frac(cell));
-    float4 key=dot(floor(cell),float2(1.9,45.35))+float4(0.,1.9,45.35,47.25);
-    float4 broad=frac(sin(key)*13424.77);
-    float drift=lerp(lerp(broad.x,broad.y,t.x),lerp(broad.z,broad.w,t.x),t.y);
-    return smoothstep(.18,.77,drift*.77+.23*ribbon);
-}
 FieldOut main([[vk::location(0)]] uint vertex:TEXCOORD0,uint instance:SV_InstanceID) {
     uint slot=(uint(Detail.x)+instance)*2;
     float4 anchor=asfloat(Plants[slot]);
@@ -454,8 +446,11 @@ FieldOut main([[vk::location(0)]] uint vertex:TEXCOORD0,uint instance:SV_Instanc
     uint style=(a.w>>12)&7u;
     float fade=Ambient.w;
     bool extra=(a.w&(1u<<15))!=0, dormant=(a.w&(1u<<24))!=0;
+    bool snow=(a.x>>31)==0;
+    float2 bend=0;
     float3 tonal=1.;
     FieldOut o=(FieldOut)0;
+    float visible=1.-(a.w&255u)/255.;
 #ifdef FIELD_GROUND
     // Tint footprints overlap many neighbours. Sample a fixed fraction of
     // the roots with proportionally stronger opacity. Reserve the low hash
@@ -482,7 +477,8 @@ FieldOut main([[vk::location(0)]] uint vertex:TEXCOORD0,uint instance:SV_Instanc
 #else
     float amount=1.;
     float phase=fieldPhase(anchor.xy,fade);
-    o.phase.x=(wheat?.27:.20)*(.75+.54*variation)*1.6*lerp(fade,phase,.80);
+    float opacity=(wheat?.27:.20)*(.75+.54*variation)*1.6;
+    o.phase.x=opacity*lerp(fade,phase,.80);
     o.phase.y=wheat?1.:0.;
     if(dormant) o.phase.x*=.52;
 #endif
@@ -491,10 +487,14 @@ FieldOut main([[vk::location(0)]] uint vertex:TEXCOORD0,uint instance:SV_Instanc
     width=lerp(1.,.84,amount);
     h*=lerp(1.,.77,amount);
 #endif
-    // Pull back the fine fill as the ground takes over. It must not add
-    // a second layer of brightness to the distant grass.
+    // Hold the fine companion stems between the larger stands while the
+    // camera can still resolve them. Let their ground tint fade as before.
     if(extra) {
         float amountLeft=1.-smoothstep(.08,1.,fade);
+#ifdef FIELD_DISTANT
+        if(!snow && !dormant)
+            amountLeft=lerp(amountLeft,1.-smoothstep(.70,1.,fade),Detail.w);
+#endif
         h*=amountLeft;
         width*=amountLeft;
         o.phase.x*=amountLeft;
@@ -503,26 +503,71 @@ FieldOut main([[vk::location(0)]] uint vertex:TEXCOORD0,uint instance:SV_Instanc
         h*=1.-.48*fade;
         width*=1.-.21*fade;
     }
+    float4 scar;
+    float4 mask=impression(sheet(anchor.xy),scar);
+    float4 pressure=0;
+    if(scar.b==0 && (h>0 || Detail.w>0)) pressure=unitBend(anchor.xy);
+#if defined(FIELD_GROUND) || defined(FIELD_DISTANT)
+    // The cutout and close blades never take this path. Keep dead, frosted
+    // and flattened plants out of the moving highlights.
+    if(Detail.w>0 && !extra && !dormant && !snow && scar.b==0) {
+        float standing=1.-saturate(max(max(length(mask.xy),mask.z),pressure.a));
+        float strength=Detail.w*standing;
+        float3 sun=float3(LightDir[0].xy,Params.x);
+#ifdef FIELD_GROUND
+        float tip=.46;
+#else
+        float tip=(vertex&1u) ? 1. : 0.;
+#endif
+        GrassField f=grassField(anchor.xy,style,(a.w>>9)&7u,variation,tip,Breeze,sun);
+        tonal*=lerp(float3(1.,1.,1.),f.colour,strength);
+#ifdef FIELD_GROUND
+        o.phase.x=saturate(o.phase.x*(1.+strength*(2.6+.8*f.clump)));
+        o.phase.z=strength*f.clump;
+#else
+        // Keep the existing, stable subset of roots. Only larger stands
+        // and flower heads have to project above the surrounding grass.
+        bend=strength*f.bend;
+        width*=1.+strength*(.15+.13*f.clump);
+        h*=1.+strength*(.13+.35*f.clump);
+        // Establish the soft silhouette under the last few cutout tips.
+        // At maximum zoom every tuft is already at its full opacity.
+        o.phase.x=lerp(o.phase.x,opacity,.75*strength);
+        o.phase.x=saturate(o.phase.x*(1.+strength*(.62+.32*f.clump)));
+        o.phase.z=strength;
+        o.phase.w=strength*f.bloom;
+#endif
+    }
+#endif
     float2 delta=float2(int(a.y<<16)>>16,int(a.y)>>16)*(side/2048.)*width;
     float foot=anchor.z+side*asfloat(a.z)*width;
     float2 lean=Forward.xy/max(length(Forward.xy),.01);
     float3 p=float3(anchor.xy+delta*(1+Params.y)+lean*(h>0?Params.w:0),foot+h);
-    float4 scar;
-    float4 mask=impression(sheet(anchor.xy),scar);
     if(scar.b==0 && h>0) {
         float4 wind=Wind[(a.w>>25)&15u]*(1-((a.w>>16)&255u)/255.);
         float give=style==6?.96:style==7?.34:style==3?.65:style==4?.70:.23;
         wind=meadowWind(anchor.xy,wind,give*(1.-.83*fade));
-        p+=grassSway(anchor.xy,wind).xyz*h;
+#ifdef FIELD_DISTANT
+        if(Detail.w>0) {
+            wind.xy+=bend;
+            wind.z=sqrt(max(.55,1.-dot(wind.xy,wind.xy)))-1.;
+        }
+#endif
+        p+=grassSway(pressure,wind).xyz*h;
     }
     float3 c=float3(a.x&255u,(a.x>>8)&255u,(a.x>>16)&255u)*(2./255.);
     c*=grassLight(a.x,a.w);
-    bool snow=(a.x>>31)==0;
     if(snow && !dormant) frost(h,p,c);
     else if(snow) c=float3(.94,.87,.78);
     press(mask,p.z-foot,p,c);
-    wiltPlant(anchor.xyz,p,c);
+    float wilt=wiltPlant(anchor.xyz,p,c);
     charPlant(scar.b,anchor.xyz,p,c);
+    o.phase.zw*=1.-wilt;
+#ifdef FIELD_DISTANT
+    o.phase.xw*=visible;
+#elif !defined(FIELD_GROUND)
+    o.phase.y=visible;
+#endif
 #ifdef FIELD_GROUND
     // GrassNormal is halfway to vertical. Recover the local slope for a soft
     // ground footprint, bounding the gradient at steep edges.
@@ -531,14 +576,15 @@ FieldOut main([[vk::location(0)]] uint vertex:TEXCOORD0,uint instance:SV_Instanc
     float2 slope=-plane*2.*sqrt(max(.5,1.-d2))/max(.60,1.-2.*d2);
     // Trim the nearly transparent outer band without rescaling the falloff.
     o.uv=.88*float2(side,vertex&1u?1.:-1.);
-    float2 extent=o.uv*float2(6.4,5.9);
+    // Let the dense roots shade the ground away from the sun.
+    float2 extent=o.uv*float2(6.4,5.9)-LightDir[0].xy*(1.8*Params.x*o.phase.z);
     o.p=project(anchor.xyz+float3(extent,dot(extent,slope)+.64));
     float3 body=style==1?float3(.205,.394,.14):style==2?float3(.342,.571,.192):
                 style==3?float3(.355,.52,.15):style==4?float3(.58,.486,.149):float3(.69,.525,.242);
     if(style==6) body=float3(.286,.455,.152);
     if(style==7) body=float3(.286,.475,.167);
     if(dormant) o.phase.x*=.12;
-    o.c=float4(c*body*tonal*visibility(anchor.xy),1.);
+    o.c=float4(c*body*tonal*visibility(anchor.xy),visible);
 #else
     o.p=project(p);
     o.uv=(float2((a.w>>9)&7u,style)+float2(vertex>=2?.94:.06,h>0?.94:.06))*.125;
@@ -642,18 +688,18 @@ Texture2D<float4> Atlas:register(t0,space2);
 SamplerState Linear:register(s0,space2);
 #endif
 float4 main([[vk::location(0)]] float2 uv:TEXCOORD0,[[vk::location(1)]] float4 c:COLOR0,
-            [[vk::location(2)]] nointerpolation float2 phase:TEXCOORD1):SV_Target0 {
+            [[vk::location(2)]] nointerpolation float4 phase:TEXCOORD1):SV_Target0 {
 #ifdef FIELD_GROUND
     float w=saturate(1.-dot(uv,uv));
-    return float4(c.rgb,phase.x*w*w);
+    return float4(c.rgb,c.a*phase.x*w*w);
 #else
 #ifdef FIELD_DISTANT
     // Soften subpixel cutouts without letting the neighbouring atlas tiles bleed in.
-    float4 a=Atlas.SampleBias(Linear,uv,.09);
+    float4 a=Atlas.SampleBias(Linear,uv,.09-.55*phase.z);
     float threshold=abs(c.w)-.065*.25;
     float2 local=frac(uv*8.);
     float inside=smoothstep(.055,.44,min(local.x,1.-local.x))*smoothstep(.055,.30,min(local.y,1.-local.y));
-    a.a=lerp(a.a,max(a.a,(.38+.21*phase.y)*inside),.25);
+    a.a=lerp(a.a,max(a.a,(.38+.21*phase.y+.09*phase.z)*inside),.25+.23*phase.z);
     clip(a.a-max(.02,threshold-.25));
     float alpha=smoothstep(max(.02,threshold-.25),min(.999,threshold+.31),a.a)*phase.x;
 #else
@@ -662,13 +708,22 @@ float4 main([[vk::location(0)]] float2 uv:TEXCOORD0,[[vk::location(1)]] float4 c
     float coverage=(a.a-abs(c.w))/max(.01,1.-abs(c.w));
     float edge=coverage-1.01*phase.x;
     clip(edge);
-    float alpha=(1.-phase.x)*smoothstep(0.,max(.00001,.18*phase.x),edge);
+    float alpha=phase.y*(1.-phase.x)*smoothstep(0.,max(.00001,.18*phase.x),edge);
 #else
     clip(a.a-abs(c.w));
-    float alpha=1.;
+    float alpha=phase.y;
 #endif
 #endif
     float3 tint=c.w<0?float3(.95,.98,1.)*(.57+.59*dot(a.rgb,float3(.28,.59,.13))):a.rgb;
+#ifdef FIELD_DISTANT
+    // Retain the flower heads lost to mip filtering, only on the blooming
+    // half of the flower row and inside the silhouette of the tuft.
+    float2 offset=(local-float2(.5,.68))*float2(4.,5.);
+    float petal=phase.w*saturate(1.-dot(offset,offset));
+    float3 flower=frac(uv.x*4.)<.5 ? float3(1.,.77,.24) : float3(1.,.89,.68);
+    tint=lerp(tint,flower,petal);
+    alpha=max(alpha,petal*.78);
+#endif
     return float4(c.rgb*tint,alpha);
 #endif
 }

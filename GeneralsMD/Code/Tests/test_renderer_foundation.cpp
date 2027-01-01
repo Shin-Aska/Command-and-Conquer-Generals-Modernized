@@ -206,6 +206,47 @@ static void check_interactive_vegetation()
     std::vector<Plant> copy(stream.span());
     stream.writeAll(copy.data());
     CHECK(stream.matches(copy.data(),copy.size()*sizeof(Plant)));
+
+    // Opacity changes dirty only the changing prefix tail. Both shapes
+    // stay in their original buckets even while a zoom is reversed.
+    Plant roots[4]{};
+    roots[1].flags=roots[3].flags=fp::TURF;
+    roots[1].tip=roots[3].tip=0xff466637;
+    GrassFade fade;
+    InstanceStream fading;
+    auto selectRoots=[&](unsigned count,unsigned ms) {
+        fade.advance(count,ms);
+        fading.begin(1);
+        fading.select(0,roots,fade.count(),1,&fade);
+        fading.finish(true);
+    };
+    selectRoots(4,100);
+    copy.resize(fading.span());
+    fading.writeAll(copy.data());
+    selectRoots(2,50);
+    CHECK(fading.size()==4 && fading.changes()==2);
+    CHECK(fading.count(0)==2 && fading.count(fp::TURF)==2);
+    fading.writeAll(copy.data());
+    CHECK(copy[fading.base(0)+1].flags==127);
+    CHECK(copy[fading.base(fp::TURF)+1].tip==0x80466637u);
+    CHECK(fading.matches(copy.data(),copy.size()*sizeof(Plant)));
+    selectRoots(4,25);
+    CHECK(fade.age[3]==75 && fading.changes()==2);
+    selectRoots(4,0);
+    CHECK(!fading.changes() && fade.age[3]==75);
+    selectRoots(4,25);
+    CHECK(fading.changes()==2 && fade.solid==4);
+    selectRoots(4,16);
+    CHECK(!fading.changes() && !fading.replace());
+    selectRoots(1,40);
+    selectRoots(1,60);
+    CHECK(fading.size()==1);
+    selectRoots(4,20);
+    CHECK(fade.age[0]==100 && fade.age[1]==20);
+    selectRoots(0,20);
+    CHECK(fading.size()==1 && fade.age[0]==80);
+    selectRoots(0,80);
+    CHECK(!fading.size());
 }
 
 static void check_unit_bends()
@@ -1504,6 +1545,20 @@ static void check_vegetation_gpu(PosixDevice9 *device, SdlGpuFrame &frame)
         grass.bladeAtlas=nullptr;
         CHECK((capture()!=west)==(plant==&blades || plant==&crop));
         grass.bladeAtlas=bladeAtlas;
+        if(plant==&tuft || plant==&blades || plant==&crop) {
+            GrassFade opacity;
+            grass.batches.front().fade=&opacity;
+            opacity.advance(1,50);
+            const auto half=capture();
+            CHECK(half!=west);
+            opacity.advance(1,50);
+            CHECK(capture()==west);
+            opacity.advance(0,50);
+            CHECK(capture()==half);
+            opacity.advance(1,50);
+            CHECK(capture()==west);
+            grass.batches.front().fade=nullptr;
+        }
         if(plant==&tuft) {
             // No slot revision or upload on zoom. Both directions must agree,
             // including the depth-writing cutout left during the crossover.
@@ -1512,6 +1567,58 @@ static void check_vegetation_gpu(PosixDevice9 *device, SdlGpuFrame &frame)
             grass.span=800;
             const auto farCapture=capture();
             CHECK(halfway!=west && farCapture!=west && halfway!=farCapture);
+            // The far treatment is a draw uniform. Reuse this same tuft
+            // through changes of preset, sunlight, wind and camera span.
+            grass.farField=detail::DenseLevel(grass.span).farField;
+            const auto medium=capture();
+            grass.farField=detail::DenseLevel(grass.span,detail::DenseLevel::High).farField;
+            const auto high=capture();
+            CHECK(medium!=farCapture && high!=medium);
+            grass.breeze[0]=1;
+            grass.breeze[3]=.07f;
+            grass.sunlight=1;
+            grass.lightDir[0]={1,0,0};
+            const auto lit=capture();
+            grass.lightDir[0]={-1,0,0};
+            CHECK(capture()!=lit);
+            grass.lightDir[0]={1,0,0};
+            grass.breeze[2]=2.f;
+            CHECK(capture()!=lit);
+            grass.breeze[2]=0;
+            CHECK(capture()==lit);
+            grass.breeze[0]=grass.breeze[3]=grass.sunlight=0;
+            grass.lightDir[0]={};
+            const auto saved=tuft;
+            // Fine companions remain visible through the handover, then
+            // disappear completely at maximum zoom on the same cached site.
+            tuft.flags=(tuft.flags & ~(7u<<12)) | (art::Tufts::Fine<<12) | (1u<<15);
+            ++grass.batches.front().revision;
+            const auto noFine=capture();
+            grass.span=609;
+            const auto fine=capture();
+            CHECK(fine!=noFine);
+            grass.farField=0;
+            CHECK(capture()!=fine);
+            grass.farField=1;
+            CHECK(capture()==fine);
+            grass.span=800;
+            CHECK(capture()==noFine);
+            // A snow-covered tuft and dormant winter stems never receive
+            // the extra colour, coverage or blooms.
+            for(bool snow:{true,false}) {
+                tuft=saved;
+                if(snow) tuft.base&=0x7fffffffu;
+                else tuft.flags|=1u<<24;
+                ++grass.batches.front().revision;
+                grass.farField=0;
+                const auto winter=capture();
+                grass.farField=1;
+                CHECK(capture()==winter);
+            }
+            tuft=saved;
+            ++grass.batches.front().revision;
+            grass.farField=0;
+            CHECK(capture()==farCapture);
             grass.span=525.5f;
             CHECK(capture()==halfway);
             grass.span=270;

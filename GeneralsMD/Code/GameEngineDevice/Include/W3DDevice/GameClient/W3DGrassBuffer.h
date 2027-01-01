@@ -146,6 +146,7 @@ private:
 		Int leafCount = 0, drawnLeaves = 0;  ///< shuffled leaf quads after the ordinary pieces
 #if defined(ZH_RENDERER_SDL_GPU)
 		std::vector<veg::Plant> plants;
+		veg::GrassFade fade;
 		uint64_t revision = 0;
 #endif
 		struct PropSite { Real x, y, ground, top; bool canBurn, burned; };
@@ -173,11 +174,13 @@ private:
 	bool m_takeUnits = false;
 	bool m_instanced = false, m_instanceFailed = false;
 	veg::SceneGrass m_sceneGrass;
+	FoliagePlacement::GrassDetail::ZoomBlend m_fieldCoverage, m_fieldSpread;
 	veg::Marks m_marks;
 	std::vector<int> m_visiblePages, m_lastPages;
 	Int m_marksTerrain = -1;
 	void resetInteractiveGrass();
 	void gatherMarks(CameraClass *camera);
+	void queueGrass(Slot &slot, unsigned id, unsigned wanted);
 	bool drawInstances(CameraClass *camera, const Matrix3D &world, const FoliagePlacement::GrassDetail::DenseLevel &lod);
 #endif
 	BaseHeightMapRenderObjClass *m_terrain;
@@ -267,6 +270,8 @@ private:
 	Bool m_textureMissing;
 
 	UnsignedInt m_drawFrame;
+	UnsignedInt m_grassTime = 0;
+	FoliagePlacement::GrassDetail::ZoomBlend m_grassZoom;
 	Int m_contentVersion;
 	BreezeInfo m_breezeForDraw;
 	Bool m_pauseForDraw;
@@ -287,7 +292,7 @@ private:
 	bool nearBackdrop(Int key, const Backdrops &backdrops) const;
 	/// The tree pass's states, the shader and its constants, for the screen or the sun's map.
 	void beginDraw(const Matrix3D &world, Bool sunPass, Layer layer = PROPS,
-		Real coverage = 1.f, Real spread = 0.f);
+		Real coverage = 1.f, Real spread = 0.f, Real farField = 0.f);
 	void endDraw(void);
 	/// pieces first .. first + count - 1 of a slot, one draw
 	void drawPieces(const Slot &slot, Int first, Int count);

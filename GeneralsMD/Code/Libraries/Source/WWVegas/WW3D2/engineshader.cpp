@@ -21,6 +21,7 @@
 #include "engineshader.h"
 #include "ffvertex.h"
 #include "leafshader.h"
+#include "Platform/GrassFieldShader.h"
 #include "sdl3target.h"
 #include "Platform/WaterSurfaceModel.h"
 #include "Platform/WaterAircraftRippleShader.h"
@@ -203,6 +204,7 @@ static void write_trees(std::string & hlsl, bool grass = false)
 {
 	write_preamble(hlsl);
 	hlsl += LeafVertexShader;
+	if (grass) hlsl += GrassFieldShader;
 	hlsl +=
 		"struct Input\n"
 		"{\n"
@@ -229,6 +231,20 @@ static void write_trees(std::string & hlsl, bool grass = false)
 			"    if (c[20].w > 0.0) {\n"
 			"        float2 side = float2(floor(input.Sway.y)/64.0, (frac(input.Sway.y)-0.5)*8.0);\n"
 			"        swayed.xy += side*c[20].x + c[19].xy*step(0.001, height);\n"
+			R"(
+        if (c[23].w > 0.) {
+            float2 root = input.Position.xy-side;
+            uint2 tile = uint2(input.TexCoord0*8.);
+            float tip = step(.001,height);
+            GrassField f = grassField(root,tile.y,tile.x,fieldVariation(root),tip,c[22],c[23].xyz);
+            float amount = c[23].w;
+            // The expanded field already draws opaque cutouts at full size.
+            swayed.xy += amount*(height*f.bend+.14*f.clump*side);
+            swayed.z += amount*.26*f.clump*height;
+            float3 tint = f.colour + tip*f.bloom*float3(.72,.54,.23);
+            input.Diffuse.rgb *= lerp(float3(1.,1.,1.),tint,amount);
+        }
+)"
 			// Field vertex colours store half the terrain tint to allow gains above one.
 			"        input.Sway.y = 2.0;\n"
 			"    }\n";

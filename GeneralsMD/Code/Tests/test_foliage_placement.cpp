@@ -126,6 +126,63 @@ TEST(field_ground_blend_starts_after_normal_zoom_and_reverses_smoothly)
 	}
 }
 
+TEST(grass_zooms_in_and_out_on_the_picture_clock)
+{
+	using namespace GrassDetail;
+	for (unsigned step : {1u,5u,10u,25u,50u}) {
+		ZoomBlend zoom;
+		CHECK_EQ(zoom.advance(400,0),400.f);
+		for (unsigned t=step;t<=100;t+=step) {
+			const float view=zoom.advance(700,t);
+			CHECK_NEAR(view,400.f+300.f*fade(t/100.f),.0001f);
+			CHECK_EQ(zoom.advance(700,t),view);
+		}
+		CHECK_EQ(zoom.advance(400,150),550.f);
+		CHECK_EQ(zoom.advance(400,200),400.f);
+		CHECK(zoom.steps.empty());
+	}
+	ZoomBlend zoom;
+	zoom.advance(400,0);
+	zoom.advance(700,25);
+	CHECK_EQ(zoom.advance(700,50),550.f);
+	// Reversing while the wheel is still moving keeps the view bounded.
+	for (unsigned t=51;t<150;++t) {
+		const float view=zoom.advance(400,t);
+		CHECK(view>=400 && view<=700);
+	}
+	CHECK_EQ(zoom.advance(400,150),400.f);
+	CHECK_EQ(zoom.advance(680,3000),680.f);
+	CHECK_EQ(zoom.advance(505,0),505.f);
+}
+
+TEST(distant_field_takes_over_as_the_last_high_detail_blades_fade)
+{
+	using namespace GrassDetail;
+	// The middle view keeps the original blades. At far zoom the field
+	// should already match maximum zoom, including on sparsely planted maps.
+	CHECK_EQ(DenseLevel(440.f,DenseLevel::High).farField,0.f);
+	CHECK(DenseLevel(500.f,DenseLevel::High).farField>.5f);
+	CHECK_EQ(DenseLevel(609.f,DenseLevel::High).farField,1.f);
+	float previous=0;
+	for (int i=0; i<=900; ++i) {
+		const float span=float(i);
+		DenseLevel high(span,DenseLevel::High), medium(span), low(span,DenseLevel::Low);
+		CHECK_EQ(low.farField,0.f);
+		CHECK_EQ(high.farField>0,span>DenseLevel::fieldStart);
+		CHECK_EQ(high.farField==1.f,high.blades==0.f);
+		CHECK(high.farField>=previous && high.farField-previous<.014f);
+		CHECK_NEAR(medium.farField,.45f*high.farField,.000001f);
+		previous=high.farField;
+		// Neither camera motion nor a crowded view should change the
+		// transition or require more geometry to distinguish the presets.
+		high.limitDetail(15000,DETAIL_SLOTS);
+		high.limitField(15000);
+		medium.limitField(15000);
+		CHECK_EQ(high.rounds,medium.rounds);
+		CHECK_EQ(high.farField,previous);
+	}
+}
+
 TEST(grass_layer_prefixes_share_one_stable_grid_without_duplicate_roots)
 {
 	using namespace GrassDetail;
