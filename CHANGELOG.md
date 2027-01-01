@@ -28,14 +28,18 @@
   with low plants suited to each landscape. Thorn acacias grow bushier.
   Trees placed by map designers keep their appearance and behavior.
 
-- **Model Detail** replaces **Distant Detail**. Four settings control how
+- **Model Detail** replaces **Distant Detail**. Four presets control how
   much detail distant units and buildings keep. Choose **Full Geometry**
-  to keep every model at full detail. Players who had Distant Detail on
+  for maximum detail at any distance. Players who had Distant Detail on
   keep that setting automatically.
 
 - **Enhanced Trees** gives compatible trees fuller crowns using each
-  map's models and textures. The High and Ultra presets enable it in
-  Modern graphics.
+  map's models and textures. It also recognizes trees built into some
+  campaign scenery. High and Ultra enable it in Modern graphics.
+
+- **3D Grass** follows the planted rows on crop fields. Grass, flowers
+  and ferns have new textures. With **Interactive Vegetation** on, active
+  fires burn nearby ground cover and enhanced trees.
 
 - Switching windows no longer skips campaign movies. Briefings and
   mission loading continue in the background. Hold Escape for one second
@@ -49,9 +53,8 @@
   shaders and shared Vulkan pipelines for installed maps and campaign
   missions before playing them for the first time.
 
-- The game now reuses compiled shaders and Vulkan pipelines between
-  launches to reduce stutter. Changing graphics cards or drivers can
-  require a fresh cache.
+- The game now saves the Vulkan driver's pipeline cache between launches.
+  Changing graphics cards or drivers can require a fresh cache.
 
 - With asset preloading on, the animated main menu prepares its effects
   during the three-second title screen to prevent a hitch when it first opens.
@@ -142,7 +145,8 @@
 
 - Import Crash of War 0.73 and Zero Hour Escalated 7.1.2 from their ZIPs.
   For Project Raptor 9.1.28, select the full folder or its Zero Hour
-  subfolder. Both choices use the Zero Hour files.
+  subfolder. Both choices use the Zero Hour files. Crash of War and Project
+  Raptor can now start with their own `GenSecZH.big` inside a mod profile.
 
 - Mods can play custom maps from the Vanilla Maps folder and Steam Workshop.
   A map in the active profile takes priority, including its preview and rules.
@@ -208,8 +212,23 @@
   Construction Yard in the first GDI mission and after packing up a base.
   Fixed a crash while drawing shadows for objects hidden by fog.
 
-- Generals Challenge keeps Play disabled until you select an available
-  general. This fixes a crash in mods that offer no playable generals.
+- The single-player menu disables Generals Challenge when a mod has no
+  playable Challenge generals. In the Challenge menu, Play stays disabled
+  until you select an available general.
+
+- Power Play campaigns can load large interface textures. Missing portrait
+  backgrounds and experience bar decorations no longer leave purple blocks
+  on the control bar.
+
+- Timed salvage pickups from factories now expire, including those in
+  older saves. This prevents long Contra matches from slowing down as
+  pickups accumulate. Selectable wrecks still wait for collection.
+
+- Brief combat flashes in The End of Days now disappear after one
+  simulation tick when the mod sets a shorter duration.
+
+- On a fatal Vulkan error, the game records the first failure and exits.
+  Failed texture allocations no longer risk a second crash during cleanup.
 
 - Fixed a crash when objects leave collision processing during a nested
   update. If you restart several times after a crash, the game now keeps
