@@ -260,7 +260,11 @@ void ChaptersMenuInit(WindowLayout *layout, void *)
 			child->winSetStatus(WIN_STATUS_NO_INPUT);
 	}
 	std::vector<GameWindow *> buttons;
-	if (GameWindow *challenge = control("ButtonChallenge")) buttons.push_back(challenge);
+	if (GameWindow *challenge = control("ButtonChallenge"))
+	{
+		if (!ChallengeMenuHasPlayableGeneral()) challenge->winEnable(FALSE);
+		buttons.push_back(challenge);
+	}
 	for (Campaign *campaign : TheCampaignManager->chapterCampaigns())
 	{
 		GameWindow *button = control(campaign->m_chapterButton.str());

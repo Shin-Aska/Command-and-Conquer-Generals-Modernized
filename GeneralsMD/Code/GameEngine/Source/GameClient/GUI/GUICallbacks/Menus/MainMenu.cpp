@@ -981,6 +981,11 @@ static void arrangeCampaignRows(std::vector<GameWindow *> rows, Bool hideChallen
 
 static void setupModCampaignMenu()
 {
+	// A mod can replace just the player templates or the Challenge definitions.
+	// Check availability even when the stock campaign menu is still in use.
+	const Bool noChallenge = buttonChallenge && !ChallengeMenuHasPlayableGeneral();
+	if (noChallenge) buttonChallenge->winEnable(FALSE);
+
 	const auto &mod = Mods::current();
 	if (!mod.contains("data/ini/campaign.ini") || !TheCampaignManager) return;
 
@@ -1022,7 +1027,7 @@ static void setupModCampaignMenu()
 	}
 	if (menu)
 	{
-		const Bool hideChallenge = menu->hideUnusedChallenge && buttonChallenge && !ChallengeMenuHasPlayableGeneral();
+		const Bool hideChallenge = menu->hideUnusedChallenge && noChallenge;
 		arrangeCampaignRows(std::move(ordered), hideChallenge);
 	}
 }

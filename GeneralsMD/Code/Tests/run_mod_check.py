@@ -217,6 +217,9 @@ def campaign_controls(control, scenario):
             # The fixture has different translations for the campaign and Challenge keys.
             if ui[menu + "GLA"]["tx"] != challenge["tx"]:
                 raise RuntimeError("The adapter did not supply the third campaign title")
+        elif scenario == "no-challenge":
+            if challenge["e"] or challenge.get("h") or not 0 <= challenge["r"][0] < 800:
+                raise RuntimeError(("Expected a visible, disabled Challenge button", challenge))
         elif not challenge["e"] or challenge.get("h") or challenge["r"][0] >= 800:
             raise RuntimeError(("Lost a playable Challenge", scenario, layout))
         elif scenario == "redux-challenge" and ui[menu + "GLA"]["tx"] != ui[menu + "CustomMission"]["tx"]:
@@ -228,7 +231,7 @@ def campaign_controls(control, scenario):
             click(menu + "DiffBack")
             if rows(wait_for(menu + "SingleBack")) != layout:
                 raise RuntimeError(("Campaign rows moved after Back", side))
-        if scenario == "redux":
+        if scenario in ("redux", "no-challenge"):
             # Returning from another screen initializes the same layout again.
             click(menu + "Skirmish")
             back = "SkirmishGameOptionsMenu.wnd:ButtonBack"
@@ -238,6 +241,10 @@ def campaign_controls(control, scenario):
             click(menu + "SinglePlayer")
             if rows(wait_for(menu + "SingleBack")) != layout:
                 raise RuntimeError("Campaign layout changed after returning from Skirmish")
+            if scenario == "no-challenge":
+                again = next(w for w in control.send("uitree all")["windows"] if w["n"] == menu + "Challenge")
+                if again["e"] or again.get("h"):
+                    raise RuntimeError("Challenge availability changed after returning from Skirmish")
         else:
             click(menu + "Challenge")
             wait_for(menu + "Medium")
@@ -307,6 +314,11 @@ def write_campaigns(path, scenario):
             lines.append("    GeneralName " + opponent)
         return "\n".join(lines + ["  END", "END", ""])
 
+    if scenario == "no-challenge":
+        # Stock names can open the retail campaign chooser when both games
+        # are installed. Give each story a mod title to test its own menu.
+        path.write_text("".join(campaign(side, "GUI:CustomMission") for side in ("USA", "China", "GLA")))
+        return
     if scenario != "campaigns":
         # Only the unrelated mod reuses the Challenge caption in Campaign.ini.
         # A playable persona need not be the first one in ChallengeMode.ini.
@@ -555,7 +567,7 @@ def run(game, manager, overlay, user, source, roots):
 if __name__ == "__main__":
     if sys.argv[4:] in (["--profiles"], ["--campaigns"]):
         scenarios = ("profiles",) if sys.argv[4] == "--profiles" else (
-            "campaigns", "redux", "redux-challenge", "shared-label")
+            "campaigns", "redux", "redux-challenge", "shared-label", "no-challenge")
         for scenario in scenarios:
             result = run_mod_ui(*(Path(x).resolve() for x in sys.argv[1:4]), scenario)
             if result:
