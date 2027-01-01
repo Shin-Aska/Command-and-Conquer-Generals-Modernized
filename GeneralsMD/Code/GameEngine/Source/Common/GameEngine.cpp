@@ -1688,21 +1688,16 @@ void GameEngine::init( int argc, char *argv[] )
 
 #if !defined(_INTERNAL) && !defined(_DEBUG)
 		AsciiString dirName;
-    dirName = TheArchiveFileSystem->getArchiveFilenameForFile("generalsbzh.sec");
+		dirName = TheArchiveFileSystem->getArchiveFilenameForFile("generalsbzh.sec");
 
-    if (dirName.compareNoCase("genseczh.big") != 0)
+		if (!ArchiveFileSystem::archiveNameMatches(dirName, "genseczh.big"))
 		{
 			DEBUG_LOG(("generalsbzh.sec was not found in genseczh.big - it was in '%s'\n", dirName.str()));
 			m_quitting = TRUE;
 		}
 		
 		dirName = TheArchiveFileSystem->getArchiveFilenameForFile("generalsazh.sec");
-		const char *noPath = dirName.reverseFind('\\');
-		if (noPath) {
-			dirName = noPath + 1;
-		}
-
-		if (dirName.compareNoCase("musiczh.big") != 0)
+		if (!ArchiveFileSystem::archiveNameMatches(dirName, "musiczh.big"))
 		{
 			DEBUG_LOG(("generalsazh.sec was not found in musiczh.big - it was in '%s'\n", dirName.str()));
 			m_quitting = TRUE;

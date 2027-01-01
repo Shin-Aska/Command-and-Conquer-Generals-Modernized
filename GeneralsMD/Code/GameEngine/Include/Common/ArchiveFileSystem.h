@@ -175,6 +175,8 @@ class ArchiveFileSystem : public SubsystemInterface
 
 	// Unprotected this for copy-protection routines
 	AsciiString						getArchiveFilenameForFile(const AsciiString& filename) const;
+	/// Check an already resolved archive without changing the selected mount.
+	static Bool archiveNameMatches(const AsciiString& path, const char *expected);
 
 	/// the folder init loaded the base game's archives from, trailing slash included; empty when they sit
 	/// beside the exe or nowhere.  The base campaign movies are loose files in its Data\Movies.
