@@ -4420,6 +4420,14 @@ void ControlBar::onPlayerSciencePurchasePointsChanged(const Player *p)
 	markUIDirty();
 }
 
+// A selectable map object can belong to a player with no faction template.
+static Bool isPlayerBeacon( const Object *obj )
+{
+	const Player *owner = obj->getControllingPlayer();
+	const PlayerTemplate *faction = owner ? owner->getPlayerTemplate() : NULL;
+	return faction && faction->getBeaconTemplate().compare( obj->getTemplate()->getName() ) == 0;
+}
+
 //-------------------------------------------------------------------------------------------------
 /** Given the drawables that we have selected into our context sensitive UI, evaluate 
 	* and perform all UI manipulations to make the GUI show to the user what we want them
@@ -4503,10 +4511,7 @@ void ControlBar::evaluateContextUI( void )
 			return;
 		}
 		
-		if (obj->getControllingPlayer()
-			&& obj->getControllingPlayer()->getPlayerTemplate()
-			&& obj->getControllingPlayer()->getPlayerTemplate()->getBeaconTemplate().compare(obj->getTemplate()->getName()) == 0
-			)
+		if( isPlayerBeacon( obj ) )
 		{
 			switchToContext( CB_CONTEXT_BEACON, draw );
 		}
@@ -4645,7 +4650,7 @@ void ControlBar::evaluateContextUI( void )
 				switchToContext( CB_CONTEXT_COMMAND, drawToEvaluateFor );
 
 			}  // end else if
-			else if (obj->getControllingPlayer()->getPlayerTemplate()->getBeaconTemplate().compare(obj->getTemplate()->getName()) == 0)
+			else if( isPlayerBeacon( obj ) )
 			{
 				switchToContext( CB_CONTEXT_BEACON, drawToEvaluateFor );
 			}

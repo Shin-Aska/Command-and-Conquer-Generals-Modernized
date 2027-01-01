@@ -47,11 +47,16 @@
 #include <stdlib.h>
 
 // USER INCLUDES //////////////////////////////////////////////////////////////
+#include "Common/NameKeyGenerator.h"
+#include "GameClient/Image.h"
 #include "GameClient/Gadget.h"
 #include "GameClient/GameWindowGlobal.h"
 #include "W3DDevice/GameClient/W3DGameWindow.h"
 #include "W3DDevice/GameClient/W3DGameWindowManager.h"
 #include "W3DDevice/GameClient/W3DDisplay.h"
+#include "W3DDevice/GameClient/W3DFileSystem.h"
+#include <map>
+#include <string>
 
 // DEFINES ////////////////////////////////////////////////////////////////////
 enum
@@ -281,6 +286,38 @@ W3DGameWindow::~W3DGameWindow( void )
 
 }  // end ~W3DGameWindow
 
+// Some schemes refer to a missing atlas for the idle portrait and the
+// decorative frame over the rank meter. Keep the actual meter, portraits
+// and other controls visible even when those two images cannot be loaded.
+static Bool hasWindowArtwork(GameWindow *window, const Image *image)
+{
+	static const NameKeyType logo = NAMEKEY("ControlBar.wnd:RightHUD");
+	static const NameKeyType frame = NAMEKEY("ControlBar.wnd:ExpBarForeground");
+	const Int id = window->winGetWindowId();
+	if (id != logo && id != frame) return TRUE;
+
+	if (TheMappedImageCollection) image = TheMappedImageCollection->resolveForDisplay(image);
+	if (!image || BitTest(image->getStatus(), IMAGE_STATUS_RAW_TEXTURE)) return TRUE;
+	const AsciiString filename = image->getFilename();
+	const char *name = filename.str();
+	const char *extension = strrchr(name, '.');
+	if (!extension || (strcasecmp(extension, ".tga") && strcasecmp(extension, ".dds"))) return TRUE;
+
+	// The set of mounted files is fixed for this process. Avoid file queries
+	// every frame, including when the observer changes sides.
+	static std::map<std::string, Bool, std::less<>> availability;
+	const auto cached = availability.find(name);
+	if (cached != availability.end()) return cached->second;
+
+	const std::string base(name, extension - name);
+	const Bool found = strlen(name) < _MAX_PATH && (GameFileClass(name).Is_Available() ||
+		GameFileClass((base + (strcasecmp(extension, ".dds") == 0 ? ".tga" : ".dds")).c_str()).Is_Available());
+	availability.emplace(name, found);
+	if (!found)
+		DEBUG_LOG(("Control bar: missing optional artwork %s (%s)\n", image->getName().str(), name));
+	return found;
+}
+
 // W3DGameWinDefaultDraw ======================================================
 /** The default redraw callback.  Draws the background using either
 	* the drawData or the background color unless the background color
@@ -320,7 +357,7 @@ void W3DGameWinDefaultDraw( GameWindow *window, WinInstanceData *instData )
 		else
 			image = window->winGetEnabledImage( 0 );
 
-		if( image )
+		if( image && hasWindowArtwork(window, image) )
 		{
 			const ICoord2D start = { origin.x + instData->m_imageOffset.x, origin.y + instData->m_imageOffset.y };
 			IRegion2D picture = { start, { start.x + size.x, start.y + size.y } };
