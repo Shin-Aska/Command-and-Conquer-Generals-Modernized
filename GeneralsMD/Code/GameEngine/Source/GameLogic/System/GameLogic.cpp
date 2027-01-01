@@ -2597,7 +2597,7 @@ void GameLogic::startNewGame( Bool loadingSaveGame )
 				team = ThePlayerList->validateTeam(originalOwner);
 
 			// create new object in the world
-			Object *obj = TheThingFactory->newObject( thingTemplate, team ); //, OBJECT_STATUS_LOADING_FROM_MAP );
+			Object *obj = TheThingFactory->newMapObject( thingTemplate, team, pos, angle );
 			if( obj )
 			{
 				if(pMapObj->getFlag(FLAG_DRAWS_IN_MIRROR) || obj->isKindOf(KINDOF_CAN_CAST_REFLECTIONS)) 
@@ -2606,9 +2606,6 @@ void GameLogic::startNewGame( Bool loadingSaveGame )
 					if(draw)
 						draw->setDrawableStatus( DRAWABLE_STATUS_DRAWS_IN_MIRROR );
 				}
-				obj->setOrientation(angle);
-				obj->setPosition( &pos );
-
 				// Do this after positioning the object, because we may place objects in response to keys
 				// in the map object properties.
 				// update this object instance with properties from the map object
@@ -5481,6 +5478,11 @@ static void salvageCrateCall( Object *crate )
 	const Real SALVAGE_CALL_RADIUS = 150.0f;
 
 	if( !crate->isSalvageCrate() || crate->isDestroyed() )
+		return;
+
+	// No owner can pass isForkMapComputer on these maps. Avoid a sorted
+	// radius query for every drop, especially at a busy salvage factory.
+	if( !TheSidesList || !TheSidesList->forkAIMap() )
 		return;
 
 	PartitionFilterAlive alive;

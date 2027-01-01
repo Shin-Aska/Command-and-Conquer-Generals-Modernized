@@ -92,6 +92,9 @@ public:
 	*/
 	Object *newObject( const ThingTemplate *tmplate, Team *team, ObjectStatusMaskType statusMask = OBJECT_STATUS_MASK_NONE, const Object *producer = NULL );
 
+	/// Place map structures before applying the owning player's initial upgrades.
+	Object *newMapObject( const ThingTemplate *tmplate, Team *team, const Coord3D &pos, Real angle );
+
 	/** The reskin of tmplate that belongs to side, when tmplate belongs to another: TurkiyeInfantryPilot
 		for an AmericaInfantryPilot made for a Turkiye player.  NULL when there is none.  newObject makes
 		that one in its place, so a pilot, a drone or a paradrop the American data spawns comes out Turkish. */
@@ -109,6 +112,8 @@ public:
 	static void parseObjectDefinition( INI* ini, const AsciiString& name, const AsciiString& reskinFrom );
 
 private:
+
+	Object *createRegisteredObject( const ThingTemplate *tmplate, Team *team, ObjectStatusMaskType statusBits, const Object *producer );
 
 	/// free all template databse data
 	void freeDatabase( void );

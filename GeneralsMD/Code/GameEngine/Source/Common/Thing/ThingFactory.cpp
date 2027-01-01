@@ -324,7 +324,7 @@ ThingTemplate *ThingFactory::findTemplateInternal( const AsciiString& name, Bool
 }  // end getTemplate
 
 //=============================================================================
-Object *ThingFactory::newObject( const ThingTemplate *tmplate, Team *team, ObjectStatusMaskType statusBits, const Object *producer )
+Object *ThingFactory::createRegisteredObject( const ThingTemplate *tmplate, Team *team, ObjectStatusMaskType statusBits, const Object *producer )
 {
 	if (tmplate == NULL)
 	{
@@ -362,8 +362,11 @@ Object *ThingFactory::newObject( const ThingTemplate *tmplate, Team *team, Objec
 	// (this will throw an exception on failure.)
 	//Added ability to pass in optional statusBits. This is needed to be set prior to
 	//the onCreate() calls... in the case of constructing.
-	Object *obj = TheGameLogic->friend_createObject( tmplate, statusBits, team );
+	return TheGameLogic->friend_createObject( tmplate, statusBits, team );
+}
 
+static void finishObjectCreation( Object *obj )
+{
 	// run the create function for the thing
 	for (BehaviorModule** m = obj->getBehaviorModules(); *m; ++m)
 	{
@@ -379,11 +382,35 @@ Object *ThingFactory::newObject( const ThingTemplate *tmplate, Team *team, Objec
 	// system now
 	//
 	ThePartitionManager->registerObject( obj );
-
 	obj->initObject();
+}
 
+Object *ThingFactory::newObject( const ThingTemplate *tmplate, Team *team, ObjectStatusMaskType statusBits, const Object *producer )
+{
+	Object *obj = createRegisteredObject( tmplate, team, statusBits, producer );
+	finishObjectCreation( obj );
 	return obj;
+}
 
+Object *ThingFactory::newMapObject( const ThingTemplate *tmplate, Team *team, const Coord3D &pos, Real angle )
+{
+	Object *obj = createRegisteredObject( tmplate, team, OBJECT_STATUS_MASK_NONE, NULL );
+	// GrantUpgradeCreate can spawn a structure's defenses in onCreate, before
+	// initObject. Give them the map position and heading instead of the origin.
+	// Units and scenery keep their usual creation order.
+	const Bool structure = obj->isKindOf( KINDOF_STRUCTURE );
+	if (!structure)
+		finishObjectCreation( obj );
+	obj->setOrientation( angle );
+	obj->setPosition( &pos );
+	if (structure) {
+		finishObjectCreation( obj );
+		// initObject just bound the drawable. It missed the earlier placement
+		// notification, so give it the same transform for rendering and picking.
+		if (Drawable *draw = obj->getDrawable())
+			draw->setTransformMatrix( obj->getTransformMatrix() );
+	}
+	return obj;
 }
 
 //=============================================================================

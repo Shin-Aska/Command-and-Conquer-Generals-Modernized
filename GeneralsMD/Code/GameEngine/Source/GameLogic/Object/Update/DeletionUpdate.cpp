@@ -80,15 +80,17 @@ UnsignedInt DeletionUpdate::calcSleepDelay(UnsignedInt minFrames, UnsignedInt ma
 
 //-------------------------------------------------------------------------------------------------
 //-------------------------------------------------------------------------------------------------
+// Selectable wreck salvage waits for the player. Mods also use the same
+// collision behavior on automatic pickups produced continuously by buildings.
+// Those objects need the lifetime defined by their DeletionUpdate.
+static Bool timedSalvagePickup(const Object *obj)
+{
+	return obj->isKindOf(KINDOF_CRATE) && !obj->isKindOf(KINDOF_SELECTABLE);
+}
+
 UpdateSleepTime DeletionUpdate::update( void )
 {
-	/* Salvage waits. Every other crate in the game is dropped in front of whoever earned it, but a
-		 salvage crate is the wreck itself and it falls wherever the fight took it, often with nobody
-		 close enough to reach it inside its thirty seconds. That timer threw away most of the salvage
-		 on most maps - four crates from one skirmish, all four still lying untouched when the clock
-		 took them. So it does not run on these: the crate sits where it fell until something drives
-		 over it. */
-	if( getObject()->isSalvageCrate() )
+	if (getObject()->isSalvageCrate() && !timedSalvagePickup(getObject()))
 		return UPDATE_SLEEP_FOREVER;
 
 	// Destroy (NOT kill) if time is up
@@ -156,5 +158,11 @@ void DeletionUpdate::loadPostProcess( void )
 
 	// extend base class
 	UpdateModule::loadPostProcess();
+
+	// Older saves can contain expired pickups already put to sleep forever.
+	// Let the normal update remove them once loading has finished.
+	if (friend_getNextCallFrame() == UPDATE_SLEEP_FOREVER && m_dieFrame <= TheGameLogic->getFrame() &&
+		timedSalvagePickup(getObject()) && getObject()->isSalvageCrate())
+		setWakeFrame(getObject(), UPDATE_SLEEP_NONE);
 
 }  // end loadPostProcess
