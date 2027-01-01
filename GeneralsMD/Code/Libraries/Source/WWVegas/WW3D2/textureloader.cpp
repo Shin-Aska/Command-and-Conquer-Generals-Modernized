@@ -472,6 +472,27 @@ void TextureLoader::Validate_Texture_Size
 	depth=poweroftwodepth;
 }
 
+// Validate the actual allocation before indexing the task arrays. Both
+// thumbnails and asynchronous 2D loads must unwind a partial set of locks.
+static bool lockTextureLevels(IDirect3DTexture9 *texture, WW3DFormat format,
+	D3DLOCKED_RECT (&rects)[MIP_LEVELS_MAX])
+{
+	D3DSURFACE_DESC desc;
+	if (!texture || texture->GetLevelDesc(0, &desc) != D3D_OK) return false;
+	const unsigned count = texture->GetLevelCount();
+	if (!TextureLoader::Valid_Mip_Count(desc.Width, desc.Height, count)) return false;
+
+	for (unsigned i = 0; i < count; ++i) {
+		const bool locked = texture->LockRect(i, &rects[i], NULL, 0) == D3D_OK;
+		const unsigned width = desc.Width >> i;
+		if (!locked || !rects[i].pBits || !TextureLoader::Valid_Mip_Pitch(width ? width : 1, format, rects[i].Pitch)) {
+			for (unsigned n = i + (locked ? 1u : 0u); n; --n) texture->UnlockRect(n - 1);
+			return false;
+		}
+	}
+	return true;
+}
+
 IDirect3DTexture9* TextureLoader::Load_Thumbnail(const StringClass& filename, const Vector3& hsv_shift)//,WW3DFormat texture_format)
 {
 	WWASSERT(Is_DX8_Thread());
@@ -508,17 +529,10 @@ IDirect3DTexture9* TextureLoader::Load_Thumbnail(const StringClass& filename, co
 #endif
 
 	unsigned level=0;
-	D3DLOCKED_RECT locked_rects[12];
-	WWASSERT(sysmem_texture->GetLevelCount()<=12);
-
-	// Lock all surfaces
-	for (level=0;level<sysmem_texture->GetLevelCount();++level) {
-		DX8_ErrorCode(
-			sysmem_texture->LockRect(
-				level,
-				&locked_rects[level],
-				NULL,
-				0));
+	D3DLOCKED_RECT locked_rects[MIP_LEVELS_MAX];
+	if (!lockTextureLevels(sysmem_texture, dest_format, locked_rects)) {
+		if (sysmem_texture) sysmem_texture->Release();
+		return MissingTexture::_Get_Missing_Texture();
 	}
 
 	unsigned char* src_surface=thumb->Peek_Bitmap();
@@ -527,6 +541,11 @@ IDirect3DTexture9* TextureLoader::Load_Thumbnail(const StringClass& filename, co
 	unsigned height=thumb->Get_Height();
 
 	Vector3 hsv=hsv_shift;
+	if (sysmem_texture->GetLevelCount() == 1) {
+		BitmapHandlerClass::Copy_Image((unsigned char *)locked_rects[0].pBits, width, height,
+			locked_rects[0].Pitch, dest_format, src_surface, width, height, src_pitch, src_format,
+			NULL, 0, false, hsv);
+	}
 	for (level=0;level<sysmem_texture->GetLevelCount()-1;++level) {
 		BitmapHandlerClass::Copy_Image_Generate_Mipmap(
 			width,
@@ -543,10 +562,10 @@ IDirect3DTexture9* TextureLoader::Load_Thumbnail(const StringClass& filename, co
 		hsv=Vector3(0.0f,0.0f,0.0f);	// Only do the shift for the first level, as the mipmaps are based on it.
 
 		src_format=dest_format;
-		src_surface=(unsigned char*)locked_rects[level].pBits;
-		src_pitch=locked_rects[level].Pitch;
-		width>>=1;
-		height>>=1;
+		src_surface=(unsigned char*)locked_rects[level+1].pBits;
+		src_pitch=locked_rects[level+1].Pitch;
+		if (width > 1) width >>= 1;
+		if (height > 1) height >>= 1;
 	}
 
 	// Unlock all surfaces
@@ -1304,8 +1323,15 @@ bool TextureLoadTaskClass::Begin_Load(void)
 		return false;
 	}
 
-	// lock surfaces in preparation for copy
+	// Reject invalid counts before cube and volume tasks touch their tables.
+	if (MipLevelCount > MIP_LEVELS_MAX || D3DTexture->GetLevelCount() > MIP_LEVELS_MAX) {
+		MipLevelCount = 0;
+		D3DTexture->Release();
+		D3DTexture = NULL;
+		return false;
+	}
 	Lock_Surfaces();
+	if (!D3DTexture) return false;
 
 	State = STATE_LOAD_BEGUN;
 
@@ -1909,32 +1935,20 @@ bool TextureLoadTaskClass::Begin_Uncompressed_Load(void)
 
 void TextureLoadTaskClass::Lock_Surfaces(void)
 {
-	// nothing to lock, and the caller has already been told: see Begin_Load
-	if (!D3DTexture) {
+	D3DLOCKED_RECT rects[MIP_LEVELS_MAX];
+	if (!lockTextureLevels(Peek_D3D_Texture(), Format, rects)) {
 		MipLevelCount = 0;
+		if (D3DTexture) D3DTexture->Release();
+		D3DTexture = NULL;
 		return;
 	}
 
 	MipLevelCount = D3DTexture->GetLevelCount();
-
-	for (unsigned int i = 0; i < MipLevelCount; ++i) 
-	{
-		D3DLOCKED_RECT locked_rect;
-		DX8_ErrorCode
-		(
-			Peek_D3D_Texture()->LockRect
-			(
-				i,
-				&locked_rect,
-				NULL,
-				0
-			)
-		);
-		LockedSurfacePtr[i]		= (unsigned char *)locked_rect.pBits;
-		LockedSurfacePitch[i]	= locked_rect.Pitch;
+	for (unsigned i = 0; i < MipLevelCount; ++i) {
+		LockedSurfacePtr[i] = (unsigned char *)rects[i].pBits;
+		LockedSurfacePitch[i] = rects[i].Pitch;
 	}
 }
-
 
 void TextureLoadTaskClass::Unlock_Surfaces(void)
 {
@@ -2033,6 +2047,10 @@ bool TextureLoadTaskClass::Load_Uncompressed_Mipmap(void)
 	unsigned int width		= Get_Width();
 	unsigned int height		= Get_Height();
 
+	// Copy_Image takes unsigned offsets, including the temporary RGBA surface.
+	if (!src_width || !src_height || !src_bpp || !width || !height ||
+		src_width > ~0u / src_bpp / src_height || width > ~0u / 4 / height) return false;
+
 	// NOTE: We load the palette but we do not yet support paletted textures!
 	if (TARGA_ERROR_HANDLER(targa.Load(Texture->Get_Full_Path(), TGAF_IMAGE, false), Texture->Get_Full_Path())) {
 		return false;
@@ -2101,10 +2119,10 @@ bool TextureLoadTaskClass::Load_Uncompressed_Mipmap(void)
 			true,
 			hsv_shift);
 
-			width			>>= 1;
-			height		>>= 1;
-			src_width	>>= 1;
-			src_height	>>= 1;
+			if (width > 1) width >>= 1;
+			if (height > 1) height >>= 1;
+			src_width = width;
+			src_height = height;
 		}
 		delete [] destination_surface;
 	}
@@ -2128,14 +2146,10 @@ bool TextureLoadTaskClass::Load_Uncompressed_Mipmap(void)
 			hsv_shift);
 		hsv_shift=Vector3(0.0f,0.0f,0.0f);
 
-		width			>>= 1;
-		height		>>= 1;
-		src_width	>>= 1;
-		src_height	>>= 1;
-
-		if (!width || !height || !src_width || !src_height) {
-			break;
-		}
+		if (width > 1) width >>= 1;
+		if (height > 1) height >>= 1;
+		src_width = width;
+		src_height = height;
 	}
 
 	if (converted_surface) {

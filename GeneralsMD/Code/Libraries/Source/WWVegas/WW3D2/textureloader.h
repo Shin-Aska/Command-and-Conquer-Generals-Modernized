@@ -63,6 +63,25 @@ public:
 	// Modify given texture size to nearest valid size on current hardware.
 	static void Validate_Texture_Size(unsigned& width, unsigned& height, unsigned& depth);
 
+	// A partial mip chain is legal. Rectangular textures keep shrinking their
+	// longer side after the shorter one has reached one pixel.
+	static bool Valid_Mip_Count(unsigned width, unsigned height, unsigned count)
+	{
+		const unsigned longest = width > height ? width : height;
+		return width && height && count && count <= MIP_LEVELS_MAX && (longest >> (count - 1)) != 0;
+	}
+
+	static bool Valid_Mip_Pitch(unsigned width, WW3DFormat format, int pitch)
+	{
+		if (!width || pitch <= 0) return false;
+		if (format >= WW3D_FORMAT_DXT1 && format <= WW3D_FORMAT_DXT5) {
+			const unsigned block = format == WW3D_FORMAT_DXT1 ? 8 : 16;
+			return (width - 1) / 4 + 1 <= (unsigned)pitch / block;
+		}
+		const unsigned bytes = Get_Bytes_Per_Pixel(format);
+		return bytes && width <= (unsigned)pitch / bytes;
+	}
+
 	static IDirect3DTexture9 * Load_Thumbnail(
 		const StringClass& filename,const Vector3& hsv_shift);
 //		WW3DFormat texture_format);	// Pass WW3D_FORMAT_UNKNOWN if you don't care
