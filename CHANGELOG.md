@@ -73,6 +73,9 @@
 - With **Day/Night** enabled, Classic lighting no longer leaves a bright
   stripe across the ground as night falls.
 
+- In Modern graphics, shadows no longer leave dark stripes across runways,
+  Supply Drop Zones, rooftops and ship decks when the sun is low.
+
 - Switching to Classic graphics preserves your Modern settings. Ultra
   is unavailable until you turn off **Original Graphics**.
 
