@@ -436,9 +436,13 @@ SidesInfo *SidesList::findSkirmishSideInfo(AsciiString name, Int* index /*= NULL
 	return NULL;
 }
 
-static AsciiString static_readPlayerNames[MAX_PLAYER_COUNT];
-static Dict static_readPlayerDicts[MAX_PLAYER_COUNT];	///< beside the names, for the factions of the file's players
-static TeamsInfoRec static_readTeams;								///< the file's ScriptTeams, before its players are matched
+struct SkirmishScriptData
+{
+	Int playerDictCount = 0;
+	AsciiString names[MAX_PLAYER_COUNT];
+	Dict players[MAX_PLAYER_COUNT];
+	TeamsInfoRec teams;
+};
 
 /**
 * ParsePlayersDataChunk - read players names data chunk.
@@ -451,18 +455,19 @@ static TeamsInfoRec static_readTeams;								///< the file's ScriptTeams, before
 
 static Bool ParsePlayersDataChunk(DataChunkInput &file, DataChunkInfo *info, void *userData)
 {
+	SkirmishScriptData &data = *static_cast<SkirmishScriptData *>(userData);
 	Int readDicts = 0;
 	if (info->version >= K_PLAYERS_NAMES_FOR_SCRIPTS_VERSION_2) {
 		readDicts = file.readInt();
 	}
 	Int numNames = file.readInt();
+	data.playerDictCount = readDicts ? numNames : 0;
 	Int i;
 	for (i=0; i<numNames; i++) {
 		if (i>=MAX_PLAYER_COUNT) break;
-		static_readPlayerNames[i] = file.readAsciiString();
-		static_readPlayerDicts[i].clear();
+		data.names[i] = file.readAsciiString();
 		if (readDicts) {
-			static_readPlayerDicts[i] = file.readDict();
+			data.players[i] = file.readDict();
 		}
 	}
 	DEBUG_ASSERTCRASH(file.atEndOfChunk(), ("Unexpected data left over."));
@@ -473,9 +478,10 @@ static Bool ParsePlayersDataChunk(DataChunkInput &file, DataChunkInfo *info, voi
 /// (prepareForMP_or_Skirmish)
 static Bool ParseTeamsDataChunk(DataChunkInput &file, DataChunkInfo *info, void *userData)
 {
+	SkirmishScriptData &data = *static_cast<SkirmishScriptData *>(userData);
 	while (!file.atEndOfChunk()) {
 		Dict teamDict = file.readDict();
-		static_readTeams.addTeam(&teamDict);
+		data.teams.addTeam(&teamDict);
 	}
 	return true;
 }
@@ -767,6 +773,81 @@ SkirmishScripts::Selection SkirmishScripts::preview(const AsciiString &map, bool
 	}
 }
 
+// The standard AI checks whether this player has lost both its builder and
+// command center before starting the sell-off timer. Both tests must be in
+// the same AND clause. Enemy references and names of shared teams are common.
+static Bool checksStartingObjects(Script *first, const AsciiString &builder, const AsciiString &center)
+{
+	for (Script *s = first; s; s = s->getNext()) {
+		for (OrCondition *clause = s->getOrCondition(); clause; clause = clause->getNextOrCondition()) {
+			Bool hasBuilder = false, hasCenter = false;
+			for (Condition *c = clause->getFirstAndCondition(); c; c = c->getNext()) {
+				if (c->getConditionType() != Condition::PLAYER_HAS_OBJECT_COMPARISON || c->getNumParameters() != 4 ||
+					c->getParameter(0)->getString() != THIS_PLAYER || c->getParameter(1)->getInt() != Parameter::LESS_EQUAL ||
+					c->getParameter(2)->getInt() != 0) continue;
+				const AsciiString &type = c->getParameter(3)->getString();
+				if (type == builder) hasBuilder = true;
+				if (type == center) hasCenter = true;
+			}
+			if (hasBuilder && hasCenter) return true;
+		}
+	}
+	return false;
+}
+
+// Some exported SCBs reorder ScriptsPlayers independently of PlayerScriptsList.
+// Accept only a complete, unique permutation. Keep the empty neutral slot and
+// leave the sole remaining program for the civilian player.
+Int SidesList_bindSkirmishScripts(ScriptList **lists, const AsciiString *names, const Dict *players, Int count)
+{
+	if (count < 4 || count > MAX_PLAYER_COUNT) return 0;
+	ScriptList *ordered[MAX_PLAYER_COUNT] = {};
+	Bool used[MAX_PLAYER_COUNT] = {};
+	Int neutral = -1, civilian = -1;
+	for (Int i = 0; i < count; ++i) {
+		Bool exists;
+		if (!lists[i] || players[i].getAsciiString(TheKey_playerName, &exists) != names[i] || !exists) return 0;
+		const AsciiString faction = players[i].getAsciiString(TheKey_playerFaction, &exists);
+		if (!exists) return 0;
+		if (names[i].isEmpty() && faction.isEmpty()) {
+			if (neutral >= 0 || lists[i]->getScript() || lists[i]->getScriptGroup()) return 0;
+			neutral = i;
+			ordered[i] = lists[i];
+			used[i] = true;
+		} else if (faction == "FactionCivilian") {
+			if (civilian >= 0) return 0;
+			civilian = i;
+		}
+	}
+	if (neutral < 0 || civilian < 0) return 0;
+	for (Int i = 0; i < count; ++i) {
+		if (i == neutral || i == civilian) continue;
+		const auto *pt = ThePlayerTemplateStore->findPlayerTemplate(NAMEKEY(players[i].getAsciiString(TheKey_playerFaction)));
+		if (!pt || !pt->isPlayableSide() || !names[i].startsWith("Skirmish") ||
+			pt->getSide() != names[i].str() + strlen("Skirmish")) return 0;
+		const AsciiString builder = pt->getStartingUnit(0), center = pt->getStartingBuilding();
+		if (builder.isEmpty() || center.isEmpty() || builder == center) return 0;
+		for (Int j = 0; j < count; ++j) {
+			Bool match = checksStartingObjects(lists[j]->getScript(), builder, center);
+			for (ScriptGroup *g = lists[j]->getScriptGroup(); g && !match; g = g->getNext())
+				match = checksStartingObjects(g->getScript(), builder, center);
+			if (!match) continue;
+			if (ordered[i] || used[j]) return 0;
+			ordered[i] = lists[j];
+			used[j] = true;
+		}
+		if (!ordered[i]) return 0;
+	}
+	for (Int i = 0; i < count; ++i)
+		if (!used[i]) ordered[civilian] = lists[i];
+	Int moved = 0;
+	for (Int i = 0; i < count; ++i) {
+		if (ordered[i] != lists[i]) ++moved;
+		lists[i] = ordered[i];
+	}
+	return moved;
+}
+
 void SidesList::prepareForMP_or_Skirmish(void)
 {
 	m_forkAIMap = TheGameLogic->isMatchRuleEnabled(MATCH_RULE_ENHANCED_STRATEGIC_AI)
@@ -836,17 +917,21 @@ void SidesList::prepareForMP_or_Skirmish(void)
 				file.registerParser( AsciiString("PlayerScriptsList"), AsciiString::TheEmptyString, ScriptList::ParseScriptsDataChunk );
 				file.registerParser( AsciiString("ScriptsPlayers"), AsciiString::TheEmptyString, ParsePlayersDataChunk );
 				file.registerParser( AsciiString("ScriptTeams"), AsciiString::TheEmptyString, ParseTeamsDataChunk );
-				if (!file.parse(this)) {
+				SkirmishScriptData data;
+				if (!file.parse(&data)) {
 					DEBUG_LOG(("ERROR - Unable to read in skirmish scripts.\n"));
-					static_readTeams.clear();
 					return;
 				}
 				ScriptList *scripts[MAX_PLAYER_COUNT];
 				Int count = ScriptList::getReadScripts(scripts);
 				const auto &mod = Mods::current();
+				if (!m_forkAIMap && choice.source == SkirmishScripts::Source::Mod && count == data.playerDictCount) {
+					const Int moved = SidesList_bindSkirmishScripts(scripts, data.names, data.players, count);
+					if (moved) DEBUG_LOG(("Skirmish: rebound %d script lists to their starting factions.\n", moved));
+				}
 				if (mod.family == Mods::ModFamily::RiseOfTheReds && mod.priority == Mods::FilePriority::Mod &&
 					!m_forkAIMap && isGeneratedSkirmish() && !TheTerrainLogic->getTriggerAreaByName("CombatZone")) {
-					const Int unused = SidesList_removeUnusedCombatZoneHooks(static_readTeams, scripts, count);
+					const Int unused = SidesList_removeUnusedCombatZoneHooks(data.teams, scripts, count);
 					DEBUG_LOG(("Skirmish: %d unused CombatZone hooks on generated Rise of the Reds map.\n", unused));
 				}
 				Int i;
@@ -855,7 +940,7 @@ void SidesList::prepareForMP_or_Skirmish(void)
 					Int j;
 					for (j=0; j<m_numSkirmishSides; j++) {
  						AsciiString name = getSkirmishSideInfo(j)->getDict()->getAsciiString(TheKey_playerName);
-						if (name == static_readPlayerNames[i]) {
+						if (name == data.names[i]) {
 							curSide = j;
 							break;
 						}
@@ -870,9 +955,9 @@ void SidesList::prepareForMP_or_Skirmish(void)
 							 comes from the name, Skirmish<side>; without it a general on a base-game map such as
 							 Scorched Earth fell through to the base side's scripts (findSkirmishSideFor), which ask
 							 for ChinaPowerPlant and ChinaSupplyCenter, and its base never earned a credit. */
-						const PlayerTemplate *pt = ThePlayerTemplateStore->findPlayerTemplate(NAMEKEY(static_readPlayerDicts[i].getAsciiString(TheKey_playerFaction)));
-						if (pt == NULL && static_readPlayerNames[i].startsWith("Skirmish")) {
-							const AsciiString side = static_readPlayerNames[i].str() + strlen("Skirmish");
+						const PlayerTemplate *pt = ThePlayerTemplateStore->findPlayerTemplate(NAMEKEY(data.players[i].getAsciiString(TheKey_playerFaction)));
+						if (pt == NULL && data.names[i].startsWith("Skirmish")) {
+							const AsciiString side = data.names[i].str() + strlen("Skirmish");
 							for (Int t = 0; t < ThePlayerTemplateStore->getPlayerTemplateCount() && pt == NULL; ++t) {
 								const PlayerTemplate *candidate = ThePlayerTemplateStore->getNthPlayerTemplate(t);
 								if (candidate && candidate->isPlayableSide() && candidate->getSide() == side)
@@ -880,9 +965,9 @@ void SidesList::prepareForMP_or_Skirmish(void)
 							}
 						}
 						if (scripts[i] && pt && pt->isPlayableSide() && findSkirmishSideNamed(pt->getSide(), NULL) == NULL) {
-							DEBUG_LOG(("Skirmish map has no player for %s, using %s from the standard scripts\n", pt->getSide().str(), static_readPlayerNames[i].str()));
-							Dict standIn = static_readPlayerDicts[i];
-							standIn.setAsciiString(TheKey_playerName, static_readPlayerNames[i]);
+							DEBUG_LOG(("Skirmish map has no player for %s, using %s from the standard scripts\n", pt->getSide().str(), data.names[i].str()));
+							Dict standIn = data.players[i];
+							standIn.setAsciiString(TheKey_playerName, data.names[i]);
 							standIn.setAsciiString(TheKey_playerFaction, pt->getName());
 							m_standInSkirmishSides.push_back(SidesInfo());
 							m_standInSkirmishSides.back().init(&standIn);
@@ -901,8 +986,8 @@ void SidesList::prepareForMP_or_Skirmish(void)
 						pSL->deleteInstance();
 					scripts[i] = NULL;
 				}
-				for (Int t = 0; t < static_readTeams.getNumTeams(); ++t) {
-					const Dict *teamDict = static_readTeams.getTeamInfo(t)->getDict();
+				for (Int t = 0; t < data.teams.getNumTeams(); ++t) {
+					const Dict *teamDict = data.teams.getTeamInfo(t)->getDict();
 					const AsciiString owner = teamDict->getAsciiString(TheKey_teamOwner);
 					if (findSkirmishSideInfo(owner)) {
 						addSkirmishTeam(teamDict);
@@ -914,11 +999,6 @@ void SidesList::prepareForMP_or_Skirmish(void)
 							break;
 						}
 					}
-				}
-				static_readTeams.clear();
-				for (i=0; i<MAX_PLAYER_COUNT; i++) {
-					static_readPlayerNames[i].clear();
-					static_readPlayerDicts[i].clear();
 				}
 		}
 
