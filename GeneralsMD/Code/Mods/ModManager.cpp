@@ -77,6 +77,22 @@ fs::path storedPackage(const std::vector<fs::path> &stores, const std::string &d
     return {};
 }
 
+fs::path historyFolder(const fs::path &directory, const std::string &id)
+{
+    const auto path=directory/"history"/id;
+#ifdef _WIN32
+    // The 64-digit fingerprint plus .ini.tmp can cross MAX_PATH even when
+    // the profile, packages and final .ini fit. Use the same absolute path
+    // for writing and enumerating versions, including UNC storage.
+    const auto &name=path.native();
+    if (name.size()+1+64+8>=MAX_PATH && name.compare(0,4,L"\\\\?\\") && name.compare(0,4,L"\\\\.\\")) {
+        if (name.compare(0,2,L"\\\\")==0) return L"\\\\?\\UNC\\"+name.substr(2);
+        return L"\\\\?\\"+name;
+    }
+#endif
+    return path;
+}
+
 void atomicWrite(const fs::path &file, const std::string &text)
 {
     auto temp = file;
@@ -1084,14 +1100,33 @@ std::string Manager::storeRules(const PackageRules &requested) const
     return stamp;
 }
 
+static ProfileVersion readVersion(const fs::path &path, const std::string &fingerprint)
+{
+    check(fs::is_regular_file(path) && fs::file_size(path)<=1024*1024, "Invalid profile version record.");
+    std::ifstream input(path,std::ios::binary);
+    std::string header, priority;
+    check(bool(std::getline(input,header)) && header=="[ProfileVersion 1]" &&
+          bool(std::getline(input,priority)) && (priority=="Priority=game" || priority=="Priority=mod"),
+          "Invalid profile version record.");
+    ProfileVersion version;
+    version.fingerprint=fingerprint;
+    version.priority=priority=="Priority=game" ? FilePriority::Game : FilePriority::Mod;
+    version.rules=parseRules(std::string(std::istreambuf_iterator<char>(input),{}));
+    return version;
+}
+
 void Manager::remember(const Mod &mod, const PackageRules &rules, const Mount &mount) const
 {
     const auto fingerprint = effectiveFingerprint(mount.digest,mod.priority);
     check(hex(fingerprint,64), "Invalid profile fingerprint.");
-    const auto path = directory/"history"/mod.id/(fingerprint+".ini");
+    const auto path = historyFolder(directory,mod.id)/(fingerprint+".ini");
     folder(path.parent_path());
     plain(path);
-    if (fs::exists(path)) return;
+    if (fs::exists(path)) {
+        const auto version=readVersion(path,fingerprint);
+        check(version.rules.digest==mod.digest && version.priority==mod.priority, "Invalid profile version record.");
+        return;
+    }
     const auto accepted=freezeRecipes(*this,rules,[&](const PackageRules &version){return storeRules(version);});
     atomicWrite(path,std::string("[ProfileVersion 1]\nPriority=")+
                 (mod.priority == FilePriority::Mod ? "mod\n" : "game\n")+serializeRules(accepted));
@@ -1101,24 +1136,14 @@ std::vector<ProfileVersion> Manager::history(const std::string &id) const
 {
     check(hex(id), "Invalid profile ID.");
     std::vector<ProfileVersion> result;
-    const auto path = directory/"history"/id;
+    const auto path = historyFolder(directory,id);
     plain(path.parent_path()); plain(path);
     if (!fs::exists(path)) return result;
     for (const auto &entry : fs::directory_iterator(path)) {
         plain(entry.path());
         const auto name = entry.path().filename().string();
         if (name.size()!=68 || name.substr(64)!=".ini" || !hex(name.substr(0,64),64)) continue;
-        check(entry.is_regular_file() && entry.file_size() <= 1024*1024, "Invalid profile version record.");
-        std::ifstream input(entry.path(),std::ios::binary);
-        std::string header, priority;
-        check(bool(std::getline(input,header)) && header=="[ProfileVersion 1]" &&
-              bool(std::getline(input,priority)) && (priority=="Priority=game" || priority=="Priority=mod"),
-              "Invalid profile version record.");
-        ProfileVersion version;
-        version.fingerprint=name.substr(0,64);
-        version.priority=priority=="Priority=game" ? FilePriority::Game : FilePriority::Mod;
-        version.rules=parseRules(std::string(std::istreambuf_iterator<char>(input),{}));
-        result.push_back(std::move(version));
+        result.push_back(readVersion(entry.path(),name.substr(0,64)));
     }
     return result;
 }
@@ -1311,12 +1336,19 @@ void Manager::publish(Library &catalog, const Mod &next, const fs::path &input, 
         fs::rename(snapshot.path,version);
     };
     if (const auto *previous = catalog.find(next.id)) {
-        try { remember(*previous,profileRules(previous->id),preview(previous->id,{},false,&progress).mount); }
-        catch (const std::runtime_error &) { Package::poll(&progress); }
         bool intact = false;
         try { intact = fs::exists(target) && inspect(target,&progress).digest == previous->digest; }
-        catch (const std::runtime_error &) { Package::poll(&progress); }
-        if (intact) retain(target,previous->digest);
+        catch (const std::runtime_error &) {
+            // Reimporting the same package can repair an unreadable install.
+            if (previous->digest!=next.digest) throw;
+            Package::poll(&progress);
+        }
+        if (intact) {
+            // A working profile must remain restorable before we replace it.
+            const auto rules=savedRules(*previous);
+            remember(*previous,rules,resolve(*previous,target,rules,false,&progress).mount);
+            retain(target,previous->digest);
+        }
     }
     retain(stage,next.digest);
     check(!progress.cancel, "Import cancelled.");

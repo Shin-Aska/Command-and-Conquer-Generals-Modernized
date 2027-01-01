@@ -30,9 +30,25 @@ struct Temp {
     fs::path path;
     Temp() : path(fs::temp_directory_path()/("gm-mod-test-"+std::to_string(std::random_device{}())))
     {
+#ifdef _WIN32
+        path=fs::absolute(path).lexically_normal();
+#endif
         expect(fs::create_directory(path),"Temporary directory already exists.");
     }
-    ~Temp() { std::error_code ec; fs::remove_all(path,ec); }
+    ~Temp()
+    {
+        std::error_code ec;
+#ifdef _WIN32
+        // Test the ordinary path, but let cleanup reach long history filenames.
+        // Otherwise MinGW's remove_all can keep retrying the same entry.
+        const auto &name=path.native();
+        if (name.compare(0,4,L"\\\\?\\") && name.compare(0,4,L"\\\\.\\")) {
+            fs::remove_all(name.compare(0,2,L"\\\\")==0 ? L"\\\\?\\UNC\\"+name.substr(2) : L"\\\\?\\"+name,ec);
+            return;
+        }
+#endif
+        fs::remove_all(path,ec);
+    }
 };
 void put(const fs::path &path, const std::string &text)
 {
@@ -1469,6 +1485,56 @@ void pinnedRecipes(const fs::path &root)
            "History restore altered another profile's exact dependency recipe.");
 }
 
+void rollbackHistory(const fs::path &root)
+{
+    const auto source=root/"base-mod", patch=root/"update";
+    put(source/"Data/INI/Test.ini","original");
+    put(patch/"Data/INI/Test.ini","patched");
+    Progress progress;
+    Manager library(root/"library",root/"vanilla");
+    const auto original=library.importMod(source,progress);
+    const auto record=library.root()/"history"/original.id/(original.digest+".ini");
+    // Simulate an unwritable history entry even on hosts with elevated privileges.
+    auto temp=record;
+    temp+=".tmp";
+    put(temp/"occupied","keep");
+    rejected([&]{library.applyPatch(original.id,patch,progress);});
+    expect(library.read().find(original.id)->digest==original.digest &&
+           get(library.content(original.id)/"Data/INI/Test.ini")=="original" &&
+           get(temp/"occupied")=="keep","A failed rollback snapshot published a patch.");
+    fs::remove_all(temp);
+    put(record,"incomplete version");
+    rejected([&]{library.applyPatch(original.id,patch,progress);});
+    expect(library.preview(original.id).mount.digest==original.digest && get(record)=="incomplete version",
+           "An invalid history record was accepted as a backup.");
+    fs::remove(record);
+    // A missing install can still be repaired by reimporting its original package.
+    fs::remove_all(library.content(original.id));
+    expect(library.importMod(source,progress).id==original.id,"A missing profile could not be repaired.");
+
+#ifdef _WIN32
+    // Exercise both the .ini.tmp boundary and a final .ini beyond MAX_PATH.
+    for (size_t length : {259u,260u,263u,267u}) {
+        const auto tail=fs::path("history")/original.id/(original.digest+".ini.tmp");
+        const auto fixed=(root/"x"/tail).native().size()-1;
+        if (fixed>=length) continue;
+        const auto home=root/std::string(length-fixed,'x');
+        Manager deep(home,root/"vanilla");
+        const auto base=deep.importMod(source,progress);
+        const auto clone=deep.clone(base.id,"Patch target",progress);
+        put(deep.profile(clone.id)/"Options.ini","my settings");
+        const auto updated=deep.applyPatch(clone.id,patch,progress);
+        expect(updated.digest!=base.digest,"Patch did not change the cloned profile.");
+        Manager reopened(home,root/"vanilla");
+        reopened.restore(clone.id,base.digest,progress);
+        expect(reopened.preview(clone.id).mount.digest==base.digest &&
+               reopened.preview(base.id).mount.digest==base.digest &&
+               get(reopened.profile(clone.id)/"Options.ini")=="my settings",
+               "Rollback on a long Windows path changed profile contents or preferences.");
+    }
+#endif
+}
+
 void profileIdentity(const fs::path &root)
 {
     Manager library(root/"identity-library",root/"identity-vanilla");
@@ -2700,6 +2766,8 @@ int main(int argc, char **argv)
             packageFormats(temp.path/"formats");
         } else if (argc==2 && std::string(argv[1])=="--patch-fixtures") {
             if (!realPatch(temp.path)) return 77;
+        } else if (argc==2 && std::string(argv[1])=="--rollback-history") {
+            rollbackHistory(temp.path);
         } else if (argc==2 && std::string(argv[1])=="--enospc") {
 #ifdef _WIN32
             return 77;
@@ -2728,6 +2796,7 @@ int main(int argc, char **argv)
         } else {
             packageFormats(temp.path/"formats");
             synthetic(temp.path);
+            rollbackHistory(temp.path);
             profileIdentity(temp.path);
             renamedPackages(temp.path);
             pinnedRecipes(temp.path);
