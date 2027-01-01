@@ -41,15 +41,6 @@ bool Mount::contains(const std::string &path) const
     return loose.count(name) || members.count(name);
 }
 
-// CWC places these open fortifications directly on campaign maps. Their
-// firing stations come from the model, which is bound after map placement.
-bool Mount::deferGarrisonStations(const char *objectTemplate) const
-{
-    if (family != ModFamily::ColdWarCrisis || priority != FilePriority::Mod || !objectTemplate) return false;
-    const auto name = key(objectTemplate);
-    return name == "cwcusfortm2" || name == "cwcusfortmortar" || name == "cwcusforttow";
-}
-
 // Drop only the separator in the four overlong damaged wheel names. A
 // shorter name is used only if the exported W3D can be renamed consistently.
 static const char *reduxWheel(std::string_view name)

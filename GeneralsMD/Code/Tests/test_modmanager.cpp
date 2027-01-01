@@ -2158,23 +2158,6 @@ void modArtwork(const fs::path &root)
     manager.ready();
 }
 
-void coldWarGarrisons(const fs::path &root)
-{
-    const auto cwc = root/"ColdWarCrisis";
-    put(cwc/"_469_CWC.big",big("Data/INI/Object/fort.ini","test"));
-    auto mod = inspect(cwc,nullptr,true);
-    expect(mod.deferGarrisonStations("CWCusFortM2") && mod.deferGarrisonStations("CWCusFortMortar") &&
-           mod.deferGarrisonStations("CWCUSFORTTOW"),"Missed a Cold War Crisis fortification.");
-    expect(!mod.deferGarrisonStations("CWCusFortM2Extra") && !mod.deferGarrisonStations("AmericaFireBase"),
-           "Changed another building's station placement.");
-    mod.priority = FilePriority::Game;
-    expect(!mod.deferGarrisonStations("CWCusFortM2"),"Applied a CWC override with game files preferred.");
-    Mount other;
-    expect(!other.deferGarrisonStations("CWCusFortM2"),"Applied the CWC adapter in vanilla.");
-    other.family = ModFamily::Contra;
-    expect(!other.deferGarrisonStations("CWCusFortM2"),"Applied the CWC adapter in another mod.");
-}
-
 void modelCompatibility(const fs::path &root)
 {
     Mount retail;
@@ -2956,7 +2939,6 @@ int main(int argc, char **argv)
             directImports(temp.path);
             zeroHourEnhanced(temp.path);
             modArtwork(temp.path);
-            coldWarGarrisons(temp.path);
             modelCompatibility(temp.path);
             extendedCommands(temp.path);
             reflectionEffects(temp.path);

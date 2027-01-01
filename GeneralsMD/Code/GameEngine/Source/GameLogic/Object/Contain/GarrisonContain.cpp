@@ -32,7 +32,6 @@
 #include "PreRTS.h"	// This must go first in EVERY cpp file int the GameEngine
 
 #include "Common/GameState.h"
-#include "Common/ModManager.h"
 #include "Common/PerfTimer.h"
 #include "Common/Player.h"
 #include "Common/PlayerList.h"
@@ -1012,8 +1011,7 @@ void GarrisonContain::positionObjectsAtStationGarrisonPoints()
   {
     // The first map transform can precede drawable creation. Leave stations
     // uninitialized so the next placement pass can read the model's bones.
-    const Object *structure = getObject();
-    if ( !structure->getDrawable() && Mods::current().deferGarrisonStations(structure->getTemplate()->getName().str()) )
+    if ( !getObject()->getDrawable() )
       return;
 
     loadStationGarrisonPoints();

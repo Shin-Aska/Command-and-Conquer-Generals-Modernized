@@ -462,7 +462,7 @@ def run_headless(game, overlay, user, root, tag, args, frames, *, save_at=None, 
 
 
 def bridge_save(game, manager, overlay, root):
-    """Check that only the saved bridges survive reloading a map with IsBridge alone."""
+    """Check the landmark bridges and preplaced Firebases across a GLA 1 save and reload."""
     with tempfile.TemporaryDirectory(prefix="bridge-save-") as tmp:
         user, source = Path(tmp) / "user", Path(tmp) / "Bridges"
         user.mkdir()
@@ -482,6 +482,10 @@ def bridge_save(game, manager, overlay, root):
             log, text, crc = run_headless(game, overlay, user, root, tag, args, 300, save_at=save_at)
             if "Loading solo.ini" not in text or text.count("Xfer Object EuropeanLandmarkBridge id=") != 2:
                 raise RuntimeError("Expected the override and two landmark bridges in %s" % log)
+            # Both Firebases receive a map transform before their drawables exist.
+            # Deferring garrison stations must keep both buildings in the save.
+            if text.count("Xfer Object AmericaFireBase id=") != 2:
+                raise RuntimeError("Expected both preplaced Firebases in %s" % log)
             if "past the save's object counter" in text:
                 raise RuntimeError("Temporary objects survived the load, see %s" % log)
             return crc
