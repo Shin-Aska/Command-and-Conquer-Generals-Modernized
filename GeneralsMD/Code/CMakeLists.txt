@@ -1710,14 +1710,6 @@ if(ZH_GAME_RENDERER STREQUAL "SDL_GPU")
   if(ZH_PLATFORM_WINDOWS)
     set_tests_properties(test_renderer_startup test_renderer_startup_gpu PROPERTIES
       ENVIRONMENT "ZH_USER_DATA_DIR=${CMAKE_BINARY_DIR}/test-renderer-startup")
-  elseif(ZH_PLATFORM_LINUX)
-    # Only the recovery test needs a window surface. Leave other GPU tests
-    # offscreen and let local desktop runs use SDL's usual driver selection.
-    set(ZH_TEST_WINDOW_DRIVER "" CACHE STRING "SDL video driver for windowed GPU tests")
-    if(ZH_TEST_WINDOW_DRIVER)
-      set_property(TEST test_renderer_startup_gpu APPEND PROPERTY ENVIRONMENT
-        "SDL_VIDEO_DRIVER=${ZH_TEST_WINDOW_DRIVER}")
-    endif()
   endif()
 
   add_executable(test_renderer_lighting ${CMAKE_CURRENT_SOURCE_DIR}/Tests/test_renderer_lighting.cpp)
@@ -4036,6 +4028,17 @@ if(ZH_PLATFORM_POSIX)
       endif()
     endforeach()
   elseif(ZH_PLATFORM_LINUX)
+    # These tests need a window surface for swapchain recovery and failure cases.
+    # CI uses X11 under Xvfb when Lavapipe lacks VK_EXT_headless_surface.
+    set(ZH_TEST_WINDOW_DRIVER "" CACHE STRING "SDL video driver for windowed GPU tests")
+    if(ZH_TEST_WINDOW_DRIVER)
+      foreach(_zh_test test_renderer_startup_gpu test_sdl_vulkan_failure)
+        if(TEST ${_zh_test})
+          set_property(TEST ${_zh_test} APPEND PROPERTY ENVIRONMENT "SDL_VIDEO_DRIVER=${ZH_TEST_WINDOW_DRIVER}")
+        endif()
+      endforeach()
+    endif()
+
     foreach(_zh_test sdl_gpu_frame_selfcheck sdl_program_cache_selfcheck sdl_pipeline_state_selfcheck
                      posix_gpu_draw_selfcheck ffref_gpu_selfcheck ffref_capture_selfcheck test_sun_shadow_sorting test_renderer_ordered_gpu test_renderer_ordered_disabled_gpu
                      test_renderer_ordered_prepare_gpu test_renderer_ordered_shader_gpu test_renderer_ordered_pipeline_gpu
