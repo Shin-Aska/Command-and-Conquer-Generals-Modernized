@@ -2583,7 +2583,8 @@ TEST(fft_local_water_preserves_original_swell_medium_and_compiles_numerical_fixt
 TEST(direct3d11_modern_water_source_matches_the_material_controls_baseline)
 {
 	// Both retain the optional ford field. Only rivers carry the moving bands and glints.
-	const uint64_t expected[] = {3973395315818096755ull, 2221352114495273844ull};
+	// Both programs include the shared receiver-plane correction for sun shadows.
+	const uint64_t expected[] = {2685142326808769076ull, 8843399693760812313ull};
 	unsigned index = 0;
 	for (auto program : {ENGINE_SHADER_WATER_TRAPEZOID, ENGINE_SHADER_WATER_RIVER}) {
 		PixelPipelineDescription pipeline = {}; std::string source;

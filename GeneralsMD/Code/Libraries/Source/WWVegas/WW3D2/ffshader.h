@@ -210,9 +210,21 @@ const unsigned NORMAL_MAPPED_LIGHTS = 4;
 // blocked is the share of the light that is missing.  ShadowParameters is the map's texel size, the
 // depth bias, how dark a fully blocked pixel goes and the radius in texels; a strength of zero is a
 // frame with no shadow map and every pixel in full sun.  SHADOW-MAP-PLAN.md phase 2.
+//
+// A receiver can span many depths across the filter when the sun is low. Project the receiver
+// plane to each point-sampled texel centre before comparing or averaging blocker depths. The
+// plane starts at the original pixel, before the normal offset. The factors -2 and 2 account
+// for the clip-to-texture scale and flipped Y. Keep the original bias for nearly edge-on planes.
 #define SHADOW_SAMPLING \
 	"Texture2D ShadowMap : register(t5);\n" \
 	"SamplerState ShadowSampler : register(s5);\n" \
+	"\n" \
+	"float sample_shadow_plane(float2 at, float2 receiver, float2 depth_gradient, float texel)\n" \
+	"{\n" \
+	"    float2 tap = clamp(floor(at / texel) + 0.5, 0.5, 1.0 / texel - 0.5) * texel;\n" \
+	"    float depth = ShadowMap.SampleLevel(ShadowSampler, tap, 0).r;\n" \
+	"    return depth - dot(depth_gradient, tap - receiver);\n" \
+	"}\n" \
 	"\n" \
 	"float sun_reaching(float4 position)\n" \
 	"{\n" \
@@ -234,6 +246,8 @@ const unsigned NORMAL_MAPPED_LIGHTS = 4;
 	"       keeps only what the slope across one pixel needs.  Pull the camera back and that slope\n" \
 	"       grows, which is the case a fixed bias cannot cover. */\n" \
 	"    float3 surface = normalize(cross(ddx(sun.xyz), ddy(sun.xyz)));\n" \
+	"    float2 receiver = map;\n" \
+	"    float2 depth_gradient = abs(surface.z) > 0.01 ? surface.xy * float2(-2.0,2.0) / surface.z : float2(0.0,0.0);\n" \
 	"    map += surface.xy * texel * 0.6;\n" \
 	"    float slope = max(abs(ddx(sun.z)), abs(ddy(sun.z)));\n" \
 	"    float bias = ShadowParameters.y * 0.35 + slope * 1.5;\n" \
@@ -248,7 +262,7 @@ const unsigned NORMAL_MAPPED_LIGHTS = 4;
 	"    for (int sy = -2; sy <= 2; ++sy) {\n" \
 	"        for (int sx = -2; sx <= 2; ++sx) {\n" \
 	"            float2 at = map + float2(sx, sy) * texel * widest * 0.5;\n" \
-	"            float depth = ShadowMap.SampleLevel(ShadowSampler, at, 0).r;\n" \
+	"            float depth = sample_shadow_plane(at, receiver, depth_gradient, texel);\n" \
 	"            if (depth + bias < sun.z) { blocker_depth += depth; blockers += 1.0; }\n" \
 	"        }\n" \
 	"    }\n" \
@@ -267,7 +281,7 @@ const unsigned NORMAL_MAPPED_LIGHTS = 4;
 	"    float half_side = radius * 1.25;\n" \
 	"    if (half_side <= 0.0) {\n" \
 	"        // A hard shadow is one point sample; its zero-area filter cannot be normalized.\n" \
-	"        float depth = ShadowMap.SampleLevel(ShadowSampler, map, 0).r;\n" \
+	"        float depth = sample_shadow_plane(map, receiver, depth_gradient, texel);\n" \
 	"        blocked = (depth + bias < sun.z) ? 25.0 : 0.0;\n" \
 	"    } else if (half_side <= 2.0) {\n" \
 	"        // A narrow filter weighs each texel the square touches by how much of it lies inside.\n" \
@@ -283,7 +297,7 @@ const unsigned NORMAL_MAPPED_LIGHTS = 4;
 	"            for (int x = 0; x < 5; ++x) {\n" \
 	"                float column = first.x + x;\n" \
 	"                float weight_x = saturate(min(column + 1.0, centre.x + half_side) - max(column, centre.x - half_side));\n" \
-	"                float depth = ShadowMap.SampleLevel(ShadowSampler, (float2(column, row) + 0.5) * texel, 0).r;\n" \
+	"                float depth = sample_shadow_plane((float2(column, row) + 0.5) * texel, receiver, depth_gradient, texel);\n" \
 	"                blocked += (depth + bias < sun.z) ? weight_x * weight_y : 0.0;\n" \
 	"            }\n" \
 	"        }\n" \
@@ -303,7 +317,7 @@ const unsigned NORMAL_MAPPED_LIGHTS = 4;
 	"            step = float2(step.x * turn_cos_sin.x - step.y * turn_cos_sin.y,\n" \
 	"                          step.x * turn_cos_sin.y + step.y * turn_cos_sin.x);\n" \
 	"            float2 at = map + step * texel * radius;\n" \
-	"            float depth = ShadowMap.SampleLevel(ShadowSampler, at, 0).r;\n" \
+	"            float depth = sample_shadow_plane(at, receiver, depth_gradient, texel);\n" \
 	"            blocked += (depth + bias < sun.z) ? 1.0 : 0.0;\n" \
 	"        }\n" \
 	"    }\n" \
