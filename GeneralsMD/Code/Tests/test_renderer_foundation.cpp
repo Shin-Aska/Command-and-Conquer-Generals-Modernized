@@ -1464,11 +1464,11 @@ static void check_vegetation_gpu(PosixDevice9 *device, SdlGpuFrame &frame)
         const auto full=capture();
         CHECK(full!=small);
         grass.span=800;
-        const auto far=capture();
+        const auto farCapture=capture();
         grass.span=265;
         CHECK(capture()==full);
         grass.span=800;
-        CHECK(capture()==far);
+        CHECK(capture()==farCapture);
         grass.span=265;
     }
     Plant fern{{20,20,0},5,0xffffffffu,0,13,artwork::coverShape(artwork::Fern)};
@@ -1510,8 +1510,8 @@ static void check_vegetation_gpu(PosixDevice9 *device, SdlGpuFrame &frame)
             grass.span=525.5f;
             const auto halfway=capture();
             grass.span=800;
-            const auto far=capture();
-            CHECK(halfway!=west && far!=west && halfway!=far);
+            const auto farCapture=capture();
+            CHECK(halfway!=west && farCapture!=west && halfway!=farCapture);
             grass.span=525.5f;
             CHECK(capture()==halfway);
             grass.span=270;

@@ -32,13 +32,13 @@ TEST(mod_maps_use_local_then_vanilla_then_steam_as_whole_folders)
 	const auto refresh = [&]() { return index.refresh(local.string(), {game.string()}, shared.string()); };
 	const auto file = [&](const char *leaf) { return index.readPath((local.string() + "\\RIDGE\\" + leaf).c_str()); };
 	CHECK_EQ(refresh().size(), 1);
-	CHECK(file("ridge.map") == (shared / "Ridge/Ridge.map").string());
-	CHECK(file("ridge.tga") == (shared / "Ridge/Ridge.tga").string());
-	CHECK(file("MAP.INI") == (shared / "Ridge/map.ini").string());
+	CHECK(file("ridge.map") == (shared / "Ridge/Ridge.map").make_preferred().string());
+	CHECK(file("ridge.tga") == (shared / "Ridge/Ridge.tga").make_preferred().string());
+	CHECK(file("MAP.INI") == (shared / "Ridge/map.ini").make_preferred().string());
 	std::ofstream(shared / "Ridge/map.str") << "MAP:Title\n\"The Ridge\"\nEND\n";
 	const auto localized = refresh();
 	CHECK(localized.size() == 1 && localized[0].title.empty());
-	CHECK(file("MAP.STR") == (shared / "Ridge/map.str").string());
+	CHECK(file("MAP.STR") == (shared / "Ridge/map.str").make_preferred().string());
 	fs::remove(shared / "Ridge/map.ini");
 	CHECK_EQ(refresh().size(), 1);
 	CHECK(file("map.ini").empty());
@@ -50,8 +50,8 @@ TEST(mod_maps_use_local_then_vanilla_then_steam_as_whole_folders)
 	fs::remove_all(local / "ridge");
 	fs::remove_all(shared / "Ridge");
 	CHECK_EQ(refresh().size(), 1);
-	CHECK(file("ridge.map") == (steam / "Ridge/Ridge.map").string());
-	CHECK(file("map.ini") == (steam / "Ridge/map.ini").string());
+	CHECK(file("ridge.map") == (steam / "Ridge/Ridge.map").make_preferred().string());
+	CHECK(file("map.ini") == (steam / "Ridge/map.ini").make_preferred().string());
 	index.refresh(shared.string(), {});
 	CHECK(file("ridge.map").empty() && file("map.ini").empty());
 }

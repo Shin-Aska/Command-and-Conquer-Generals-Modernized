@@ -63,6 +63,7 @@
 #include "GameNetwork/GameDataMatch.h"
 #include "GameNetwork/GameInfo.h"
 #include "Common/PlayerTemplate.h"
+#include "Common/WellKnownKeys.h"
 #include "Common/Science.h"
 #include "GameLogic/RankInfo.h"
 #include "GameClient/ChallengeGenerals.h"
@@ -2185,6 +2186,19 @@ TEST(stackdump_walks_the_callers)
 		if( strstr( resolved, "stackdump_walks_the_callers" ) == NULL )
 			printf( "%s\n  %s -> %s\n", s_stackText, command, resolved );
 		CHECK( strstr( resolved, "stackdump_walks_the_callers" ) != NULL );
+	}
+#elif defined(__MINGW32__) && defined(__x86_64__)
+	// MinGW stores DWARF symbols. When DbgHelp prints a module offset,
+	// verify that it names the first frame and belongs to this test function.
+	if ( !strstr( s_stackText, "stackdump_walks_the_callers" ) )
+	{
+		const DWORD64 pc = reinterpret_cast<DWORD64>( frames[ 0 ] );
+		DWORD64 base = 0;
+		const auto entry = RtlLookupFunctionEntry( pc, &base, NULL );
+		CHECK( entry && base + entry->BeginAddress == reinterpret_cast<DWORD64>( &stackdump_walks_the_callers ) );
+		char location[ 80 ];
+		snprintf( location, sizeof( location ), "test_gameengine.exe+0x%X;", (unsigned int)(pc - base) );
+		CHECK( strstr( s_stackText, location ) != NULL );
 	}
 #else
 	/* Needs the PDB next to the exe; without symbols this is where it shows. */
@@ -5085,6 +5099,17 @@ static void closedFormCheckRun( const ClosedFormRun &run, UnsignedInt diedAt )
 	CHECK( run.overEnvelope < 1e-5f );
 	CHECK_EQ( run.deathMismatches, 0 );
 	CHECK_EQ( run.diedAt, diedAt );
+}
+
+TEST(particle_lifetime_preserves_zero_and_expires_subframe_flashes)
+{
+	CHECK_EQ(ParticleInfo::lifetimeFrames(0.0f), 0u);
+	CHECK_EQ(ParticleInfo::lifetimeFrames(0.001f), 1u);
+	CHECK_EQ(ParticleInfo::lifetimeFrames(0.999f), 1u);
+	CHECK_EQ(ParticleInfo::lifetimeFrames(1.0f), 1u);
+	CHECK_EQ(ParticleInfo::lifetimeFrames(2.9f), 2u);
+	CHECK_EQ(ParticleInfo::lifetimeFrames(-1.0f), 1u << 24);
+	CHECK_EQ(ParticleInfo::lifetimeFrames(1.0e30f), 1u << 24);
 }
 
 TEST(particle_closed_form_preserves_the_first_frame_and_fades_longer_particles)
@@ -8445,6 +8470,76 @@ TEST(logicrandom_unchanged_honours_its_bounds)
 	// degenerate ranges answer the way the ordinary versions do
 	CHECK_EQ( GetGameLogicRandomValueUnchanged( 5, 5 ), 5 );
 	CHECK_EQ( GetGameLogicRandomValueRealUnchanged( 3.0f, 3.0f ), 3.0f );
+}
+
+extern Int SidesList_bindSkirmishScripts(ScriptList **lists, const AsciiString *names, const Dict *players, Int count);
+
+TEST(skirmish_script_binding_requires_a_unique_complete_assignment)
+{
+	CHECK( bootOnce() );
+	GlobalData *savedGlobals = TheWritableGlobalData;
+	PlayerTemplateStore *savedStore = ThePlayerTemplateStore;
+	ScriptEngine *savedEngine = TheScriptEngine;
+	TheWritableGlobalData = NEW GlobalData;
+	ThePlayerTemplateStore = NEW PlayerTemplateStore;
+	ThePlayerTemplateStore->init();
+	TheScriptEngine = NEW ScriptEngine;
+	TheScriptEngine->init();
+	writeFile(TEST_INI,
+		"PlayerTemplate FactionEast\n Side = East\n PlayableSide = Yes\n StartingUnit0 = EastBuilder\n StartingBuilding = EastHQ\nEnd\n"
+		"PlayerTemplate FactionWest\n Side = West\n PlayableSide = Yes\n StartingUnit0 = WestBuilder\n StartingBuilding = WestHQ\nEnd\n");
+	CHECK( loadIni(TEST_INI) );
+	const AsciiString names[] = {"", "PlyrCivilian", "SkirmishEast", "SkirmishWest"};
+	const char *factions[] = {"", "FactionCivilian", "FactionEast", "FactionWest"};
+	Dict players[4];
+	for (Int i = 0; i < 4; ++i) {
+		players[i].setAsciiString(TheKey_playerName, names[i]);
+		players[i].setAsciiString(TheKey_playerFaction, factions[i]);
+	}
+	auto testObject = [](const char *name) {
+		Condition *c = newInstance(Condition)(Condition::PLAYER_HAS_OBJECT_COMPARISON);
+		c->getParameter(0)->friend_setString(THIS_PLAYER);
+		c->getParameter(1)->friend_setInt(Parameter::LESS_EQUAL);
+		c->getParameter(2)->friend_setInt(0);
+		c->getParameter(3)->friend_setString(name);
+		return c;
+	};
+	auto program = [&](const char *builder, const char *center) {
+		Script *s = newInstance(Script);
+		OrCondition *clause = newInstance(OrCondition);
+		s->setOrCondition(clause);
+		clause->setFirstAndCondition(testObject(builder));
+		clause->getFirstAndCondition()->setNextCondition(testObject(center));
+		return s;
+	};
+	ScriptList *neutral = newInstance(ScriptList), *civilian = newInstance(ScriptList);
+	ScriptList *east = newInstance(ScriptList), *west = newInstance(ScriptList);
+	ScriptGroup *group = newInstance(ScriptGroup);
+	east->addGroup(group, 0);
+	group->addScript(program("EastBuilder", "EastHQ"), 0);
+	Script *other = program("WestBuilder", "WestHQ");
+	west->addScript(other, 0);
+	Script *duplicate = program("WestBuilder", "WestHQ");
+	civilian->addScript(duplicate, 0);
+	ScriptList *lists[] = {neutral, west, civilian, east};
+	CHECK_EQ(0, SidesList_bindSkirmishScripts(lists, names, players, 4));
+	CHECK(lists[1] == west && lists[2] == civilian && lists[3] == east);
+	duplicate->getOrCondition()->getFirstAndCondition()->getParameter(0)->friend_setString(THIS_PLAYER_ENEMY);
+	other->getOrCondition()->getFirstAndCondition()->getNext()->getParameter(3)->friend_setString("MissingHQ");
+	CHECK_EQ(0, SidesList_bindSkirmishScripts(lists, names, players, 4));
+	CHECK(lists[1] == west && lists[2] == civilian && lists[3] == east);
+	other->getOrCondition()->getFirstAndCondition()->getNext()->getParameter(3)->friend_setString("WestHQ");
+	CHECK_EQ(3, SidesList_bindSkirmishScripts(lists, names, players, 4));
+	CHECK(lists[0] == neutral && lists[1] == civilian && lists[2] == east && lists[3] == west);
+	CHECK_EQ(0, SidesList_bindSkirmishScripts(lists, names, players, 4));
+	for (auto *list : lists) list->deleteInstance();
+	delete TheScriptEngine;
+	TheScriptEngine = savedEngine;
+	delete ThePlayerTemplateStore;
+	ThePlayerTemplateStore = savedStore;
+	delete TheWritableGlobalData;
+	TheWritableGlobalData = savedGlobals;
+	remove(TEST_INI);
 }
 
 extern Int SidesList_removeUnusedCombatZoneHooks(TeamsInfoRec &teams, ScriptList *const *lists, Int count);
@@ -32156,6 +32251,19 @@ TEST(classic_online_map_cli_rejects_retired_modes_before_service_start)
 
 /* The Reforged archives go into the tree each over the ones before it, base art first, then the
 	 model batches by name, case ignored. A rebuilt bridge's texture beats the base upscale. */
+TEST(required_archive_checks_only_the_selected_mounts_final_component)
+{
+	CHECK(ArchiveFileSystem::archiveNameMatches("gensecZH.big", "genseczh.big"));
+	CHECK(ArchiveFileSystem::archiveNameMatches("C:\\mods\\one\\GENSECzh.BIG", "genseczh.big"));
+	CHECK(ArchiveFileSystem::archiveNameMatches("/data/mods/gensecZH.big", "genseczh.big"));
+	CHECK(ArchiveFileSystem::archiveNameMatches("root\\mod/MusicZH.big", "musiczh.big"));
+	CHECK(!ArchiveFileSystem::archiveNameMatches("", "genseczh.big"));
+	CHECK(!ArchiveFileSystem::archiveNameMatches("genseczh.big/other.big", "genseczh.big"));
+	CHECK(!ArchiveFileSystem::archiveNameMatches("mod/notgenseczh.big", "genseczh.big"));
+	CHECK(!ArchiveFileSystem::archiveNameMatches("mod/genseczh.big.bak", "genseczh.big"));
+	CHECK(!ArchiveFileSystem::archiveNameMatches("mod/MusicZH.big/", "musiczh.big"));
+}
+
 TEST(reforged_archives_mount_base_art_first_then_batches_by_name)
 {
 	const char *const names[] = { "ReforgedUSA.big", "reforgedterrain.big", "ReforgedNeutral.big", "ReforgedTextures.big",
@@ -34945,4 +35053,49 @@ TEST(hd_portrait_jpeg_invalid_payloads_and_wrong_framing_fall_back)
         CHECK_EQ(archive->opens,0); // reject before BIG/RAMFile can allocate the claimed payload
     }
     delete TheWritableGlobalData; TheWritableGlobalData=savedData; TheArchiveFileSystem=savedFS;
+}
+
+#include "WW3D2/textureloader.h"
+
+TEST(texture_mip_tables_cover_large_logos_and_reject_invalid_layouts)
+{
+	CHECK(TextureLoader::Valid_Mip_Count(2048, 2048, 12));
+	CHECK(TextureLoader::Valid_Mip_Count(2560, 512, 12));
+	CHECK(TextureLoader::Valid_Mip_Count(4096, 512, 13));
+	CHECK(TextureLoader::Valid_Mip_Count(512, 4096, 13));
+	CHECK(TextureLoader::Valid_Mip_Count(4096, 4096, 7));
+	CHECK(TextureLoader::Valid_Mip_Count(16384, 1, 15));
+	CHECK(!TextureLoader::Valid_Mip_Count(4096, 512, 14));
+	CHECK(!TextureLoader::Valid_Mip_Count(4096, 4096, 0));
+	CHECK(!TextureLoader::Valid_Mip_Count(0, 512, 1));
+	CHECK(!TextureLoader::Valid_Mip_Count(~0u, 1, MIP_LEVELS_MAX + 1));
+	CHECK(TextureLoader::Valid_Mip_Pitch(4096, WW3D_FORMAT_A8R8G8B8, 16384));
+	CHECK(!TextureLoader::Valid_Mip_Pitch(4096, WW3D_FORMAT_A8R8G8B8, 16383));
+	CHECK(!TextureLoader::Valid_Mip_Pitch(2, WW3D_FORMAT_R5G6B5, -1));
+	CHECK(TextureLoader::Valid_Mip_Pitch(1, WW3D_FORMAT_DXT1, 8));
+	CHECK(!TextureLoader::Valid_Mip_Pitch(5, WW3D_FORMAT_DXT5, 16));
+}
+
+#include "WW3D2/bitmaphandler.h"
+
+TEST(rectangular_mip_tail_copies_both_axes_and_respects_pitch)
+{
+	const auto format = WW3D_FORMAT_A8R8G8B8;
+	unsigned row[4] = {0x20202020, 0x60606060, 0x10101010, 0x30303030};
+	unsigned copy[5] = {0, 0, 0, 0, 0x1234};
+	BitmapHandlerClass::Copy_Image((unsigned char *)copy, 4, 1, 20, format,
+		(unsigned char *)row, 4, 1, 16, format, NULL, 0, true);
+	CHECK_EQ(copy[3], 0x30303030u);
+	CHECK_EQ(copy[4], 0x1234u);
+	CHECK_EQ(row[0], 0x40404040u);
+	CHECK_EQ(row[1], 0x20202020u);
+
+	unsigned col[4] = {row[0], 0, row[1], 0};
+	unsigned next[2] = {0, 0x1234};
+	BitmapHandlerClass::Copy_Image_Generate_Mipmap(1, 2, (unsigned char *)copy, 8, format,
+		(unsigned char *)col, 8, format, (unsigned char *)next, 8);
+	CHECK_EQ(copy[0], row[0]);
+	CHECK_EQ(copy[2], row[1]);
+	CHECK_EQ(next[0], 0x30303030u);
+	CHECK_EQ(next[1], 0x1234u);
 }
