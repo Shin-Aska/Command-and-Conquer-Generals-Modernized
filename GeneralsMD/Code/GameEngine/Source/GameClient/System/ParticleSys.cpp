@@ -92,6 +92,13 @@ static UnsignedInt particleTimerFrames( Real value )
 	return (UnsignedInt)value;
 }
 
+UnsignedInt ParticleInfo::lifetimeFrames( Real value )
+{
+	// Zero is an explicit infinite lifetime. A positive flash must expire even
+	// when its sampled duration is shorter than a single simulation frame.
+	return value > 0.0f && value < 1.0f ? 1u : particleTimerFrames( value );
+}
+
 //-------------------------------------------------------------------------------------------------
 /* The particles step once a logic frame, and every number in a template was written for retail's 30
 	 of them a second.  So each is converted as it is read: a frame count doubled, an amount added every
@@ -1059,6 +1066,14 @@ void Particle::xfer( Xfer *xfer )
 	xfer->xferUser( &systemUnderControlID, sizeof( ParticleSystemID ) );
 
 }  // end xfer
+
+// Old saves can contain a permanent flash from a strictly positive range.
+// Preserve explicit zero lifetimes and the remaining time of finite particles.
+void Particle::restoreSubframeLifetime( Real minimum )
+{
+	if (m_lifetime == 0 && m_lifetimeLeft == 0 && minimum > 0.0f && minimum < 1.0f)
+		m_lifetime = m_lifetimeLeft = 1;
+}
 
 // ------------------------------------------------------------------------------------------------
 /** Load post process */
@@ -2582,7 +2597,7 @@ const ParticleInfo *ParticleSystem::generateParticleInfo( Int particleNum, Int p
 	info.m_angleZ = m_angleZ.getValue();
 	info.m_angularRateZ = m_angularRateZ.getValue();
 
-	info.m_lifetime = particleTimerFrames( m_lifetime.getValue() );
+	info.m_lifetime = ParticleInfo::lifetimeFrames( m_lifetime.getValue() );
 
 	info.m_size = m_startSize.getValue()*m_sizeCoeff*TheGlobalData->m_particleScale;
 	info.m_sizeRate = m_sizeRate.getValue()*m_sizeCoeff*TheGlobalData->m_particleScale;
@@ -3985,6 +4000,9 @@ void ParticleSystem::xfer( Xfer *xfer )
 
 			// read in the particle data
 			xfer->xferSnapshot( particle );
+			// Slave particles can inherit a different lifetime from their master.
+			if (xfer->getXferMode() == XFER_LOAD && m_masterSystemID == INVALID_PARTICLE_SYSTEM_ID)
+				particle->restoreSubframeLifetime( m_lifetime.getMinimumValue() );
 
 		}  // end for i
 

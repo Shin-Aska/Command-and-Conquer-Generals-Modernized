@@ -140,6 +140,7 @@ class ParticleInfo : public Snapshot
 public:
 
 	ParticleInfo( void );
+	static UnsignedInt lifetimeFrames( Real value );
 
 	Coord3D m_vel;															///< initial velocity
 	Coord3D m_pos;															///< initial position
@@ -201,6 +202,7 @@ public:
 	inline Real getAngle( void ) { return m_angleZ; }
 	inline Real getAlpha( void ) { return m_alpha; }
 	inline UnsignedInt getLifetimeLeft( void ) const { return m_lifetimeLeft; }
+	void restoreSubframeLifetime( Real minimum );
 	inline const RGBColor *getColor( void ) { return &m_color; }
 	inline void setColor( RGBColor *color ) { m_color = *color; }
 
