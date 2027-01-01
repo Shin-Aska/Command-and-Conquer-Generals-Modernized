@@ -224,6 +224,7 @@ static int GetSystemMetrics( int which )
 #include "GameLogic/Module/DefaultProductionExitUpdate.h"
 #include "GameLogic/Module/QueueProductionExitUpdate.h"
 #include "GameLogic/Module/SupplyCenterProductionExitUpdate.h"
+#include "GameLogic/Module/UnitCrateCollide.h"
 #include "WWMath/matrix3d.h"
 #include "Common/JobSystem.h"
 #include "Common/CriticalSection.h"
@@ -12315,6 +12316,48 @@ TEST(simulation_uses_no_runtime_trig)
 	if (hits != 0)
 		printf("    %d runtime math call(s) in the simulation; use Lib/Trig.h\n", hits);
 	CHECK_EQ(hits, 0);
+}
+
+TEST(inactive_pickup_limits_each_prerequisite_without_blocking_the_next)
+{
+	CHECK( bootOnce() );
+	GlobalData *savedGlobals = TheWritableGlobalData;
+	if( !savedGlobals )
+		TheWritableGlobalData = NEW GlobalData;
+	{
+		ThingFactory factory;
+		LatchRestore<ThingFactory *> bind( TheThingFactory, &factory );
+		writeFile( TEST_INI,
+			"Object FirstUnlock\n  KindOf = INERT\n  MaxSimultaneousOfType = 1\nEnd\n"
+			"Object NextUnlock\n  KindOf = INERT\n  MaxSimultaneousOfType = 3\nEnd\n"
+			"Object UnlimitedUnlock\n  KindOf = INERT\nEnd\n"
+			"Object OrdinaryUnit\n  KindOf = VEHICLE\nEnd\n" );
+		CHECK( loadIni( TEST_INI ) );
+		remove( TEST_INI );
+
+		UnitCrateCollideModuleData grant;
+		grant.m_unitCount = 1;
+		const ThingTemplate *first = factory.findTemplate( "FirstUnlock" );
+		const ThingTemplate *next = factory.findTemplate( "NextUnlock" );
+		CHECK( grant.canGrantInactiveReward( first, 0 ) );
+		CHECK( !grant.canGrantInactiveReward( first, 1 ) );
+		CHECK( grant.canGrantInactiveReward( next, 0 ) );
+		CHECK( !grant.canGrantInactiveReward( NULL, 0 ) );
+		CHECK( !grant.canGrantInactiveReward( factory.findTemplate( "OrdinaryUnit" ), 0 ) );
+
+		grant.m_unitCount = 2;
+		CHECK( grant.canGrantInactiveReward( next, 1 ) );
+		CHECK( !grant.canGrantInactiveReward( next, 2 ) );
+		CHECK( !grant.canGrantInactiveReward( next, 4 ) );
+		CHECK( grant.canGrantInactiveReward( factory.findTemplate( "UnlimitedUnlock" ), 10 ) );
+		grant.m_unitCount = 0;
+		CHECK( !grant.canGrantInactiveReward( first, 0 ) );
+	}
+	if( !savedGlobals )
+	{
+		delete TheWritableGlobalData;
+		TheWritableGlobalData = NULL;
+	}
 }
 
 /* The build placement preview draws the door of the structure it is carrying before that structure
