@@ -230,7 +230,6 @@ MeshClass & MeshClass::operator = (const MeshClass & that)
 
 		REF_PTR_SET(Model,that.Model);				// mesh instances share models by default
 		BaseVertexOffset = that.BaseVertexOffset;
-		HiddenMaterialPasses = 0;
 		CanopyPart=that.CanopyPart;
 		DetailPosition=0; DetailTarget=0; DetailFrame=~0u;
 

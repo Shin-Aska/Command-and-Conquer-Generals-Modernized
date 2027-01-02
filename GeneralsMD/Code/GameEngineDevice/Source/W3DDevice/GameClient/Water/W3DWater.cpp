@@ -1286,7 +1286,21 @@ if (WaterScreenReflection::Supported() && m_waterTrackSystem) m_waterTrackSystem
 		// Reused reflection planes can flatten the waves even after being hidden.
 		// Recognizing one does not opt another mod into Redux ship effects.
 		if (skipPlanes && object->isKindOf(KINDOF_INERT) && object->isKindOf(KINDOF_IMMOBILE) &&
-			Mods::isReduxWaterPlane(object->getTemplate()->getName().str())) continue;
+			!object->isKindOf(KINDOF_BRIDGE) && !object->isKindOf(KINDOF_STRUCTURE)) {
+			if (Mods::isReduxWaterPlane(object->getTemplate()->getName().str())) continue;
+			// Match the visibility check for renamed planes. Never drop a mixed
+			// object's footprint just because one draw module is decorative.
+			Drawable *drawable = object->getDrawable();
+			bool overlay = false;
+			for (DrawModule **modules = drawable ? drawable->getDrawModules() : nullptr; modules && *modules; ++modules) {
+				auto *draw = static_cast<W3DModelDraw *>((*modules)->getObjectDrawInterface());
+				auto *model = draw ? draw->getRenderObject() : nullptr;
+				if (!model) continue;
+				overlay = mod.hideWaterModel(model->Get_Name(),modernWater);
+				if (!overlay) break;
+			}
+			if (overlay) continue;
+		}
 		if (enhancedWater && object->isKindOf(KINDOF_INERT) && object->isKindOf(KINDOF_IMMOBILE) &&
 			WaterFord::EnhancedWaterHelper(object->getTemplate()->getName().str())) continue;
 		const Coord3D &position=*object->getPosition();

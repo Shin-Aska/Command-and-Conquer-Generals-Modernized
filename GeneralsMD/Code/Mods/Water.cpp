@@ -50,11 +50,10 @@ std::string nameOf(View bytes)
     return end == View::npos ? std::string() : key(std::string(bytes.substr(0,end)));
 }
 
-bool isTexture(const std::string &file, View stem)
+bool textureFile(View file)
 {
     const auto dot = file.find_last_of('.');
-    return dot != file.npos && View(file).substr(0,dot) == stem &&
-           (View(file).substr(dot) == ".tga" || View(file).substr(dot) == ".dds");
+    return dot != file.npos && (file.substr(dot) == ".tga" || file.substr(dot) == ".dds");
 }
 
 bool surfaceQuad(View mesh, const W3dMeshHeader3Struct &header)
@@ -101,6 +100,7 @@ WaterOverlay identify(const std::string &name, View bytes)
 
     WaterOverlay overlay;
     bool water = false;
+    bool projected = false;
     for (unsigned i = 0; i < passes.size(); ++i) {
         uint32_t material;
         W3dVertexMaterialStruct vertex;
@@ -116,17 +116,18 @@ WaterOverlay identify(const std::string &name, View bytes)
             if (texture[j].empty()) return {};
             water |= texture[j].find("water") != std::string::npos || texture[j].find("ocean") != std::string::npos;
         }
-        // Match the projected surface pass by material and texture bindings,
-        // independent of the archive, model name and order of the passes.
-        if (passes.size() > 1 &&
+        // A screen-mapped second texture on a bump-mapped water quad covers the
+        // same surface as Modern water. Do not infer that from EnvBump alone:
+        // buildings, lava and waterfalls can use it too.
+        if (stages.size() == 2 &&
             (vertex.Attributes & W3DVERTMAT_STAGE0_MAPPING_MASK) == W3DVERTMAT_STAGE0_MAPPING_BUMPENV &&
             (vertex.Attributes & W3DVERTMAT_STAGE1_MAPPING_MASK) == W3DVERTMAT_STAGE1_MAPPING_SCREEN &&
-            isTexture(texture[0],"waterreflection2") && isTexture(texture[1],"watersurfacebubbles02"))
-            overlay.streaks |= static_cast<unsigned char>(1u << i);
+            textureFile(texture[0]) && textureFile(texture[1]))
+            projected = true;
     }
-    if (!overlay.streaks && !(reflection && water)) return {};
+    if (!water || !(reflection || (projected && passes.size() > 1))) return {};
     overlay.layers = info.PassCount;
-    overlay.replaceModern = overlay.streaks != 0 || isReduxWaterOverlay(name.c_str());
+    overlay.replaceModern = projected || isReduxWaterOverlay(name.c_str());
     return overlay;
 }
 } // namespace
@@ -194,12 +195,19 @@ WaterOverlay Mount::waterModel(const char *model) const
     return found == waterModels.end() ? WaterOverlay{} : found->second;
 }
 
+bool Mount::hideWaterModel(const char *model, bool modern) const
+{
+    if (water == WaterRendering::Preserve || (water == WaterRendering::Automatic && !modern)) return false;
+    // Retain the known-package fallback for variants outside the bounded art scan.
+    if (replaceWaterOverlays(modern) && isReduxWaterOverlay(model)) return true;
+    return !waterModels.empty() && waterModel(model).hide(water,modern);
+}
+
 WaterOverlay Mount::waterSummary() const
 {
     WaterOverlay summary;
     for (const auto &item : waterModels) {
         summary.layers = (std::max)(summary.layers,item.second.layers);
-        summary.streaks |= item.second.streaks;
         summary.replaceModern |= item.second.replaceModern;
     }
     return summary;

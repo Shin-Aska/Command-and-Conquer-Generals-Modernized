@@ -2343,27 +2343,43 @@ void reflectionEffects(const fs::path &root)
     const auto off = WaterRendering::DisableReflections;
     const auto keep = WaterRendering::Preserve;
     const auto overlay = mod.waterModel("OceanFX");
-    expect(!mod.reduxArt && overlay.layers == 3 && inspectWater(input).streaks == 2 &&
+    expect(!mod.reduxArt && overlay.layers == 3 && inspectWater(input).replaceModern &&
            !mod.waterModel("OceanFxHull").layers && !mod.waterModel(nullptr).layers,
            "Did not recognize a repackaged reflection surface by its materials.");
-    expect(!overlay.hide(automatic,false) && overlay.hiddenPasses(automatic,false) == 2 &&
-           overlay.hide(automatic,true),"Automatic must retain the Classic surface and sky passes.");
+    expect(!mod.hideWaterModel("OceanFx",false) && mod.hideWaterModel("OceanFx",true) &&
+           !mod.hideWaterModel("OceanFxHull",true),"Only Modern replaces a projected reflection plane.");
     for (bool modern : {false,true})
-        expect(!overlay.hide(keep,modern) && !overlay.hiddenPasses(keep,modern) &&
+        expect(!overlay.hide(keep,modern) &&
                overlay.hide(off,modern) && !WaterOverlay{}.hide(off,modern),
                "Incorrect water setting for the selected style.");
     const auto loose = input/"Art/W3D/OceanFx.w3d";
     put(loose,waterSurface(true));
-    expect(inspect(input).waterSummary().streaks == 4 && inspectWater(input).streaks == 4,
-           "The loose model's bindings must determine which pass to skip.");
+    expect(inspect(input).waterSummary().replaceModern && inspectWater(input).replaceModern,
+           "Reflection detection must be independent of material pass order.");
+    auto renamed = data;
+    renamed.replace(renamed.find("WaterReflection2.DDS"),20,"RippleHeightMap1.tga");
+    renamed.replace(renamed.find("watersurfacebubbles02.tga"),25,"cloud-reflection-haze.tga");
+    renamed.replace(renamed.find("REFLECTION"),10,"FLAT_PLANE");
+    put(loose,renamed);
+    auto generic = inspect(input);
+    expect(generic.hideWaterModel("oceanfx",true) && !generic.hideWaterModel("oceanfx",false),
+           "A renamed water material needs no package or texture whitelist.");
+    generic.water = keep;
+    expect(!generic.hideWaterModel("oceanfx",true),"Preserve must restore the mod surface.");
+    generic.water = off;
+    expect(generic.hideWaterModel("oceanfx",false),"Manual disable applies to Classic too.");
+    renamed.replace(renamed.find("water06"),7,"lava_06");
+    renamed.replace(renamed.find("waterripples"),12,"molten_stone");
+    put(loose,renamed);
+    expect(!inspectWater(input).layers,"A non-water EnvBump quad must stay visible.");
     put(loose,waterSurface(false,0x120400));
     const auto unknown = inspectWater(input);
-    expect(unknown.layers == 3 && !unknown.streaks && !unknown.hide(automatic,true) && unknown.hide(off,false),
+    expect(unknown.layers == 3 && !unknown.replaceModern && !unknown.hide(automatic,true) && unknown.hide(off,false),
            "A different projection is opt-in only.");
     auto different = data;
     different.replace(different.find("WaterReflection2.DDS"),20,"WaterReflection2.xyz");
     put(loose,different);
-    expect(!inspectWater(input).streaks,"A shared bubbles texture is not sufficient to hide a layer.");
+    expect(!inspectWater(input).replaceModern,"A shared bubbles texture is not sufficient to hide a layer.");
     Mount art;
     art.members["art/textures/effect.tga"] = 0;
     expect(art.preferTga("Effect.TGA","English") && !art.preferTga("effect.dds","English") &&

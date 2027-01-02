@@ -3074,15 +3074,11 @@ GUI:ModsWaterLayers
 END
 
 GUI:ModsWaterAutoHelp
-"Automatically fix known conflicts for the selected water style."
-END
-
-GUI:ModsWaterStreakHelp
-"Classic removes white streaks and keeps ship wakes. Modern replaces the overlay."
+"Keep Classic effects and avoid duplicate reflections on Modern water."
 END
 
 GUI:ModsWaterModernHelp
-"Classic keeps the mod's reflections. Modern replaces the extra layers."
+"Classic keeps all layers. Modern replaces overlapping reflections."
 END
 
 GUI:ModsWaterUnchanged

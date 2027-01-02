@@ -24,14 +24,10 @@ enum class ModFamily {
 // surface are alternatives, not additional layers in the compatibility UI.
 struct WaterOverlay {
     unsigned layers = 0;
-    unsigned char streaks = 0; // material passes that project white bands
     bool replaceModern = false;
     bool hide(WaterRendering mode, bool modern) const {
         return layers && (mode == WaterRendering::DisableReflections ||
                           (mode == WaterRendering::Automatic && modern && replaceModern));
-    }
-    unsigned char hiddenPasses(WaterRendering mode, bool modern) const {
-        return mode == WaterRendering::Automatic && !modern ? streaks : 0;
     }
 };
 struct Mod {
@@ -105,6 +101,7 @@ struct Mount {
     void indexWaterModel(const std::string &name, const std::vector<unsigned char> &bytes);
     WaterOverlay waterModel(const char *model) const;
     WaterOverlay waterSummary() const;
+    bool hideWaterModel(const char *model, bool modern) const;
     bool replaceWaterOverlays(bool modern) const {
         return reduxArt && (water == WaterRendering::DisableReflections ||
                             (modern && water == WaterRendering::Automatic));

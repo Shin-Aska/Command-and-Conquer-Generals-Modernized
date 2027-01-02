@@ -729,24 +729,6 @@ static inline void prefetchAhead(RefRenderObjListIterator it)
 	SCENE_PREFETCH(obj + 100);
 }
 
-// The model's base passes are shared by all instances. Filter the identified
-// surface on the instance only, including when Preserve restores it live.
-static void setWaterPasses(RenderObjClass *model, unsigned char hidden)
-{
-	if (model->Class_ID() == RenderObjClass::CLASSID_MESH) {
-		static_cast<MeshClass *>(model)->Set_Hidden_Material_Passes(hidden);
-	} else if (model->Class_ID() == RenderObjClass::CLASSID_HLOD) {
-		auto *hlod = static_cast<HLodClass *>(model);
-		for (Int lod = 0; lod < hlod->Get_LOD_Count(); ++lod) {
-			for (Int i = 0; i < hlod->Get_Lod_Model_Count(lod); ++i) {
-				auto *part = hlod->Peek_Lod_Model(lod,i);
-				if (part && part->Class_ID() == RenderObjClass::CLASSID_MESH)
-					static_cast<MeshClass *>(part)->Set_Hidden_Material_Passes(hidden);
-			}
-		}
-	}
-}
-
 //=============================================================================
 // RTS3DScene::Visibility_Check
 //=============================================================================
@@ -774,7 +756,6 @@ void RTS3DScene::Visibility_Check(CameraClass * camera)
 	// or hidden flags. Keep the mod clouds if the Modern cloud bake failed.
 	const auto &mod = Mods::current();
 	const bool modernWater = TheWaterRenderObj && TheWaterRenderObj->usesModernMapWater();
-	const bool replaceWater = mod.replaceWaterOverlays(modernWater);
 	const bool replaceClouds = mod.replaceCloudOverlays(
 		!TheGlobalData->m_classicGraphics && CloudMapTerrainTextureClass::tilesPerRepeat() > 1);
 	const auto replacedOverlay = [=,&mod](RenderObjClass *model) {
@@ -782,12 +763,7 @@ void RTS3DScene::Visibility_Check(CameraClass * camera)
 		if (modernWater && mod.water != Mods::WaterRendering::Preserve &&
 			TheWaterRenderObj->replacesFordReflection(model)) return true;
 		if (replaceClouds && Mods::isReduxCloudOverlay(model->Get_Name())) return true;
-		if (replaceWater && Mods::isReduxWaterOverlay(model->Get_Name())) return true;
-		if (mod.waterModels.empty()) return false;
-		const auto surface = mod.waterModel(model->Get_Name());
-		if (surface.hide(mod.water,modernWater)) return true;
-		if (surface.streaks) setWaterPasses(model,surface.hiddenPasses(mod.water,modernWater));
-		return false;
+		return mod.hideWaterModel(model->Get_Name(),modernWater);
 	};
 
 	Int currentFrame=0;

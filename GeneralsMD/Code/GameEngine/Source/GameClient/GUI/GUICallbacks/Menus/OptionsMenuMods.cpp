@@ -235,8 +235,7 @@ void showEffects()
     const char *help = "GUI:ModsWaterAutoHelp";
     if (mode == Mods::WaterRendering::Preserve) help = "GUI:ModsWaterKeepHelp";
     else if (mode == Mods::WaterRendering::DisableReflections) help = "GUI:ModsWaterDisableHelp";
-    else if (detected) help = detected->streaks ? "GUI:ModsWaterStreakHelp" :
-        detected->replaceModern ? "GUI:ModsWaterModernHelp" : "GUI:ModsWaterUnchanged";
+    else if (detected) help = detected->replaceModern ? "GUI:ModsWaterModernHelp" : "GUI:ModsWaterUnchanged";
     GadgetStaticTextSetText(waterHelp,TheGameText->fetch(help));
     GadgetStaticTextSetText(cloudHelp,TheGameText->fetch(cloudRendering() == Mods::CloudRendering::Preserve ?
         "GUI:ModsCloudKeepHelp" : "GUI:ModsCloudAutoHelp"));
