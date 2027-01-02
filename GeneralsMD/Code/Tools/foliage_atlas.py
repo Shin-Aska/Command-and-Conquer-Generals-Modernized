@@ -5,8 +5,8 @@
 
 The atlas is 1024x2048 RGBA, 8 rows x 4 cells of 256x256, straight alpha.  The preview is the atlas
 alpha-tested at 0.5 over a ground, the 64 and 32 px-per-cell mips, the rock and bark cells on lit
-spheres and cylinders, the canopies on domes, a grove floor, a scattered field and firs of twelve
-tent-folded whorl cards.
+spheres and cylinders, the canopies on domes, a grove floor, a scattered field and low junipers
+on snow.
 
 Cells (index = row * 4 + column):
     0 short green clump   1 tall green clump   2 wide green spread   3 sparse green mix
@@ -16,11 +16,10 @@ Cells (index = row * 4 + column):
     16 green canopy, top  17 dry canopy, top   18 fern               19 young fir
     20 leaf litter, top   21 needle litter, top  22 mossy log, top   23 sawn stump
     24 dead-wood bark     25 empty             26 empty             27 empty
-    28 empty              29 empty             30 fir top tuft       31 frosted fir whorl, top
+    28 empty              29 empty             30 snowy juniper tip  31 snowy juniper spray, top
 
 Cells 0-10, 18, 19, 23 and 30 root at the bottom centre of the cell; 11, 15-17 and 20-22 are
-centred and seen from above; 31 fills the cell corner to corner from above (the mesh folds it
-along a diagonal, one card per tier of a fir).  Cells
+centred and seen from above. Cell 31 slopes down from the crown toward the outer tips. Cells
 12-14 and 24 are opaque surfaces for meshes: the whole cell minus the margin, tileable over that
 248 px square, no lighting but a little darkening in cracks.  Everything stays 4 px clear of the
 cell edges.  Blades, twigs and needles are at least 2 px wide at 256.  Fully transparent pixels
@@ -978,7 +977,7 @@ def paint_forest(idx):
     return finish_alpha_cell(px, rng)
 
 
-# ---------------------------------------------------------------- row 6: dead wood and snowy firs
+# ---------------------------------------------------------------- row 6: dead wood
 
 BLEACHED = [hexc('#5e5850'), hexc('#9b968b'), hexc('#c8c2b6')]
 
@@ -1019,10 +1018,10 @@ def paint_row6(idx):
     return cell
 
 
-# ---------------------------------------------------------------- row 7: fir branch cards
+# ---------------------------------------------------------------- row 7: snow shrub cards
 
-FIR = [hexc('#212c0a'), hexc('#5f6e1f'), hexc('#bccd4c')]   # dark olive-green to bright yellow-green
-FROST = [hexc('#c9c1cf'), hexc('#aca5b9')]                  # grey-lilac frost speckle
+JUNIPER = [hexc('#1a2b23'), hexc('#405440'), hexc('#7c906c')]
+SNOW = [hexc('#98a8bb'), hexc('#d1dbe4'), hexc('#f7f9fa')]
 
 
 def lerp3v(stops, t):
@@ -1038,9 +1037,8 @@ def soft_noise(rng, scale):
     return (a - a.mean()) / a.std()
 
 
-def needle_cluster(rng, lumps, sticks, frost_up, rim=None, frost_base=0.06):
-    """Retail-style needle mass: a union of lumpy ellipses, a ragged noisy outline, small holes,
-    short diagonal needle streaks in a high-contrast olive mottle, frost speckle over all of it.
+def needle_cluster(rng, lumps, sticks, rim=None):
+    """Clumps of needles with snow resting on their upper surfaces.
     lumps: (cx, cy, rx, ry, angle).  sticks: capsules drawn under the needles.  rim: 0..1 per pixel,
     where 1 is the outside of the card (more holes, rougher edge)."""
     xx, yy = grid()
@@ -1055,7 +1053,9 @@ def needle_cluster(rng, lumps, sticks, frost_up, rim=None, frost_base=0.06):
         best = np.where(m, f, best)
         nx = np.where(m, u * ca - v * sa, nx)
         ny = np.where(m, u * sa + v * ca, ny)
-    rim = np.zeros((CELL, CELL)) if rim is None else rim
+    upright = rim is None
+    if upright:
+        rim = np.zeros((CELL, CELL))
     val = best + (0.25 + 0.25 * rim) * soft_noise(rng, 7) + (0.3 + 0.2 * rim) * soft_noise(rng, 1.6)
     holes = soft_noise(rng, 1.6) > 1.6 - 1.3 * rim
     a = smoothstep(-0.06, 0.06, val) * ~holes
@@ -1067,13 +1067,18 @@ def needle_cluster(rng, lumps, sticks, frost_up, rim=None, frost_base=0.06):
     streak = np.where(soft_noise(rng, 9) > 0, s1, s2)
     # lump domes only lean the light a little, or the clump reads as a string of beads
     t = np.clip(0.3 + 0.28 * shade + 0.36 * streak + 0.1 * np.clip(best, 0, 1) + 0.1 * soft_noise(rng, 14), 0, 1)
-    col = lerp3v(FIR, t)
-    p = frost_base + frost_up * 0.16 * np.clip(-ny, 0, 1) + 0.06 * shade + 0.14 * rim
-    coarse = np.asarray(Image.fromarray(rng.uniform(0, 1, (CELL // 2, CELL // 2)).astype(np.float32))
-                        .resize((CELL, CELL), Image.NEAREST))
-    frost = (coarse < p) | (rng.uniform(0, 1, (CELL, CELL)) < p * 0.5)
-    fcol = np.where((rng.uniform(0, 1, (CELL, CELL)) < 0.5)[..., None], FROST[0], FROST[1])
-    col = np.where(frost[..., None], fcol * (0.85 + 0.2 * shade)[..., None], col)
+    needles = lerp3v(JUNIPER, t)
+    # Keep the drifts broad enough to survive the mip levels at gameplay zoom.
+    # Shoots carry snow on their upper lips and tips. The crown catches more
+    # on top, leaving dark needles visible around the edges of each spray.
+    if upright:
+        exposure = .50 * nz - .55 * ny + .42 * (.5 - yy / CELL)
+    else:
+        exposure = .69 * nz - .24 * ny - .15 * rim
+    drift = .22 * soft_noise(rng, 26) + .11 * soft_noise(rng, 6) + .08 * streak
+    cover = smoothstep(.34, .58, exposure + drift)[..., None]
+    snow = lerp3v(SNOW, np.clip(.19 + .68 * shade + .12 * nz + .06 * streak, 0, 1))
+    col = needles + (snow - needles) * cover
     sa = np.zeros((CELL, CELL))
     for p0, p1, r0, r1 in sticks:
         d, _, _ = capsule(xx, yy, p0, p1, r0, r1)
@@ -1086,7 +1091,7 @@ def needle_cluster(rng, lumps, sticks, frost_up, rim=None, frost_base=0.06):
     return np.concatenate([np.clip(rgb / 255, 0, 1), alpha[..., None]], -1)
 
 
-def fir_crown(rng):
+def juniper_tip(rng):
     """Cell 30: the top tuft, side view, bottom-rooted: a blunt ragged lumpy cone of needles."""
     cx, base, top = CELL / 2, ROOT_Y - 6, MARGIN + 24
     lumps = []
@@ -1099,38 +1104,42 @@ def fir_crown(rng):
         lumps.append((cx + rng.normal(0, 6), top + rng.uniform(-4, 8), rng.uniform(9, 13), rng.uniform(8, 11),
                       rng.uniform(-0.5, 0.5)))
     sticks = [(np.array([cx, base + 5.0]), np.array([cx, top + 10.0]), 3.0, 1.3)]
-    return needle_cluster(rng, lumps, sticks, frost_up=1.0, frost_base=0.1)
+    return needle_cluster(rng, lumps, sticks)
 
 
-def fir_whorl(rng):
-    """Cell 31, the fir itself: one tier seen from above, needle sprays radiating from the trunk to
-    the cell's corners (the mesh folds the card along a diagonal and those tips droop), dense in the
-    middle, ragged and gappy toward the rim."""
-    c = CELL / 2
-    lumps, sticks = [(c, c, 26, 26, 0.0)], [(np.array([c, c]), np.array([c + 1.0, c]), 5.0, 5.0)]
-    for j in range(13):
-        th = j * 2 * np.pi / 13 + rng.normal(0, 0.08)
-        d = np.array([np.cos(th), np.sin(th)])
-        R = (CELL / 2 - MARGIN - 7) / max(abs(d[0]), abs(d[1])) * rng.uniform(0.84, 0.97)
-        r = 20.0
-        while r < R - 6:
-            q = c + d * r
-            w = 10 * (1 - 0.55 * r / R) + 3.5
-            lumps.append((q[0], q[1], 21, w * rng.uniform(0.75, 1.05), th + rng.normal(0, 0.12)))
-            if rng.uniform() < 0.5:   # a side spray
-                b = th + rng.choice([-1, 1]) * rng.uniform(0.35, 0.6)
-                e = q + np.array([np.cos(b), np.sin(b)]) * w * 1.3
-                lumps.append((e[0], e[1], 14, w * 0.55, b))
-            r += rng.uniform(11, 15)
-        sticks.append((np.array([c, c]), c + d * R * 0.85, 2.2, 1.2))
+def juniper_spray(rng):
+    """Cell 31: one arching bough, with uneven forks on both sides.
+    The mesh overlaps four of these, sloping down from the centre of the shrub."""
+    lumps, sticks = [], []
+    def branch(start, end, width):
+        start, end = np.array(start), np.array(end)
+        delta = end - start
+        angle = np.arctan2(delta[1], delta[0])
+        sticks.append((start, end, .16 * width, 1.2))
+        for i, t in enumerate(np.linspace(0, 1, int(np.linalg.norm(delta) / 10) + 1)):
+            x, y = start + t * delta
+            w = width * (1 - .55 * t)
+            lumps.append((x, y, w * 1.4, w, angle + rng.normal(0, .15)))
+            # Offset alternating side shoots so the snow settles in broken shelves.
+            a = angle + (-1 if i % 2 else 1) * rng.uniform(.52, .95)
+            length = w * rng.uniform(1.1, 1.9)
+            lumps.append((x + length * np.cos(a), y + length * np.sin(a), w, .58 * w, a))
+
+    branch((125, 37), (142, 231), 20)
+    for side in (-1, 1):
+        for i in range(4):
+            y = 36 + i * 41 + rng.uniform(-12, 12)
+            x = 125 + .09 * (y - 37)
+            reach = (104 - 4 * i ** 2) * rng.uniform(.72, 1.05)
+            branch((x, y), (x + side * reach, y + rng.uniform(31, 76)), rng.uniform(14, 20))
     xx, yy = grid()
-    rim = np.clip((np.hypot(xx - c, yy - c) - 45) / 115, 0, 1)
-    return needle_cluster(rng, lumps, sticks, frost_up=0.0, rim=rim, frost_base=0.1)
+    rim = np.clip((np.hypot(xx - 128, yy - 128) - 58) / 95, 0, 1)
+    return needle_cluster(rng, lumps, sticks, rim)
 
 
 def paint_row7(idx):
     rng = np.random.default_rng(SEED + 1000 + idx)
-    return fir_crown(rng) if idx == 30 else fir_whorl(rng)
+    return juniper_tip(rng) if idx == 30 else juniper_spray(rng)
 
 
 ROWS = 8
@@ -1153,7 +1162,7 @@ def build():
         if idx >= 8:
             cell = (paint_extra(idx) if idx < 16 else paint_forest(idx) if idx < 24
                     else paint_row6(idx) if idx < 28 else paint_row7(idx))
-            if idx in (8, 9, 10, 16, 17, 18, 19, 30, 31):
+            if idx in (8, 9, 10, 16, 17, 18, 19):
                 plant_pigment(cell, idx)
             m = MARGIN
             a = cell[..., 3]
@@ -1267,72 +1276,54 @@ def row6(out, atlas, y0):
     cylinder(out, cells64[24][1:-1, 1:-1].astype(float), 160, y0 + 370, 24, 80)
 
 
-def card(dst, cell, x, y, w, h, flip=False):
-    """An alpha-tested card resized to w x h with its top left at x, y (clipped to dst)."""
-    im = Image.fromarray(cell).resize((max(1, int(w)), max(1, int(h))), Image.BILINEAR)
-    if flip:
-        im = im.transpose(Image.FLIP_LEFT_RIGHT)
-    a = np.asarray(im)
-    x, y = int(x), int(y)
-    x0, y0 = max(x, 0), max(y, 0)
-    x1, y1 = min(x + a.shape[1], dst.shape[1]), min(y + a.shape[0], dst.shape[0])
-    if x1 > x0 and y1 > y0:
-        over_tested(dst[y0:y1, x0:x1], a[y0 - y:y1 - y, x0 - x:x1 - x], 0, 0)
-
-
-def tent_fir(dst, cells, cx, base, H, rng, tiers=12, pitch=0.7):
-    """A fir the way the game builds it: a trunk in the bark cell (24), then per tier the whorl card
-    (31) folded along a diagonal like a tent so two corners droop 20-34 degrees, turned at random,
-    tapering linearly up the trunk, seen from an RTS pitch; the top tuft card (30) on top."""
-    m = max(1, cells[24].shape[0] * MARGIN // CELL)
-    tw = max(4, int(H * 0.05))
-    cylinder(dst, cells[24][m:-m, m:-m].astype(float), cx - tw // 2, base - int(H * 0.3), tw, int(H * 0.3))
-    tex = cells[31]
-    n = tex.shape[0]
-    L = np.array([-0.5, 0.35, 0.8])
-    L /= np.linalg.norm(L)
+def preview_juniper(dst, tip, spray, cx, base, size, yaw, pitch=.83):
+    """Approximate FoliagePlacement::snowShrubMesh with typical lengths and a fixed sun."""
     cp, sp = np.cos(pitch), np.sin(pitch)
-    for i in range(tiers):
-        f = i / (tiers - 1)
-        S = H * 0.4 * (1 - 0.82 * f)
-        yc = base - H * (0.16 + 0.7 * f)
-        yaw, k = rng.uniform(0, 2 * np.pi), np.tan(np.radians(rng.uniform(20, 34)))
-        g = int(max(64, 3 * S))
-        u, v = np.meshgrid(np.linspace(-1, 1, g), np.linspace(-1, 1, g))
-        d2 = (u - v) / np.sqrt(2)
-        X, Y, Z = u * S, v * S, -np.abs(d2) * S * k
-        cy, sy = np.cos(yaw), np.sin(yaw)
-        Xr, Yr = X * cy - Y * sy, X * sy + Y * cy
-        sx = (cx + Xr).astype(int)
-        syy = (yc - Z * cp + Yr * sp).astype(int)
-        depth = Yr * cp + Z * sp
-        s = np.sign(d2) * k / np.sqrt(2)          # the plane's normal before the turn: (s, -s, 1)
-        nrm = np.stack([s * cy + s * sy, s * sy - s * cy, np.ones_like(u)], -1)
-        nrm /= np.linalg.norm(nrm, axis=-1, keepdims=True)
-        lit = 0.55 + 0.5 * np.clip(nrm @ L, 0, 1)
-        ti = np.clip(((v + 1) / 2 * n).astype(int), 0, n - 1)
-        tj = np.clip(((u + 1) / 2 * n).astype(int), 0, n - 1)
-        texel = tex[ti, tj].astype(float)
-        ok = (texel[..., 3] >= 128) & (sx >= 0) & (sx < dst.shape[1]) & (syy >= 0) & (syy < dst.shape[0])
-        order = np.argsort(depth[ok], kind='stable')
-        dst[syy[ok][order], sx[ok][order]] = (texel[..., :3] * lit[..., None])[ok][order]
-    cw = H * 0.22
-    card(dst, cells[30], cx - cw / 2, base - H * 0.86 - cw * 0.85, cw, cw)
+    y, x = np.mgrid[-size*3//2:size, -size*5//4:size*5//4]
+    area = dst[base+y.min():base+y.max()+1, cx+x.min():cx+x.max()+1]
+    top = np.full(x.shape, -np.inf)
+    x, y = x / size, y / size
+
+    def paint(tex, angle, width, offset, height, reach, rise):
+        # Project the viewing ray onto the card. Its radial distance is
+        # offset + reach * t and its height is height + rise * t.
+        c, s = np.cos(angle), np.sin(angle)
+        slope = reach - s * rise * cp / sp
+        if abs(slope) < 1e-6:
+            return
+        t = (c * x + s * (y + height * cp) / sp - offset) / slope
+        z = height + rise * t
+        u = .5 + (-s * x + c * (y + z * cp) / sp) / width
+        v = (1. if tex is tip else .5) + t
+        mask = (u >= 0) & (u < 1) & (v >= 0) & (v < 1) & (z > top)
+        iy, ix = np.nonzero(mask)
+        px = tex[(v[mask] * len(tex)).astype(int), (u[mask] * len(tex)).astype(int)]
+        solid = px[:, 3] >= 128
+        iy, ix = iy[solid], ix[solid]
+        top[iy, ix] = z[iy, ix]
+        lit = (.72 if tex is tip else .92) - .10 * c - .06 * s
+        area[iy, ix] = px[solid, :3] * lit
+
+    for i in range(8):
+        paint(tip, yaw + i * np.pi / 4, 1., 0., 0., -.79, -.55)
+    for i in range(4):
+        paint(spray, yaw + 2 * i * np.pi / 3 + .38, 1.06,
+              .08 if i == 3 else .42, .78 if i == 3 else .48, 1.06, -.44)
 
 
 def row7(out, atlas, y0):
-    """The fir cards: the row itself, then firs of twelve tent-folded whorls built from the cards at
-    full size and from the 64 px mips, on snow."""
+    """The snow shrub cards and their silhouettes at three viewing distances."""
     out[y0:y0 + 760] = hexc('#dfe6ec')
     out[y0:y0 + 262] = hexc('#8d99a3')
-    over_tested(out, atlas[CELL * 7:CELL * 8], 0, y0 + 3)
-    full = dict(enumerate(cells_of(atlas[CELL * 6:CELL * 8], CELL, 2), 24))
-    small = dict(enumerate(cells_of(mip(atlas[CELL * 6:CELL * 8], 4), 64, 2), 24))
-    rng = np.random.default_rng(SEED + 7)
-    tent_fir(out, full, 300, y0 + 690, 400, rng)
-    tent_fir(out, small, 640, y0 + 745, 150, rng)
-    tent_fir(out, small, 800, y0 + 745, 110, rng)
-    tent_fir(out, small, 920, y0 + 745, 80, rng)
+    row = atlas[CELL * 7:CELL * 8]
+    over_tested(out, row, 0, y0 + 3)
+    for factor, x, y, size, yaw in [(1, 280, 551, 200, 2.8), (4, 670, 505, 84, .42), (8, 901, 550, 36, 2.7)]:
+        level = row if factor == 1 else mip(row, factor)
+        n = CELL // factor
+        if factor != 1:
+            over_tested(out, level[:, 2*n:], 48, y0 + (66 if factor == 4 else 166))
+        tip, spray = cells_of(level, n, 1)[2:]
+        preview_juniper(out, tip, spray, x, y0 + y, size, yaw)
 
 
 def cells_of(img, size, rows):

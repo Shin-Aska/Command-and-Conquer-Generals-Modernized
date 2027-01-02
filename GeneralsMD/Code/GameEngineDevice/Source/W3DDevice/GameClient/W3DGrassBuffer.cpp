@@ -106,9 +106,6 @@ static_assert(ROCK_VARIANTS == 8 && ROCK_CORNERS == 12, "W3DGrassBuffer::m_rockC
 #define LITTER_SHADE				0.7f		///< that colour's darkening
 #define LITTER_GREY					0.4f		///< and how much of its saturation it loses
 #define LOG_HALF						6.0f		///< the log lies corner to corner, so about seventeen long
-// Keep the lower shoots green and brighten the exposed sprays on snow.
-#define JUNIPER_GREEN				Vector3(.58f, .86f, 1.72f)
-#define JUNIPER_FROST				Vector3(.84f, .96f, 2.4f)
 #define BUSH_TINT						0.5f		///< how far a green bush takes the grass's hue under it
 #define BUSH_BRIGHT					1.12f		///< and how much brighter it is for it
 #define TWIG_HALF						3.5f		///< half the side of the flat card, at scale one
@@ -1770,7 +1767,7 @@ Bool W3DGrassBuffer::addPlantMesh(const TreeMesh &mesh, Real x, Real y, Real gro
 		atlasCorners(t.cell, u0, v0, u1, v1);
 		Vector3 normal(t.nx * c - t.ny * s, t.nx * s + t.ny * c, t.nz);
 		Real exposure;
-		UnsignedInt colour = lightRock(normal, t.cell == ATLAS_NEEDLE_TIP ? JUNIPER_GREEN : tint, 1.f, .8f, &exposure);
+		UnsignedInt colour = lightRock(normal, tint, 1.f, .8f, &exposure);
 		if (juniper && m_treeLighting) colour = canopy.colour(colour, t.z, exposure);
 		if (juniper && m_leafLighting)
 			colour = Leaves::weights(colour,t.z,sqrtf(t.x*t.x+t.y*t.y)*height,exposure,true);
@@ -2460,8 +2457,11 @@ void W3DGrassBuffer::buildChunk(Slot &slot, Int key)
 			const Real ground = m_terrain->getDrawnHeight(wx, wy);
 			const Real height = SNOW_SHRUB_HEIGHT * t.scale;
 			if (skipProp(ground, ground - PLANT_SINK + height)) continue;
+			// The atlas carries both the snow and the green underneath. Keep
+			// the map's light neutral on the snow, even on darker rock faces.
+			const Real light = whiteGround(cell) ? 1.f : .92f;
 			added = addPlantMesh(m_snowShrubs[variant % SNOW_SHRUB_VARIANTS], wx, wy, ground, t.yaw * 4.0f, height,
-				whiteGround(cell) ? JUNIPER_FROST : JUNIPER_GREEN, TRUE);
+				Vector3(light, light, light), TRUE);
 			break;
 		}
 		case PIECE_LOG:
