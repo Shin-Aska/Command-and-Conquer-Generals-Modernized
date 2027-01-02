@@ -165,6 +165,9 @@ public:
 	MeshModelClass & operator = (const MeshModelClass & that);
 	void							Reset(int polycount,int vertcount,int passcount);
 	void							Register_For_Rendering();
+	// First come the paired faces, then the other original faces, then
+	// their reverses. Tree batches use just the original face count.
+	MeshModelClass *Leaf_Draw_Model(int *pairedFaces=nullptr);
 	void							Shadow_Render(SpecialRenderInfoClass & rinfo,const Matrix3D & tm,const HTreeClass * htree);	
 
 	/////////////////////////////////////////////////////////////////////////////////////
@@ -355,11 +358,14 @@ protected:
 	int														ShadowCasterGroup;
 
 	MeshModelClass *CanopyModel = nullptr;
+	MeshModelClass *LeafModel = nullptr;
 	bool CanopyChecked = false;
+	int PairedLeafFaces = -1; // negative until checked
 	struct DetailData;
 	DetailData *Detail = nullptr;
 	unsigned long long SkinSourceId = 0;
 	void Discard_Detail();
+	MeshModelClass *Build_Leaf_Model();
 	MeshModelClass *New_Draw_Copy(int triangles, int vertices);
 	MeshModelClass *Build_Detail(unsigned level, bool dynamic);
 

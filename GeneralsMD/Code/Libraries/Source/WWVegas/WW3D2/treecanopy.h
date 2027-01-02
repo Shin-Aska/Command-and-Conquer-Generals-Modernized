@@ -26,4 +26,9 @@ bool hasEmbeddedTrees(std::string_view model);
 const char *embeddedProfile(std::string_view model, std::string_view mesh, std::string_view texture);
 bool build(std::string_view name, const Mesh &source, Mesh &out, bool hasCutoutMask=true);
 bool buildPalm(const Mesh &source, const Mesh *coarse, Mesh &out);
+// Prepare a culled draw for animated leaves. Returns zero without changing
+// the mesh, or the number of paired triangles at the start of the face list.
+// Each pair is two front triangles followed by their reverses. The remaining
+// original faces come next, then their reverses for two-sided rendering.
+unsigned buildMovingLeaves(Mesh &mesh);
 }

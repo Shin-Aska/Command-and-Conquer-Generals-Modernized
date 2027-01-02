@@ -45,7 +45,9 @@ unsigned long long MeshModelClass::Skin_Source_Id()
 void MeshModelClass::Discard_Detail()
 {
 	REF_PTR_RELEASE(CanopyModel);
+	REF_PTR_RELEASE(LeafModel);
 	CanopyChecked=false;
+	PairedLeafFaces=-1;
 	SkinSourceId = 0;
 	delete Detail;
 	Detail=nullptr;
@@ -325,7 +327,19 @@ void MeshClass::Select_Detail(float pixelsPerUnit,int quality)
 	}
 }
 
-MeshModelClass *MeshClass::Peek_Draw_Model() const
+MeshModelClass *MeshClass::Peek_Draw_Model(const RenderInfoClass *submission) const
+{
+	auto *model=Peek_Detail_Model();
+	// Render selects the mesh before Take_Draw_Effect stores the submission.
+	// Queued draws must subsequently select the same mesh from the stored tag.
+	const unsigned effect=submission ? submission->drawEffect : m_drawEffect;
+	if ((effect==DRAW_EFFECT_TREE_LEAVES || effect==DRAW_EFFECT_TREE_BOTH) && model &&
+		(submission ? submission->drawEffectParameters[3] : m_drawEffectParameters[3])>=0.f && !Is_Morphing())
+		return model->Leaf_Draw_Model();
+	return model;
+}
+
+MeshModelClass *MeshClass::Peek_Detail_Model() const
 {
 	if (CanopyPart && CanopiesEnabled && Model && Model->CanopyModel) return Model->CanopyModel;
 	if (DetailPosition<=0 || !Model || !Model->Detail || !AutoMeshLOD::enabled()) return Model;

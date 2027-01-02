@@ -342,6 +342,7 @@ private:
 	Int			m_textureHeight;				///<Width in pixels m_treeTexture;
 	Int			m_curNumTreeVertices[MAX_BUFFERS]; ///<Number of vertices used in m_vertexTree.
 	Int			m_curNumTreeIndices[MAX_BUFFERS];	///<Number of indices used in b_indexTree;
+	Int m_pairedLeafIndices[MAX_BUFFERS]{};	///< tail of each buffer using backface culling
 	TTree	m_trees[MAX_TREES];			///< The tree buffer.  All trees are stored here.
 	Int			m_numTrees;						///< Number of trees in m_trees.
 	Bool		m_anythingChanged;	///< Set to true if visibility or sorting changed.
@@ -370,6 +371,7 @@ private:
 	Bool m_varietyBaked = FALSE;	///< the buffers hold the GroundFoliage option's scale and colour jitter
 	Bool m_enhancedTreesBaked = FALSE;	///< canopy lighting in the current tree buffers
 	Bool m_leavesBaked = FALSE;			///< leaf weights and colour variation in the current tree buffers
+	Bool m_leafMotionBaked = FALSE;
 	Bool m_alwaysVisible = FALSE;	///< setAlwaysVisible
 	Int m_alwaysVisibleTrees = -1;	///< the tree count cull last made all visible at
 	Int m_alwaysCasters = 0;	///< of those, the types that ask for a shadow

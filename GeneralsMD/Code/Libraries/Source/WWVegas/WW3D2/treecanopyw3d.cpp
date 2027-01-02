@@ -1,6 +1,7 @@
 // Copyright 2026 Generals Modernized contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "treecanopy.h"
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -79,6 +80,58 @@ MeshModelClass *MeshClass::Build_Tree_Canopy(const char *name, const unsigned ch
 		const auto &f=out.faces[i];
 		tri[i].I=f[0]; tri[i].J=f[1]; tri[i].K=f[2];
 	}
+	return copy;
+}
+
+// Cache misses too. Picking, attachment points and file data stay on the source.
+MeshModelClass *MeshModelClass::Leaf_Draw_Model(int *pairedFaces)
+{
+	if (PairedLeafFaces<0) {
+		PairedLeafFaces=0;
+		LeafModel=Build_Leaf_Model();
+	}
+	if (pairedFaces) *pairedFaces=PairedLeafFaces;
+	return LeafModel ? LeafModel : this;
+}
+
+MeshModelClass *MeshModelClass::Build_Leaf_Model()
+{
+	if (!Get_Flag(TWO_SIDED) || Get_Flag(SORT) || Get_Sort_Level()!=SORT_LEVEL_NONE ||
+		AlternateMatDesc || Get_Gap_Filler() || Get_Pass_Count()!=1 || Has_Shader_Array(0)) return nullptr;
+	auto shader=Get_Single_Shader();
+	if (shader.Get_Alpha_Test()!=ShaderClass::ALPHATEST_ENABLE ||
+		shader.Get_Cull_Mode()!=ShaderClass::CULL_MODE_DISABLE ||
+		shader.Get_Depth_Mask()!=ShaderClass::DEPTH_WRITE_ENABLE ||
+		shader.Get_Src_Blend_Func()!=ShaderClass::SRCBLEND_ONE ||
+		shader.Get_Dst_Blend_Func()!=ShaderClass::DSTBLEND_ZERO) return nullptr;
+
+	TreeCanopy::Mesh mesh;
+	if (!readTree(this,mesh,nullptr) || !Peek_Single_Texture() || !Peek_Single_Material()) return nullptr;
+	PairedLeafFaces=int(TreeCanopy::buildMovingLeaves(mesh));
+	if (!PairedLeafFaces) return nullptr;
+
+	const int nv=Get_Vertex_Count(), nt=int(mesh.faces.size());
+	auto *copy=New_Draw_Copy(nt,nv);
+	copy->Set_Flag(TWO_SIDED,false);
+	shader.Set_Cull_Mode(ShaderClass::CULL_MODE_ENABLE);
+	copy->Set_Single_Shader(shader);
+	auto *p=copy->Get_Vertex_Array();
+	for (int i=0; i<nv; ++i) {
+		const auto &v=mesh.vertices[i].p;
+		p[i].Set(v.x,v.y,v.z);
+	}
+	std::copy_n(Get_Vertex_Normal_Array(),nv,copy->get_vert_normals());
+	std::copy_n(Get_UV_Array_By_Index(0),nv,copy->CurMatDesc->Get_UV_Array_By_Index(0));
+	for (int k=0; k<2; ++k)
+		if (const auto *color=Get_Color_Array(k,false))
+			std::copy_n(color,nv,copy->Get_Color_Array(k));
+	auto *tri=copy->get_polys();
+	for (int i=0; i<nt; ++i) {
+		const auto &f=mesh.faces[i];
+		tri[i]=TriIndex(f[0],f[1],f[2]);
+	}
+	static const bool profile=std::getenv("ZH_TREE_PROFILE")!=nullptr;
+	if (profile) std::fprintf(stderr,"[leaf-cards] %s pairs=%d triangles=%d->%d\n",Get_Name(),PairedLeafFaces/4,Get_Polygon_Count(),nt);
 	return copy;
 }
 

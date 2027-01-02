@@ -40,6 +40,100 @@ bool same(const Mesh &a,const Mesh &b)
 	}
 	return true;
 }
+
+Mesh pairedCards()
+{
+	Mesh m;
+	card(m,4,30,9,.15f,.55f,true);
+	card(m,4,30,9,.15f,.55f,true);
+	// A mirrored reverse side, with a tiny export error and the other diagonal.
+	for (unsigned i=0; i<8; ++i) {
+		m.vertices[i].normal={0,i<4 ? -1.f : 1.f,0};
+		if (i>=4) {
+			m.vertices[i].p.x*=-1;
+			m.vertices[i].p.y=.000002f;
+		}
+	}
+	return m;
+}
+}
+
+TEST(leaf_motion_unifies_only_the_matched_diagonal_and_keeps_both_sides)
+{
+	auto m=pairedCards();
+	card(m,2,10,18,.62f,.79f,false);
+	std::swap(m.faces[1],m.faces[4]); // a trunk triangle between the two halves
+	std::rotate(m.faces[2].begin(),m.faces[2].begin()+1,m.faces[2].end());
+	auto expected=m;
+	for (unsigned i=4; i<8; ++i) expected.vertices[i].p.y=0;
+	expected.faces={{0,1,2},{0,2,3},{5,7,4},{5,6,7},
+		{8,9,10},{8,10,11},{8,10,9},{8,11,10}};
+	CHECK_EQ(buildMovingLeaves(m),4u);
+	CHECK(same(m,expected));
+	CHECK_EQ(buildMovingLeaves(m),0u);
+	CHECK(same(m,expected));
+}
+
+TEST(leaf_motion_handles_separate_pairs_and_either_winding_first)
+{
+	auto m=pairedCards(), other=pairedCards();
+	for (auto v : other.vertices) {
+		v.p.z+=20.f;
+		m.vertices.push_back(v);
+	}
+	for (auto i : {3,2,1,0}) {
+		auto f=other.faces[i];
+		for (auto &v : f) v+=8;
+		m.faces.push_back(f);
+	}
+	CHECK_EQ(buildMovingLeaves(m),8u);
+	CHECK_EQ(m.faces.size(),8u);
+	if (m.faces.size()!=8) return;
+	for (unsigned f : {0u,1u,4u,5u}) for (unsigned k=0; k<3; ++k) {
+		const auto &v=m.vertices[m.faces[f][k]];
+		const auto &w=m.vertices[m.faces[f+2][(3-k)%3]];
+		CHECK(v.p.x==w.p.x && v.p.y==w.p.y && v.p.z==w.p.z);
+		CHECK(v.normal.y==-w.normal.y);
+	}
+}
+
+TEST(leaf_motion_leaves_aligned_cards_and_other_geometry_alone)
+{
+	const auto unchanged=[](Mesh m) {
+		const Mesh before=m;
+		return buildMovingLeaves(m)==0 && same(m,before);
+	};
+	CHECK(unchanged(tree()));
+	auto m=pairedCards();
+	m.faces[2]={5,7,4}; m.faces[3]={5,6,7};
+	CHECK(unchanged(m)); // already aligned
+	m=pairedCards();
+	for (unsigned i=4; i<8; ++i) m.vertices[i].p.y+=.001f;
+	CHECK(unchanged(m)); // deliberately separated
+	m=pairedCards();
+	for (unsigned i=4; i<8; ++i) m.vertices[i].u+=.02f;
+	CHECK(unchanged(m)); // same shape, different atlas patch
+	m=pairedCards(); m.vertices[0].u=m.vertices[4].u=.21f;
+	CHECK(unchanged(m)); // same patch, but a diagonal change would distort it
+	m=pairedCards();
+	for (auto &v : m.vertices) v.u=.5f;
+	CHECK(unchanged(m)); // collapsed UVs
+	m=pairedCards(); m.vertices[5].normal={1,1,0};
+	CHECK(unchanged(m));
+	m=pairedCards(); m.vertices[5].normal.y=-1;
+	CHECK(unchanged(m));
+	m=pairedCards(); m.vertices[6].color=0xff0000ffu;
+	CHECK(unchanged(m));
+	m=pairedCards(); m.vertices[0].p.y=m.vertices[5].p.y=.1f;
+	CHECK(unchanged(m)); // two deliberately folded cards
+	m=pairedCards(); m.faces.push_back({1,2,5});
+	CHECK(unchanged(m)); // attached to another surface
+	m=pairedCards(); card(m,4,30,9,.15f,.55f,true);
+	CHECK(unchanged(m)); // a stack of three
+	m=pairedCards(); m.faces[0][1]=99;
+	CHECK(unchanged(m));
+	m=pairedCards(); m.faces[0][1]=0;
+	CHECK(unchanged(m));
 }
 
 TEST(compact_tree_keeps_wood_and_is_stable_across_loads)

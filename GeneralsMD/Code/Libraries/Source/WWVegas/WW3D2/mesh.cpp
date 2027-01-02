@@ -675,11 +675,11 @@ static DX8FVFCategoryContainer * Peek_FVF_Container(DX8PolygonRendererList & ren
 
 void MeshClass::Render(RenderInfoClass & rinfo)
 {
-	MeshModelClass *drawModel = Peek_Draw_Model();
 	WWPROFILE("Mesh::Render");
 	if (Is_Not_Hidden_At_All() == false) {
 		return;
 	}
+	MeshModelClass *drawModel = Peek_Draw_Model(&rinfo);
 
 	/* A shadow pass draws matter, and a mesh that blends on its base pass without the artist's
 		 cast-shadow flag is light: a headlight's beam, a glow, a muzzle flash.  The stencil volumes

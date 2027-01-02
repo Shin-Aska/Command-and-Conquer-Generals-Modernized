@@ -787,7 +787,146 @@ bool palmFronds(const Mesh &src,const Mesh &coarse,Mesh &out)
 	}
 	return count==22;
 }
+
+constexpr float cardTolerance=1e-4f, uvTolerance=1e-5f;
+
+// The two triangles of an isolated card have two private corners and two
+// corners shared only with each other. Recover their boundary in winding
+// order, starting on the diagonal. The triangles need not be consecutive.
+struct Card {
+	unsigned first, second;
+	std::array<unsigned,4> corners;
+	int partner=-1;
+	unsigned offset=0;
+};
+
+std::vector<Card> isolatedCards(const Mesh &mesh)
+{
+	struct Use { unsigned count=0, sum=0; };
+	std::vector<Use> use(mesh.vertices.size());
+	for (unsigned i=0; i<mesh.faces.size(); ++i)
+		for (auto v : mesh.faces[i]) {
+			++use[v].count;
+			use[v].sum+=i;
+		}
+	std::vector<Card> out;
+	for (unsigned i=0; i<mesh.faces.size(); ++i) {
+		const auto &f=mesh.faces[i];
+		for (unsigned k=0; k<3; ++k) {
+			const auto a=f[k], b=f[(k+1)%3], c=f[(k+2)%3];
+			if (use[b].count!=1 || use[a].count!=2 || use[c].count!=2 || use[a].sum!=use[c].sum) continue;
+			// Each end of the diagonal occurs twice, so the sum identifies
+			// the other face without building an adjacency list.
+			const auto j=use[a].sum-i;
+			if (j<=i) continue;
+			const auto &g=mesh.faces[j];
+			for (unsigned t=0; t<3; ++t) {
+				const auto d=g[(t+2)%3];
+				if (g[t]==a && g[(t+1)%3]==c && use[d].count==1)
+					out.push_back({i,j,{a,b,c,d}});
+			}
+		}
+	}
+	return out;
+}
+
+float dot(Point a,Point b) { return a.x*b.x+a.y*b.y+a.z*b.z; }
+Point cross(Point a,Point b) { return {a.y*b.z-a.z*b.y,a.z*b.x-a.x*b.z,a.x*b.y-a.y*b.x}; }
+
+// Accept a flat, convex sheet and its reverse, including a mirrored atlas
+// patch. Crossing branches, separate layers and UV seams must stay distinct.
+bool sameLeaf(const Mesh &m,const Card &a,const Card &b)
+{
+	auto front=[&](unsigned k) -> const Vertex & { return m.vertices[a.corners[k%4]]; };
+	auto back=[&](unsigned k) -> const Vertex & { return m.vertices[b.corners[(a.offset+4-k)%4]]; };
+	const Point e1=front(1).p-front(0).p, e2=front(2).p-front(0).p, e3=front(3).p-front(0).p;
+	const Point plane=cross(e1,e2);
+	const float area=dot(plane,plane);
+	if (area<1e-10f) return false;
+	const Point n=unit(plane);
+	if (std::abs(dot(e3,n))>cardTolerance) return false;
+	for (unsigned k=0; k<4; ++k) {
+		const auto &v=front(k), &w=back(k);
+		if (dot(n,cross(front(k+1).p-v.p,front(k+2).p-v.p))<1e-5f ||
+			std::abs(dot(v.normal,v.normal)-1.f)>.002f || std::abs(dot(w.normal,w.normal)-1.f)>.002f ||
+			dot(v.normal,n)<.999f || dot(w.normal,n)>-.999f || v.color!=w.color) return false;
+	}
+	// Changing the back's diagonal must not warp its texture. Its fourth
+	// UV must lie on the same affine mapping as the other three corners.
+	const float s=dot(cross(e3,e2),plane)/area, t=dot(cross(e1,e3),plane)/area;
+	const auto &p=back(0), &q=back(1), &r=back(2), &w=back(3);
+	if (std::abs((q.u-p.u)*(r.v-p.v)-(q.v-p.v)*(r.u-p.u))<1e-8f ||
+		std::abs(p.u+s*(q.u-p.u)+t*(r.u-p.u)-w.u)>uvTolerance ||
+		std::abs(p.v+s*(q.v-p.v)+t*(r.v-p.v)-w.v)>uvTolerance) return false;
+	for (unsigned start=0; start<4; ++start) for (unsigned step : {1u,3u}) {
+		unsigned k=0;
+		for (; k<4; ++k) {
+			const auto &other=back((start+step*k)%4);
+			if (std::abs(front(k).u-other.u)>uvTolerance || std::abs(front(k).v-other.v)>uvTolerance) break;
+		}
+		if (k==4) return true;
+	}
+	return false;
+}
 } // namespace
+
+unsigned buildMovingLeaves(Mesh &mesh)
+{
+	if (mesh.vertices.size()<8 || mesh.faces.size()<4 || !valid(mesh)) return 0;
+	auto sheets=isolatedCards(mesh);
+	// Match all four corners before touching any positions. A stack of three
+	// or more sheets has no unambiguous front/back pairing.
+	for (int i=0; i<int(sheets.size()); ++i) for (int j=0; j<i; ++j) {
+		auto &a=sheets[i], &b=sheets[j];
+		for (unsigned offset=0; offset<4; ++offset) {
+			unsigned k=0;
+			for (; k<4; ++k) {
+				const Point delta=mesh.vertices[a.corners[k]].p-mesh.vertices[b.corners[(offset+4-k)%4]].p;
+				if (dot(delta,delta)>cardTolerance*cardTolerance) break;
+			}
+			if (k!=4) continue;
+			a.partner=a.partner==-1 ? j : -2;
+			b.partner=b.partner==-1 ? i : -2;
+			a.offset=b.offset=offset;
+		}
+	}
+	std::vector<std::array<unsigned,3>> faces;
+	std::vector<bool> paired;
+	for (int i=0; i<int(sheets.size()); ++i) {
+		const auto &a=sheets[i];
+		// An even offset already uses the same diagonal.
+		if (a.partner<=i || a.offset%2==0) continue;
+		const auto &b=sheets[a.partner];
+		if (b.partner!=i || !sameLeaf(mesh,a,b)) continue;
+		if (faces.empty()) {
+			faces.reserve(2*mesh.faces.size());
+			paired.resize(mesh.faces.size());
+		}
+		std::array<unsigned,4> reverse;
+		for (unsigned k=0; k<4; ++k) {
+			reverse[k]=b.corners[(a.offset+4-k)%4];
+			mesh.vertices[reverse[k]].p=mesh.vertices[a.corners[k]].p;
+		}
+		// Each side retains its own normals and UVs. Both now bend across
+		// the same edge and evaluate the wind at bit-identical positions.
+		faces.push_back({a.corners[0],a.corners[1],a.corners[2]});
+		faces.push_back({a.corners[0],a.corners[2],a.corners[3]});
+		faces.push_back({reverse[0],reverse[2],reverse[1]});
+		faces.push_back({reverse[0],reverse[3],reverse[2]});
+		paired[a.first]=paired[a.second]=paired[b.first]=paired[b.second]=true;
+	}
+	const unsigned count=unsigned(faces.size());
+	if (!count) return 0;
+	// Keep ordinary faces two-sided in one draw, using the same vertices.
+	// The tree batch already draws them two-sided and skips the suffix.
+	for (unsigned i=0; i<mesh.faces.size(); ++i) if (!paired[i]) faces.push_back(mesh.faces[i]);
+	for (unsigned i=count; i<mesh.faces.size(); ++i) {
+		const auto &f=faces[i];
+		faces.push_back({f[0],f[2],f[1]});
+	}
+	mesh.faces.swap(faces);
+	return count;
+}
 
 bool hasEmbeddedTrees(std::string_view model)
 {

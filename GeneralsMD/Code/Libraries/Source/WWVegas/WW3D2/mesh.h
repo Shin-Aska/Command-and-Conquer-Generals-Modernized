@@ -151,7 +151,8 @@ public:
 	static void Enable_Tree_Canopies(bool enabled);
 	void Prepare_Detail(bool visible=false);
 	void Select_Detail(float pixelsPerUnit, int quality);
-	MeshModelClass *Peek_Draw_Model() const;
+	MeshModelClass *Peek_Detail_Model() const;
+	MeshModelClass *Peek_Draw_Model(const RenderInfoClass *submission = nullptr) const;
 	void Fill_Draw_Vertices(Vector3 *positions, Vector3 *normals);
 	void Morph_Draw_Vertices(VertexFormatXYZNDUV2 *vertices) const;
 	bool Is_Morphing() const { return DetailPosition>int(DetailPosition); }

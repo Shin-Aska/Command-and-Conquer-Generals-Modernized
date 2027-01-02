@@ -1066,9 +1066,21 @@ Bool W3DTreeBuffer::getTreeForFoliage(Int i, Vector3 *location, Bool *conifer) c
 }
 
 // One choice per filled slot, shared by colour, shadows, reflections and in-place motion.
-static MeshModelClass *treeDrawModel(const TTree &tree, const TTreeType &type)
+static MeshModelClass *treeDrawModel(const TTree &tree, const TTreeType &type, bool motion=false, int *pairedFaces=nullptr)
 {
-	return tree.compact ? type.m_canopy : type.m_mesh->Peek_Model();
+	auto *source=tree.compact ? type.m_canopy : type.m_mesh->Peek_Model();
+	if (!motion) return source;
+	const auto &mask=tree.compact ? type.m_canopyLeafMask : type.m_leafMask;
+	return mask.size()==size_t(source->Get_Vertex_Count()) ? source->Leaf_Draw_Model(pairedFaces) : source;
+}
+
+static bool movingLeaves(bool leaves)
+{
+#if defined(ZH_RENDERER_SDL_GPU)
+	return leaves && TheGlobalData->m_useTreeSway;
+#else
+	return false;
+#endif
 }
 
 //=============================================================================
@@ -1102,6 +1114,7 @@ void W3DTreeBuffer::loadTreesInVertexAndIndexBuffers(RefRenderObjListIterator *p
 	m_varietyBaked = W3DGrassBuffer::wanted();
 	m_enhancedTreesBaked = TheGlobalData->m_enhancedTrees && !TheGlobalData->m_classicGraphics;
 	m_leavesBaked = TheGlobalData->m_leafLightingMotion && !TheGlobalData->m_classicGraphics;
+	m_leafMotionBaked = movingLeaves(m_leavesBaked && m_dwTreeVertexShader);
 	Int curTree=0;
 	Int bNdx;
 	for (bNdx=0; bNdx<MAX_BUFFERS; ++bNdx) m_shadowRanges[bNdx].clear();
@@ -1178,6 +1191,7 @@ void W3DTreeBuffer::loadTreesInVertexAndIndexBuffers(RefRenderObjListIterator *p
 	for (bNdx=0; bNdx<MAX_BUFFERS; bNdx++) {
 		m_curNumTreeVertices[bNdx] = 0;
 		m_curNumTreeIndices[bNdx] = 0;
+		m_pairedLeafIndices[bNdx] = 0;
 		if (curTree >= m_numTrees) {
 			break;
 		}
@@ -1205,6 +1219,17 @@ void W3DTreeBuffer::loadTreesInVertexAndIndexBuffers(RefRenderObjListIterator *p
 		// We draw from back to front, so we put the indexes in the buffer 
 		// from back to front.
 		UnsignedShort *curIb = ib;
+		// Batched trees share a material. Group the paired cards at the end
+		// for one culled colour draw, keeping the shadow casters contiguous.
+		std::vector<UnsignedShort> pairedCasters, pairedOther;
+		std::vector<unsigned char> motionMask;
+		const auto addCasters=[&](Int first,Int count) {
+			if (!count) return;
+			auto &ranges=m_shadowRanges[bNdx];
+			if (!ranges.empty() && ranges.back().first+ranges.back().count==first)
+				ranges.back().count+=count;
+			else ranges.push_back({first,count});
+		};
 
 		VertexFormatXYZNDUV1 *curVb = vb;
 
@@ -1262,14 +1287,18 @@ void W3DTreeBuffer::loadTreesInVertexAndIndexBuffers(RefRenderObjListIterator *p
 
 			Int startVertex = m_curNumTreeVertices[bNdx];
 			Int i;
-			auto *model=treeDrawModel(m_trees[curTree],m_treeTypes[type]);
+			int pairedFaces=0;
+			auto *model=treeDrawModel(m_trees[curTree],m_treeTypes[type],m_leafMotionBaked,&pairedFaces);
 			Int numVertex = model->Get_Vertex_Count();
 			Vector3 *pVert = model->Get_Vertex_Array();
 
 
 
+			// The shared material already draws ordinary faces two-sided.
+			// Skip the reverse indices needed only for individual W3D draws.
+			const Int numIndex = pairedFaces ? treeDrawModel(m_trees[curTree],m_treeTypes[type])->Get_Polygon_Count()
+				: model->Get_Polygon_Count();
 			// A tree that cannot fit even an empty buffer must not block all following trees.
-			Int numIndex = model->Get_Polygon_Count();
 			if (numVertex+2 >= MAX_TREE_VERTEX || 3*numIndex+6 >= MAX_TREE_INDEX) {
 				continue;
 			}
@@ -1291,6 +1320,20 @@ void W3DTreeBuffer::loadTreesInVertexAndIndexBuffers(RefRenderObjListIterator *p
 			const auto &leafMask = m_trees[curTree].compact ? m_treeTypes[type].m_canopyLeafMask : m_treeTypes[type].m_leafMask;
 			const bool leaves = m_leavesBaked && leafMask.size() == (size_t)numVertex;
 			const bool needles = leaves && FoliagePlacement::coniferName(m_treeTypes[type].m_data->m_modelName.str());
+			// Alpha sampling can select just one half of a mirrored cutout.
+			// Give corresponding corners the same bend, retaining separate lighting.
+			const auto *weights=leafMask.data();
+			if (pairedFaces) {
+				motionMask=leafMask;
+				const auto match=[&](int a,int b) { motionMask[a]=motionMask[b]=leafMask[a] || leafMask[b]; };
+				for (int f=0; f<pairedFaces; f+=4) {
+					match(pPoly[f].I,pPoly[f+2].I);
+					match(pPoly[f].J,pPoly[f+2].K);
+					match(pPoly[f].K,pPoly[f+2].J);
+					match(pPoly[f+1].K,pPoly[f+3].J);
+				}
+				weights=motionMask.data();
+			}
 			
 			const Vector3*normals = model->Get_Vertex_Normal_Array();
 			const unsigned *vecDiffuse = model->Get_Color_Array(0, false);
@@ -1460,7 +1503,7 @@ void W3DTreeBuffer::loadTreesInVertexAndIndexBuffers(RefRenderObjListIterator *p
 				const Real height = (pVert[i].Z - m_treeTypes[type].m_minZ) * m_treeTypes[type].m_invHeight;
 				const UnsignedInt lit = m_varietyBaked || m_enhancedTreesBaked ? shade.colour(diffuse, height, sunExposure) : diffuse;
 				curVb->diffuse = snowColour(snowy, lit, treeTop > 0.0f ? pVert[i].Z / treeTop : 0.0f);
-				if (leaves && leafMask[i]) {
+				if (leaves && weights[i]) {
 					curVb->diffuse = FoliagePlacement::Leaves::weights(curVb->diffuse,height,
 						sqrtf(x*x+y*y),sunExposure,needles);
 				}
@@ -1468,9 +1511,19 @@ void W3DTreeBuffer::loadTreesInVertexAndIndexBuffers(RefRenderObjListIterator *p
 				m_curNumTreeVertices[bNdx]++;
 			}
 
-			const Int firstShadowIndex = m_curNumTreeIndices[bNdx];
+			const bool casts=m_treeTypes[type].m_doShadow || TheGlobalData->m_shadowsForProps;
+			if (pairedFaces) {
+				auto &indices=casts ? pairedCasters : pairedOther;
+				for (i=0; i<pairedFaces; ++i) {
+					indices.push_back(startVertex+pPoly[i].I);
+					indices.push_back(startVertex+pPoly[i].J);
+					indices.push_back(startVertex+pPoly[i].K);
+				}
+				m_curNumTreeIndices[bNdx]+=3*pairedFaces;
+			}
+			const Int firstShadowIndex = Int(curIb-ib);
 			try {
-			for (i=0; i<numIndex; i++) {
+			for (i=pairedFaces; i<numIndex; i++) {
 				if (m_curNumTreeIndices[bNdx]+4 > MAX_TREE_INDEX) 
 					break;
 				*curIb++ = startVertex + pPoly[i].I;
@@ -1482,14 +1535,13 @@ void W3DTreeBuffer::loadTreesInVertexAndIndexBuffers(RefRenderObjListIterator *p
 			} catch(...) {
 				IndexBufferExceptionFunc();
 			}
-			const Int shadowCount = m_curNumTreeIndices[bNdx] - firstShadowIndex;
-			if (shadowCount && (m_treeTypes[type].m_doShadow || TheGlobalData->m_shadowsForProps)) {
-				std::vector<ShadowRange> &ranges = m_shadowRanges[bNdx];
-				if (!ranges.empty() && ranges.back().first + ranges.back().count == firstShadowIndex)
-					ranges.back().count += shadowCount;
-				else ranges.push_back({firstShadowIndex, shadowCount});
-			}
+			if (casts) addCasters(firstShadowIndex,Int(curIb-ib)-firstShadowIndex);
 		}
+		m_pairedLeafIndices[bNdx]=Int(pairedCasters.size()+pairedOther.size());
+		addCasters(Int(curIb-ib),Int(pairedCasters.size()));
+		curIb=std::copy(pairedCasters.begin(),pairedCasters.end(),curIb);
+		curIb=std::copy(pairedOther.begin(),pairedOther.end(),curIb);
+		WWASSERT(curIb-ib==m_curNumTreeIndices[bNdx]);
 	}
 	static const bool profile=std::getenv("ZH_TREE_PROFILE")!=nullptr;
 	if (profile) {
@@ -1558,7 +1610,7 @@ void W3DTreeBuffer::updateVertexBuffer(void)
 			}
 			tree.moved = false;
 			const Int type = tree.treeType;
-			auto *model=treeDrawModel(tree,m_treeTypes[type]);
+			auto *model=treeDrawModel(tree,m_treeTypes[type],m_leafMotionBaked);
 			const Int numVertex = model->Get_Vertex_Count();
 			const Vector3 *pVert = model->Get_Vertex_Array();
 			VertexFormatXYZNDUV1 *curVb = vb + (tree.firstIndex - lo[bNdx]);
@@ -2465,6 +2517,8 @@ void W3DTreeBuffer::drawModelShadows(CameraClass *camera, Real stretchX, Real st
 	DX8Wrapper::Set_Shader(modelShadowShader);
 	DX8Wrapper::Set_Texture(1, NULL);
 
+	// The projected shadow blends both windings. Use the selected canopy
+	// without the extra reverse faces of a culled leaf colour draw.
 	for (t=0; t<m_numShadowTextures; t++) {
 		// Keep the existing per-texture vertex budget. Dense meshes can need more
 		// than one dynamic index buffer even when their vertices fit comfortably.
@@ -2478,7 +2532,7 @@ void W3DTreeBuffer::drawModelShadows(CameraClass *camera, Real stretchX, Real st
 				if (m_modelShadows[i].texNdx[k] != t) {
 					continue;
 				}
-				MeshModelClass *model = m_modelShadows[i].mesh[k]->Peek_Draw_Model();
+				MeshModelClass *model = m_modelShadows[i].mesh[k]->Peek_Detail_Model();
 				if (numVertex + model->Get_Vertex_Count() > MAX_SHADOW_BATCH_VERTEX) {
 					continue;
 				}
@@ -2512,7 +2566,7 @@ void W3DTreeBuffer::drawModelShadows(CameraClass *camera, Real stretchX, Real st
 					if (m_modelShadows[i].texNdx[k] != t) {
 						continue;
 					}
-					MeshModelClass *model = m_modelShadows[i].mesh[k]->Peek_Draw_Model();
+					MeshModelClass *model = m_modelShadows[i].mesh[k]->Peek_Detail_Model();
 					Int meshVerts = model->Get_Vertex_Count();
 					Int meshPolys = model->Get_Polygon_Count();
 					if (meshVerts < 3 || meshPolys <= 0 || curVertex + meshVerts > numVertex) {
@@ -2671,6 +2725,13 @@ void W3DTreeBuffer::drawTreeBuffers(Bool shadowPass, Bool sunPass)
 		if (sunPass) {
 			for (const ShadowRange &range : m_shadowRanges[bNdx])
 				DX8Wrapper::Draw_Triangles(range.first, range.count/3, 0, m_curNumTreeVertices[bNdx]);
+		} else if (!shadowPass && m_pairedLeafIndices[bNdx]) {
+			const Int first=m_curNumTreeIndices[bNdx]-m_pairedLeafIndices[bNdx];
+			if (first) DX8Wrapper::Draw_Triangles(0,first/3,0,m_curNumTreeVertices[bNdx]);
+			DX8Wrapper::Set_DX8_Render_State(D3DRS_CULLMODE,
+				ShaderClass::Is_Backface_Culling_Inverted() ? D3DCULL_CCW : D3DCULL_CW);
+			DX8Wrapper::Draw_Triangles(first,m_pairedLeafIndices[bNdx]/3,0,m_curNumTreeVertices[bNdx]);
+			DX8Wrapper::Set_DX8_Render_State(D3DRS_CULLMODE,D3DCULL_NONE);
 		} else {
 			DX8Wrapper::Draw_Triangles(0, m_curNumTreeIndices[bNdx]/3, 0, m_curNumTreeVertices[bNdx]);
 		}
@@ -3024,7 +3085,8 @@ void W3DTreeBuffer::drawTrees(CameraClass * camera, RefRenderObjListIterator *pD
 	// Ground foliage and enhanced crowns can both change the visible bounds.
 	if (m_varietyBaked != W3DGrassBuffer::wanted() ||
 			m_enhancedTreesBaked != (TheGlobalData->m_enhancedTrees && !TheGlobalData->m_classicGraphics) ||
-			m_leavesBaked != (TheGlobalData->m_leafLightingMotion && !TheGlobalData->m_classicGraphics)) {
+			m_leavesBaked != (TheGlobalData->m_leafLightingMotion && !TheGlobalData->m_classicGraphics) ||
+			m_leafMotionBaked != movingLeaves(m_leavesBaked && m_dwTreeVertexShader)) {
 		m_anythingChanged = true;
 	}
 	if (m_anythingChanged || (m_movedSinceCull && m_updateAllKeys)) {
