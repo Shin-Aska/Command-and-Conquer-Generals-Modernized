@@ -94,6 +94,7 @@ public:
 
 	virtual FileClass * Get_File( char const *filename );
 	virtual void Return_File( FileClass *file );
+	bool Prefer_Original_Texture(const char *filename) const override;
 };
 
 extern W3DFileSystem *TheW3DFileSystem;

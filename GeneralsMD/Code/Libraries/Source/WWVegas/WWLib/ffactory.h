@@ -66,6 +66,8 @@ public:
 	virtual ~FileFactoryClass(void){};
 	virtual FileClass * Get_File( char const *filename ) = 0;
 	virtual void Return_File( FileClass *file ) = 0;
+	// A higher priority source may supply the authored image without its DDS companion.
+	virtual bool Prefer_Original_Texture(const char *) const { return false; }
 };
 
 

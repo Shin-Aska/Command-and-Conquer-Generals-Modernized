@@ -186,6 +186,19 @@ bool Mount::hasTexture(const std::string &filename, const std::string &language)
            contains(localized + ".dds") || contains(localized + ".tga");
 }
 
+// Compression is a choice within the winning source. A retail DDS must not
+// preempt an imported TGA. Explicit DDS requests still use the normal lookup.
+bool Mount::preferTga(const std::string &filename, const std::string &language) const
+{
+    if (priority != FilePriority::Mod) return false;
+    const auto name = key(filename);
+    if (name.size() < 5 || name.compare(name.size()-4,4,".tga")) return false;
+    const auto neutral = "art/textures/" + name;
+    const auto local = "data/" + key(language) + "/" + neutral;
+    if (!contains(local) && !contains(neutral)) return false;
+    return !contains(local.substr(0,local.size()-3)+"dds") && !contains(neutral.substr(0,neutral.size()-3)+"dds");
+}
+
 bool matches(const std::string &name, const std::string &pattern)
 {
     size_t i=0, j=0, star=std::string::npos, retry=0;

@@ -2364,6 +2364,18 @@ void reflectionEffects(const fs::path &root)
     different.replace(different.find("WaterReflection2.DDS"),20,"WaterReflection2.xyz");
     put(loose,different);
     expect(!inspectWater(input).streaks,"A shared bubbles texture is not sufficient to hide a layer.");
+    Mount art;
+    art.members["art/textures/effect.tga"] = 0;
+    expect(art.preferTga("Effect.TGA","English") && !art.preferTga("effect.dds","English") &&
+           !art.preferTga("other.tga","English"),"An authored TGA takes priority over a retail DDS only for the matching stem.");
+    art.priority = FilePriority::Game;
+    expect(!art.preferTga("effect.tga","English"),"Game priority must retain retail lookup.");
+    art.priority = FilePriority::Mod;
+    art.loose["art/textures/effect.dds"] = "custom.dds";
+    expect(!art.preferTga("effect.tga","English"),"A mod DDS must remain available.");
+    art.loose["data/german/art/textures/title.tga"] = "title.tga";
+    expect(art.preferTga("title.tga","German") && !art.preferTga("title.tga","English"),
+           "Localized overrides must be scoped to the selected language.");
     for (const auto &invalid : {data.substr(0,data.size()-1),data+data,std::string(9000,'a')}) {
         put(loose,invalid);
         expect(!inspectWater(input).layers && inspect(input).waterModels.empty(),

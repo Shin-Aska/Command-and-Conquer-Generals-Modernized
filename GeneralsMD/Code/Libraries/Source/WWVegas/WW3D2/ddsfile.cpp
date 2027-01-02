@@ -64,6 +64,7 @@ DDSFileClass::DDSFileClass(const char* name,unsigned reduction_factor)
 	strlcpy(Name,name,ARRAY_SIZE(Name));
 	// The name could be given in .tga or .dds format, so ensure we're opening .dds...
 	int len=strlen(Name);
+	if (len < 4 || (_TheFileFactory && _TheFileFactory->Prefer_Original_Texture(Name))) return;
 	Name[len-3]='d';
 	Name[len-2]='d';
 	Name[len-1]='s';

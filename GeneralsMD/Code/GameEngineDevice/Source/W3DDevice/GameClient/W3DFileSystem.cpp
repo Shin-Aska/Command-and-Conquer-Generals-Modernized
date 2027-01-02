@@ -491,6 +491,11 @@ FileClass * W3DFileSystem::Get_File( char const *filename )
 	return NEW GameFileClass( filename );	// poolify
 }
 
+bool W3DFileSystem::Prefer_Original_Texture(const char *filename) const
+{
+	return Mods::active() && Mods::current().preferTga(filename,GetRegistryLanguage().str());
+}
+
 //-------------------------------------------------------------------------------------------------
 /** Releases a file returned by Get_File. */
 //-------------------------------------------------------------------------------------------------
