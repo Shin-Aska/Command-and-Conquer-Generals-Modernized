@@ -173,6 +173,27 @@ TEST(cloud_bake_decodes_a_dxt1_block)
 	for (int x = 0; x < 4; ++x)
 		CHECK_MEM(&pixels[(size_t)(2 * 4 + x) * 4], expected[x], 4);
 
+	// The normal W3D path supplies just the compressed level. The base-game
+	// override supplies the entire DDS. Both must produce the same colours.
+	std::vector<unsigned char> level;
+	CHECK(decodeDXT1Blocks(block, 8, 4, 4, level));
+	CHECK(level == pixels);
+	CHECK(!decodeDXT1Blocks(block, 7, 4, 4, level));
+	CHECK(!decodeDXT1Blocks(block, 8, 8, 4, level));
+	CHECK(!decodeDXT1Blocks(NULL, 8, 4, 4, level));
 	file[87] = '5';
 	CHECK(!decodeDXT1(file, sizeof(file), width, height, pixels));
+}
+
+TEST(cloud_tiles_require_bounded_whole_dxt_blocks)
+{
+	CHECK(validTileSize(128, 128));
+	CHECK(validTileSize(1024, 1024));
+	CHECK(validTileSize(4096, 4));
+	CHECK(!validTileSize(0, 4));
+	CHECK(!validTileSize(4, 0));
+	CHECK(!validTileSize(7, 4));
+	CHECK(!validTileSize(4, 5));
+	CHECK(!validTileSize(4100, 4));
+	CHECK(!validTileSize(4, 4100));
 }

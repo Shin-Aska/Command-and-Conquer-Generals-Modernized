@@ -64,6 +64,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <fstream>
 #include <map>
 #include <set>
 #include <string>
@@ -74,11 +75,16 @@
 #include "Common/file.h"
 #include "Common/FileSystem.h"
 #include "Common/GameMemory.h"
+#include "Common/GlobalData.h"
 #include "Common/LocalFileSystem.h"
 #include "Common/NameKeyGenerator.h"
 #include "PosixDevice/Common/PosixLocalFileSystem.h"
 #include "Win32Device/Common/Win32BIGFileSystem.h"
 #include "W3DDevice/GameClient/W3DFileSystem.h"
+#include "W3DDevice/GameClient/TerrainTex.h"
+#if defined(ZH_RENDERER_SDL_GPU)
+#include "../GameEngineDevice/Source/Renderer/LegacyAdapter/PosixResources9.h"
+#endif
 
 #include "posixpath.h"
 #include "ffactory.h"
@@ -87,6 +93,7 @@
 #include "ww3d.h"
 #include "dx8wrapper.h"
 #include "texture.h"
+#include "textureloader.h"
 #include "missingtexture.h"
 #include "ffprobe.h"
 
@@ -239,6 +246,10 @@ private:
 class TestFileFactoryClass : public FileFactoryClass
 {
 public:
+	bool Prefer_Original_Texture(const char *filename) const override
+	{
+		return starts_with(filename,"effect-test/") && ends_with_nocase(filename,".tga");
+	}
 	virtual FileClass * Get_File(char const * filename)
 	{
 		if (strchr(filename, '/') != NULL || strchr(filename, '\\') != NULL) return new PathFileClass(filename);
@@ -669,6 +680,8 @@ void set_up()
 	const std::string farm = s_root + "/zerohour";
 	mkdir(s_root.c_str(), 0777);
 	link_archives(zerohour, farm);
+	mkdir((farm + "/cloud-test").c_str(), 0755);
+	mkdir((farm + "/effect-test").c_str(), 0755);
 	mkdir((farm + "/Data").c_str(), 0777);
 	link_archives(zerohour + "/Data/INI", farm + "/Data/INI");
 	link_archives(generals, farm + "/ZH_Generals");
@@ -752,6 +765,153 @@ TEST(headless_ww3d_init_reaches_the_cpu_device)
 	if (missing) missing->Release();
 }
 
+TEST(mod_recolours_inherit_only_missing_soft_effect_alpha)
+{
+	set_up();
+	if (!DX8Wrapper::_Get_D3D_Device()) { CHECK(false); return; }
+	auto check = [](const std::string &stem, unsigned char alpha, unsigned char peak, bool inherit) {
+		// An opaque recolour and a matching DXT5 block. The first three
+		// indices select the peak, clear and one interpolated alpha.
+		unsigned char tga[18+64] = {};
+		tga[2] = 2;
+		tga[12] = tga[14] = 4;
+		tga[16] = 32;
+		tga[17] = 0x28;
+		unsigned char expected[64];
+		for (unsigned i = 0; i < 16; ++i) {
+			unsigned char pixel[] = {30,90,160,alpha};
+			memcpy(tga+18+i*4,pixel,4);
+			if (inherit) pixel[3] = i == 1 ? 0 : i == 2 ? 43 : peak;
+			memcpy(expected+i*4,pixel,4);
+		}
+		unsigned char dds[128+16] = {};
+		memcpy(dds,"DDS ",4);
+		dds[4] = 124;
+		dds[12] = dds[16] = 4;
+		dds[76] = 32;
+		dds[80] = 4;
+		memcpy(dds+84,"DXT5",4);
+		dds[128] = peak;
+		dds[130] = 0x88;
+		const auto path = "effect-test/" + stem;
+		std::ofstream(path+".tga",std::ios::binary).write((const char *)tga,sizeof(tga));
+		std::ofstream(path+".dds",std::ios::binary).write((const char *)dds,stem == "truncated" ? 129 : sizeof(dds));
+		const auto name = path + ".tga";
+		TextureClass *texture = NEW_REF(TextureClass, (name.c_str(),NULL,MIP_LEVELS_ALL,WW3D_FORMAT_UNKNOWN,true,true));
+		texture->Init();
+		auto *d3d = texture->Peek_D3D_Texture();
+		Tally tally;
+		CHECK(d3d && compare_level(d3d,0,expected,16,4,16,false,tally));
+		texture->Release_Ref();
+	};
+	check("glow",255,50,true);
+	check("authored",80,50,false);
+	check("solid",255,255,false);
+	check("clear",255,0,false);
+	check("truncated",255,50,false);
+}
+
+TEST(mod_rgb_overrides_keep_their_colours_and_inherit_retail_alpha_before_filtering)
+{
+	set_up();
+	if (!DX8Wrapper::_Get_D3D_Device()) { CHECK(false); return; }
+	// Independent blocks with a clear second texel and a format-specific
+	// third alpha (-1 expects no inherited mask). All DDS colour endpoints
+	// are black, so substituting the DDS would fail every RGB check.
+	const unsigned char cutout[] = {0,0,0,0,0x0c,0,0,0};
+	const unsigned char explicitAlpha[] = {0x0f,0xf6,255,255,255,255,255,255};
+	const unsigned char fade[] = {255,0,0x88}; // indices 0,1,2,0...
+	const unsigned char clear[] = {0};
+	auto check = [](const char *stem, unsigned w, unsigned h, const char *fourcc,
+		const unsigned char *alpha, size_t count, int third, bool truncated = false) {
+		const std::string path = std::string("effect-test/") + stem;
+		std::vector<unsigned char> tga(18 + 3*w*h);
+		tga[2] = 2;
+		tga[12] = w;
+		tga[14] = h;
+		tga[16] = 24;
+		tga[17] = 0x20;
+		Picture source;
+		source.width = w;
+		source.height = h;
+		for (unsigned i = 0; i < w*h; ++i) {
+			tga[18+3*i] = 30+i;
+			tga[19+3*i] = 90;
+			tga[20+3*i] = 160-i;
+			source.texels.push_back((160u-i)<<16 | 90u<<8 | (30u+i));
+		}
+		std::ofstream(path+".tga",std::ios::binary).write((const char *)tga.data(),tga.size());
+		if (fourcc) {
+			unsigned char dds[128+16] = {};
+			memcpy(dds,"DDS ",4);
+			dds[4] = 124;
+			dds[12] = dds[16] = 4;
+			dds[76] = 32;
+			dds[80] = 4;
+			memcpy(dds+84,fourcc,4);
+			memcpy(dds+128,alpha,count);
+			const int bytes = fourcc[3] == '1' ? 8 : 16;
+			std::ofstream(path+".dds",std::ios::binary).write((const char *)dds,128+bytes-truncated);
+		}
+
+		Picture expected = point_sample(source,power_of_two_at_least(w),power_of_two_at_least(h));
+		for (unsigned y = 0; y < expected.height; ++y) {
+			for (unsigned x = 0; x < expected.width; ++x) {
+				const unsigned index = y*4/expected.height*4 + x*4/expected.width;
+				const unsigned a = third < 0 ? 255 : index == 1 ? 0 : index == 2 ? third : 255;
+				expected.texels[y*expected.width+x] |= a<<24;
+			}
+		}
+		const auto name = path + ".tga";
+		auto *texture = NEW_REF(TextureClass, (name.c_str(),NULL,MIP_LEVELS_ALL,WW3D_FORMAT_UNKNOWN,true,true));
+		texture->Init();
+		auto *d3d = texture->Peek_D3D_Texture();
+		D3DSURFACE_DESC desc = {};
+		CHECK(d3d && d3d->GetLevelDesc(0,&desc) == D3D_OK);
+		CHECK_EQ(desc.Width,expected.width);
+		CHECK_EQ(desc.Height,expected.height);
+		if (desc.Width != expected.width || desc.Height != expected.height) {
+			texture->Release_Ref();
+			return;
+		}
+		if (third >= 0) CHECK_EQ(desc.Format,D3DFMT_A8R8G8B8);
+		// Immediate surface requests bypass the texture task and its mip chain.
+		if (third >= 0 && expected.width == w && expected.height == h) {
+			auto *surface = TextureLoader::Load_Surface_Immediate(name.c_str(),WW3D_FORMAT_UNKNOWN,true);
+			D3DSURFACE_DESC sd = {};
+			CHECK(surface && surface->GetDesc(&sd) == D3D_OK);
+			CHECK_EQ(sd.Format,D3DFMT_A8R8G8B8);
+			CHECK_EQ(sd.Width,w);
+			CHECK_EQ(sd.Height,h);
+			D3DLOCKED_RECT lock;
+			if (sd.Width == w && sd.Height == h && sd.Format == D3DFMT_A8R8G8B8 &&
+				surface->LockRect(&lock,NULL,D3DLOCK_READONLY) == D3D_OK) {
+				for (unsigned y = 0; y < h; ++y)
+					CHECK_MEM((const unsigned char *)lock.pBits+y*lock.Pitch,expected.texels.data()+y*w,w*4);
+				surface->UnlockRect();
+			} else CHECK(false);
+			if (surface) surface->Release();
+		}
+		Tally tally;
+		for (unsigned level = 0; expected.width && expected.height; ++level) {
+			const unsigned pitch = expected.width*4;
+			CHECK(compare_level(d3d,level,(const unsigned char *)expected.texels.data(),pitch,
+				expected.height,pitch,desc.Format == D3DFMT_X8R8G8B8,tally));
+			expected = combine(expected);
+		}
+		texture->Release_Ref();
+	};
+	check("cutout",4,4,"DXT1",cutout,sizeof(cutout),255);
+	check("explicit",4,4,"DXT3",explicitAlpha,sizeof(explicitAlpha),102);
+	check("rotor",4,4,"DXT5",fade,sizeof(fade),219);
+	check("upscaled",8,8,"DXT5",fade,sizeof(fade),219);
+	check("padded",4,5,"DXT5",fade,sizeof(fade),219);
+	check("different-layout",8,4,"DXT5",fade,sizeof(fade),-1);
+	check("blank",4,4,"DXT5",clear,sizeof(clear),-1);
+	check("short-block",4,4,"DXT5",fade,sizeof(fade),-1,true);
+	check("standalone",4,4,nullptr,nullptr,0,-1);
+}
+
 TEST(every_install_texture_loads_through_ww3d2_and_reads_back)
 {
 	set_up();
@@ -776,6 +936,152 @@ TEST(every_install_texture_loads_through_ww3d2_and_reads_back)
 	CHECK_EQ(tally.wrongShape, 0);
 	CHECK_EQ(tally.wrongBytes, 0);
 	CHECK_EQ(tally.secondRead, 0);
+}
+
+TEST(cloud_tile_uses_the_full_dxt5_source_and_preserves_alpha_while_fading)
+{
+	set_up();
+	if (!DX8Wrapper::_Get_D3D_Device()) { CHECK(false); return; }
+	class CloudFiles : public TestFileFactoryClass {
+	public:
+		FileClass *Get_File(const char *name) override {
+			if (!strcasecmp(name, "TSCloudMed.dds")) return new PathFileClass("cloud-test/tile.dds");
+			return TestFileFactoryClass::Get_File(name);
+		}
+	} files;
+	// Two different blocks, no mip chain. The three first alpha indices are
+	// 0, 1, 2 in the left block and 6, 7, 0 in the right one.
+	unsigned char dds[128 + 32] = {};
+	memcpy(dds, "DDS ", 4);
+	dds[4] = 124;
+	dds[12] = 4;
+	dds[16] = 8;
+	dds[76] = 32;
+	dds[80] = 4;
+	memcpy(dds + 84, "DXT5", 4);
+	dds[128] = 255;
+	dds[130] = 0x88;
+	dds[137] = 0xf8; // red
+	dds[138] = dds[139] = 0xff; // white, no darkening of clear sky
+	dds[140] = 1;
+	dds[145] = 255;
+	dds[146] = 0x3e;
+	dds[152] = 0x1f; // blue
+	auto write = [&](size_t count) {
+		std::ofstream("cloud-test/tile.dds", std::ios::binary).write((const char *)dds, count);
+	};
+	write(sizeof(dds));
+	GlobalData *saved = TheWritableGlobalData;
+	TheWritableGlobalData = NEW GlobalData;
+	TheWritableGlobalData->m_classicGraphics = TRUE;
+	_TheFileFactory = &files;
+	auto *cloud = NEW_REF(CloudMapTerrainTextureClass, ());
+	auto check = [&](unsigned keep) {
+		CHECK_EQ(cloud->tilesPerRepeat(), 1);
+		CHECK_EQ(cloud->Get_Width(), 8);
+		CHECK_EQ(cloud->Get_Height(), 4);
+		if (cloud->Get_Width() != 8 || cloud->Get_Height() != 4) return;
+#if defined(ZH_RENDERER_SDL_GPU)
+		const auto *texture = static_cast<PosixTexture9 *>(cloud->Peek_D3D_Texture());
+		CHECK_EQ(texture->cloudShadowFade, 1.0f - keep / 16.0f);
+		// The shader applies the fade. Even at night the source stays at full strength.
+		keep = 16;
+#endif
+		unsigned char expected[4 * 8 * 4];
+		for (int i = 0; i < 32; ++i) {
+			const bool left = i % 8 < 4;
+			for (int c = 0; c < 3; ++c) {
+				const unsigned v = i == 0 || c == (left ? 2 : 0) ? 255 : 0;
+				expected[4*i+c] = 255 - ((255-v)*keep + 8)/16;
+			}
+			const unsigned char firstRow[] = {255, 0, 219, 255, 0, 255, 0, 0};
+			expected[4*i+3] = i < 8 ? firstRow[i] : left ? 255 : 0;
+		}
+		Tally tally;
+		CHECK(compare_level(cloud->Peek_D3D_Texture(), 0, expected, 32, 4, 32, false, tally));
+	};
+	check(16);
+	cloud->setStrength(0.f);
+	check(0);
+	cloud->setStrength(.5f);
+	check(8);
+	TheWritableGlobalData->m_classicGraphics = FALSE;
+	cloud->synchronizeSource();
+	CHECK_EQ(cloud->tilesPerRepeat(), 16);
+#if defined(ZH_RENDERER_SDL_GPU)
+	CHECK_EQ(static_cast<PosixTexture9 *>(cloud->Peek_D3D_Texture())->cloudShadowFade, 0.5f);
+#endif
+	TheWritableGlobalData->m_classicGraphics = TRUE;
+	cloud->synchronizeSource();
+	check(8);
+	cloud->setStrength(1.f);
+	check(16);
+	cloud->Release_Ref();
+
+	// Redux's single level is the same size as Modern's procedural bake.
+	// A marker in the far corner catches cropping and accidental generation.
+	std::vector<unsigned char> large(128 + 1024 * 1024);
+	memcpy(large.data(), dds, 128);
+	large[12] = large[16] = 0;
+	large[13] = large[17] = 4;
+	memcpy(large.data() + large.size() - 16, dds + 144, 16);
+	std::ofstream("cloud-test/tile.dds", std::ios::binary).write((const char *)large.data(), large.size());
+	cloud = NEW_REF(CloudMapTerrainTextureClass, ());
+	CHECK_EQ(cloud->tilesPerRepeat(), 1);
+	CHECK_EQ(cloud->Get_Width(), 1024);
+	CHECK_EQ(cloud->Get_Height(), 1024);
+	if (cloud->Get_Width() == 1024 && cloud->Get_Height() == 1024) {
+		auto *texture = cloud->Peek_D3D_Texture();
+		CHECK_EQ(texture->GetLevelCount(), 11u);
+#if defined(ZH_RENDERER_SDL_GPU)
+		// Mirror uploads are triggered by a level's write version. Exercise a full
+		// dusk and dawn, including clamping and rounding, on the same 11 levels.
+		auto *resource = static_cast<PosixTexture9 *>(texture);
+		std::vector<uint32_t> versions;
+		for (unsigned i = 0; i < resource->levelCount(); ++i)
+			versions.push_back(resource->level(i).version());
+		for (int step = -1; step <= 33; ++step) {
+			const int strength = step <= 16 ? 16 - step : step - 16;
+			cloud->setStrength(strength / 16.0f - 0.01f);
+			CHECK(cloud->Peek_D3D_Texture() == texture);
+			CHECK_EQ(resource->cloudShadowFade, 1.0f - std::min(strength, 16) / 16.0f);
+			for (unsigned i = 0; i < versions.size(); ++i)
+				CHECK_EQ(resource->level(i).version(), versions[i]);
+		}
+#endif
+		D3DLOCKED_RECT lock;
+		if (texture->LockRect(0, &lock, NULL, D3DLOCK_READONLY) == D3D_OK) {
+			const auto *pixels = (const unsigned char *)lock.pBits;
+			const unsigned char blue[] = {255, 0, 0, 0};
+			CHECK_MEM(pixels + 1023 * lock.Pitch + 1023 * 4, blue, 4);
+			texture->UnlockRect(0);
+		} else CHECK(false);
+	}
+	cloud->Release_Ref();
+
+	auto neutral = [&](size_t count) {
+		write(count);
+		auto *fallback = NEW_REF(CloudMapTerrainTextureClass, ());
+		CHECK_EQ(fallback->tilesPerRepeat(), 1);
+		unsigned char white[4 * 4 * 4];
+		memset(white, 255, sizeof(white));
+		Tally tally;
+		auto *texture = fallback->Peek_D3D_Texture();
+		CHECK(texture && compare_level(texture, 0, white, 16, 4, 16, false, tally));
+		fallback->Release_Ref();
+	};
+	neutral(sizeof(dds) - 1); // incomplete final block
+	dds[28] = 0xff; // excessive mip count
+	neutral(sizeof(dds));
+	dds[28] = 0;
+	dds[0] = 0; // invalid magic
+	neutral(sizeof(dds));
+	dds[0] = 'D';
+	memcpy(dds + 84, "DX10", 4); // not a legacy DXT block
+	neutral(sizeof(dds));
+	_TheFileFactory = &s_factory;
+	delete TheWritableGlobalData;
+	TheWritableGlobalData = saved;
 }
 
 // The controls: each must make the check above fail, or the check proves nothing.

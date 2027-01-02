@@ -1012,6 +1012,91 @@ static void check_mip_colours(SdlGpuFrame *frame, SDL_GPUTexture *texture, const
 	}
 }
 
+// Force a coloured lower mip. The cloud should fade after sampling, without
+// changing its alpha, rebuilding the chain or modifying a subsequent light map.
+static void check_cloud_shadow_fade(PosixDevice9 *device)
+{
+	IDirect3DTexture9 *cloud = nullptr;
+	CHECK(device->CreateTexture(16, 16, 0, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, &cloud, nullptr) == D3D_OK);
+	if (!cloud) return;
+	const uint32_t levels[] = { RED, GREEN, 0x403f7fbf, YELLOW, WHITE };
+	for (unsigned i = 0; i < 5; ++i) fill_mip(cloud, i, 16u >> i, levels[i]);
+	const uint32_t detail = 0x40402010;
+	auto *lightMap = make_texture(device, 1, 1, D3DFMT_A8R8G8B8, &detail, sizeof(detail));
+	auto *white = make_texture(device, 1, 1, D3DFMT_A8R8G8B8, &WHITE, sizeof(WHITE));
+	auto *mirrors = device->Get_Mirrors();
+	std::string error;
+	auto *gpuCloud = mirrors->Texture(cloud, error);
+	CHECK(gpuCloud && mirrors->Texture(lightMap, error) && mirrors->Texture(white, error));
+	const auto uploads = mirrors->Textures_Uploaded();
+
+	begin(device, BLUE);
+	D3DMATRIX identity = {};
+	identity._11 = identity._22 = identity._33 = identity._44 = 1;
+	for (auto transform : {D3DTS_WORLD, D3DTS_VIEW, D3DTS_PROJECTION}) device->SetTransform(transform, &identity);
+	struct V { float x,y,z; uint32_t colour; float u,v,s,t; };
+	const V quad[] = {{-1,1,.4f,WHITE,0,0,0,0}, {1,1,.4f,WHITE,1,0,1,0},
+		{-1,-1,.4f,WHITE,0,1,0,1}, {1,1,.4f,WHITE,1,0,1,0},
+		{1,-1,.4f,WHITE,1,1,1,1}, {-1,-1,.4f,WHITE,0,1,0,1}};
+	device->SetFVF(D3DFVF_XYZ | D3DFVF_DIFFUSE | D3DFVF_TEX2);
+	device->SetRenderState(D3DRS_CULLMODE, D3DCULL_NONE);
+	device->SetRenderState(D3DRS_ALPHABLENDENABLE, 0);
+	// Whitening alpha as well as RGB would discard the half and full fades.
+	device->SetRenderState(D3DRS_ALPHATESTENABLE, 1);
+	device->SetRenderState(D3DRS_ALPHAFUNC, D3DCMP_LESS);
+	device->SetRenderState(D3DRS_ALPHAREF, 128);
+	const RenderUInt32 tokens[] = {0xffff0101u, 0x0000ffffu};
+	IDirect3DPixelShader9 *shader = nullptr;
+	CHECK(device->CreatePixelShader(tokens, &shader) == D3D_OK);
+	const auto draw = [&](uint32_t expected) {
+		device->Clear(0, nullptr, D3DCLEAR_TARGET, BLUE, 1, 0);
+		const auto before = device->Draws_Recorded();
+		CHECK(device->DrawPrimitiveUP(D3DPT_TRIANGLELIST, 2, quad, sizeof(V)) == D3D_OK);
+		CHECK(device->Draws_Recorded() == before + 1);
+		read_back(device);
+		CHECK_PIXEL(16, 16, expected);
+	};
+	const struct { const char *name; unsigned stage; } passes[] = {
+		{"terrainnoise.pso", 2}, {"terrainnoise2.pso", 2}, {"roadnoise2.pso", 1},
+		{"fterrain.pso", 0}, {"fterrainnoise.pso", 0}, {"fterrainnoise.pso", 2},
+		{"fterrainnoise2.pso", 2}, {nullptr, 0}, {nullptr, 1}
+	};
+	for (const auto &pass : passes) {
+		if (pass.name) PosixDevice_Name_Shader(shader, pass.name);
+		device->SetPixelShader(pass.name ? shader : nullptr);
+		for (unsigned i = 0; i < 4; ++i) {
+			device->SetTexture(i, i == pass.stage ? cloud : white);
+			device->SetSamplerState(i, D3DSAMP_MAXMIPLEVEL, i == pass.stage ? 2 : 0);
+			device->SetSamplerState(i, D3DSAMP_MIPFILTER, D3DTEXF_NONE);
+			device->SetTextureStageState(i, D3DTSS_TEXCOORDINDEX, i == pass.stage ? D3DTSS_TCI_CAMERASPACEPOSITION : i);
+			device->SetTextureStageState(i, D3DTSS_COLOROP, i <= pass.stage ? D3DTOP_MODULATE : D3DTOP_DISABLE);
+			device->SetTextureStageState(i, D3DTSS_ALPHAOP, i <= pass.stage ? D3DTOP_MODULATE : D3DTOP_DISABLE);
+		}
+		RenderLighting::SetCloudShadowFade(cloud, 0.0f); draw(levels[2]);
+		RenderLighting::SetCloudShadowFade(cloud, 0.5f); draw(0xff9fbfdf);
+		RenderLighting::SetCloudShadowFade(cloud, 1.0f); draw(WHITE);
+		device->SetTexture(pass.stage, lightMap);
+		draw(detail);
+	}
+	CHECK(mirrors->Textures_Uploaded() == uploads);
+	CHECK(mirrors->Texture(cloud, error) == gpuCloud);
+	if (gpuCloud) check_mip_colours(device->Get_Gpu(), gpuCloud, levels, 5);
+	for (unsigned i = 0; i < 4; ++i) {
+		device->SetTexture(i, nullptr);
+		device->SetSamplerState(i, D3DSAMP_MAXMIPLEVEL, 0);
+		device->SetTextureStageState(i, D3DTSS_TEXCOORDINDEX, i);
+		device->SetTextureStageState(i, D3DTSS_COLOROP, i ? D3DTOP_DISABLE : D3DTOP_MODULATE);
+		device->SetTextureStageState(i, D3DTSS_ALPHAOP, i ? D3DTOP_DISABLE : D3DTOP_SELECTARG1);
+	}
+	device->SetRenderState(D3DRS_ALPHATESTENABLE, 0);
+	device->SetRenderState(D3DRS_ALPHAFUNC, D3DCMP_ALWAYS);
+	device->SetRenderState(D3DRS_ALPHAREF, 0);
+	shader->Release();
+	white->Release();
+	lightMap->Release();
+	cloud->Release();
+}
+
 static void check_dirty_mips(PosixDevice9 *device)
 {
 	SdlGpuFrame *frame = device->Get_Gpu();
@@ -2607,6 +2692,24 @@ static void check_combat_catalog(PosixDevice9 *device, bool modern)
 		s.ColourArgument2 = s.AlphaArgument2 = D3DTA_DIFFUSE;
 		CHECK(probe.Pixel_Program(emp).Shader);
 	}
+	// The first bridge or single-overlay road should find its cloud program on disk.
+	CombinerDescription cloud{};
+	cloud.StageCount = 2;
+	cloud.ShadowReceiving = modern;
+	cloud.CloudShadowMask = 1u << 1;
+	cloud.PixelPipeline.AlphaFunction = D3DCMP_GREATEREQUAL;
+	for (unsigned i = 0; i < 2; ++i) {
+		auto &s = cloud.Stages[i];
+		s.TextureBound = true;
+		s.TextureCoordinateIndex = i ? D3DTSS_TCI_CAMERASPACEPOSITION : 0;
+		s.ColourArgument0 = s.AlphaArgument0 = D3DTA_CURRENT;
+		s.ColourOperation = s.AlphaOperation = D3DTOP_MODULATE;
+		s.ColourArgument1 = s.AlphaArgument1 = D3DTA_TEXTURE;
+		s.ColourArgument2 = s.AlphaArgument2 = i ? D3DTA_CURRENT : D3DTA_DIFFUSE;
+	}
+	CHECK(probe.Pixel_Program(cloud).Shader);
+	cloud.PixelPipeline.AlphaTestEnabled = true;
+	CHECK(probe.Pixel_Program(cloud).Shader);
 	CHECK(ShaderCache::Stats().Compiled == 0 && ShaderCache::Stats().Hits == probe.Programs_Built());
 	ShaderCache::Close();
 	fs::remove_all(root);
@@ -2996,6 +3099,7 @@ int main()
 	check_clears_and_depth(device);
 	check_render_targets(device);
 	check_dirty_mips(device);
+	check_cloud_shadow_fade(device);
 #if defined(__linux__)
 	check_sun_capture(device);
 	check_sun_receivers(device);
