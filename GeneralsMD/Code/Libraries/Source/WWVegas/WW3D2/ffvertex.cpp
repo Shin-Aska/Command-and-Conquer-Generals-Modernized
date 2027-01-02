@@ -264,7 +264,7 @@ static bool append_texture_coordinates(std::string & body,
 				stage, stage, stage);
 			body += line;
 
-			if ((source.TextureTransformFlags & FF_TTFF_PROJECTED) != 0) {
+			if ((source.TextureTransformFlags & FF_TTFF_PROJECTED) != 0 && !(description.ProjectedMask & (1u << stage))) {
 				// A projected transform divides by the last coordinate the count named, which for
 				// every projected stage the game sets is the third.
 				snprintf(line, sizeof(line),
@@ -273,7 +273,11 @@ static bool append_texture_coordinates(std::string & body,
 			}
 		}
 
-		snprintf(line, sizeof(line), "    output.TexCoord%u = generated%u.xy;\n", stage, stage);
+		// Homogeneous coordinates must be interpolated before division. Dividing at the
+		// vertices stretches large reflection planes, especially across the near plane.
+		const bool projected = (description.ProjectedMask & (1u << stage)) != 0;
+		const char *components = projected ? (transform_count == FF_TTFF_COUNT4 ? "xyw" : "xyz") : "xy";
+		snprintf(line, sizeof(line), "    output.TexCoord%u = generated%u.%s;\n", stage, stage, components);
 		body += line;
 	}
 	return true;
@@ -390,7 +394,7 @@ static void append_input_coordinate_sets(std::string & hlsl, unsigned coordinate
 // What every generated vertex program writes, whatever it was generated from.  Shader model 4
 // links the stages by slot in declaration order, so this structure and ffshader's input structure
 // are one thing in two files: a program that writes a different set links against nothing.
-static void append_output_structure(std::string & hlsl, bool for_d3d11)
+static void append_output_structure(std::string & hlsl, bool for_d3d11, unsigned projected = 0)
 {
 	hlsl +=
 		"struct Output\n"
@@ -402,7 +406,8 @@ static void append_output_structure(std::string & hlsl, bool for_d3d11)
 
 	for (unsigned stage = 0; stage < MAXIMUM_VERTEX_STAGES; ++stage) {
 		char line[64];
-		snprintf(line, sizeof(line), "    float2 TexCoord%u : TEXCOORD%u;\n", stage, stage);
+		snprintf(line, sizeof(line), "    float%u TexCoord%u : TEXCOORD%u;\n",
+			(projected & (1u << stage)) ? 3u : 2u, stage, stage);
 		hlsl += line;
 	}
 
@@ -749,7 +754,7 @@ bool VertexShader_Generate(const VertexPipelineDescription & description,
 	hlsl +=
 		"};\n"
 		"\n";
-	append_output_structure(hlsl, for_d3d11);
+	append_output_structure(hlsl, for_d3d11, description.ProjectedMask);
 	if (description.LeafLighting) hlsl += LeafVertexShader;
 	hlsl +=
 		"Output main(Input input)\n"
@@ -798,6 +803,8 @@ std::string VertexShader_Key(const VertexPipelineDescription & description)
 			(unsigned long)description.Stages[stage].TextureTransformFlags);
 		key += field;
 	}
+
+	if (description.ProjectedMask) key += ":Q" + std::to_string(description.ProjectedMask);
 
 	// Every lit program writes the halfway vector, the local viewer's or the fixed one, whether or not
 	// its specular is kept; so every lit program's key says which, and a key names one text.

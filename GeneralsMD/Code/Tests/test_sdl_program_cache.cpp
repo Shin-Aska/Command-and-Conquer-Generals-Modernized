@@ -23,7 +23,7 @@
 //   - every colour operation the generator implements (ffshader.h's list, as D3D9 values) makes a pixel
 //     program, and the three light types a vertex program: each compiles to something the device takes;
 //   - asking again is a cache hit, the same shader, nothing built;
-//   - a description the generator refuses (BUMPENVMAP) is a refusal with its reason, kept, and not tried
+//   - a description the generator refuses (a bump stage without a following sample) is a refusal with its reason, kept, and not tried
 //     again;
 //   - the slot lines: slot n is n and n, and a line moves one slot's texture and sampler.
 //
@@ -351,7 +351,7 @@ int main()
 		D3DTOP_BLENDDIFFUSEALPHA, D3DTOP_BLENDTEXTUREALPHA, D3DTOP_BLENDFACTORALPHA, D3DTOP_BLENDCURRENTALPHA,
 		D3DTOP_BLENDTEXTUREALPHAPM, D3DTOP_MODULATEALPHA_ADDCOLOR, D3DTOP_MODULATECOLOR_ADDALPHA,
 		D3DTOP_MODULATEINVALPHA_ADDCOLOR, D3DTOP_MODULATEINVCOLOR_ADDALPHA, D3DTOP_DOTPRODUCT3,
-		D3DTOP_MULTIPLYADD, D3DTOP_LERP };
+		D3DTOP_MULTIPLYADD, D3DTOP_LERP, D3DTOP_PREMODULATE };
 	const unsigned int count = sizeof(OPERATIONS) / sizeof(OPERATIONS[0]);
 	unsigned int compiled = 0;
 	for (unsigned int i = 0; i < count; ++i) {
@@ -384,12 +384,46 @@ int main()
 		CHECK(program.Shader != NULL);
 	}
 
-	// A refusal, kept: asked twice, tried once.
+	// The projected and ordinary UV signatures must never share a shader. The
+	// animated matrix is draw data and must never create another shader.
+	device->SetTexture(1, texture);
+	device->SetTextureStageState(1, D3DTSS_COLOROP, D3DTOP_SELECTARG1);
+	device->SetTextureStageState(1, D3DTSS_COLORARG1, D3DTA_TEXTURE);
+	device->SetTextureStageState(1, D3DTSS_TEXCOORDINDEX, D3DTSS_TCI_CAMERASPACEPOSITION);
+	device->SetTextureStageState(0, D3DTSS_COLOROP, D3DTOP_BUMPENVMAP);
+	device->Build_Combiner_Description(combiner);
+	CHECK(device->Build_Vertex_Description(vertex));
+	const auto &ordinary = cache.Pixel_Program(combiner);
+	const auto &ordinaryVertex = cache.Vertex_Program(vertex);
+	CHECK(ordinary.Shader && ordinaryVertex.Shader);
+	CHECK(ordinary.SamplerSlots >= 2 && ordinary.SlotTexture[0] == 0 && ordinary.SlotTexture[1] == 1);
+	device->SetTextureStageState(1, D3DTSS_TEXTURETRANSFORMFLAGS, D3DTTFF_COUNT3 | D3DTTFF_PROJECTED);
+	device->Build_Combiner_Description(combiner);
+	CHECK(device->Build_Vertex_Description(vertex));
+	const auto &projected = cache.Pixel_Program(combiner);
+	const auto &projectedVertex = cache.Vertex_Program(vertex);
+	CHECK(projected.Shader && &projected != &ordinary && projectedVertex.Shader && &projectedVertex != &ordinaryVertex);
+	device->SetTextureStageState(0, D3DTSS_BUMPENVMAT00, 0x3f800000);
+	device->Build_Combiner_Description(combiner);
+	CHECK(&cache.Pixel_Program(combiner) == &projected);
+	device->SetTextureStageState(0, D3DTSS_COLOROP, D3DTOP_BUMPENVMAPLUMINANCE);
+	device->Build_Combiner_Description(combiner);
+	const auto &lit = cache.Pixel_Program(combiner);
+	CHECK(lit.Shader && &lit != &projected);
+	combiner.ShadowReceiving = true;
+	CHECK(cache.Pixel_Program(combiner).Shader);
+	device->SetTextureStageState(1, D3DTSS_TEXTURETRANSFORMFLAGS, D3DTTFF_DISABLE);
+	device->SetTextureStageState(1, D3DTSS_TEXCOORDINDEX, 1);
+	device->SetTextureStageState(1, D3DTSS_COLOROP, D3DTOP_DISABLE);
+	device->SetTexture(1, NULL);
+
+	// A dangling bump operation is still a refusal, kept when asked twice.
 	device->SetTextureStageState(0, D3DTSS_COLOROP, D3DTOP_BUMPENVMAP);
 	device->Build_Combiner_Description(combiner);
 	const unsigned int refused_before = cache.Programs_Refused();
 	const SdlProgram &refused = cache.Pixel_Program(combiner);
-	CHECK(refused.Shader == NULL && !refused.Refusal.empty());
+	CHECK(refused.Shader == NULL && refused.Refusal.find("EnvBump") != std::string::npos);
+	CHECK(refused.Refusal.find("stage 0") != std::string::npos);
 	const SdlProgram &refused_again = cache.Pixel_Program(combiner);
 	CHECK(refused_again.Shader == NULL && cache.Programs_Refused() == refused_before + 1);
 

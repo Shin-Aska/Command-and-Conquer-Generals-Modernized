@@ -1170,7 +1170,9 @@ TextureClass* Load_Texture(ChunkLoadClass & cload)
 
 				case W3DTEXTURE_TYPE_BUMPMAP:
 				{
-					// initted is not enough: with no device there are no caps to ask
+					// SDL derives a separate single-level signed view on upload. Leave
+					// the colour view and its mip chain intact, including DDS-only art.
+#if !defined(ZH_RENDERER_SDL_GPU)
 					if (DX8Wrapper::Has_Current_Caps() && DX8Wrapper::Get_Current_Caps()->Support_Bump_Envmap())
 					{
 						// No mipmaps to bumpmap for now
@@ -1180,6 +1182,7 @@ TextureClass* Load_Texture(ChunkLoadClass & cload)
 						else if (DX8Wrapper::Get_Current_Caps()->Support_Texture_Format(WW3D_FORMAT_X8L8V8U8)) format=WW3D_FORMAT_X8L8V8U8;
 						else if (DX8Wrapper::Get_Current_Caps()->Support_Texture_Format(WW3D_FORMAT_L6V5U5)) format=WW3D_FORMAT_L6V5U5;
 					}
+#endif
 					break;
 				}
 

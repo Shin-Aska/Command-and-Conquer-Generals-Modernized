@@ -28,9 +28,8 @@
 //     pixel shader chipset takes its fixed-function branch.  A3 raises these in the commit that makes
 //     the engine's own shaders run.
 //   - TextureOpCaps: exactly the stage operations ffshader.cpp's generator writes (test_posix_resources
-//     asks the generator op by op and compares).  No BUMPENVMAP, no PREMODULATE.
-//   - Formats: see posixFormatSupported below.  No bump formats (so the bump paths stay off), no P8, no
-//     YUV.
+//     asks the generator op by op and compares).
+//   - Signed bump formats are sampled 2D textures only. No P8 or YUV.
 
 #include "LegacyRenderDispatch.h"
 #include "PosixDevice9.h"
@@ -82,6 +81,7 @@ const RenderUInt32 TEXTURE_OP_CAPS =
 	| D3DTEXOPCAPS_BLENDTEXTUREALPHA | D3DTEXOPCAPS_BLENDFACTORALPHA | D3DTEXOPCAPS_BLENDTEXTUREALPHAPM
 	| D3DTEXOPCAPS_BLENDCURRENTALPHA | D3DTEXOPCAPS_MODULATEALPHA_ADDCOLOR | D3DTEXOPCAPS_MODULATECOLOR_ADDALPHA
 	| D3DTEXOPCAPS_MODULATEINVALPHA_ADDCOLOR | D3DTEXOPCAPS_MODULATEINVCOLOR_ADDALPHA | D3DTEXOPCAPS_DOTPRODUCT3
+	| D3DTEXOPCAPS_PREMODULATE | D3DTEXOPCAPS_BUMPENVMAP | D3DTEXOPCAPS_BUMPENVMAPLUMINANCE
 	| D3DTEXOPCAPS_MULTIPLYADD | D3DTEXOPCAPS_LERP;
 
 } // namespace
@@ -93,6 +93,8 @@ bool posixFormatSupported( RenderUInt32 usage, D3DRESOURCETYPE resource_type, D3
 	if (usage & D3DUSAGE_RENDERTARGET)
 		return (resource_type == D3DRTYPE_SURFACE || resource_type == D3DRTYPE_TEXTURE
 			|| resource_type == D3DRTYPE_CUBETEXTURE) && isRenderTargetFormat( format );
+	if (format == D3DFMT_V8U8 || format == D3DFMT_L6V5U5 || format == D3DFMT_X8L8V8U8)
+		return resource_type == D3DRTYPE_TEXTURE && !(usage & D3DUSAGE_AUTOGENMIPMAP);
 	switch (resource_type)
 	{
 		case D3DRTYPE_TEXTURE:

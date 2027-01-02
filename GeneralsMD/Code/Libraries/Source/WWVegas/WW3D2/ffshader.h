@@ -147,6 +147,19 @@ struct CombinerDescription
 
 	// The tree vertex program supplies light transmission in Specular.a.
 	bool LeafLighting = false;
+
+	// Stages linked to homogeneous coordinates from the fixed-function vertex shader.
+	unsigned ProjectedMask = 0;
+
+	unsigned BumpMask() const
+	{
+		unsigned mask = 0;
+		for (unsigned i = 0; i < StageCount && i < MAXIMUM_COMBINER_STAGES; ++i) {
+			const auto op = Stages[i].ColourOperation;
+			if (op == FF_TOP_BUMPENVMAP || op == FF_TOP_BUMPENVMAPLUMINANCE) mask |= 1u << i;
+		}
+		return mask;
+	}
 };
 
 // What the brightest house colour texel adds on top of itself under TeamGlow, in units of its own

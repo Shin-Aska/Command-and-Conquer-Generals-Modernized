@@ -41,6 +41,7 @@
 #include "SdlProgramCache.h"
 #include "SdlSceneContext.h"
 #include "SdlResourceMirror.h"
+#include "PosixImage.h"
 #include "../GameEngineDevice/Include/W3DDevice/GameClient/ProjectedShadowGpu.h"
 #include "Platform/SunShadow.h"
 #include "Platform/SunSmoke.h"
@@ -426,6 +427,104 @@ static void check_textures(PosixDevice9 *device)
 	dxt->Release();
 	xrgb->Release();
 	CHECK(device->Get_Mirrors()->Live_Copies() == live - 3);
+}
+
+static void check_bump_and_projection(PosixDevice9 *device)
+{
+	// The three signed formats must cross zero smoothly, including the negative endpoint.
+	PosixImage image;
+	uint8_t out[12] = {};
+	CHECK(image.create(D3DFMT_L6V5U5, 1, 1, 1));
+	image.bytes()[0] = 0x10;
+	image.bytes()[1] = 0xfd; // U = -16, V = 8, L = 63
+	CHECK(Sdl_Convert_Bump_Level(image, out));
+	CHECK(out[2] == 1 && out[1] == 195 && out[0] == 255);
+	CHECK(image.create(D3DFMT_V8U8, 1, 1, 1));
+	image.bytes()[0] = 0xff;
+	CHECK(Sdl_Convert_Bump_Level(image, out));
+	CHECK(out[2] == 127 && out[1] == 128 && out[0] == 255);
+	CHECK(image.create(D3DFMT_L8, 3, 1, 1));
+	image.bytes()[0] = 40;
+	image.bytes()[1] = 0;
+	image.bytes()[2] = 60;
+	CHECK(Sdl_Convert_Bump_Level(image, out));
+	CHECK(out[2] == 168 && out[6] == 168 && out[10] == 68 && out[5] == 128);
+
+	const auto live = device->Get_Mirrors()->Live_Copies();
+	const uint32_t texels[] = {RED, GREEN, BLUE, YELLOW};
+	const uint32_t slope = 0x0080007f; // U = 1, V = 0, luminance = 128/255
+	auto *bump = make_texture(device, 1, 1, D3DFMT_X8L8V8U8, &slope, sizeof(slope));
+	auto *colour = make_texture(device, 2, 2, D3DFMT_A8R8G8B8, texels, sizeof(texels));
+	auto parameter = [&](D3DTEXTURESTAGESTATETYPE state, float value) {
+		RenderUInt32 bits;
+		memcpy(&bits, &value, sizeof(bits));
+		device->SetTextureStageState(0, state, bits);
+	};
+	begin(device, WHITE);
+	device->SetTexture(0, bump);
+	device->SetTexture(1, colour);
+	device->SetTextureStageState(0, D3DTSS_COLOROP, D3DTOP_BUMPENVMAP);
+	device->SetTextureStageState(0, D3DTSS_ALPHAOP, D3DTOP_DISABLE);
+	device->SetTextureStageState(1, D3DTSS_COLOROP, D3DTOP_SELECTARG1);
+	device->SetTextureStageState(1, D3DTSS_COLORARG1, D3DTA_TEXTURE);
+	device->SetTextureStageState(1, D3DTSS_TEXCOORDINDEX, 0);
+	ScreenVertex v[6];
+	// Two draws in one batch, with the same program but different matrices.
+	parameter(D3DTSS_BUMPENVMAT00, .5f);
+	quad(v, -.5f, -.5f, 15.5f, 31.5f, .5f, WHITE);
+	device->DrawPrimitiveUP(D3DPT_TRIANGLELIST, 2, v, sizeof(ScreenVertex));
+	parameter(D3DTSS_BUMPENVMAT00, 0);
+	parameter(D3DTSS_BUMPENVMAT01, .5f);
+	quad(v, 15.5f, -.5f, 31.5f, 31.5f, .5f, WHITE);
+	device->DrawPrimitiveUP(D3DPT_TRIANGLELIST, 2, v, sizeof(ScreenVertex));
+	read_back(device);
+	CHECK_PIXEL(4, 6, GREEN);
+	CHECK_PIXEL(20, 6, BLUE);
+
+	device->SetTextureStageState(0, D3DTSS_COLOROP, D3DTOP_BUMPENVMAPLUMINANCE);
+	parameter(D3DTSS_BUMPENVLSCALE, .5f);
+	parameter(D3DTSS_BUMPENVLOFFSET, .25f);
+	device->DrawPrimitiveUP(D3DPT_TRIANGLELIST, 2, v, sizeof(ScreenVertex));
+	read_back(device);
+	CHECK_PIXEL(20, 6, 0xff000080);
+	parameter(D3DTSS_BUMPENVMAT01, 0);
+	parameter(D3DTSS_BUMPENVLSCALE, 0);
+	parameter(D3DTSS_BUMPENVLOFFSET, 0);
+	device->SetTexture(1, NULL);
+	device->SetTextureStageState(1, D3DTSS_COLOROP, D3DTOP_DISABLE);
+	device->SetTextureStageState(1, D3DTSS_TEXCOORDINDEX, 1);
+
+	// A height lookup must not replace the source's ordinary colour view.
+	std::string refusal;
+	auto *mirrors = device->Get_Mirrors();
+	const auto *heightView = mirrors->Texture(colour, refusal, true);
+	CHECK(heightView && heightView != mirrors->Texture(colour, refusal));
+	CHECK(heightView == mirrors->Texture(colour, refusal, true));
+
+	begin(device, BLUE);
+	device->SetTexture(0, colour);
+	device->SetTextureStageState(0, D3DTSS_COLOROP, D3DTOP_SELECTARG1);
+	device->SetFVF(D3DFVF_XYZ | D3DFVF_DIFFUSE | D3DFVF_TEX1);
+	struct Vertex { float x, y, z; uint32_t colour; float u, v; };
+	const Vertex plane[] = {
+		{-1,1,.5f,WHITE,0,0}, {1,1,.5f,WHITE,1,0}, {-1,-1,.5f,WHITE,0,1},
+		{1,1,.5f,WHITE,1,0}, {1,-1,.5f,WHITE,1,1}, {-1,-1,.5f,WHITE,0,1}};
+	D3DMATRIX matrix = {}, saved = {};
+	device->GetTransform(D3DTS_TEXTURE0, &saved);
+	matrix._11 = 3; matrix._13 = 2; matrix._22 = matrix._33 = matrix._44 = 1;
+	device->SetTransform(D3DTS_TEXTURE0, &matrix);
+	device->SetTextureStageState(0, D3DTSS_TEXTURETRANSFORMFLAGS, D3DTTFF_COUNT3 | D3DTTFF_PROJECTED);
+	device->DrawPrimitiveUP(D3DPT_TRIANGLELIST, 2, plane, sizeof(Vertex));
+	read_back(device);
+	// At u=1/3, (3u)/(1+2u) reads green. Interpolating the vertex ratios would read red.
+	CHECK_PIXEL(11, 4, GREEN);
+	CHECK_PIXEL(2, 4, RED);
+	device->SetTransform(D3DTS_TEXTURE0, &saved);
+	device->SetTextureStageState(0, D3DTSS_TEXTURETRANSFORMFLAGS, D3DTTFF_DISABLE);
+	device->SetTexture(0, NULL);
+	bump->Release();
+	colour->Release();
+	CHECK(mirrors->Live_Copies() == live);
 }
 
 static void check_fans_and_buffers(PosixDevice9 *device)
@@ -2821,6 +2920,7 @@ int main()
 	check_render_scale(device);
 	check_transformed(device);
 	check_textures(device);
+	check_bump_and_projection(device);
 	check_fans_and_buffers(device);
 	check_min_vertex(device);
 	check_wide_model_ranges(device);

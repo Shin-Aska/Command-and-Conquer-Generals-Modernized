@@ -369,6 +369,13 @@ static RenderUInt32 combiner_argument0(RenderUInt32 operation, RenderUInt32 argu
 	return operation == D3DTOP_MULTIPLYADD || operation == D3DTOP_LERP ? argument : D3DTA_CURRENT;
 }
 
+// Only paired fixed-function programs share the extended UV signature. Native
+// engine shaders (including water) keep their existing float2 interface.
+static bool project_per_pixel(RenderUInt32 flags)
+{
+	return flags == (D3DTTFF_PROJECTED | D3DTTFF_COUNT3) || flags == (D3DTTFF_PROJECTED | D3DTTFF_COUNT4);
+}
+
 void PosixDevice9::Build_Combiner_Description(CombinerDescription &description) const
 {
 	// memset first, as dx11backend's does: descriptions are compared with memcmp, padding included.
@@ -419,6 +426,8 @@ void PosixDevice9::Build_Combiner_Description(CombinerDescription &description) 
 		stage.AlphaArgument2 = ts[D3DTSS_ALPHAARG2];
 		stage.TextureCoordinateIndex = ts[D3DTSS_TEXCOORDINDEX];
 		stage.TextureBound = Textures[index] != NULL;
+		if (!PixelShader && !VertexShader && !(FVF & D3DFVF_XYZRHW) && project_per_pixel(ts[D3DTSS_TEXTURETRANSFORMFLAGS]))
+			description.ProjectedMask |= 1u << index;
 		description.StageCount = index + 1;
 	}
 }
@@ -492,6 +501,8 @@ bool PosixDevice9::Build_Vertex_Description(VertexPipelineDescription &descripti
 		}
 		description.Stages[index].TextureCoordinateIndex = TextureStageStates[index][D3DTSS_TEXCOORDINDEX];
 		description.Stages[index].TextureTransformFlags = TextureStageStates[index][D3DTSS_TEXTURETRANSFORMFLAGS];
+		if (!every_stage && !VertexShader && !(FVF & D3DFVF_XYZRHW) && project_per_pixel(description.Stages[index].TextureTransformFlags))
+			description.ProjectedMask |= 1u << index;
 		description.StageCount = index + 1;
 	}
 
@@ -1336,6 +1347,7 @@ RenderResult PosixDevice9::Gpu_Draw(const DrawCall &call, bool allowTerrainRelie
 	CombinerDescription combiner;
 	VertexPipelineDescription vertex;
 	Build_Combiner_Description(combiner);
+	const unsigned bump = pixel_engine == ENGINE_SHADER_NONE ? combiner.BumpMask() : 0;
 	combiner.ShadowReceiving = Sun_Receiving(vertex_engine, pixel_engine, target);
 	const bool terrain_lighting = vertex_engine == ENGINE_SHADER_NONE && Terrain_Lighting_Receives(pixel_engine,target);
 	combiner.PixelPipeline.TerrainRelight = Terrain_Relight_Receives(vertex_engine,pixel_engine,target);
@@ -1544,7 +1556,7 @@ RenderResult PosixDevice9::Gpu_Draw(const DrawCall &call, bool allowTerrainRelie
 	const ShoreRegion *shore_region=NULL;
 	SDL_GPUTexture *shore_reach=NULL;
 	bool shore_overlay=false;
-	if(!SunActive && ShoreActive && ShoreHasTrack && pixel_engine==ENGINE_SHADER_NONE && vertex_engine==ENGINE_SHADER_NONE
+	if(!bump && !SunActive && ShoreActive && ShoreHasTrack && pixel_engine==ENGINE_SHADER_NONE && vertex_engine==ENGINE_SHADER_NONE
 		&& RenderStates[D3DRS_FILLMODE]==D3DFILL_SOLID && !RenderStates[D3DRS_ZWRITEENABLE] && RenderStates[D3DRS_ALPHABLENDENABLE]
 		&& RenderStates[D3DRS_SRCBLEND]==D3DBLEND_SRCALPHA && RenderStates[D3DRS_DESTBLEND]==D3DBLEND_INVSRCALPHA
 		&& !combiner.ShadowReceiving && !combiner.SoftParticle && !combiner.FireLook && !combiner.DrawEffect && !combiner.SmokeGlow
@@ -1935,7 +1947,7 @@ RenderResult PosixDevice9::Gpu_Draw(const DrawCall &call, bool allowTerrainRelie
 				? (water_background ? water_background : Mirrors->White())
 				: water_draw && texture_stage == 6
 				? (water_depth ? water_depth : Mirrors->White())
-				: (texture != NULL ? Mirrors->Texture(texture, refusal) : Mirrors->White());
+				: (texture != NULL ? Mirrors->Texture(texture, refusal, (bump & (1u << texture_stage)) != 0) : Mirrors->White());
 			if (texture) Post_Texture(texture, draw.Textures[slot]);
 			phases.Part(0, since);
 			if (water_draw && texture_stage == 14 && (draw.Textures[slot] == NULL
@@ -2539,8 +2551,13 @@ RenderResult PosixDevice9::Gpu_Draw(const DrawCall &call, bool allowTerrainRelie
 		shore.Surface[0]=ShoreTrack.level;shore.Surface[1]=ShoreTrack.level+1.5f;shore.Surface[2]=1;
 		draw.PixelConstants=Gpu->Constants(1,&shore,sizeof(shore));draw.PixelConstantsSize=sizeof(shore);
 	}
-	else if (pixel_program->UniformBuffers != 0 && (pixel_engine != ENGINE_SHADER_NONE || combiner.ShadowReceiving || combiner.PixelPipeline.TerrainRelight || combiner.SoftParticle || combiner.DrawEffect)) {
-		SdlEnginePixelConstants engine_constants;
+	else if (pixel_program->UniformBuffers != 0 && (bump || pixel_engine != ENGINE_SHADER_NONE || combiner.ShadowReceiving || combiner.PixelPipeline.TerrainRelight || combiner.SoftParticle || combiner.DrawEffect)) {
+		struct {
+			SdlEnginePixelConstants engine;
+			float matrix[MAXIMUM_COMBINER_STAGES][4];
+			float light[MAXIMUM_COMBINER_STAGES][4];
+		} constants;
+		auto &engine_constants = constants.engine;
 		memset(&engine_constants, 0, sizeof(engine_constants));
 		engine_constants.Combiner = pixel_constants;
 		if (combiner.ShadowReceiving) Build_Sun_Constants(engine_constants);
@@ -2579,8 +2596,19 @@ RenderResult PosixDevice9::Gpu_Draw(const DrawCall &call, bool allowTerrainRelie
                     engine_constants.DrawEffectParameters[3] = 0.0f;
             }
         }
-		draw.PixelConstants = Gpu->Constants(1, &engine_constants, sizeof(engine_constants));
-		draw.PixelConstantsSize = sizeof(engine_constants);
+		if (bump) {
+			// The mapper rotates this matrix every frame. Capture its bits with the
+			// draw, keeping both the program key and the shared engine block stable.
+			memset(constants.matrix, 0, sizeof(constants.matrix));
+			memset(constants.light, 0, sizeof(constants.light));
+			for (unsigned i = 0; i < combiner.StageCount; ++i) {
+				if (!(bump & (1u << i))) continue;
+				memcpy(constants.matrix[i], &TextureStageStates[i][D3DTSS_BUMPENVMAT00], 4 * sizeof(float));
+				memcpy(constants.light[i], &TextureStageStates[i][D3DTSS_BUMPENVLSCALE], 2 * sizeof(float));
+			}
+		}
+		draw.PixelConstantsSize = bump ? sizeof(constants) : sizeof(engine_constants);
+		draw.PixelConstants = Gpu->Constants(1, &constants, draw.PixelConstantsSize);
 	}
 	else if (pixel_program->UniformBuffers != 0) {
 		draw.PixelConstants = Gpu->Constants(1, &pixel_constants, sizeof(pixel_constants));

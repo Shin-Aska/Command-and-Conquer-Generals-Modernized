@@ -84,7 +84,7 @@ SdlProgramCache::~SdlProgramCache()
 }
 
 const SdlProgram &SdlProgramCache::Make(std::map<std::string, SdlProgram> &cache, const std::string &key, bool generated,
-	const std::string &hlsl, bool vertex_stage, bool waterRayFilter)
+	const std::string &hlsl, bool vertex_stage, bool waterRayFilter, const CombinerDescription *material)
 {
 	SdlProgram &program = cache[key];
 	program.Shader = NULL;
@@ -102,6 +102,18 @@ const SdlProgram &SdlProgramCache::Make(std::map<std::string, SdlProgram> &cache
 	}
 	if (!generated) {
 		program.Refusal = "the generator refuses the description";
+		// Keep the failed material's stage state in the existing once-per-key diagnostic.
+		if (material) {
+			program.Refusal = "unsupported fixed-function material";
+			const auto bump = material->BumpMask();
+			for (unsigned i = 0; i < material->StageCount && i < MAXIMUM_COMBINER_STAGES; ++i) {
+				const auto &stage = material->Stages[i];
+				program.Refusal += " [stage " + std::to_string(i) + " colour=" + std::to_string(stage.ColourOperation)
+					+ " alpha=" + std::to_string(stage.AlphaOperation) + (stage.TextureBound ? " bound" : " unbound");
+				if (bump & (1u << i)) program.Refusal += " EnvBump requires two consecutive bound textures";
+				program.Refusal += "]";
+			}
+		}
 	}
 	else {
 		const Uint64 start = SDL_GetTicksNS();
@@ -405,7 +417,7 @@ const SdlProgram &SdlProgramCache::Pixel_Program(const CombinerDescription &desc
 	const bool generated = CombinerShader_Generate(description, COMBINER_SHADER_TARGET_SDL3_GPU, hlsl);
 	if (description.ShadowReceiving && Sdl_Sun_Shadow_Fault("receiver-program"))
 		hlsl += "\n#error injected sun receiver compilation failure\n";
-	const SdlProgram &made = Make(PixelPrograms, key, generated, hlsl, false);
+	const SdlProgram &made = Make(PixelPrograms, key, generated, hlsl, false, false, &description);
 	PixelByBytes.Add(&description, sizeof(description), &PixelPrograms[key]);
 	return made;
 }
@@ -468,7 +480,7 @@ const SdlProgram &SdlProgramCache::Sun_Pixel_Program(const CombinerDescription &
         hlsl.replace(at,entry.size(),"float4 sunCasterPixel(Input input)");
         hlsl += "\nvoid main(Input input) { sunCasterPixel(input); }\n";
     }
-    const SdlProgram &made=Make(PixelPrograms,key,generated,hlsl,false);
+    const SdlProgram &made=Make(PixelPrograms,key,generated,hlsl,false,false,fixed ? &description : nullptr);
     SunPixelByBytes.Add(&lookup,sizeof(lookup),&PixelPrograms[key]);
     return made;
 }

@@ -97,7 +97,8 @@ public:
 private:
 	void Dump_Program(const std::string &key, bool vertex_stage, const std::string &hlsl);
 	const SdlProgram &Make(std::map<std::string, SdlProgram> &cache, const std::string &key, bool generated,
-		const std::string &hlsl, bool vertex_stage, bool waterRayFilter = false);
+		const std::string &hlsl, bool vertex_stage, bool waterRayFilter = false,
+		const CombinerDescription *material = nullptr);
 
 	/// The programs by the bytes of the description that asked for them (PERF1: D3's key strings are made
 	/// with snprintf, and making both for every draw was a fifth of the main thread).  Descriptions are

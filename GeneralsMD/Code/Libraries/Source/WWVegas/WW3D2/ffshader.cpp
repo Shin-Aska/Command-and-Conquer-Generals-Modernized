@@ -35,8 +35,8 @@ static const FixedFunctionValue ARGUMENT_SELECT_MASK = FF_TA_SELECTMASK;
 // The low half of D3DTSS_TEXCOORDINDEX is the coordinate set; the high half is a generation mode.
 static const FixedFunctionValue COORDINATE_SET_MASK = 0xffff;
 
-// The shader declares two coordinate sets, which is every one the four measured maps ask for.  A
-// third is a refusal rather than a shader that samples a register it never declared.
+// The legacy profiles use two coordinate sets. SDL pairs each generated stage
+// with its own interpolator, up to MAXIMUM_COMBINER_STAGES.
 static const unsigned DECLARED_COORDINATE_SETS = 2;
 
 // The coordinate set a stage's TEXCOORDINDEX names: its low half.
@@ -50,7 +50,7 @@ static unsigned coordinate_register(FixedFunctionValue texture_coordinate_index)
 //
 // D3D11, and SDL3 which is its text: the vertex half is ffvertex, which writes each STAGE's
 // coordinates to TexCoord[stage] after the stage's set selection, generation and transform
-// (ffvertex.cpp, "output.TexCoord%u = generated%u.xy").  So a stage reads its own register, by
+// (ffvertex.cpp, append_texture_coordinates). So a stage reads its own register, by
 // construction.  Reading the set's instead gave a stage that generates its coordinates (the shroud,
 // camera-space position, set 0) the first stage's texture coordinates, and a blend-tile stage 0 on set
 // 1 a disabled stage's zeroes (port defect 27).
@@ -95,6 +95,7 @@ static bool operation_expression(FixedFunctionValue operation, const std::string
 	const std::string & argument1, const std::string & argument2, std::string & expression)
 {
 	switch (operation) {
+	case FF_TOP_PREMODULATE:
 	case FF_TOP_SELECTARG1:
 		expression = argument1;
 		return true;
@@ -280,7 +281,11 @@ static bool generate_combiners(const CombinerDescription & description,
 		return false;
 	}
 
+	const unsigned bump = description.BumpMask();
+	if ((bump || description.ProjectedMask) && !sdl) return false;
 	std::string body;
+	bool premodulate = false;
+	if (bump) body += "    float2 bumpOffset;\n    float bumpLight;\n";
 	// Black until stage 0 samples, so a team glow draw with no stage glows not at all.
 	if (description.TeamGlow) {
 		body += "    float4 team_texel = float4(0.0, 0.0, 0.0, 0.0);\n";
@@ -292,13 +297,17 @@ static bool generate_combiners(const CombinerDescription & description,
 		char line[256];
 		if (source.TextureBound) {
 			const unsigned register_index = stage_register(target, stage, source.TextureCoordinateIndex);
-			if (register_index >= DECLARED_COORDINATE_SETS) {
+			if (register_index >= (sdl ? MAXIMUM_COMBINER_STAGES : DECLARED_COORDINATE_SETS)) {
 				return false;
 			}
 			if (target == COMBINER_SHADER_TARGET_D3D11) {
-				snprintf(line, sizeof(line),
-					"    texel = Texture%u.Sample(Sampler%u, input.TexCoord%u);\n",
-					stage, stage, register_index);
+				const std::string uv = "input.TexCoord" + std::to_string(register_index);
+				std::string coords = uv;
+				if (description.ProjectedMask & (1u << stage))
+					coords = uv + ".xy / (abs(" + uv + ".z) > 1e-6 ? " + uv + ".z : 1e-6)";
+				if (stage && (bump & (1u << (stage - 1)))) coords += " + bumpOffset";
+				snprintf(line, sizeof(line), "    texel = Texture%u.Sample(Sampler%u, %s);\n",
+					stage, stage, coords.c_str());
 			}
 			else {
 				snprintf(line, sizeof(line), "    texel = tex2D(Sampler%u, input.TexCoord%u);\n",
@@ -315,6 +324,24 @@ static bool generate_combiners(const CombinerDescription & description,
 			snprintf(line, sizeof(line), "    texel = float4(1.0, 1.0, 1.0, 1.0);\n");
 		}
 		body += line;
+		if (stage && description.Stages[stage - 1].ColourOperation == FF_TOP_BUMPENVMAPLUMINANCE)
+			body += "    texel.rgb *= bumpLight;\n";
+		if (bump & (1u << stage)) {
+			if (!source.TextureBound || stage + 1 == description.StageCount ||
+				!description.Stages[stage + 1].TextureBound) return false;
+			// The bump stage perturbs the next lookup and passes CURRENT through unchanged.
+			// The upload stores signed Du/Dv biased by 128 so filtering crosses zero correctly.
+			const std::string index = std::to_string(stage);
+			body += "    bumpOffset = max((texel.rg * 255.0 - 128.0) / 127.0, -1.0);\n"
+				"    bumpOffset = bumpOffset.x * BumpMatrix[" + index + "].xy"
+				" + bumpOffset.y * BumpMatrix[" + index + "].zw;\n";
+			if (source.ColourOperation == FF_TOP_BUMPENVMAPLUMINANCE)
+				body += "    bumpLight = saturate(texel.b * BumpLightParams[" + index + "].x"
+					" + BumpLightParams[" + index + "].y);\n";
+			continue;
+		}
+		if (premodulate && source.TextureBound) body += "    current *= texel;\n";
+		premodulate = source.ColourOperation == FF_TOP_PREMODULATE || source.AlphaOperation == FF_TOP_PREMODULATE;
 		// The paint, kept for the team glow's brightness: a later stage's texel is a detail or an
 		// environment map, not the house colour's pattern.
 		if (stage == 0 && description.TeamGlow) {
@@ -391,7 +418,7 @@ static bool generate_combiners(const CombinerDescription & description,
 		// ones and the terrain's sun, so a program that reads them has to declare those too, unused:
 		// without them a shadow matrix lands where the first light's direction is.  A soft particle's
 		// field closes the block, so a program that fades declares all of it.
-		if (description.ShadowReceiving || soft || effect != DRAW_EFFECT_NONE || relight) {
+		if (bump || description.ShadowReceiving || soft || effect != DRAW_EFFECT_NONE || relight) {
 			char line[256];
 			snprintf(line, sizeof(line),
 				"    float4 NormalLightDirection[%u];\n"
@@ -412,11 +439,15 @@ static bool generate_combiners(const CombinerDescription & description,
 				"    float4 Sky;\n"
 				"    float4 SkyUp;\n";
 		}
-		if (volumetric || soft || effect != DRAW_EFFECT_NONE || relight) {
+		if (bump || volumetric || soft || effect != DRAW_EFFECT_NONE || relight) {
 			hlsl += VOLUMETRIC_CONSTANTS;
 		}
-		if (effect != DRAW_EFFECT_NONE) {
+		if (bump || effect != DRAW_EFFECT_NONE) {
 			hlsl += DRAW_EFFECT_CONSTANTS;
+		}
+		if (bump) {
+			// Only fixed-function bump draws carry this suffix after SdlEnginePixelConstants.
+			hlsl += "    float4 BumpMatrix[4];\n    float4 BumpLightParams[4];\n";
 		}
 		hlsl += "};\n";
 		if (description.ShadowReceiving) {
@@ -485,7 +516,8 @@ static bool generate_combiners(const CombinerDescription & description,
 		"    float4 Specular  : COLOR1;\n";
 	for (unsigned stage = 0; stage < MAXIMUM_COMBINER_STAGES; ++stage) {
 		char line[64];
-		snprintf(line, sizeof(line), "    float2 TexCoord%u : TEXCOORD%u;\n", stage, stage);
+		snprintf(line, sizeof(line), "    float%u TexCoord%u : TEXCOORD%u;\n",
+			(description.ProjectedMask & (1u << stage)) ? 3u : 2u, stage, stage);
 		hlsl += line;
 	}
 	if (target == COMBINER_SHADER_TARGET_D3D11) {
@@ -647,7 +679,7 @@ std::string CombinerShader_Pipeline_Key(const PixelPipelineDescription & pipelin
 std::string CombinerShader_Key(const CombinerDescription & description)
 {
 	std::string key;
-	char field[32];
+	char field[64];
 	snprintf(field, sizeof(field), "%u", description.StageCount);
 	key += field;
 
@@ -665,6 +697,8 @@ std::string CombinerShader_Key(const CombinerDescription & description)
 			coordinate_register(source.TextureCoordinateIndex), source.TextureBound ? 1u : 0u);
 		key += field;
 	}
+
+	if (description.ProjectedMask) key += ":Q" + std::to_string(description.ProjectedMask);
 
 	// The alpha test and the fog change the program on the D3D11 profile.  They are in the key on
 	// both, which costs a D3D9 cache entry that generates the same text as another and buys one

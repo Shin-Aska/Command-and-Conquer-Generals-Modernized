@@ -159,6 +159,7 @@ struct VertexPipelineDescription
 	// ViewportInverse free for the base, vertical scale and colour variation.
 	bool TreeCanopy = false;
 	bool LeafLighting = false; ///< separate cutout leaf treatment for model trees
+	unsigned ProjectedMask = 0; ///< only paired fixed-function programs interpolate the divisor
 };
 
 // Which profile the generated text is for.  The two differ in the output semantic and in how the

@@ -767,7 +767,7 @@ TEST(posix_device_creates_what_its_caps_offer_and_nothing_else)
 	if (device == NULL) { adapter->Release(); return; }
 
 	const D3DFORMAT formats[] = { D3DFMT_A8R8G8B8, D3DFMT_X8R8G8B8, D3DFMT_R5G6B5, D3DFMT_A1R5G5B5, D3DFMT_A4R4G4B4,
-		D3DFMT_R8G8B8, D3DFMT_X1R5G5B5, D3DFMT_L8, D3DFMT_A8, D3DFMT_A8L8, D3DFMT_P8, D3DFMT_V8U8, D3DFMT_X8L8V8U8,
+		D3DFMT_R8G8B8, D3DFMT_X1R5G5B5, D3DFMT_L8, D3DFMT_A8, D3DFMT_A8L8, D3DFMT_P8, D3DFMT_V8U8, D3DFMT_X8L8V8U8, D3DFMT_L6V5U5,
 		D3DFMT_Q8W8V8U8, D3DFMT_DXT1, D3DFMT_DXT2, D3DFMT_DXT3, D3DFMT_DXT4, D3DFMT_DXT5, D3DFMT_YUY2, D3DFMT_D24S8 };
 	int offered = 0;
 	for (size_t i = 0; i < sizeof(formats) / sizeof(formats[0]); ++i)
@@ -779,9 +779,9 @@ TEST(posix_device_creates_what_its_caps_offer_and_nothing_else)
 		if (texture != NULL) texture->Release();
 		offered += check ? 1 : 0;
 	}
-	CHECK_EQ(offered, 13);		// the agreed texture list: 8 uncompressed and DXT1-5
+	CHECK_EQ(offered, 16);		// 8 colour, 3 signed bump and DXT1-5
 	CHECK(adapter->CheckDeviceFormat(0, D3DDEVTYPE_HAL, D3DFMT_X8R8G8B8, 0, D3DRTYPE_TEXTURE, D3DFMT_P8) != D3D_OK);
-	CHECK(adapter->CheckDeviceFormat(0, D3DDEVTYPE_HAL, D3DFMT_X8R8G8B8, 0, D3DRTYPE_TEXTURE, D3DFMT_V8U8) != D3D_OK);
+	CHECK(adapter->CheckDeviceFormat(0, D3DDEVTYPE_HAL, D3DFMT_X8R8G8B8, D3DUSAGE_RENDERTARGET, D3DRTYPE_TEXTURE, D3DFMT_V8U8) != D3D_OK);
 	CHECK_EQ(adapter->CheckDeviceFormat(0, D3DDEVTYPE_HAL, D3DFMT_X8R8G8B8, D3DUSAGE_RENDERTARGET, D3DRTYPE_TEXTURE, D3DFMT_A8R8G8B8), D3D_OK);
 	CHECK(adapter->CheckDeviceFormat(0, D3DDEVTYPE_HAL, D3DFMT_X8R8G8B8, D3DUSAGE_RENDERTARGET, D3DRTYPE_TEXTURE, D3DFMT_DXT1) != D3D_OK);
 	CHECK_EQ(adapter->CheckDeviceFormat(0, D3DDEVTYPE_HAL, D3DFMT_X8R8G8B8, D3DUSAGE_DEPTHSTENCIL, D3DRTYPE_SURFACE, D3DFMT_D24S8), D3D_OK);
@@ -813,7 +813,8 @@ TEST(posix_caps_name_no_vendor_and_shaders_1_1)
 	CHECK_EQ(caps.MaxTextureWidth, 8192u);
 	CHECK((caps.DevCaps & D3DDEVCAPS_HWTRANSFORMANDLIGHT) != 0);
 	CHECK((caps.DevCaps & D3DDEVCAPS_NPATCHES) == 0);
-	CHECK_EQ(caps.TextureOpCaps & (RenderUInt32)(D3DTEXOPCAPS_BUMPENVMAP | D3DTEXOPCAPS_BUMPENVMAPLUMINANCE | D3DTEXOPCAPS_PREMODULATE), 0u);
+	const auto legacy = D3DTEXOPCAPS_BUMPENVMAP | D3DTEXOPCAPS_BUMPENVMAPLUMINANCE | D3DTEXOPCAPS_PREMODULATE;
+	CHECK_EQ(caps.TextureOpCaps & legacy, (RenderUInt32)legacy);
 	CHECK_EQ(adapter->GetDeviceCaps(1, D3DDEVTYPE_HAL, &caps), D3DERR_INVALIDCALL);
 	adapter->Release();
 }
@@ -845,6 +846,11 @@ TEST(posix_caps_texture_ops_are_the_generators)
 		stage.AlphaArgument1 = FF_TA_TEXTURE;
 		stage.TextureBound = true;
 		std::string hlsl;
+		if (description.BumpMask()) {
+			description.StageCount = 2;
+			description.Stages[1] = stage;
+			description.Stages[1].ColourOperation = FF_TOP_SELECTARG1;
+		}
 		const bool written = CombinerShader_Generate(description, COMBINER_SHADER_TARGET_SDL3_GPU, hlsl);
 		const bool claim = (caps.TextureOpCaps & (1u << (op - 1))) != 0;		// D3DTEXOPCAPS: D3DTOP_x is bit x - 1
 		if (written != claim)
@@ -853,7 +859,7 @@ TEST(posix_caps_texture_ops_are_the_generators)
 		CHECK_EQ(written, claim);
 		claimed += claim ? 1 : 0;
 	}
-	CHECK_EQ(claimed, 23);
+	CHECK_EQ(claimed, 26);
 }
 
 TEST(posix_d3dx_creates_textures_as_d3dx_does)
@@ -866,8 +872,8 @@ TEST(posix_d3dx_creates_textures_as_d3dx_does)
 	IDirect3DDevice9 *device = headless_device(&adapter);
 	if (device == NULL) { adapter->Release(); return; }
 	D3DSURFACE_DESC desc;
-	// a format the device refuses is replaced by the nearest it takes: V8U8 has no alpha
-	CHECK_EQ(D3DX9Posix_Create_Texture(device, 16, 16, 1, 0, D3DFMT_V8U8, D3DPOOL_MANAGED, &texture), D3D_OK);
+	// A format the device refuses is replaced by the nearest it takes.
+	CHECK_EQ(D3DX9Posix_Create_Texture(device, 16, 16, 1, 0, D3DFMT_R8G8B8, D3DPOOL_MANAGED, &texture), D3D_OK);
 	CHECK(texture != NULL);
 	if (texture != NULL) {
 		texture->GetLevelDesc(0, &desc);

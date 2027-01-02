@@ -69,6 +69,9 @@ uint32_t Sdl_Level_Upload_Size(const PosixImage & image, bool native);
 /// Writes one level's upload bytes: a copy when native, else B8G8R8A8 rows, top first.
 bool Sdl_Convert_Level(const PosixImage & image, bool native, uint8_t * out);
 
+/// Expand a W3D colour height map into filtered, biased Du/Dv and luminance.
+bool Sdl_Convert_Bump_Level(const PosixImage & image, uint8_t * out);
+
 class SdlResourceMirrors
 {
 public:
@@ -78,7 +81,7 @@ public:
 
 	/// The copy of a 2D texture, current for a draw being recorded now.  Null, with the reason, for a
 	/// texture that is not 2D (A3c draws 2D textures only) or a format there is no way up for.
-	SDL_GPUTexture * Texture(IDirect3DBaseTexture9 * texture, std::string & refusal);
+	SDL_GPUTexture * Texture(IDirect3DBaseTexture9 * texture, std::string & refusal, bool bump = false);
 	/// Whether the object already has a GPU copy: a render target nothing has drawn into has none, and its
 	/// CPU image is then the current one.
 	bool Has_Copy(const void * owner) const;
@@ -119,6 +122,8 @@ private:
 	SdlGpuFrame * Frame;
 	mutable std::mutex Lock;							///< Copies and Dead: the destroyed hook runs on any thread
 	std::unordered_map<const void *, Copy> Copies;
+	// A shared source can be sampled as colour and height in the same batch.
+	std::unordered_map<const void *, Copy> BumpCopies;
 	std::vector<Copy> Dead;
 	SDL_GPUTexture * WhiteTexture;
 	SDL_GPUTexture * WhiteArrayTexture;

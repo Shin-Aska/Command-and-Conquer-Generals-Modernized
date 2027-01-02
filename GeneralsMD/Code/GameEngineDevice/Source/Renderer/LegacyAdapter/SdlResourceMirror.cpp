@@ -28,6 +28,7 @@
 
 #include <SDL3/SDL.h>
 
+#include <algorithm>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -65,6 +66,11 @@ static void dump_texture_if_asked(const PosixImage & image, const void * owner, 
 	}
 }
 
+static bool signed_bump(D3DFORMAT format)
+{
+	return format == D3DFMT_V8U8 || format == D3DFMT_L6V5U5 || format == D3DFMT_X8L8V8U8;
+}
+
 bool Sdl_Texture_Format(D3DFORMAT format, unsigned int width, unsigned int height, bool bc_ok,
 	unsigned int & sdl_format, bool & native)
 {
@@ -96,7 +102,7 @@ bool Sdl_Texture_Format(D3DFORMAT format, unsigned int width, unsigned int heigh
 	}
 	native = false;
 	sdl_format = SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM;
-	return posixCanDecode(format);
+	return signed_bump(format) || posixCanDecode(format);
 }
 
 uint32_t Sdl_Level_Upload_Size(const PosixImage & image, bool native)
@@ -123,6 +129,33 @@ bool Sdl_Convert_Level(const PosixImage & image, bool native, uint8_t * out)
 	}
 	const unsigned int width = image.width();
 	const unsigned int height = image.height();
+	if (signed_bump(image.format())) {
+		// Bias signed components before filtering, never interpolate across the
+		// two's complement discontinuity. The combiner removes the bias.
+		for (unsigned y = 0; y < height; ++y) {
+			const auto *src = bytes + size_t(y) * image.rowPitch();
+			for (unsigned x = 0; x < width; ++x, out += 4) {
+				if (image.format() == D3DFMT_L6V5U5) {
+					const unsigned packed = src[0] | (unsigned(src[1]) << 8);
+					const auto expand = [](unsigned bits) {
+						const int value = int((bits & 31) ^ 16) - 16;
+						return uint8_t(128 + std::max(-127, value * 127 / 15));
+					};
+					out[2] = expand(packed);
+					out[1] = expand(packed >> 5);
+					out[0] = uint8_t(((packed >> 10) * 255 + 31) / 63);
+					src += 2;
+				} else {
+					out[2] = src[0] ^ 128;
+					out[1] = src[1] ^ 128;
+					out[0] = image.format() == D3DFMT_V8U8 ? 255 : src[2];
+					src += image.format() == D3DFMT_V8U8 ? 2 : 4;
+				}
+				out[3] = 255;
+			}
+		}
+		return true;
+	}
 	if (image.format() == D3DFMT_X8R8G8B8) {
 		// The bytes are B, G, R and an unused X, which D3D9 samples as alpha 1.
 		for (unsigned int y = 0; y < height; ++y) {
@@ -166,6 +199,34 @@ bool Sdl_Convert_Level(const PosixImage & image, bool native, uint8_t * out)
 	return true;
 }
 
+bool Sdl_Convert_Bump_Level(const PosixImage &image, uint8_t *out)
+{
+	if (!Sdl_Convert_Level(image, false, out)) return false;
+	if (signed_bump(image.format())) return true;
+	// W3D supplies a height image, often compressed. Derive the slopes once
+	// per source version, using BitmapHandler's valley rule and bounded edges.
+	const unsigned w = image.width(), h = image.height();
+	std::vector<uint8_t> heights(size_t(w) * h);
+	for (size_t i = 0; i < heights.size(); ++i) {
+		const auto *p = out + 4 * i;
+		heights[i] = uint8_t(0.2125f * p[2] + 0.7154f * p[1] + 0.0721f * p[0] + 0.5f);
+	}
+	const auto bias = [](int delta) { return uint8_t(std::clamp(delta, -127, 127) + 128); };
+	for (unsigned y = 0; y < h; ++y) {
+		const auto *row = heights.data() + size_t(y) * w;
+		const auto *above = y ? row - w : row;
+		const auto *below = y + 1 < h ? row + w : row;
+		for (unsigned x = 0; x < w; ++x, out += 4) {
+			const int mid = row[x], left = x ? row[x - 1] : mid, right = x + 1 < w ? row[x + 1] : mid;
+			out[2] = bias(left - (mid < left && mid < right ? mid : right));
+			out[1] = bias(below[x] - above[x]);
+			out[0] = mid > 1 ? 63 : 127;
+			out[3] = 255;
+		}
+	}
+	return true;
+}
+
 SdlResourceMirrors::SdlResourceMirrors(SdlGpuFrame * frame) :
 	Frame(frame),
 	WhiteTexture(NULL),
@@ -184,10 +245,10 @@ SdlResourceMirrors::~SdlResourceMirrors()
 	posixResourceDestroyed = NULL;
 	LiveMirrors = NULL;
 	std::lock_guard<std::mutex> guard(Lock);
-	for (std::unordered_map<const void *, Copy>::iterator it = Copies.begin(); it != Copies.end(); ++it) {
-		Dead.push_back(it->second);
+	for (auto *table : {&Copies, &BumpCopies}) {
+		for (auto &entry : *table) Dead.push_back(std::move(entry.second));
+		table->clear();
 	}
-	Copies.clear();
 	for (size_t i = 0; i < Dead.size(); ++i) {
 		Frame->Release_After_Batch(Dead[i].Texture, Dead[i].Buffer);
 	}
@@ -213,10 +274,11 @@ void SdlResourceMirrors::Destroyed(const void * resource)
 		return;
 	}
 	std::lock_guard<std::mutex> guard(mirrors->Lock);
-	std::unordered_map<const void *, Copy>::iterator it = mirrors->Copies.find(resource);
-	if (it != mirrors->Copies.end()) {
-		mirrors->Dead.push_back(it->second);
-		mirrors->Copies.erase(it);
+	for (auto *table : {&mirrors->Copies, &mirrors->BumpCopies}) {
+		auto it = table->find(resource);
+		if (it == table->end()) continue;
+		mirrors->Dead.push_back(std::move(it->second));
+		table->erase(it);
 	}
 }
 
@@ -238,7 +300,7 @@ bool SdlResourceMirrors::Has_Copy(const void * owner) const
 size_t SdlResourceMirrors::Live_Copies() const
 {
 	std::lock_guard<std::mutex> guard(Lock);
-	return Copies.size();
+	return Copies.size() + BumpCopies.size();
 }
 
 void SdlResourceMirrors::Prepare_Update(Copy & copy)
@@ -249,20 +311,27 @@ void SdlResourceMirrors::Prepare_Update(Copy & copy)
 	}
 }
 
-SDL_GPUTexture * SdlResourceMirrors::Texture(IDirect3DBaseTexture9 * base, std::string & refusal)
+SDL_GPUTexture * SdlResourceMirrors::Texture(IDirect3DBaseTexture9 * base, std::string & refusal, bool bump)
 {
 	if (base->GetType() != D3DRTYPE_TEXTURE) {
 		refusal = "a cube or volume texture (A3c draws 2D textures)";
 		return NULL;
 	}
 	PosixTexture9 * texture = static_cast<PosixTexture9 *>(base);
-	const unsigned int levels = texture->levelCount();
+	if (!texture->levelCount()) {
+		refusal = "a texture with no levels";
+		return NULL;
+	}
+	// Explicit signed surfaces are already in the correct representation.
+	bump = bump && !signed_bump(texture->level(0).format());
+	const unsigned int levels = bump ? 1u : texture->levelCount();
 	const double started = Sdl_Creation_Log_Asked() ? Sdl_Now_Ms() : 0.0;
 	bool created = false;
 	std::lock_guard<std::mutex> guard(Lock);
 	Log_Lock_Wait(started, "texture");
-	std::unordered_map<const void *, Copy>::iterator found = Copies.find(texture);
-	if (found == Copies.end()) {
+	auto &table = bump ? BumpCopies : Copies;
+	auto found = table.find(texture);
+	if (found == table.end()) {
 		if (BcSupported < 0) {
 			SDL_GPUDevice * device = Frame->Device();
 			BcSupported = SDL_GPUTextureSupportsFormat(device, SDL_GPU_TEXTUREFORMAT_BC1_RGBA_UNORM, SDL_GPU_TEXTURETYPE_2D,
@@ -275,7 +344,7 @@ SDL_GPUTexture * SdlResourceMirrors::Texture(IDirect3DBaseTexture9 * base, std::
 		const PosixImage & base_level = texture->level(0);
 		unsigned int format = 0;
 		bool native = false;
-		if (levels == 0 || !Sdl_Texture_Format(base_level.format(), base_level.width(), base_level.height(),
+		if (!Sdl_Texture_Format(base_level.format(), base_level.width(), base_level.height(),
 			BcSupported == 1, format, native)) {
 			refusal = "a texture format with no way up";
 			return NULL;
@@ -285,6 +354,14 @@ SDL_GPUTexture * SdlResourceMirrors::Texture(IDirect3DBaseTexture9 * base, std::
 		// something writes that image.
 		D3DSURFACE_DESC desc;
 		const bool render_target = texture->GetLevelDesc(0, &desc) == D3D_OK && (desc.Usage & D3DUSAGE_RENDERTARGET) != 0;
+		if (bump) {
+			if (render_target) {
+				refusal = "cannot derive bump slopes from a GPU render target";
+				return NULL;
+			}
+			format = SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM;
+			native = false;
+		}
 		if (render_target) {
 			format = SdlGpuFrame::Target_Format();
 			native = base_level.format() == D3DFMT_A8R8G8B8;
@@ -318,7 +395,7 @@ SDL_GPUTexture * SdlResourceMirrors::Texture(IDirect3DBaseTexture9 * base, std::
 				copy.Versions.push_back(texture->level(level).version());
 			}
 		}
-		found = Copies.insert(std::make_pair((const void *)texture, copy)).first;
+		found = table.insert(std::make_pair((const void *)texture, copy)).first;
 		created = true;
 	}
 	Copy & copy = found->second;
@@ -339,7 +416,11 @@ SDL_GPUTexture * SdlResourceMirrors::Texture(IDirect3DBaseTexture9 * base, std::
 				continue;
 			uint32_t offset = 0;
 			uint8_t * space = Frame->Upload_Space(Sdl_Level_Upload_Size(image, copy.Native), offset);
-			Sdl_Convert_Level(image, copy.Native, space);
+			if (!(bump ? Sdl_Convert_Bump_Level(image, space) : Sdl_Convert_Level(image, copy.Native, space))) {
+				copy.Versions.clear();
+				refusal = "texture level conversion failed";
+				return NULL;
+			}
 			// SDL's Vulkan backend can still be transitioning a new image.
 			// Its first upload has no old pixels or readers to preserve, so
 			// keep that image instead of cycling to a second full allocation.
