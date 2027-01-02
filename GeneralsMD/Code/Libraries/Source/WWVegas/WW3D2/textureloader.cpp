@@ -67,6 +67,9 @@
 #include "formconv.h"
 #include "texturethumbnail.h"
 #include "ddsfile.h"
+#include "PosixPixelCodec.h"
+#include <string>
+#include <vector>
 #include "bitmaphandler.h"
 #include "wwprofile.h"
 
@@ -590,6 +593,90 @@ IDirect3DTexture9* TextureLoader::Load_Thumbnail(const StringClass& filename, co
 }
 
 
+// Only a winning mod TGA without a companion DDS can borrow retail alpha.
+// An explicit .dds lookup bypasses the TGA preference without changing priority.
+static std::string Mod_Alpha_Source(const char *name)
+{
+	if (!_TheFileFactory || !_TheFileFactory->Prefer_Original_Texture(name)) return {};
+	std::string dds(name);
+	if (dds.size() < 4 || dds.size() >= 256) return {};
+	dds.replace(dds.size()-3,3,"dds");
+	return dds;
+}
+
+// Texture tasks allocate their destination before the worker reads the TGA.
+// Reserve an alpha channel for RGB overrides with a possible donor.
+static bool Needs_Mod_Alpha(const char *name, WW3DFormat format)
+{
+	if (format != WW3D_FORMAT_R8G8B8) return false;
+	const auto dds = Mod_Alpha_Source(name);
+	if (dds.empty()) return false;
+	file_auto_ptr file(_TheFileFactory,dds.c_str());
+	return file.get() && file->Is_Available();
+}
+
+// Restore missing alpha before mip generation. A 24-bit replacement has no
+// alpha at all. For opaque 32-bit recolours retain the narrower soft-effect
+// rule, since an artist can deliberately paint over a cutout.
+static void Restore_Mod_Alpha(const std::string &dds, const Targa &source,
+	unsigned char *image, unsigned width, unsigned height)
+{
+	if (dds.empty() || !width || !height || width > ~0u / 4 / height) return;
+	const bool soft_only = source.Header.PixelDepth == 32;
+	const unsigned source_width = source.Header.Width, source_height = source.Header.Height;
+	if (soft_only) {
+		for (size_t i = 0; i < size_t(width)*height; ++i)
+			if (image[4*i+3] != 255) return;
+	}
+
+	DDSFileClass base(dds.c_str(),0);
+	// DDSFileClass lays out complete 4x4 blocks. Bound the temporary mask
+	// and the block offsets even when the DDS header is corrupt.
+	const unsigned w = base.Get_Full_Width(), h = base.Get_Full_Height();
+	if (!base.Is_Available() || base.Get_Type() != DDS_TEXTURE || !w || !h ||
+		w % 4 || h % 4 || w > 16384 || h > 16384) return;
+	if (soft_only) {
+		if (base.Get_Format() != WW3D_FORMAT_DXT5 || w != source_width || h != source_height) return;
+	} else {
+		// Retextures may change resolution or add a few pixels of padding.
+		// A different aspect ratio generally means a different UV layout.
+		const bool padded = abs(int(w) - int(source_width)) < 4 && abs(int(h) - int(source_height)) < 4;
+		if (!padded && w*source_height != h*source_width) return;
+	}
+	if (!base.Load()) return;
+
+	const D3DFORMAT format = WW3DFormat_To_D3DFormat(base.Get_Format());
+	const unsigned block_bytes = format == D3DFMT_DXT1 ? 8 : 16;
+	const unsigned char *block = base.Get_Memory_Pointer(0);
+	std::vector<unsigned char> mask(w*h);
+	bool clear = false, graded = false;
+	unsigned first = 0;
+	for (unsigned y = 0; y < h; y += 4) {
+		for (unsigned x = 0; x < w; x += 4, block += block_bytes) {
+			PosixColor texels[16];
+			if (!posixDecodeBlock(format,block,texels)) return;
+			for (unsigned i = 0; i < 16; ++i) {
+				const auto a = static_cast<unsigned char>(texels[i].a * 255.f + .5f);
+				if (soft_only && a >= 128) return;
+				if (!a) clear = true;
+				else if (!first) first = a;
+				else if (a != first) graded = true;
+				mask[(y+i/4)*w+x+i%4] = a;
+			}
+		}
+	}
+	// A blank donor must not make the replacement disappear.
+	if (!first || (soft_only && (!clear || !graded))) return;
+
+	// Sample in the same normalized coordinates as the TGA resize. Keep
+	// every colour byte, including those under transparent texels.
+	for (unsigned y = 0; y < height; ++y) {
+		const unsigned char *row = mask.data() + (y*h/height)*w;
+		for (unsigned x = 0; x < width; ++x)
+			image[(size_t(y)*width+x)*4+3] = row[x*w/width];
+	}
+}
+
 // ----------------------------------------------------------------------------
 //
 // Load image to a surface. The function tries to create texture that matches
@@ -647,10 +734,13 @@ IDirect3DSurface9* TextureLoader::Load_Surface_Immediate(
 
 	// No paletted destination format allowed
 	unsigned char* converted_surface=NULL;
-	if (src_format==WW3D_FORMAT_A1R5G5B5 || src_format==WW3D_FORMAT_R5G6B5 || src_format==WW3D_FORMAT_A4R4G4B4 ||
+	const bool mod_rgb = (texture_format == WW3D_FORMAT_UNKNOWN || Has_Alpha(texture_format)) &&
+		Needs_Mod_Alpha(filename,src_format);
+	if (mod_rgb || src_format==WW3D_FORMAT_A1R5G5B5 || src_format==WW3D_FORMAT_R5G6B5 || src_format==WW3D_FORMAT_A4R4G4B4 ||
 		src_format==WW3D_FORMAT_P8 || src_format==WW3D_FORMAT_L8 || src_width!=width || src_height!=height) {
 		converted_surface=W3DNEWARRAY unsigned char[width*height*4];
-		dest_format=Get_Valid_Texture_Format(WW3D_FORMAT_A8R8G8B8,false);
+		if (!mod_rgb || texture_format == WW3D_FORMAT_UNKNOWN)
+			dest_format=Get_Valid_Texture_Format(WW3D_FORMAT_A8R8G8B8,false);
 		BitmapHandlerClass::Copy_Image(
 			converted_surface,
 			width,
@@ -671,6 +761,9 @@ IDirect3DSurface9* TextureLoader::Load_Surface_Immediate(
 		src_height=height;
 		src_bpp=Get_Bytes_Per_Pixel(src_format);
 	}
+
+	if (mod_rgb)
+		Restore_Mod_Alpha(Mod_Alpha_Source(filename),targa,src_surface,width,height);
 
 	unsigned src_pitch=src_width*src_bpp;
 
@@ -1752,7 +1845,8 @@ bool TextureLoadTaskClass::Begin_Uncompressed_Load(void)
 
 	if (Format == WW3D_FORMAT_UNKNOWN) 
 	{
-		Format=dest_format;
+		Format = Needs_Mod_Alpha(Texture->Get_Full_Path(),src_format)
+			? Get_Valid_Texture_Format(WW3D_FORMAT_A8R8G8B8,false) : dest_format;
 	//	Format = Get_Valid_Texture_Format(dest_format, false); validated above
 	}
 	else 
@@ -2059,9 +2153,15 @@ bool TextureLoadTaskClass::Load_Uncompressed_Mipmap(void)
 	unsigned char * src_surface			= (unsigned char*)targa.GetImage();
 	unsigned char * converted_surface	= NULL;
 
+	const auto alpha = Has_Alpha(dest_format) ? Mod_Alpha_Source(Texture->Get_Full_Path()) : std::string();
+	const bool mod_rgb = src_format == WW3D_FORMAT_R8G8B8 && !alpha.empty();
+	if (src_format == WW3D_FORMAT_A8R8G8B8 && src_bpp == 4)
+		Restore_Mod_Alpha(alpha,targa,src_surface,src_width,src_height);
+
 	// No paletted format allowed when generating mipmaps
 	Vector3 hsv_shift=HSVShift;
-	if (	src_format	== WW3D_FORMAT_A1R5G5B5 
+	if (	mod_rgb
+		|| src_format	== WW3D_FORMAT_A1R5G5B5
 		|| src_format	== WW3D_FORMAT_R5G6B5 
 		|| src_format	== WW3D_FORMAT_A4R4G4B4 
 		||	src_format	== WW3D_FORMAT_P8 
@@ -2088,6 +2188,9 @@ bool TextureLoadTaskClass::Load_Uncompressed_Mipmap(void)
 			false,
 			hsv_shift);
 		hsv_shift=Vector3(0.0f,0.0f,0.0f);
+
+		if (mod_rgb)
+			Restore_Mod_Alpha(alpha,targa,converted_surface,width,height);
 
 		src_surface	= converted_surface;
 		src_format	= WW3D_FORMAT_A8R8G8B8;	//dest_format;

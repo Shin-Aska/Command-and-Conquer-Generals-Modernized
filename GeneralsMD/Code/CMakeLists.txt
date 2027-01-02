@@ -634,6 +634,10 @@ target_include_directories(wwsaveload PUBLIC ${WW}/WWSaveLoad
 target_link_libraries(wwsaveload PRIVATE wwdebug wwlib wwmath)
 
 # ---- WW3D2's sources, on every platform ------------------------------------
+# The DDS alpha fallback uses the same DXT block decoder as the surface helpers
+# linked through d3dx9runtime (native D3D) or posixd3d9 (SDL).
+set_property(SOURCE ${WW}/WW3D2/textureloader.cpp APPEND PROPERTY INCLUDE_DIRECTORIES ${ZH_LEGACY_RENDER_DIR})
+
 # The renderer core is the same files on Windows and off it (decision 7: off Windows it speaks D3D9 to
 # a device of our own).  Three are Windows's alone, and its block adds them back: FramGrab.cpp (AVI
 # capture through vfw32), dx8webbrowser.cpp (the embedded browser, an MSVC #import) and dx11runtime.cpp

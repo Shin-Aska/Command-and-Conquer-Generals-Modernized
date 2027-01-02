@@ -86,29 +86,22 @@ DDSFileClass::DDSFileClass(const char* name,unsigned reduction_factor)
 	char header[4];
 
 	unsigned read_bytes=file->Read(header,4);
-	if (!read_bytes)
-	{
-		WWASSERT("File loading failed trying to read header\n");
-		return;
-	}
+	if (read_bytes != sizeof(header) || memcmp(header, "DDS ", sizeof(header)) != 0) return;
 	// Now, we read DDSURFACEDESC2 defining the compressed data
 	read_bytes=file->Read(&SurfaceDesc,sizeof(LegacyDDSURFACEDESC2));
-	// Verify the structure size matches the read size
-	if (read_bytes==0 || read_bytes!=SurfaceDesc.Size) 
-	{
-		StringClass tmp(0,true);
-		tmp.Format("File %s loading failed.\nTried to read %d bytes, got %d. (SurfDesc.size=%d)\n",name,sizeof(LegacyDDSURFACEDESC2),read_bytes,SurfaceDesc.Size);
-		WWASSERT_PRINT(0,tmp);
-		return;
-	}
+	// Validate the complete header before using it to allocate the mip tables.
+	// Even a 32-bit dimension can have at most 32 mip levels.
+	if (read_bytes != sizeof(SurfaceDesc) || SurfaceDesc.Size != sizeof(SurfaceDesc) ||
+		SurfaceDesc.MipMapCount > 32) return;
 
-	Format=D3DFormat_To_WW3DFormat((D3DFORMAT)SurfaceDesc.PixelFormat.FourCC);
-	WWASSERT(
-		Format==WW3D_FORMAT_DXT1 ||
-		Format==WW3D_FORMAT_DXT2 ||
-		Format==WW3D_FORMAT_DXT3 ||
-		Format==WW3D_FORMAT_DXT4 ||
-		Format==WW3D_FORMAT_DXT5);
+	// Only block-compressed formats have a layout this loader can copy.
+	switch (SurfaceDesc.PixelFormat.FourCC) {
+		case D3DFMT_DXT1: case D3DFMT_DXT2: case D3DFMT_DXT3: case D3DFMT_DXT4: case D3DFMT_DXT5:
+			Format = D3DFormat_To_WW3DFormat((D3DFORMAT)SurfaceDesc.PixelFormat.FourCC);
+			break;
+		default:
+			return;
+	}
 
 	MipLevels=SurfaceDesc.MipMapCount;
 	if (MipLevels==0) MipLevels=1;
@@ -312,17 +305,12 @@ bool DDSFileClass::Load()
 	unsigned seek_size=file->Seek(SurfaceDesc.Size+4+skipped_offset);
 	WWASSERT(seek_size==(SurfaceDesc.Size+4+skipped_offset));
 
-	if (size && size<0x80000000) 
-	{
-		// Allocate memory for the data excluding the headers
-		DDSMemory=MSGW3DNEWARRAY("DDSMemory") unsigned char[size];
-		// Read data
-		unsigned read_size=file->Read(DDSMemory,size);
-		// Verify we got all the data
-		WWASSERT(read_size==size);
-	}
+	// Reject truncated blocks before a caller decodes the first level.
+	if (!size || size < LevelSizes[0] || size >= 0x80000000) return false;
+	DDSMemory=MSGW3DNEWARRAY("DDSMemory") unsigned char[size];
+	const unsigned read_size=file->Read(DDSMemory,size);
 	file->Close();
-	return true;
+	return read_size == size;
 }
 
 // ----------------------------------------------------------------------------
