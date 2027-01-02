@@ -14,6 +14,41 @@ static void expect(bool condition,const char *message)
 int main(int argc,char **argv)
 {
     using namespace WeatherParticleMath;
+    WeatherBreezeMath::VegetationWind vegetation;
+    const float tick=1.f/30.f;
+    vegetation.update(1.3f,0.f,45000,tick);
+    expect(vegetation.rate==1.f && vegetation.storm==0.f && vegetation.leafOffset==0.f,
+        "a dry rain clock leaves all vegetation on the script breeze");
+    vegetation.update(1.25f,1.f,45001,tick);
+    expect(vegetation.rate==1.25f && vegetation.leafOffset==0.f,
+        "starting weather late does not rescale elapsed leaf time");
+    vegetation.update(1.25f,1.f,45002,tick);
+    const float offset=vegetation.leafOffset;
+    vegetation.update(.75f,1.f,45002,tick);
+    expect(offset==.25f*tick && vegetation.leafOffset==offset,
+        "a new gust on a paused or repeated frame cannot move the leaves");
+    vegetation.update(.75f,1.f,45003,tick);
+    expect(vegetation.rate==.75f && vegetation.leafOffset==0.f,
+        "opposite gusts cancel their timing adjustments without resetting phase");
+    vegetation.update(1.3f,.5f,45004,tick);
+    expect(std::fabs(vegetation.rate-1.15f)<1.e-6f && vegetation.storm==.5f,
+        "rain fade blends gust speed and world-space bending together");
+    vegetation.update(1.3f,0.f,45005,tick);
+    expect(vegetation.rate==1.f && vegetation.leafOffset==0.f,
+        "the first fully dry tick restores the original leaf clock");
+    vegetation.update(1.3f,1.f,45006,tick);
+    vegetation.update(1.3f,1.f,45007,tick);
+    vegetation.update(1.3f,1.f,1,tick);
+    expect(vegetation.leafOffset==0.f,"a frame rewind discards the previous leaf offset");
+    vegetation.update(1.3f,1.f,50000,tick);
+    expect(vegetation.leafOffset>0.f && vegetation.leafOffset<.031f,
+        "a seek cannot extend the latest gust across every skipped tick");
+    const float script=.055f;
+    expect(WeatherBreezeMath::windAngle(script,0.f)==script &&
+           WeatherBreezeMath::windAngle(0.f,.035f)==.035f &&
+           WeatherBreezeMath::windAngle(script,.035f)>WeatherBreezeMath::windAngle(script,.02f),
+        "weak snow gusts remain perceptible over the default breeze, with exact dry and calm limits");
+
     // A cached random speed factor and phase must survive every point of a rain fade.
     const float cachedStep=0.71f,initialPhase=19.25f;
     expect(WeatherBreezeMath::period(150,90,0)==150 && WeatherBreezeMath::period(150,90,1)==90,

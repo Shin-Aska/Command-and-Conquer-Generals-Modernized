@@ -321,6 +321,7 @@ void W3DSnowManager::clearWeatherMotion(void)
         m_weatherMotion[i].reset();
     }
     m_weatherTime=0.0;
+    m_vegetationWind={};
     m_weatherRainEnvelope=0.0f; m_weatherParticleDensity=0.0f;
     ++m_weatherDustEpoch; m_weatherDustFrame=~0U; m_weatherDustQueries=0;
     m_weatherContactNext=m_weatherContactCursor=0;

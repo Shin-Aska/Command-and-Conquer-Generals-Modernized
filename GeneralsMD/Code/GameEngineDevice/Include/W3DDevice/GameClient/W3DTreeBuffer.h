@@ -365,6 +365,8 @@ private:
 	UnsignedInt	m_lastSwayFrame;		///< last logic frame the sway was stepped on (drawTrees runs per render frame)
 	UnsignedInt	m_lastTreeStepFrame;	///< last logic frame stepTrees moved the toppling and pushed trees on
 	BreezeInfo m_breezeForDraw{};
+	Real m_swayRateForDraw = 1.f;
+	Bool m_swayOffsetsDirty = TRUE;
 	Bool m_pauseForDraw = FALSE;
 	Bool m_waterSwayForDraw = FALSE;
 	Bool m_treeWaterDirty = TRUE;

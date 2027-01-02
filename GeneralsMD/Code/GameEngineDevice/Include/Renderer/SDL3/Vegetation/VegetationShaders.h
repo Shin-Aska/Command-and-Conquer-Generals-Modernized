@@ -635,7 +635,11 @@ CoverOut main(Input i,uint instance:SV_InstanceID) {
     float4 motion=0;
     if(scar.b==0) {
         motion=unitBend(root.xy)*(1-mask.z)*fall.y*(1.-flow.z);
-        local.xy+=Wind[a.w>>25].xy*local.z*local.z*.133*(1-mask.z)*fall.y*(1-motion.a)*(1.-flow.z);
+        // orientCover rotates the whole mesh. Undo the planting yaw on the
+        // weather bend so differently oriented shrubs lean downwind together.
+        float2 wind=Wind[a.w>>25].xy;
+        if(Params.w>0) wind=lerp(wind,float2(dot(wind,yaw),dot(wind,float2(-yaw.y,yaw.x))),Params.w);
+        local.xy+=wind*local.z*local.z*.133*(1-mask.z)*fall.y*(1-motion.a)*(1.-flow.z);
     }
     float scale=root.w*(1-.47*saturate(load)-.25*mask.z);
     float3 branch=orientCover(local,yaw,axis,fall);

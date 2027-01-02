@@ -54,14 +54,14 @@
 //-------------------------------------------------------------------------------------------------
 SwayClientUpdate::SwayClientUpdate( Thing *thing, const ModuleData* moduleData ) :
 	ClientUpdateModule( thing, moduleData ),
-	m_curDelta(0),
 	m_curValue(0),
 	m_curAngle(0),
+	m_curDelta(0),
 	m_curAngleLimit(0),
 	m_leanAngle(0),
+	m_curVersion(-1),	// so that we never match the first time
 	m_swaying(true),
-	m_unused(false),
-	m_curVersion(-1)	// so that we never match the first time
+	m_followingStorm(false)
 {
 
 	// don't do updateSway here; wait till the first time we go thru our update loop.
@@ -87,10 +87,43 @@ void SwayClientUpdate::updateSway()
 		m_curValue = 0;
 	} 
 	Real delta				= info.m_randomness * 0.5f;
-	m_curAngleLimit		= info.m_intensity * GameClientRandomValueReal(1.0f-delta, 1.0f+delta);
-	m_curDelta				= 2*PI/info.m_breezePeriod * GameClientRandomValueReal(1.0f-delta, 1.0f+delta);
-	m_leanAngle				= info.m_lean * GameClientRandomValueReal(1.0f-delta, 1.0f+delta);
-	m_curVersion			= info.m_breezeVersion;
+	m_angleScale = GameClientRandomValueReal(1.0f-delta, 1.0f+delta);
+	m_speedScale = GameClientRandomValueReal(1.0f-delta, 1.0f+delta);
+	m_leanScale = GameClientRandomValueReal(1.0f-delta, 1.0f+delta);
+	m_curVersion = info.m_breezeVersion;
+	sampleSway(info);
+}
+
+void SwayClientUpdate::sampleSway(const BreezeInfo &info)
+{
+	const auto &wind = weatherVegetationWind();
+	m_followingStorm = wind.storm > 0.f;
+	m_curAngleLimit = info.m_intensity * m_angleScale;
+	m_curDelta = info.m_breezePeriod > 0 ? (2*PI/info.m_breezePeriod * m_speedScale) * wind.rate : 0.f;
+	m_leanAngle = info.m_lean * m_leanScale;
+}
+
+// The instance matrix accumulates local sway and can still lean along a
+// previous script heading. Tilt the planted model around its root in world
+// space and keep the saved instance transform intact for the dry breeze.
+void SwayClientUpdate::alignWeatherSway(Drawable &draw, Matrix3D &transform)
+{
+	const Real storm = weatherVegetationWind().storm;
+	if (storm <= 0.f) return;
+	static const NameKeyType key = NAMEKEY("SwayClientUpdate");
+	const auto *sway = static_cast<SwayClientUpdate *>(draw.findClientUpdateModule(key));
+	if (!sway || !sway->m_swaying) return;
+
+	const Coord2D &wind = weatherBreezeInfo().m_directionVec;
+	if (wind.x == 0.f && wind.y == 0.f) return;
+	const Matrix3D tilt(Vector3(-wind.y, wind.x, 0.f), sway->m_curAngle);
+	Matrix3D downwind;
+	Matrix3D::Multiply(tilt, *draw.getTransformMatrix(), &downwind);
+	downwind.Set_Translation(transform.Get_Translation());
+	if (storm >= 1.f)
+		transform = downwind;
+	else
+		Matrix3D::Lerp(transform, downwind, storm, transform);
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -118,6 +151,9 @@ void SwayClientUpdate::clientUpdate( void )
 		// Otherwise, only update visible drawables
 		if (!draw || !draw->isVisible())
 			return;
+		// Include the first dry sample, even if the whole fade was off screen.
+		if (m_followingStorm || weatherVegetationWind().storm > 0.f)
+			sampleSway(info);
 	}
 
 	m_curValue += m_curDelta;

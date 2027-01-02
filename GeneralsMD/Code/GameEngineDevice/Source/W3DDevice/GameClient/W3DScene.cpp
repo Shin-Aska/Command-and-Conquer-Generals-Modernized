@@ -57,6 +57,7 @@
 #include "GameClient/Drawable.h"
 #include "GameClient/ObserverCamera.h"
 #include "GameClient/ParticleSys.h"
+#include "GameClient/Snow.h"
 #include "GameClient/Color.h"
 #include "GameClient/PlayerColorScheme.h"
 #include "GameClient/View.h"
@@ -1234,7 +1235,7 @@ void RTS3DScene::renderOneObject(RenderInfoClass &rinfo, RenderObjClass *robj, I
 				rinfo.drawEffectParameters[1] = .5f / box.Extent.Z;
 				rinfo.drawEffectParameters[2] = FoliagePlacement::TreeShade(pos.X, pos.Y, false, true).warm;
 				rinfo.drawEffectParameters[3] = leaves && TheGlobalData->m_useTreeSway && TheGameLogic
-					? (float)TheGameLogic->getFrame()/LOGICFRAMES_PER_SECOND : -1.f;
+					? weatherLeafSeconds() : -1.f;
 			}
 		}
 #endif

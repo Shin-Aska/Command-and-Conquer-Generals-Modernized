@@ -47,6 +47,10 @@ public:
     WeatherFixture(){m_startingHeights=nullptr;m_fullTimePeriod=1;}
     // A custom emitter keeps the original renderer and the Weather option's base wind.
     void sampleCustomMapWind(){setWeatherPresentation(1.0f,1.0f,0.0f);}
+    void sampleSnow(float gust,float envelope) {
+        m_weatherKind=WEATHER_KIND_SNOW;
+        setWeatherPresentation(gust,.9f*envelope,1.f/30.f,envelope);
+    }
 };
 static int gpu() {
     if(!SDL_Init(SDL_INIT_VIDEO))return 77;
@@ -65,6 +69,8 @@ static int gpu() {
     {
         GlobalData data;auto *savedData=TheWritableGlobalData;TheWritableGlobalData=&data;
         ScriptEngine script;auto *savedScript=TheScriptEngine;TheScriptEngine=&script;
+        const auto *savedSettings=TheWeatherSetting.getNonOverloadedPointer();
+        auto *mapSettings=newInstance(WeatherSetting);TheWeatherSetting=mapSettings;
         auto &breeze=const_cast<BreezeInfo &>(script.getBreezeInfo());breeze={};
         breeze.m_directionVec.x=1;breeze.m_breezePeriod=LOGICFRAMES_PER_GAME_SECOND*5;
         WeatherFixture weather;auto *savedSnow=TheSnowManager;TheSnowManager=&weather;
@@ -83,17 +89,44 @@ static int gpu() {
         CHECK(weatherBreezeInfo().m_lean==.08f);
         CHECK(weatherBreezeInfo().m_breezePeriod==LOGICFRAMES_PER_GAME_SECOND*3);
         CHECK(weatherBreezeInfo().m_directionVec.x==1 && weatherBreezeInfo().m_directionVec.y==0);
+        CHECK(weatherVegetationWind().rate==1.f && weatherVegetationWind().storm==0.f);
+        breeze.m_intensity=breeze.m_lean=.055f;
+        weather.sampleSnow(.75f,1.f);
+        const BreezeInfo low=weatherBreezeInfo();
+        CHECK(low.m_intensity>breeze.m_intensity && low.m_lean>breeze.m_lean);
+        CHECK(weatherVegetationWind().rate==.75f);
+        weather.sampleSnow(1.25f,1.f);
+        CHECK(weatherVegetationWind().rate==1.25f && weatherVegetationWind().storm==1.f);
+        CHECK(weatherBreezeInfo().m_intensity>low.m_intensity && weatherBreezeInfo().m_lean>low.m_lean);
+        CHECK(weatherBreezeInfo().m_breezeVersion==low.m_breezeVersion);
+        CHECK(breeze.m_intensity==.055f && breeze.m_lean==.055f);
+        // The map can change heading independently of the gust phase.
+        ++breeze.m_breezeVersion;
+        breeze.m_directionVec.x=0; breeze.m_directionVec.y=-1;
+        weather.sampleSnow(1.25f,.5f);
+        CHECK(weatherBreezeInfo().m_breezeVersion!=low.m_breezeVersion);
+        CHECK(weatherBreezeInfo().m_directionVec.y==-1 && weatherBreezeInfo().m_directionVec.x==0);
+        CHECK(weather.getWeatherWind().x==0 && weather.getWeatherWind().y<0);
+        CHECK(weatherVegetationWind().rate==1.125f && weatherVegetationWind().storm==.5f);
+        weather.sampleSnow(1.25f,0.f);
+        CHECK(weatherVegetationWind().rate==1.f && weatherVegetationWind().storm==0.f);
+        CHECK(weatherBreezeInfo().m_intensity==breeze.m_intensity && weatherBreezeInfo().m_lean==breeze.m_lean);
+        CHECK(weatherBreezeInfo().m_breezePeriod==breeze.m_breezePeriod);
+        weather.sampleSnow(1.25f,1.f);
         // The fork's script visibility hides its gust presentation too, while
         // the stable device capability remains admitted for later restoration.
         weather.setVisible(FALSE);weather.update();CHECK(!weather.isVisible() && weather.isWeatherOn());
+        CHECK(weatherVegetationWind().rate==1.f && weatherVegetationWind().storm==0.f);
         CHECK(weather.getWeatherWind().x==0 && weather.getWeatherWind().y==0 && weather.getWeatherWind().z==0);
         CHECK(&weatherBreezeInfo()==&script.getBreezeInfo());
         data.m_weatherEffects=FALSE;weather.update();CHECK(!weather.isWeatherOn());
         CHECK(&weatherBreezeInfo()==&script.getBreezeInfo());
         data.m_weatherEffects=TRUE;data.m_classicGraphics=TRUE;weather.update();CHECK(!weather.isWeatherOn());
+        CHECK(weatherVegetationWind().rate==1.f && weatherVegetationWind().leafOffset==0.f);
         data.m_classicGraphics=FALSE;weather.update();CHECK(weather.isWeatherOn());
         weather.reset();CHECK(!weather.isWeatherOn() && weather.getWeatherKind()==WEATHER_KIND_NONE && weather.isVisible());
         TheSnowManager=savedSnow;TheScriptEngine=savedScript;TheWritableGlobalData=savedData;
+        TheWeatherSetting=savedSettings;mapSettings->deleteInstance();
     }
     DX8Wrapper::Shutdown();WWMath::Shutdown();SDL_Quit();return failures?1:0;
 }

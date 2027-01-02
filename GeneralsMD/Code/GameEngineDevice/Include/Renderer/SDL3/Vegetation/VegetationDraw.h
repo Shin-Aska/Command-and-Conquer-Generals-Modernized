@@ -42,6 +42,7 @@ struct SceneGrass {
     // Four rows of world-to-clip, as sent to the ordinary W3D grass shader.
     float clip[16]{}, wind[fp::SWAY_TYPES+1][4]{}, shroud[4]{};
     float breeze[4]{}; // prevailing XY direction, phase, intensity
+    float storm=0; // blend cover from its local breeze to world-space wind
     static constexpr unsigned LightCount=3;
     Vec ambient{1,1,1}, lightDir[LightCount]{}, diffuse[LightCount]{};
     float sunlight=0, spread=0, cutoff=0, lean=0;

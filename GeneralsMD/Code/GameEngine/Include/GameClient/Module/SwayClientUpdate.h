@@ -37,6 +37,9 @@
 
 // FORWARD REFERENCES /////////////////////////////////////////////////////////////////////////////
 class Thing;
+class Drawable;
+class Matrix3D;
+struct BreezeInfo;
 
 //-------------------------------------------------------------------------------------------------
 /** The tree way client update module */
@@ -56,6 +59,7 @@ public:
 	virtual void clientUpdate( void );
 
 	void stopSway( void ) { m_swaying = false; }
+	static void alignWeatherSway(Drawable &draw, Matrix3D &transform);
 
 protected:
 
@@ -66,9 +70,12 @@ protected:
 	Real			m_leanAngle;							///<Angle that the tree leans away from the wind.
 	Short			m_curVersion;
 	Bool			m_swaying;
-	Bool			m_unused;
+	Bool			m_followingStorm;
+	// Transient factors, drawn once per breeze version (also after a load).
+	Real m_angleScale = 1.f, m_speedScale = 1.f, m_leanScale = 1.f;
 
 	void updateSway(void);
+	void sampleSway(const BreezeInfo &info);
 };
 
 #endif // __SWAYCLIENTUPDATE_H_

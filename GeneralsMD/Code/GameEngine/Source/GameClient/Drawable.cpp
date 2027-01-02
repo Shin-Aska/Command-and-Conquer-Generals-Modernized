@@ -86,6 +86,7 @@
 #include "GameClient/Display.h"
 #include "GameClient/DisplayStringManager.h"
 #include "GameClient/Drawable.h"
+#include "GameClient/Module/SwayClientUpdate.h"
 #include "GameClient/DrawGroupInfo.h"
 #include "GameClient/FXList.h"
 #include "GameClient/AircraftEffects.h"
@@ -3990,6 +3991,8 @@ void Drawable::draw( View *view )
 #else
 		transformMtx.postMul(*getInstanceMatrix());
 #endif
+		if (isKindOf(KINDOF_SHRUBBERY) && isKindOf(KINDOF_IMMOBILE) && !isKindOf(KINDOF_OPTIMIZED_TREE))
+			SwayClientUpdate::alignWeatherSway(*this, transformMtx);
 	}
 
 	// Burning away where it stood (takeDissolve): held at that height while the object sinks, and how

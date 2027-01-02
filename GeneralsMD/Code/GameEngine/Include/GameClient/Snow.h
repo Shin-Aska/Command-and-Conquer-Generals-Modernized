@@ -27,6 +27,7 @@
 #include "Common/SubsystemInterface.h"
 #include "Common/Overridable.h"
 #include "Common/Override.h"
+#include "GameClient/WeatherBreezeMath.h"
 #include "WWMath/vector3.h"
 #include "WWMath/vector4.h"
 
@@ -136,6 +137,8 @@ inline Real weatherWrap(Real x, Real origin, Real size)
 
 /// The script's breeze, or the Weather option's stronger one while it is on.  Trees read this.
 const BreezeInfo &weatherBreezeInfo(void);
+const WeatherBreezeMath::VegetationWind &weatherVegetationWind(void);
+Real weatherLeafSeconds(void);
 
 class SnowManager : public SubsystemInterface
 {
@@ -160,6 +163,7 @@ class SnowManager : public SubsystemInterface
 	Real getWeatherGust(void) const { return m_weatherGust; }
 	Real getWeatherIntensity(void) const { return m_weatherIntensity; }
 	Real getWeatherStormEnvelope(void) const { return m_weatherStormEnvelope; }
+	const WeatherBreezeMath::VegetationWind &getVegetationWind() const { return m_vegetationWind; }
 	void getWeatherHaze(float colour[3], Real *strength) const;	///< the still ground haze that goes with the kind.
 
   protected :
@@ -175,6 +179,7 @@ class SnowManager : public SubsystemInterface
 	Real m_weatherGust;
 	Real m_weatherIntensity;
 	Real m_weatherStormEnvelope;
+	WeatherBreezeMath::VegetationWind m_vegetationWind;
 	UnsignedInt m_weatherAmbientHandle;
 	WeatherKind m_weatherAmbientKind;
 	Real m_weatherAmbientRetry;

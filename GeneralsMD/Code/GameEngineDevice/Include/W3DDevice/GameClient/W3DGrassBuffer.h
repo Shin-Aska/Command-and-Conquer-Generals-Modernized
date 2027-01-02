@@ -281,6 +281,7 @@ private:
 	FoliagePlacement::GrassDetail::ZoomBlend m_grassZoom;
 	Int m_contentVersion;
 	BreezeInfo m_breezeForDraw;
+	Real m_stormForDraw = 0.f;
 	Bool m_pauseForDraw;
 	Real m_swayDirX;			///< the wind the chunks were baked for: the sway types follow it
 	Real m_swayDirY;

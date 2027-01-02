@@ -270,6 +270,8 @@ public:
                 draw.VertexStorageCount=1;draw.VertexStorageBuffers[0]=storage.get();
                 u.detail.x=float(stream.base(shape));
                 u.detail.w=shape==0 ? data.farField : shape==artwork::coverShape(artwork::Fern)?1.f:0.f;
+                // Cover has no tuft lean. Reuse that uniform for the storm fade.
+                u.params.w=artwork::isCover(shape)?data.storm:data.lean;
                 append(draw);
             };
             auto grassMesh=[&](unsigned shape,SdlRecordedDraw draw) {

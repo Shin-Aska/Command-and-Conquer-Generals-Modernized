@@ -605,25 +605,13 @@ Int W3DTreeBuffer::getPartitionBucket(const Coord3D &pos) const
 }
 
 //=============================================================================
-// W3DTreeBuffer::cull
-//=============================================================================
-/** Culls the trees, marking the visible flag.  If a tree becomes visible, it sets
-it's sortKey */
+// Only a new breeze version changes the random sway types and speeds.
 //=============================================================================
 void W3DTreeBuffer::updateSway(const BreezeInfo& info)
 {
 	m_curSwayPeriod=info.m_breezePeriod;
+	m_swayOffsetsDirty = TRUE;
 	Int i;
-	for	(i=0; i<NUM_SWAY_ENTRIES; i++) {
-		Real factor = Cos(i*2.0f*PI/(NUM_SWAY_ENTRIES+1.0f));
-		Real angle = info.m_lean + (info.m_intensity  * factor);
-		Real S = Sin(angle);
-		Real C = Cos(angle);
-		m_swayOffsets[i].X = info.m_directionVec.x * S;
-		m_swayOffsets[i].Y = info.m_directionVec.y * S;
-		m_swayOffsets[i].Z = C - 1.0f;
-	}
-	
 	Real delta				= info.m_randomness * 0.5f;
 	for	(i=0; i<m_numTrees; i++) {
 		m_trees[i].swayType = 1+GameClientRandomValue(0, MAX_SWAY_TYPES-1);
@@ -2930,7 +2918,11 @@ void W3DTreeBuffer::stepTrees( void )
 	if (TheGameLogic && TheGameLogic->isGamePaused()) {
 		pause = true;
 	}
-	m_breezeForDraw = weatherBreezeInfo();
+	const BreezeInfo &info = weatherBreezeInfo();
+	if (info.m_intensity != m_breezeForDraw.m_intensity || info.m_lean != m_breezeForDraw.m_lean)
+		m_swayOffsetsDirty = TRUE;
+	m_breezeForDraw = info;
+	m_swayRateForDraw = weatherVegetationWind().rate;
 	m_pauseForDraw = pause;
 	const UnsignedInt now = TheGameClient ? TheGameClient->getFrame() : 0;
 	const Bool step = !pause && now != m_lastTreeStepFrame;
@@ -3022,11 +3014,10 @@ void W3DTreeBuffer::drawTrees(CameraClass * camera, RefRenderObjListIterator *pD
 	if (!pause && hasBreeze) {
 		if (WeatherBreezeMath::needsSwayTable(m_curSwayPeriod,m_curSwayVersion,info.m_breezePeriod,info.m_breezeVersion))
 			updateSway(info);
-		if (TheSnowManager != NULL && TheSnowManager->isWeatherOn() && TheSnowManager->isVisible()
-			&& TheSnowManager->getWeatherGust() > 0.0f)
+		if (m_swayOffsetsDirty)
 		{
-			// Only the displacement table follows gusts/rain fades. Preserve the phase, per-tree
-			// type and random speed factors; updateSway would reset all of those on every frame.
+			// A gust changes displacement only. Reuse the same table for the sun and camera.
+			m_swayOffsetsDirty = FALSE;
 			for (Int sample = 0; sample < NUM_SWAY_ENTRIES; ++sample)
 			{
 				const Real angle = info.m_lean + info.m_intensity * Cos(sample * 2.0f * PI / (NUM_SWAY_ENTRIES + 1.0f));
@@ -3054,7 +3045,7 @@ void W3DTreeBuffer::drawTrees(CameraClass * camera, RefRenderObjListIterator *pD
 		swayFactor[i].Set(0,0,0);
 		if (!hasBreeze || m_curSwayPeriod <= 0) continue;
 		if (stepSway) {
-			const Real increment = WeatherBreezeMath::step(m_curSwayStep[i],m_curSwayPeriod,info.m_breezePeriod);
+			const Real increment = WeatherBreezeMath::step(m_curSwayStep[i],m_curSwayPeriod,info.m_breezePeriod) * m_swayRateForDraw;
 			m_curSwayOffset[i] = WeatherBreezeMath::advanceSway(m_curSwayOffset[i],increment,NUM_SWAY_ENTRIES);
 		}
 		Int minOffset = REAL_TO_INT_FLOOR(m_curSwayOffset[i]);
@@ -3365,8 +3356,7 @@ void W3DTreeBuffer::drawTrees(CameraClass * camera, RefRenderObjListIterator *pD
 			const RGBColor &sun = TheGlobalData->m_terrainDiffuse[0];
 			const float light = FoliagePlacement::Leaves::sunlight(sight.X,sight.Y,ray.x,ray.y,
 				(sun.red+sun.green+sun.blue)*.66f);
-			const float seconds = TheGameLogic ? (float)TheGameLogic->getFrame()/LOGICFRAMES_PER_SECOND : 0;
-			Vector4 leaf(seconds,light,TheGlobalData->m_useTreeSway ? 1.f : 0.f,0);
+			Vector4 leaf(weatherLeafSeconds(),light,TheGlobalData->m_useTreeSway ? 1.f : 0.f,0);
 			DX8Wrapper::Set_Vertex_Shader_Constant(21,&leaf,1);
 		}
 

@@ -1518,6 +1518,8 @@ void W3DGrassBuffer::takeBreezeForDraw(void)
 	if (TheScriptEngine) {
 		m_breezeForDraw = weatherBreezeInfo();
 	}
+	const auto &wind = weatherVegetationWind();
+	m_stormForDraw = wind.storm;
 	m_pauseForDraw = pause;
 	// the sway's phase walks here, once a client frame like the trees' (W3DTreeBuffer::drawTrees),
 	// before the sun's map and the screen both draw: the two take the same bend
@@ -1526,8 +1528,9 @@ void W3DGrassBuffer::takeBreezeForDraw(void)
 		m_lastPhaseFrame = now;
 		const BreezeInfo &info = m_breezeForDraw;
 		const Real period = info.m_breezePeriod > 0 ? info.m_breezePeriod * SWAY_PERIOD_SHARE : (Real)LOGICFRAMES_PER_SECOND;
-		m_phase += 2.0f * PI / period;
-		if (m_phase > 2.0f * PI) {
+		m_phase += (2.0f * PI / period) * wind.rate;
+		// A one-tick map breeze can advance more than two grass cycles in a gust.
+		while (m_phase > 2.0f * PI) {
 			m_phase -= 2.0f * PI;
 		}
 	}
@@ -2856,6 +2859,7 @@ bool W3DGrassBuffer::drawInstances(CameraClass *camera, const Matrix3D &world, c
 	scene.breeze[1]=m_swayDirY;
 	scene.breeze[2]=m_phase;
 	scene.breeze[3]=info.m_intensity;
+	scene.storm=m_stormForDraw;
 	for (int k=0; k<SWAY_TYPES; ++k) {
 		const float bend = WWMath::Clamp(info.m_lean+SWAY_GAIN*info.m_intensity*
 			WWMath::Sin(m_phase-2.f*PI*k/SWAY_TYPES),-SWAY_MAX,SWAY_MAX);
@@ -3235,8 +3239,7 @@ void W3DGrassBuffer::beginDraw(const Matrix3D &world, Bool sunPass, Layer layer,
 		const Coord3D &ray = TheGlobalData->m_terrainLightPos[0];
 		const RGBColor &sun = TheGlobalData->m_terrainDiffuse[0];
 		const float light = Leaves::sunlight(matView._13,matView._23,ray.x,ray.y,(sun.red+sun.green+sun.blue)*.66f);
-		const float seconds = TheGameLogic ? (float)TheGameLogic->getFrame()/LOGICFRAMES_PER_SECOND : 0;
-		Vector4 leaf(seconds,light,TheGlobalData->m_useTreeSway ? 1.f : 0.f,0);
+		Vector4 leaf(weatherLeafSeconds(),light,TheGlobalData->m_useTreeSway ? 1.f : 0.f,0);
 		DX8Wrapper::Set_Vertex_Shader_Constant(21,&leaf,1);
 	}
 	for (Int k = 0; k < SWAY_TYPES; k++) {

@@ -3,6 +3,45 @@
 #include <cmath>
 
 namespace WeatherBreezeMath {
+// A max(script, weather) floor hides nearly every snow gust. Combine the
+// two amplitudes without making a strong scripted wind twice as strong.
+inline float windAngle(float script, float weather)
+{
+    if (weather<=0.f) return script;
+    if (script<=0.f) return weather;
+    return std::sqrt(script*script+weather*weather);
+}
+
+struct VegetationWind {
+    float rate=1.f;
+    float storm=0.f;
+    float leafOffset=0.f;
+    unsigned lastFrame=0;
+
+    // Rain can be dry while its weather clock and gusts continue. Use the
+    // same fade for the bend direction and the speed of all vegetation.
+    void update(float gust, float envelope, unsigned frame, float secondsPerFrame)
+    {
+        if (!(envelope>0.f && gust>0.f)) {
+            *this=VegetationWind{};
+            return;
+        }
+        rate=1.f+(gust-1.f)*envelope;
+        // Keep the original leaf clock. Integrate only its change of speed,
+        // once per advancing frame, even when the scene has several passes.
+        if (frame<lastFrame) leafOffset=0.f;
+        if (storm>0.f && frame>lastFrame) {
+            // A seek or stalled frame has only one new wind sample. Limit
+            // its contribution just as the particle motion limits its step.
+            const float dt=float(frame-lastFrame)*secondsPerFrame;
+            leafOffset+=(rate-1.f)*(dt>.1f ? .1f : dt);
+        }
+        if (envelope<storm) leafOffset*=envelope/storm;
+        lastFrame=frame;
+        storm=envelope;
+    }
+};
+
 inline int period(int scriptPeriod, int stormPeriod, float envelope)
 {
     if (!(envelope>0.0f)) return scriptPeriod;

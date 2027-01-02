@@ -31,7 +31,6 @@
 #include "PreRTS.h"	// This must go first in EVERY cpp file int the Game
 #include "Common/LogicThread.h"
 #include "GameClient/Snow.h"
-#include "GameClient/WeatherBreezeMath.h"
 #include "GameClient/View.h"
 #include "GameLogic/ScriptEngine.h"
 #include "GameLogic/GameLogic.h"
@@ -121,14 +120,29 @@ const BreezeInfo &weatherBreezeInfo(void)
 		&& TheSnowManager->getWeatherGust() > 0.0f) ? s_weatherBreeze : TheScriptEngine->getBreezeInfo();
 }
 
-// The tree's envelope version stays fixed; the renderer refreshes only displacement, retaining
-// its phase and random sway types. Smoke and the quiet rain spells use the same sample.
+const WeatherBreezeMath::VegetationWind &weatherVegetationWind(void)
+{
+	static const WeatherBreezeMath::VegetationWind neutral;
+	return TheSnowManager ? TheSnowManager->getVegetationWind() : neutral;
+}
+
+Real weatherLeafSeconds(void)
+{
+	if (!TheGameLogic) return 0.f;
+	return (Real)TheGameLogic->getFrame()/LOGICFRAMES_PER_SECOND + weatherVegetationWind().leafOffset;
+}
+
+// Gusts leave the breeze version alone so plants keep their random factors and phase.
 void SnowManager::setWeatherPresentation(Real gust, Real intensity, Real dt, Real envelope)
 {
 	const Bool active = m_weatherOn && m_isVisible && gust > 0.0f;
 	m_weatherGust = active ? gust : 0.0f;
 	m_weatherIntensity = active ? intensity : 0.0f;
 	m_weatherStormEnvelope = active ? min(max(envelope, 0.0f), 1.0f) : 0.0f;
+	// Unrecognized map emitters keep their original constant breeze.
+	const Real storm = m_weatherKind == WEATHER_KIND_NONE ? 0.f : m_weatherStormEnvelope;
+	m_vegetationWind.update(m_weatherGust, storm, storm > 0.f && TheGameLogic ? TheGameLogic->getFrame() : 0,
+		SECONDS_PER_LOGICFRAME_REAL);
 	if (active)
 	{
 		static const Real STRENGTHS[WEATHER_KIND_COUNT] = { 0.5f, 0.8f, 1.0f, 0.35f };
@@ -214,8 +228,16 @@ void SnowManager::setWeatherWind(Real strength)
 {
 	const BreezeInfo &script = TheScriptEngine->getBreezeInfo();
 	s_weatherBreeze = script;
-	s_weatherBreeze.m_intensity = max(script.m_intensity, WEATHER_SWAY * strength);
-	s_weatherBreeze.m_lean = max(script.m_lean, WEATHER_LEAN * strength);
+	if (m_weatherKind == WEATHER_KIND_NONE)
+	{
+		s_weatherBreeze.m_intensity = max(script.m_intensity, WEATHER_SWAY * strength);
+		s_weatherBreeze.m_lean = max(script.m_lean, WEATHER_LEAN * strength);
+	}
+	else
+	{
+		s_weatherBreeze.m_intensity = WeatherBreezeMath::windAngle(script.m_intensity, WEATHER_SWAY * strength);
+		s_weatherBreeze.m_lean = WeatherBreezeMath::windAngle(script.m_lean, WEATHER_LEAN * strength);
+	}
 	s_weatherBreeze.m_breezePeriod = (Short)WeatherBreezeMath::period(script.m_breezePeriod,WEATHER_BREEZE_PERIOD,m_weatherStormEnvelope);
 	// the kind too: a tree buffer outlives its map, and the next map may blow harder
 	s_weatherBreeze.m_breezeVersion = script.m_breezeVersion + WEATHER_BREEZE_VERSION + (Short)m_weatherKind;
