@@ -180,6 +180,26 @@ WaterOverlay identify(const std::string &name, View bytes)
 }
 } // namespace
 
+// The two Redux releases and GeneralsZH_forGenerals use the same additive
+// skylight quad. Other mods ship unrelated models also named BloomBox.
+bool Package::bloomBoxPlane(const Bytes &bytes)
+{
+    const auto mesh = single({reinterpret_cast<const char *>(bytes.data()),bytes.size()},W3D_CHUNK_MESH);
+    W3dMeshHeader3Struct header;
+    W3dShaderStruct shader;
+    if (!unpack(single(mesh,W3D_CHUNK_MESH_HEADER3),header) ||
+        nameOf({header.ContainerName,sizeof(header.ContainerName)}) != "bloombox" ||
+        !surfaceGeometry(mesh,header,false) ||
+        !unpack(single(mesh,W3D_CHUNK_SHADERS),shader) || shader.DestBlend != W3DSHADER_DESTBLENDFUNC_ONE)
+        return false;
+    const auto texture = single(single(mesh,W3D_CHUNK_TEXTURES),W3D_CHUNK_TEXTURE);
+    const auto pass = single(mesh,W3D_CHUNK_MATERIAL_PASS);
+    uint32_t shaderId, textureId;
+    return nameOf(single(texture,W3D_CHUNK_TEXTURE_NAME)) == "skylight.tga" &&
+           unpack(single(pass,W3D_CHUNK_SHADER_IDS),shaderId) && shaderId == 0 &&
+           unpack(single(single(pass,W3D_CHUNK_TEXTURE_STAGE),W3D_CHUNK_TEXTURE_IDS),textureId) && textureId == 0;
+}
+
 bool Package::waterSurfaceCandidate(std::istream &input, uint64_t offset, size_t size)
 {
     // Skip the hierarchy and animation tables without loading them. Only

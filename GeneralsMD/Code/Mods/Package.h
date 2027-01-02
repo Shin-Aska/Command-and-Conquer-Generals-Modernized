@@ -100,6 +100,7 @@ Mount fingerprint(const fs::path &root, Progress *progress = nullptr);
 void retainBaseFiles(const fs::path &base, const fs::path &staging, Progress &progress,
                      const std::set<std::string> &omitted = {});
 bool waterSurfaceCandidate(std::istream &input, uint64_t offset, size_t size);
+bool bloomBoxPlane(const Bytes &bytes);
 bool renameReduxWheel(std::string &data, const std::string &original, const std::string &replacement);
 void identifyMod(Mount &mount, const std::string &version);
 void adaptRevolution(Mount &mount);
