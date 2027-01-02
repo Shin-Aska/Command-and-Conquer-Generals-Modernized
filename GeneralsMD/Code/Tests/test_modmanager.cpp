@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <array>
 #ifdef _WIN32
+#include "Common/ModProfile.h"
 #include "winsteam.h"
 #endif
 #include <fstream>
@@ -2370,6 +2371,59 @@ void reflectionEffects(const fs::path &root)
     }
 }
 
+void startTestProfile(const fs::path &user)
+{
+#ifdef _WIN32
+    // Match the ANSI path and trailing separator supplied by EarlyOptions.
+    const auto path = WinSteam::engineFile(user.native());
+    expect(!path.empty() && _putenv_s("ZH_USER_DATA_DIR",path.c_str())==0,"Cannot set the test user directory.");
+    startup(path+"\\",false);
+#else
+    setenv("ZH_USER_DATA_DIR",user.c_str(),1);
+    startup(user.string(),false);
+#endif
+}
+
+#ifdef _WIN32
+void windowsUserDirectory(const fs::path &root)
+{
+    // Pick a name representable on this Windows locale.
+    for (const auto *name : {L"Jos\u00e9", L"\u0418\u0432\u0430\u043d", L"\u6771\u4eac"}) {
+        const auto user = root/name;
+        const auto path = WinSteam::engineFile(user.native());
+        if (path.empty() || WinSteam::nativePath(path) != user.native()) continue;
+        put(user/"Options.ini","Resolution = 1024 768\n");
+        startTestProfile(user);
+        expect(manager().root()==user/"generals-modernized","Startup changed the Windows user directory.");
+
+        const auto folder = root/"sample-folder", archive = root/"sample.zip";
+        put(archive,zip("Data/INI/Zip.ini"));
+        put(folder/"Data/INI/Loose.ini","loose");
+        put(folder/"Sample.big",big("Data/INI/Archive.ini","packed"));
+        Progress progress;
+        const auto zipped = manager().importMod(archive,progress);
+        const auto unpacked = manager().importMod(folder,progress);
+        const auto catalog = manager().read();
+        expect(catalog.find(zipped.id) && catalog.find(unpacked.id) && catalog.mods.size()==2,
+               "ZIP or folder import failed under a non-ASCII Windows user directory.");
+
+        manager().select(unpacked.id);
+        startTestProfile(user);
+        expect(running()==unpacked.id && active(),"Could not start the imported mod.");
+        const fs::path profile = WinSteam::nativePath(profileOverride());
+        expect(fs::equivalent(profile,manager().profile(unpacked.id)) &&
+               get(profile/"Options.ini")=="Resolution = 1024 768\n","Wrong Windows mod profile.");
+        expect(get(WinSteam::nativePath(current().loose.at("data/ini/loose.ini")))=="loose" &&
+               get(WinSteam::nativePath(current().archives.at(0)))==get(folder/"Sample.big"),
+               "The engine could not open the imported files.");
+        menuReady();
+        startup(path+"\\",true);
+        return;
+    }
+    std::cout << "SKIP Windows user directory test: no sample name fits the active code page.\n";
+}
+#endif
+
 void reduxCampaigns(const fs::path &root)
 {
     const std::string ini = "Campaign GLA\n CampaignNameLabel = CAMPAIGN:GLA\nEnd\n";
@@ -2406,12 +2460,7 @@ void reduxCampaigns(const fs::path &root)
                "The campaign menu did not follow the winning Campaign.ini.");
     }
     library.select(base.id,FilePriority::Game);
-#ifdef _WIN32
-    _putenv_s("ZH_USER_DATA_DIR",user.string().c_str());
-#else
-    setenv("ZH_USER_DATA_DIR",user.c_str(),1);
-#endif
-    startup(user.string(),false);
+    startTestProfile(user);
     menuReady();
     expect(current().campaignMenu == menu,"The launch lost the campaign layout.");
     resolveFilePriority([](const char *name) { return std::string(name) == "data/ini/campaign.ini"; });
@@ -2471,12 +2520,7 @@ void reduxEffects(const fs::path &root)
     expect(updated.water == WaterRendering::Preserve && updated.clouds == CloudRendering::Preserve,
            "Mod update reset rendering preferences.");
     library.select(ra.id);
-#ifdef _WIN32
-    _putenv_s("ZH_USER_DATA_DIR",user.string().c_str());
-#else
-    setenv("ZH_USER_DATA_DIR",user.c_str(),1);
-#endif
-    startup(user.string(),false);
+    startTestProfile(user);
     menuReady();
     expect(current().replaceWaterOverlays(true) && !current().replaceWaterOverlays(false),
            "Automatic must follow the active water renderer.");
@@ -2494,7 +2538,7 @@ void reduxEffects(const fs::path &root)
     manager().select(td.id,{},WaterRendering::Automatic);
     expect(!current().replaceWaterOverlays(true) && current().replaceCloudOverlays(true),
            "A pending mod selection affected the running mod.");
-    startup(user.string(),false);
+    startTestProfile(user);
     menuReady();
     expect(current().replaceWaterOverlays(true) && !current().replaceCloudOverlays(true) &&
            current().digest == updated.digest,"TD Redux did not restore both settings on restart.");
@@ -2506,7 +2550,7 @@ void reduxEffects(const fs::path &root)
     const auto reimported = library.importMod(root/"TD",p);
     expect(reimported.water == WaterRendering::DisableReflections &&
            reimported.clouds == CloudRendering::Preserve,"Lost the new preference on reimport.");
-    startup(user.string(),false);
+    startTestProfile(user);
     menuReady();
     expect(current().water == WaterRendering::DisableReflections && !current().replaceCloudOverlays(true),
            "Failed to reload custom reflection and cloud preferences together.");
@@ -2557,12 +2601,7 @@ void filePriority(const fs::path &root)
 
     // Exercise the startup-only filter with a game index containing both a
     // loose/archived collision and a texture that exists only in an archive.
-#ifdef _WIN32
-    _putenv_s("ZH_USER_DATA_DIR",user.string().c_str());
-#else
-    setenv("ZH_USER_DATA_DIR",user.c_str(),1);
-#endif
-    startup(user.string(),false);
+    startTestProfile(user);
     expect(running() == id && current().contains("Data/INI/Mouse.ini") &&
            current().adapted.count("data/ini/mouse.ini"),"Test mod failed to start.");
     rejected([&]{library.applyPatch(id,root/"other.big",progress);});
@@ -2579,14 +2618,14 @@ void filePriority(const fs::path &root)
     menuReady();
     expect(fs::exists(library.root()/"Starting"),"Repeated menuReady removed another startup marker.");
     fs::remove(library.root()/"Starting");
-    startup(user.string(),false);
+    startTestProfile(user);
     resolveFilePriority([](const char *path) { return std::string(path) == "data/ini/locomotor.ini"; });
     expect(!current().contains("Data/INI/Object/Extra.ini") && !current().adapted.count("data/ini/object/extra.ini") &&
            current().contains("Data/Cursors/Extra.ani"),"Mixed in objects that need the mod's locomotors.");
     menuReady();
     library.select(id,FilePriority::Mod);
     expect(current().priority == FilePriority::Game,"Changing the selection modified the running mount.");
-    startup(user.string(),false);
+    startTestProfile(user);
     resolveFilePriority([](const char *) { return true; });
     expect(current().contains("Data/INI/Mouse.ini") && current().hasTexture("Logo.tga","English") &&
            current().digest == updated.digest, "Restoring mod overrides lost files or save compatibility.");
@@ -3002,6 +3041,9 @@ int main(int argc, char **argv)
             }
             std::cout << game.id << '\n';
         } else {
+#ifdef _WIN32
+            windowsUserDirectory(temp.path/"windows-user");
+#endif
             packageFormats(temp.path/"formats");
             synthetic(temp.path);
             rollbackHistory(temp.path);

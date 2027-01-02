@@ -16,6 +16,7 @@
 #include <sstream>
 #include <stdexcept>
 #ifdef _WIN32
+#include "winsteam.h"
 #include <windows.h>
 #include <shlobj.h>
 #endif
@@ -1889,8 +1890,13 @@ void startup(const std::string &vanilla, bool vanillaOnly)
     startupPending = false;
     profileOverride()[0] = 0;
     try {
+#ifdef _WIN32
+        // EarlyOptions supplies the engine's ANSI path. MinGW interprets a
+        // narrow filesystem path as UTF-8, so pass it the native wide name.
+        const auto path = WinSteam::nativePath(vanilla);
+        check(!path.empty(), "Cannot decode the Windows user data directory.");
+#else
         std::string path = vanilla;
-#ifndef _WIN32
         // The engine appends a Windows separator even to a POSIX directory.
         if (!path.empty() && path.back() == '\\') path.pop_back();
         while (path.size() > 1 && path.back() == '/') path.pop_back();
@@ -1912,7 +1918,20 @@ void startup(const std::string &vanilla, bool vanillaOnly)
         mount = store->launch(vanillaOnly,activeId);
         startupPending = !activeId.empty();
         if (activeId.empty()) return;
-        std::string dir = store->profile(activeId).string()+"\\";
+#ifdef _WIN32
+        // Keep inspection and storage paths native until the final handoff
+        // to the engine's narrow file APIs.
+        auto enginePath = [](const fs::path &file) {
+            auto name = WinSteam::engineFile(file.native());
+            check(!name.empty(), "Cannot represent a mod path in the Windows code page.");
+            return name;
+        };
+        for (auto &archive : mount.archives) archive = enginePath(archive);
+        for (auto &file : mount.loose) file.second = enginePath(file.second);
+        const auto dir = enginePath(store->profile(activeId))+"\\";
+#else
+        const auto dir = store->profile(activeId).string()+"\\";
+#endif
         check(dir.size()<1024, "Mod profile path is too long.");
         std::strcpy(profileOverride(),dir.c_str());
     } catch (const std::exception &e) {
