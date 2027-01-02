@@ -401,7 +401,11 @@ struct PipelineWarmup
         for (bool receives : {false, true}) {
             auto shroud = vertexDescription(coloured, 2, false);
             project(shroud, 1);
-            world(shroud, pixelDescription(2, true, receives), AlphaDepthWrite, D3DCULL_NONE);
+            auto projected = pixelDescription(2, true, receives);
+            world(shroud, projected, AlphaDepthWrite, D3DCULL_NONE);
+            // Bridges project the cloud onto stage 1 using the same vertex layout.
+            projected.CloudShadowMask = 1u << 1;
+            world(shroud, projected, AlphaDepthWrite, D3DCULL_NONE);
             auto leaves = pixelDescription(1, true, receives);
             leaves.LeafLighting = options.LeafLighting;
             world(shroud, leaves, Opaque, D3DCULL_NONE, false, ENGINE_SHADER_NONE, ENGINE_SHADER_TREES, options.TreeCanopy);
@@ -827,12 +831,16 @@ struct PipelineWarmup
             for (unsigned fvf : {dual, decal}) {
                 auto road = vertexDescription(fvf, 2, false);
                 project(road, 1);
-                world(road, overlay, Alpha);
-                if (mapReflections && lighting < 2) {
-                    auto reflected = overlay;
-                    reflected.ShadowReceiving = false;
-                    draw(road, programs.Vertex_Program(road), programs.Pixel_Program(reflected),
-                        Alpha, D3DCULL_NONE, reflectionTarget);
+                // A single projected overlay can be the light map or the cloud.
+                for (unsigned mask : {0u, 1u << 1}) {
+                    overlay.CloudShadowMask = mask;
+                    world(road, overlay, Alpha);
+                    if (mapReflections && lighting < 2) {
+                        auto reflected = overlay;
+                        reflected.ShadowReceiving = false;
+                        draw(road, programs.Vertex_Program(road), programs.Pixel_Program(reflected),
+                            Alpha, D3DCULL_NONE, reflectionTarget);
+                    }
                 }
             }
         }

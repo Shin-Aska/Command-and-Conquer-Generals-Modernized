@@ -141,6 +141,9 @@ public:
 	virtual RenderResult UnlockRect( unsigned int level );
 	virtual RenderResult AddDirtyRect( const RenderRect *dirty );
 
+	// Sampling metadata only. Negative for ordinary textures, zero for a full-strength cloud.
+	float cloudShadowFade = -1.0f;
+
 	PosixImage &level( unsigned int index ) { return m_levels[index]; }
 	unsigned int levelCount() const { return (unsigned int)m_levels.size(); }
 

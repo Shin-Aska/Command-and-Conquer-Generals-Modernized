@@ -219,6 +219,10 @@ bool SetTerrainReliefMap(IDirect3DDevice9 *device, const unsigned char *rgba, un
 bool HoldsTerrainRelief(IDirect3DDevice9 *device) { return device && native(device)->Holds_Terrain_Relief(); }
 void SetTerrainRelief(IDirect3DDevice9 *device, bool enabled) { if (device) native(device)->Set_Terrain_Relief(enabled); }
 void SetTerrainLight(IDirect3DDevice9 *d,const float *l) { if(d) native(d)->Set_Terrain_Sun(l); }
+void SetCloudShadowFade(IDirect3DTexture9 *texture, float fade)
+{
+    if (texture) static_cast<PosixTexture9 *>(texture)->cloudShadowFade = fade;
+}
 void SetTerrainRelight(IDirect3DDevice9 *d,bool b) { if(d) native(d)->Set_Terrain_Relight(b); }
 void SetHemiAmbient(IDirect3DDevice9 *d,bool b) { if(d) native(d)->Set_Hemi_Ambient(b); }
 void SetEmissive(IDirect3DDevice9 *d,bool b) { if(d) native(d)->Set_Emissive(b); }

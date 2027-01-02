@@ -1349,7 +1349,25 @@ RenderResult PosixDevice9::Gpu_Draw(const DrawCall &call, bool allowTerrainRelie
 	CombinerDescription combiner;
 	VertexPipelineDescription vertex;
 	Build_Combiner_Description(combiner);
-	const unsigned bump = pixel_engine == ENGINE_SHADER_NONE ? combiner.BumpMask() : 0;
+	// Cloud, light map and shroud can share slots. Follow the actual 2D resource,
+	// including in fixed-function road, bridge and multipass terrain draws.
+	float cloudFade[3] = {};
+	const bool fixed = pixel_engine == ENGINE_SHADER_NONE;
+	if (fixed || EngineShader_Paints_Ground(static_cast<EngineShaderProgram>(pixel_engine))) {
+		for (unsigned stage = 0; stage < 3; ++stage) {
+			if (fixed) {
+				if (stage >= combiner.StageCount) break;
+				if (combiner.Stages[stage].TextureCoordinateIndex != D3DTSS_TCI_CAMERASPACEPOSITION) continue;
+			}
+			auto *texture = Textures[stage];
+			if (!texture || texture->GetType() != D3DRTYPE_TEXTURE) continue;
+			const float fade = static_cast<PosixTexture9 *>(texture)->cloudShadowFade;
+			if (fade < 0.0f) continue;
+			cloudFade[stage] = fade;
+			if (fixed) combiner.CloudShadowMask |= 1u << stage;
+		}
+	}
+	const unsigned bump = fixed ? combiner.BumpMask() : 0;
 	combiner.ShadowReceiving = Sun_Receiving(vertex_engine, pixel_engine, target);
 	const bool terrain_lighting = vertex_engine == ENGINE_SHADER_NONE && Terrain_Lighting_Receives(pixel_engine,target);
 	combiner.PixelPipeline.TerrainRelight = Terrain_Relight_Receives(vertex_engine,pixel_engine,target);
@@ -2362,6 +2380,7 @@ RenderResult PosixDevice9::Gpu_Draw(const DrawCall &call, bool allowTerrainRelie
 		// Engine programs read their register bank; empty vertex layouts need no block.
 		Build_Pixel_Constants(pixel_constants);
 	}
+	memcpy(&pixel_constants.AlphaReference[1], cloudFade, sizeof(cloudFade));
 	if (vertex_program->UniformBuffers != 0 && vertex_engine != ENGINE_SHADER_NONE) {
 		// A transcribed vertex program reads the engine's own register bank, c0 to c95, as its b0.
 		const uint32_t size = ENGINE_SHADER_CONSTANTS * sizeof(VertexShaderConstants[0]);

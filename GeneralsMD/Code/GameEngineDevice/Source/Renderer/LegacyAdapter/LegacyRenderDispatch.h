@@ -29,6 +29,7 @@
 
 struct IDirect3DDevice9;
 struct IDirect3DBaseTexture9;
+struct IDirect3DTexture9;
 struct IDirect3DSurface9;
 // Raw resource hooks are limited to legacy WW3D render-target producers.
 namespace RenderPost {
@@ -48,6 +49,7 @@ void UseTerrainCpuLighting(IDirect3DDevice9 *);
 bool SetTerrainHeights(IDirect3DDevice9 *, const unsigned char *, unsigned, unsigned);
 bool HoldsTerrainHeights(IDirect3DDevice9 *);
 void SetTerrainLight(IDirect3DDevice9 *, const float *);
+void SetCloudShadowFade(IDirect3DTexture9 *, float fade);
 void SetTerrainRelight(IDirect3DDevice9 *, bool);
 bool SetTerrainReliefMap(IDirect3DDevice9 *, const unsigned char *, unsigned, unsigned);
 bool HoldsTerrainRelief(IDirect3DDevice9 *);

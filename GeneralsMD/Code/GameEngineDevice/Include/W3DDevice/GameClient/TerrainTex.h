@@ -162,8 +162,8 @@ protected:
 
 
 public:
-		// Large cloud bodies made by CloudShadowBake::bodies over TILES retail tiles, tinted by
-		// TSCloudMed; under Classic one retail tile, as EA had it.
+		// Classic and Preserve use one complete TSCloudMed tile. Modern Automatic
+		// generates larger clouds using the tile's colour.
 		CloudMapTerrainTextureClass( MipCountType mipLevelCount = MIP_LEVELS_ALL );
 
 		// just use default destructor. ~TerrainTextureClass(void);
@@ -180,12 +180,15 @@ public:
 		void setStrength(Real strength);
 
 private:
-		static Int textureSide(void);
+		enum class Source { Tile, Modern, ModernBase };
+		static Source cloudSource();
 		void bake(void);
 		static Int s_tilesPerRepeat;
-		bool m_useBaseClouds;
-		std::vector<UnsignedInt> m_baked;	///< level 0 as baked, taken the first time the strength moves
-		Int m_strengthStep;								///< sixteenths of the strength the texture holds
+		Source m_source;
+#if !defined(ZH_RENDERER_SDL_GPU)
+		std::vector<UnsignedInt> m_baked;	///< Original level 0 for the native D3D fallback.
+#endif
+		Int m_strengthStep;	///< Current shadow strength in sixteenths.
 };
 
 

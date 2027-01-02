@@ -325,6 +325,10 @@ static bool generate_combiners(const CombinerDescription & description,
 			snprintf(line, sizeof(line), "    texel = float4(1.0, 1.0, 1.0, 1.0);\n");
 		}
 		body += line;
+		if (sdl && stage < 3 && (description.CloudShadowMask & (1u << stage))) {
+			snprintf(line, sizeof(line), "    texel.rgb = lerp(texel.rgb, 1.0, AlphaReference.%c);\n", "yzw"[stage]);
+			body += line;
+		}
 		if (stage && description.Stages[stage - 1].ColourOperation == FF_TOP_BUMPENVMAPLUMINANCE)
 			body += "    texel.rgb *= bumpLight;\n";
 		if (bump & (1u << stage)) {
@@ -708,6 +712,7 @@ std::string CombinerShader_Key(const CombinerDescription & description)
 	}
 
 	if (description.ProjectedMask) key += ":Q" + std::to_string(description.ProjectedMask);
+	if (description.CloudShadowMask) key += ":cloud" + std::to_string(description.CloudShadowMask);
 	if (description.WaterOverlay) key += ":water-overlay";
 
 	// The alpha test and the fog change the program on the D3D11 profile.  They are in the key on

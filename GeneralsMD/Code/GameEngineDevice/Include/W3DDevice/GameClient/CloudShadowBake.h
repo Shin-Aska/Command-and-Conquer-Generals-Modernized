@@ -55,24 +55,21 @@ enum { COVER_FROM = 36, COVER_FULL = 90 };
 // The retail tile's shade (255 less the texel) at this percentile is a body's core.
 enum { PEAK = 99 };
 
-// Mip 0 of a DXT1 .dds, as B, G, R, A bytes a pixel, rows top down. False for anything else.
-inline bool decodeDXT1(const unsigned char *file, size_t size, int &width, int &height,
+inline bool validTileSize(unsigned width, unsigned height)
+{
+	return width && height && !(width & 3) && !(height & 3) && width <= 4096 && height <= 4096;
+}
+
+// Keep the retail bake's exact 565 expansion and interpolation for both sources.
+inline bool decodeDXT1Blocks(const unsigned char *block, size_t size, int width, int height,
 	std::vector<unsigned char> &pixels)
 {
-	if (file == NULL || size < 128 || file[0] != 'D' || file[1] != 'D' || file[2] != 'S' || file[3] != ' ')
-		return false;
-	if (file[84] != 'D' || file[85] != 'X' || file[86] != 'T' || file[87] != '1')
-		return false;
-	height = (int)(file[12] | (file[13] << 8) | (file[14] << 16) | ((unsigned)file[15] << 24));
-	width = (int)(file[16] | (file[17] << 8) | (file[18] << 16) | ((unsigned)file[19] << 24));
-	if (width <= 0 || height <= 0 || (width & 3) || (height & 3) || width > 4096 || height > 4096)
-		return false;
+	if (!block || !validTileSize(width, height)) return false;
 	const int blocksWide = width / 4, blocksHigh = height / 4;
-	if (size < 128 + (size_t)blocksWide * blocksHigh * 8)
+	if (size < (size_t)blocksWide * blocksHigh * 8)
 		return false;
 
 	pixels.assign((size_t)width * height * 4, 0);
-	const unsigned char *block = file + 128;
 	for (int by = 0; by < blocksHigh; ++by)
 		for (int bx = 0; bx < blocksWide; ++bx, block += 8)
 		{
@@ -116,6 +113,22 @@ inline bool decodeDXT1(const unsigned char *file, size_t size, int &width, int &
 	return true;
 }
 
+// Modern's explicit base-game override reads directly from Textures.big.
+inline bool decodeDXT1(const unsigned char *file, size_t size, int &width, int &height,
+	std::vector<unsigned char> &pixels)
+{
+	if (!file || size < 128 || file[0] != 'D' || file[1] != 'D' || file[2] != 'S' || file[3] != ' ')
+		return false;
+	if (file[84] != 'D' || file[85] != 'X' || file[86] != 'T' || file[87] != '1')
+		return false;
+	const int h = (int)(file[12] | (file[13] << 8) | (file[14] << 16) | ((unsigned)file[15] << 24));
+	const int w = (int)(file[16] | (file[17] << 8) | (file[18] << 16) | ((unsigned)file[19] << 24));
+	if (!decodeDXT1Blocks(file + 128, size - 128, w, h, pixels)) return false;
+	width = w;
+	height = h;
+	return true;
+}
+
 // A 32 bit hash of a few integers; the bake's only source of chance.
 inline unsigned hash(unsigned a, unsigned b, unsigned c)
 {
@@ -124,19 +137,6 @@ inline unsigned hash(unsigned a, unsigned b, unsigned c)
 	h ^= h >> 15; h *= 0x846CA68Bu;
 	h ^= h >> 16;
 	return h;
-}
-
-// The source tiled side by side, unchanged: Classic's texture, and EA's.
-inline void tile(const unsigned char *source, int sourceWidth, int sourceHeight,
-	unsigned char *dest, int destSide, int destPitch)
-{
-	for (int y = 0; y < destSide; ++y)
-		for (int x = 0; x < destSide; ++x)
-		{
-			const unsigned char *from = source + ((size_t)(y % sourceHeight) * sourceWidth + (x % sourceWidth)) * 4;
-			unsigned char *to = dest + (size_t)y * destPitch + x * 4;
-			to[0] = from[0]; to[1] = from[1]; to[2] = from[2]; to[3] = from[3];
-		}
 }
 
 // Smoothstep in 16.16: f and the result in [0, 65536].

@@ -665,17 +665,27 @@ static void write_monochrome(std::string & hlsl)
 // matters is the one at the top, and it applies at every step, not only the last: a chain that
 // overflows in the middle and comes back down is a different colour with the clamps than without them.
 static void write_multiply_chain(std::string & hlsl, const EngineShaderEntry & entry,
-	bool volumetric, bool relight, bool relief)
+	const PixelPipelineDescription & pipeline, bool volumetric, bool sdl)
 {
 	// The sun per pixel needs WorldFromClip, which only the Direct3D 11 text declares.
-	relight = relight && volumetric;
+	const bool relight = pipeline.TerrainRelight && volumetric;
 	// The Ground Relief option rides on it: the two layer ground blends by the relief, and roadnoise2,
 	// which the 3-way tiles draw with under cloud and light map (the roads themselves draw with it
 	// off), takes stage 0's relief alone.
 	const bool two_layers = entry.Opening == TERRAIN_OPENING;
-	relief = relief && relight && (two_layers || entry.Opening == ROAD_NOISE_2_OPENING);
+	const bool relief = pipeline.TerrainRelief && relight && (two_layers || entry.Opening == ROAD_NOISE_2_OPENING);
 	write_pixel_preamble(hlsl, volumetric,
 		relief ? TERRAIN_RELIEF_SAMPLING : (relight ? TERRAIN_RELIGHT_SAMPLING : NULL));
+	if (sdl) {
+		// The flat path without a shroud puts clouds in slot 0. A light map or
+		// shroud in any of these slots has a zero fade. Preserve sampled alpha.
+		if (entry.Opening == FLAT_TERRAIN_OPENING)
+			hlsl += "    texel0.rgb = lerp(texel0.rgb, 1.0, AlphaReference.y);\n";
+		if (entry.Opening == ROAD_NOISE_2_OPENING)
+			hlsl += "    texel1.rgb = lerp(texel1.rgb, 1.0, AlphaReference.z);\n";
+		if (entry.Chain == TERRAIN_NOISE_CHAIN || entry.Chain == TERRAIN_NOISE_2_CHAIN)
+			hlsl += "    texel2.rgb = lerp(texel2.rgb, 1.0, AlphaReference.w);\n";
+	}
 	if (relief) {
 		hlsl += two_layers ? TERRAIN_RELIEF_APPLY : TERRAIN_RELIEF_APPLY_ONE_LAYER;
 	}
@@ -774,7 +784,7 @@ bool EngineShader_Vertex_Program(EngineShaderProgram program, std::string & hlsl
 }
 
 static bool write_engine_pixel_program(EngineShaderProgram program,
-	const PixelPipelineDescription & pipeline, std::string & hlsl, bool volumetric);
+	const PixelPipelineDescription & pipeline, std::string & hlsl, CombinerShaderTarget target);
 
 // SDL map water has a dedicated, explicitly packed uniform block (SdlWaterPixelConstants).
 // Runtime-generated normal detail, terrain depth, refraction and the coloured planar reflection
@@ -3332,7 +3342,7 @@ bool EngineShader_Pixel_Program(EngineShaderProgram program,
 			return SDL3_Shader_Retarget(hlsl, false);
 		}
 #endif // ZH_VULKAN_WATER
-		return write_engine_pixel_program(program, pipeline, hlsl, EngineShader_Uses_Extended_Pixel_Constants(program))
+		return write_engine_pixel_program(program, pipeline, hlsl, target)
 			&& SDL3_Shader_Retarget(hlsl, false);
 	}
 	// Direct3D 11 draws the Modern water from the same text, bound by dx11water.cpp.  The Classic
@@ -3343,17 +3353,19 @@ bool EngineShader_Pixel_Program(EngineShaderProgram program,
 		hlsl += "    return current;\n}\n";
 		return true;
 	}
-	return write_engine_pixel_program(program, pipeline, hlsl, true);
+	return write_engine_pixel_program(program, pipeline, hlsl, target);
 }
 
 static bool write_engine_pixel_program(EngineShaderProgram program,
-	const PixelPipelineDescription & pipeline, std::string & hlsl, bool volumetric)
+	const PixelPipelineDescription & pipeline, std::string & hlsl, CombinerShaderTarget target)
 {
 	hlsl.clear();
 
+	const bool sdl = target == COMBINER_SHADER_TARGET_SDL3_GPU;
+	const bool volumetric = !sdl || EngineShader_Uses_Extended_Pixel_Constants(program);
 	const EngineShaderEntry * entry = entry_for(program);
 	if (entry != NULL && entry->Opening != NULL) {
-		write_multiply_chain(hlsl, *entry, volumetric, pipeline.TerrainRelight, pipeline.TerrainRelief);
+		write_multiply_chain(hlsl, *entry, pipeline, volumetric, sdl);
 	}
 	else if (program == ENGINE_SHADER_WATER_TRAPEZOID || program == ENGINE_SHADER_WATER_CLASSIC_TRAPEZOID) {
 		write_trapezoid_water(hlsl);

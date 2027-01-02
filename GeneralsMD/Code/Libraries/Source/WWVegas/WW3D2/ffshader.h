@@ -150,6 +150,9 @@ struct CombinerDescription
 
 	// Stages linked to homogeneous coordinates from the fixed-function vertex shader.
 	unsigned ProjectedMask = 0;
+
+	// Fixed-function cloud passes. The binding selects the shader, the fade is a uniform.
+	unsigned CloudShadowMask = 0;
 	bool WaterOverlay = false; ///< clip a decorative reflection plane to the map and its shroud
 
 	unsigned BumpMask() const

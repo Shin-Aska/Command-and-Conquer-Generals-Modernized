@@ -52,10 +52,13 @@
 #include <string.h>
 #include <vector>
 #include "Lib/Clock.h"
-#include "ffactory.h"
 #include "Common/Debug.h"
 #include "W3DDevice/GameClient/CloudShadowBake.h"
+#if defined(ZH_RENDERER_SDL_GPU)
+#include "../../Renderer/LegacyAdapter/LegacyRenderDispatch.h"
+#endif
 #include "W3DDevice/GameClient/GroundMarks.h"
+#include "WW3D2/ddsfile.h"
 #include "WW3D2/surfaceclass.h"
 #include "W3DDevice/GameClient/TerrainRelief.h"
 
@@ -1053,30 +1056,24 @@ void AlphaEdgeTextureClass::Apply(unsigned int stage)
 //         Public Functions                                                
 //-----------------------------------------------------------------------------
 
-//=============================================================================
-// CloudMapTerrainTextureClass::CloudMapTerrainTextureClass
-//=============================================================================
-/** Constructor. Calls parent constructor to load the .tga texture, and sets
-up the "sliding" parameters for the clouds to slide over the terrain. */
-//=============================================================================
-//@todo - Allow adjustment of the cloud slide rate, and lose the hard coded "cloudmap.tga"
-/* The texture is no longer EA's file.  TSCloudMed is 128 texels of small blobs over 315 world
-	 units; CloudShadowBake::bodies makes large cloud bodies of its own over TILES retail tiles, only
-	 tinted by EA's file, and the texture matrix spreads the texture that many times wider
-	 (TerrainShader2Stage::updateNoise1), so the clouds drift over the ground at EA's speed.  Classic
-	 keeps one retail tile, decoded as it was. */
 Int CloudMapTerrainTextureClass::s_tilesPerRepeat = 1;
 
-Int CloudMapTerrainTextureClass::textureSide(void)
+CloudMapTerrainTextureClass::Source CloudMapTerrainTextureClass::cloudSource()
 {
-	const Bool classic = TheGlobalData && TheGlobalData->m_classicGraphics;
-	return classic ? 128 : CloudShadowBake::SIDE;
+	const auto &mod = Mods::current();
+	const bool modern = !TheGlobalData || !TheGlobalData->m_classicGraphics;
+	if (mod.replaceCloudOverlays(modern)) return Source::ModernBase;
+	if (!modern || mod.clouds == Mods::CloudRendering::Preserve) return Source::Tile;
+	return Source::Modern;
 }
 
 CloudMapTerrainTextureClass::CloudMapTerrainTextureClass(MipCountType mipLevelCount) :
-	TextureClass( textureSide(), textureSide(), WW3D_FORMAT_A8R8G8B8, mipLevelCount,
-		POOL_MANAGED, false, false )
+	TextureClass(0, 0, mipLevelCount, POOL_MANAGED, false, WW3D_FORMAT_A8R8G8B8, false),
+	m_source(cloudSource())
 {
+	// Allocate in bake(), once we know the selected tile's dimensions.
+	IsProcedural = true;
+	Initialized = true;
 	Get_Filter().Set_Mip_Mapping( TextureFilterClass::FILTER_TYPE_FAST );
 	m_xSlidePerSecond = -0.02f;
 	m_ySlidePerSecond =  1.50f * m_xSlidePerSecond;
@@ -1085,7 +1082,6 @@ CloudMapTerrainTextureClass::CloudMapTerrainTextureClass(MipCountType mipLevelCo
 	m_yOffset = 0;
 	m_strengthStep = 16;
 
-	m_useBaseClouds = Mods::current().replaceCloudOverlays(textureSide() == CloudShadowBake::SIDE);
 	bake();
 }
 
@@ -1093,27 +1089,43 @@ CloudMapTerrainTextureClass::CloudMapTerrainTextureClass(MipCountType mipLevelCo
 // Rebuild only on a source change, preserving the day/night fade.
 void CloudMapTerrainTextureClass::synchronizeSource()
 {
-	const bool useBase = Mods::current().replaceCloudOverlays(textureSide() == CloudShadowBake::SIDE);
-	if (useBase == m_useBaseClouds) return;
-	m_useBaseClouds = useBase;
-	const Int strength = m_strengthStep;
-	m_baked.clear();
-	m_strengthStep = 16;
+	const Source source = cloudSource();
+	if (source == m_source) return;
+	m_source = source;
 	bake();
-	setStrength(strength / 16.0f);
 }
 
-//=============================================================================
-// CloudMapTerrainTextureClass::bake
-//=============================================================================
-/** Fills the texture from TSCloudMed's DXT1 file, decoded here rather than by D3DX so every machine
-gets the same texels.  Without a file to read the texture is white: no cloud shadow, nothing
-darker than it should be. */
-//=============================================================================
+// Use W3D's file priority and DDS reader. Bake a complete chain from level 0
+// even when the mod supplies only a single DXT5 level.
+static bool loadCloudTile(int &width, int &height, std::vector<unsigned char> &pixels)
+{
+	DDSFileClass dds("TSCloudMed.dds", 0);
+	const unsigned w = dds.Get_Full_Width(), h = dds.Get_Full_Height();
+	if (!dds.Is_Available() || dds.Get_Type() != DDS_TEXTURE || !CloudShadowBake::validTileSize(w, h) ||
+		(dds.Get_Format() != WW3D_FORMAT_DXT1 && dds.Get_Format() != WW3D_FORMAT_DXT5) || !dds.Load())
+		return false;
+
+	if (dds.Get_Format() == WW3D_FORMAT_DXT5) {
+		pixels.resize((size_t)w * h * 4);
+		dds.Copy_Level_To_Surface(0, WW3D_FORMAT_A8R8G8B8, w, h, pixels.data(), w * 4);
+		// W3D shifts 565 into the high bits (white becomes 248,252,248).
+		// Expand to the full range so clear sky multiplies the ground by 1.
+		for (size_t i = 0; i < pixels.size(); i += 4) {
+			pixels[i]     += pixels[i]     >> 5;
+			pixels[i + 1] += pixels[i + 1] >> 6;
+			pixels[i + 2] += pixels[i + 2] >> 5;
+		}
+	} else if (!CloudShadowBake::decodeDXT1Blocks(dds.Get_Memory_Pointer(0), dds.Get_Level_Size(0), w, h, pixels)) {
+		return false;
+	}
+	width = w;
+	height = h;
+	return true;
+}
+
 void CloudMapTerrainTextureClass::bake(void)
 {
-	// -headless and -nodevice have no texture to fill, and nothing draws the clouds.
-	if (Peek_D3D_Texture() == NULL) {
+	if (!DX8Wrapper::_Get_D3D_Device()) {
 		return;
 	}
 	const Int start = (Int)Clock_Milliseconds_Coarse();
@@ -1123,7 +1135,7 @@ void CloudMapTerrainTextureClass::bake(void)
 	// Redux supplies a DXT5 TSCloudMed. The Modern cloud generator uses the
 	// original DXT1 tile for its tint. Read only that member from the base game
 	// so all other textures still follow the selected mod file priority.
-	if (m_useBaseClouds && TheArchiveFileSystem) {
+	if (m_source == Source::ModernBase && TheArchiveFileSystem) {
 		File *base = TheArchiveFileSystem->openBaseGameFile("Art\\Textures\\TSCloudMed.dds", "Textures.big");
 		if (base) {
 			const Int size = base->size();
@@ -1134,86 +1146,91 @@ void CloudMapTerrainTextureClass::bake(void)
 				CloudShadowBake::decodeDXT1(bytes.data(), (size_t)count, sourceWidth, sourceHeight, source);
 		}
 	}
-	if (source.empty())
-	{
-		file_auto_ptr file(_TheFileFactory, "TSCloudMed.dds");
-		if (file->Is_Available() && file->Open()) {
-			std::vector<unsigned char> bytes(file->Size() > 0 ? file->Size() : 0);
-			const int read = bytes.empty() ? 0 : file->Read(&bytes[0], (int)bytes.size());
-			file->Close();
-			if (read > 0) {
-				CloudShadowBake::decodeDXT1(&bytes[0], (size_t)read, sourceWidth, sourceHeight, source);
-			}
-		}
+	const bool loaded = !source.empty() || loadCloudTile(sourceWidth, sourceHeight, source);
+	if (!loaded) {
+		DEBUG_LOG(("CLOUDMAP: TSCloudMed.dds missing or unsupported, using white\n"));
+		sourceWidth = sourceHeight = 4;
+		source.assign(4 * 4 * 4, 255);
 	}
 
-	IDirect3DSurface9 *surface_level;
-	D3DSURFACE_DESC surface_desc;
+	// A 1024-square Redux tile and the procedural bake have the same dimensions
+	// but different UV scale and drift. A tile always spans one retail repeat.
+	const bool generate = loaded && m_source != Source::Tile;
+	const Int width = generate ? CloudShadowBake::SIDE : sourceWidth;
+	const Int height = generate ? CloudShadowBake::SIDE : sourceHeight;
+	IDirect3DTexture9 *texture = DX8Wrapper::_Create_DX8_Texture(width, height, WW3D_FORMAT_A8R8G8B8, MipLevelCount);
+	if (!texture) return;
 	D3DLOCKED_RECT locked_rect;
-	DX8_ErrorCode(Peek_D3D_Texture()->GetSurfaceLevel(0, &surface_level));
-	DX8_ErrorCode(surface_level->GetDesc(&surface_desc));
-	DX8_ErrorCode(surface_level->LockRect(&locked_rect, NULL, 0));
-
-	const Int side = (Int)surface_desc.Width;
-	unsigned char *dest = (unsigned char *)locked_rect.pBits;
-	if (source.empty()) {
-		for (Int y = 0; y < side; ++y) {
-			memset(dest + (size_t)y * locked_rect.Pitch, 0xff, (size_t)side * 4);
-		}
-		s_tilesPerRepeat = 1;
-	} else if (side == CloudShadowBake::SIDE) {
-		CloudShadowBake::bodies(&source[0], sourceWidth, sourceHeight, dest, side, locked_rect.Pitch);
-		s_tilesPerRepeat = CloudShadowBake::TILES;
-	} else {
-		CloudShadowBake::tile(&source[0], sourceWidth, sourceHeight, dest, side, locked_rect.Pitch);
-		s_tilesPerRepeat = 1;
+	if (Render_Failed(texture->LockRect(0, &locked_rect, NULL, 0))) {
+		texture->Release();
+		return;
 	}
 
-	surface_level->UnlockRect();
-	surface_level->Release();
-	DX8_ErrorCode(D3DXFilterTexture(Peek_D3D_Texture(), NULL, 0, D3DX_FILTER_BOX));
+	unsigned char *dest = (unsigned char *)locked_rect.pBits;
+	if (generate) {
+		CloudShadowBake::bodies(source.data(), sourceWidth, sourceHeight, dest, CloudShadowBake::SIDE, locked_rect.Pitch);
+	} else {
+		for (Int y = 0; y < height; ++y)
+			memcpy(dest + (size_t)y * locked_rect.Pitch, source.data() + (size_t)y * width * 4, width * 4);
+	}
 
-	DEBUG_LOG(("CLOUDMAP: %dx%d texture over %d retail tiles, tinted by a %dx%d source, %d ms\n",
-		side, side, s_tilesPerRepeat, sourceWidth, sourceHeight, (Int)Clock_Milliseconds_Coarse() - start));
+	texture->UnlockRect(0);
+	DX8_ErrorCode(D3DXFilterTexture(texture, NULL, 0, D3DX_FILTER_BOX));
+	Apply_New_Surface(texture, true);
+	texture->Release();
+	s_tilesPerRepeat = generate ? CloudShadowBake::TILES : 1;
+
+#if defined(ZH_RENDERER_SDL_GPU)
+	// A replacement during the day/night transition inherits the current fade.
+	RenderLighting::SetCloudShadowFade(Peek_D3D_Texture(), 1.0f - m_strengthStep / 16.0f);
+#else
+	// Discard the cached pixels only once the replacement is ready.
+	const Int strength = m_strengthStep;
+	m_baked.clear();
+	m_strengthStep = 16;
+	setStrength(strength / 16.0f);
+#endif
+
+	DEBUG_LOG(("CLOUDMAP: %dx%d texture over %d retail tiles, %s a %dx%d source, %d ms\n",
+		width, height, s_tilesPerRepeat, generate ? "tinted by" : "copied from",
+		sourceWidth, sourceHeight, (Int)Clock_Milliseconds_Coarse() - start));
 }
 
 //=============================================================================
 // CloudMapTerrainTextureClass::setStrength
 //=============================================================================
-/** The day and night cycle's night has no cloud shadow, and switched off in one picture the ground
-brightened by four levels at the turn of the dusk.  So the shadow fades instead: every texel goes
-toward white by 1 - strength, from a copy of the bake taken the first time it moves, in sixteenths,
-and the mips are filtered again.  A 1024 square texture is a million texels and a filter, a few ms
-a sixteenth (`CLOUDMAP STRENGTH`); Classic's 128 square one costs nothing. */
+/** Fade RGB toward white in sixteenths. The GPU samples the original mip
+chain at every strength. Native D3D retains the legacy texture update. */
 //=============================================================================
 void CloudMapTerrainTextureClass::setStrength(Real strength)
 {
 	const Real held = strength < 0.0f ? 0.0f : strength > 1.0f ? 1.0f : strength;
 	const Int step = (Int)(held * 16.0f + 0.5f);
-	if (step == m_strengthStep || Peek_D3D_Texture() == NULL) {
+	IDirect3DTexture9 *texture = Peek_D3D_Texture();
+	if (step == m_strengthStep || !texture) {
 		return;
 	}
+#if defined(ZH_RENDERER_SDL_GPU)
+	RenderLighting::SetCloudShadowFade(texture, 1.0f - step / 16.0f);
+	DEBUG_LOG(("CLOUDMAP STRENGTH: %d of 16, GPU\n", step));
+#else
 	const Int start = (Int)Clock_Milliseconds_Coarse();
-	IDirect3DSurface9 *surface_level;
-	D3DSURFACE_DESC surface_desc;
 	D3DLOCKED_RECT locked_rect;
-	DX8_ErrorCode(Peek_D3D_Texture()->GetSurfaceLevel(0, &surface_level));
-	DX8_ErrorCode(surface_level->GetDesc(&surface_desc));
-	DX8_ErrorCode(surface_level->LockRect(&locked_rect, NULL, 0));
-	const Int side = (Int)surface_desc.Width;
+	if (Render_Failed(texture->LockRect(0, &locked_rect, NULL, 0))) return;
+	const Int width = Get_Width(), height = Get_Height();
 	unsigned char *bits = (unsigned char *)locked_rect.pBits;
-	if (m_baked.size() != (size_t)side * side) {
+	if (m_baked.size() != (size_t)width * height) {
 		// the texture has held the bake untouched until now
-		m_baked.resize((size_t)side * side);
-		for (Int y = 0; y < side; ++y) {
-			memcpy(&m_baked[(size_t)y * side], bits + (size_t)y * locked_rect.Pitch, (size_t)side * 4);
+		m_baked.resize((size_t)width * height);
+		for (Int y = 0; y < height; ++y) {
+			memcpy(&m_baked[(size_t)y * width], bits + (size_t)y * locked_rect.Pitch, (size_t)width * 4);
 		}
 	}
 	const UnsignedInt keep = (UnsignedInt)step;	// of 16
-	for (Int y = 0; y < side; ++y) {
+	for (Int y = 0; y < height; ++y) {
 		UnsignedInt *row = (UnsignedInt *)(bits + (size_t)y * locked_rect.Pitch);
-		const UnsignedInt *baked = &m_baked[(size_t)y * side];
-		for (Int x = 0; x < side; ++x) {
+		const UnsignedInt *baked = &m_baked[(size_t)y * width];
+		for (Int x = 0; x < width; ++x) {
 			const UnsignedInt c = baked[x];
 			UnsignedInt out = c & 0xff000000U;
 			for (Int shift = 0; shift < 24; shift += 8) {
@@ -1223,11 +1240,11 @@ void CloudMapTerrainTextureClass::setStrength(Real strength)
 			row[x] = out;
 		}
 	}
-	surface_level->UnlockRect();
-	surface_level->Release();
-	DX8_ErrorCode(D3DXFilterTexture(Peek_D3D_Texture(), NULL, 0, D3DX_FILTER_BOX));
+	texture->UnlockRect(0);
+	DX8_ErrorCode(D3DXFilterTexture(texture, NULL, 0, D3DX_FILTER_BOX));
+	DEBUG_LOG(("CLOUDMAP STRENGTH: %d of 16, %dx%d, %d ms\n", step, width, height, (Int)Clock_Milliseconds_Coarse() - start));
+#endif
 	m_strengthStep = step;
-	DEBUG_LOG(("CLOUDMAP STRENGTH: %d of 16, %dx%d, %d ms\n", step, side, side, (Int)Clock_Milliseconds_Coarse() - start));
 }
 
 //=============================================================================
