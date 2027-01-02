@@ -284,6 +284,7 @@ public:
 	void Post_Stand_In(IDirect3DBaseTexture9 *, IDirect3DSurface9 *);
 	bool Post_Target(IDirect3DSurface9 *, struct SdlTarget &) const;
 	bool Post_Texture(IDirect3DBaseTexture9 *, struct SDL_GPUTexture *&);
+	IDirect3DBaseTexture9 *Overlay_Shroud(float rect[4]) const;
 	float Post_Additive_Gain(const struct SdlTarget &) const;
 	void Release_Post();
 	void Invalidate_Post_Route(); // called only after a successful device attachment replacement

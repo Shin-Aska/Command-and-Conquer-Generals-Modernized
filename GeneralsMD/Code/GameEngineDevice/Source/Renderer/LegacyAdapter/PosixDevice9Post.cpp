@@ -189,6 +189,13 @@ void PosixDevice9::Set_Post_Environment(const LegacyPostEnvironment &environment
     Post->EnvironmentCurrent = false;
 }
 
+IDirect3DBaseTexture9 *PosixDevice9::Overlay_Shroud(float rect[4]) const
+{
+    if (!Post || !Post->Environment.Shroud) return nullptr;
+    std::memcpy(rect, Post->Environment.ShroudRect, sizeof(float) * 4);
+    return Post->Environment.Shroud;
+}
+
 void PosixDevice9::Set_Post_Shroud(IDirect3DBaseTexture9 *source,float seconds,bool written,float fogLight,bool fogged)
 {
     if (!Gpu) return;
@@ -929,7 +936,7 @@ bool PosixDevice9::Takes_Model_Effect(unsigned effect)
 void PosixDevice9::Set_Model_Effect(unsigned effect, const float parameters[4])
 {
     if (SunActive) return; // caster coverage has its separate, already validated metadata
-    if ((effect >= DRAW_EFFECT_CLOAK_SHADOW && effect != DRAW_EFFECT_LOD && !Is_Tree_Draw(effect)) || (effect && !parameters))
+    if ((effect >= DRAW_EFFECT_CLOAK_SHADOW && effect != DRAW_EFFECT_LOD && !Is_Tree_Draw(effect) && effect != DRAW_EFFECT_WATER_OVERLAY) || (effect && !parameters))
         effect = DRAW_EFFECT_NONE;
     for (unsigned i = 0; effect && i < 4; ++i) if (!std::isfinite(parameters[i])) effect = DRAW_EFFECT_NONE;
     ModelEffect = effect;
@@ -946,7 +953,9 @@ void PosixDevice9::Set_Model_Effect(unsigned effect, const float parameters[4])
 }
 unsigned PosixDevice9::Requested_Model_Effect(float parameters[4]) const
 {
-    const unsigned effect = ModelEffectsAllowed && !SunActive ? ModelEffect : unsigned(DRAW_EFFECT_NONE);
+    // Geometry coverage must survive sorting even with Classic graphics.
+    const unsigned effect = (ModelEffectsAllowed || ModelEffect == DRAW_EFFECT_WATER_OVERLAY) && !SunActive
+        ? ModelEffect : unsigned(DRAW_EFFECT_NONE);
     if (effect) std::memcpy(parameters, ModelEffectParameters, sizeof(ModelEffectParameters));
     else std::memset(parameters, 0, sizeof(ModelEffectParameters));
     return effect;
@@ -960,7 +969,7 @@ SDL_GPUTexture *PosixDevice9::Model_Colour()
 }
 unsigned PosixDevice9::Draw_Model_Effect()
 {
-    if (Is_Tree_Draw(ModelEffect)) return DRAW_EFFECT_NONE; // tree lighting has its own shader flags
+    if (Is_Tree_Draw(ModelEffect) || ModelEffect == DRAW_EFFECT_WATER_OVERLAY) return DRAW_EFFECT_NONE;
     SdlMainViewSnapshot main;
     if (!ModelEffectsAllowed || !ModelEffect || SunActive || (FVF & D3DFVF_XYZRHW) || !Effect_Main_View(main)) return DRAW_EFFECT_NONE;
     if (RenderStates[D3DRS_ALPHABLENDENABLE]) {

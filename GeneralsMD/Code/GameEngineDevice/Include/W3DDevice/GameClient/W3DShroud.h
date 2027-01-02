@@ -94,6 +94,9 @@ public:
 	void fillShroudData(W3DShroudLevel level);	///<sets the state of the current shroud to some constant value
 	Int	getNumShroudCellsY(void)	{return m_numCellsY;}
 	Int getNumShroudCellsX(void)	{return m_numCellsX;}
+	// The boundary can grow during a mission. Until the first write use the full grid.
+	Int getActiveCellsX() const { return m_logicCellsX > 0 ? m_logicCellsX : m_numCellsX; }
+	Int getActiveCellsY() const { return m_logicCellsY > 0 ? m_logicCellsY : m_numCellsY; }
 	Real getCellWidth(void)			{return m_cellWidth;}	///<world-space width (x) of each shroud cell.
 	Real getCellHeight(void)		{return m_cellHeight;}	///<world-space height (y)of each shroud cell.
 	Int	 getTextureWidth(void)		{return m_dstTextureWidth;}	///<internal use by the shader system.

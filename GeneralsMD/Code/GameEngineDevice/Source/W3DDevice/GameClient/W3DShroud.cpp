@@ -636,9 +636,8 @@ void W3DShroud::fillBorderRamp(void)
 	const Int pitch = m_srcTexturePitch >> 1;
 	UnsignedShort *cells = (UnsignedShort *)m_srcTextureData;
 	const UnsignedShort border = cells[(m_numCellsY + ramp) * pitch - ramp];
-	// before logic's first write the whole grid is its, black as it was
-	const Int ownedX = (m_logicCellsX > 0) ? m_logicCellsX : m_numCellsX;
-	const Int ownedY = (m_logicCellsY > 0) ? m_logicCellsY : m_numCellsY;
+	const Int ownedX = getActiveCellsX();
+	const Int ownedY = getActiveCellsY();
 
 	Int shifts[4] = { 11, 5, 0, 0 };
 	Int masks[4] = { 0x1f, 0x3f, 0x1f, 0 };

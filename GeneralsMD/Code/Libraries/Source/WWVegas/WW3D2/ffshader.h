@@ -150,6 +150,7 @@ struct CombinerDescription
 
 	// Stages linked to homogeneous coordinates from the fixed-function vertex shader.
 	unsigned ProjectedMask = 0;
+	bool WaterOverlay = false; ///< clip a decorative reflection plane to the map and its shroud
 
 	unsigned BumpMask() const
 	{
@@ -208,6 +209,8 @@ enum
 const unsigned DRAW_EFFECT_TREE_CANOPY = DRAW_EFFECT_COUNT;
 const unsigned DRAW_EFFECT_TREE_LEAVES = DRAW_EFFECT_COUNT + 1;
 const unsigned DRAW_EFFECT_TREE_BOTH = DRAW_EFFECT_COUNT + 2;
+// Like the tree tags, this travels through the sorted mesh queue independently of cosmetic effects.
+const unsigned DRAW_EFFECT_WATER_OVERLAY = DRAW_EFFECT_COUNT + 3;
 inline bool Is_Tree_Draw(unsigned effect)
 {
 	return effect >= DRAW_EFFECT_TREE_CANOPY && effect <= DRAW_EFFECT_TREE_BOTH;

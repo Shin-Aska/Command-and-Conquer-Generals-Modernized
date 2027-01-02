@@ -282,7 +282,8 @@ static bool generate_combiners(const CombinerDescription & description,
 	}
 
 	const unsigned bump = description.BumpMask();
-	if ((bump || description.ProjectedMask) && !sdl) return false;
+	if ((bump || description.ProjectedMask || description.WaterOverlay) && !sdl) return false;
+	if (description.WaterOverlay && description.StageCount > 2) return false;
 	std::string body;
 	bool premodulate = false;
 	if (bump) body += "    float2 bumpOffset;\n    float bumpLight;\n";
@@ -616,6 +617,14 @@ static bool generate_combiners(const CombinerDescription & description,
 		"    current = effect_lod(current, input.Position);\n"
 	};
 	hlsl += effect_calls[effect];
+	if (description.WaterOverlay) {
+		// Reject hidden pixels entirely, including depth and alpha writes. A
+		// partly revealed edge receives the underlying water's shroud once.
+		hlsl += "    if (any(input.TexCoord2 < 0.0) || any(input.TexCoord2 > 1.0)) discard;\n"
+			"    float3 shroud = Texture3.SampleLevel(Sampler3, input.TexCoord3, 0).rgb;\n"
+			"    if (all(shroud <= 0.0)) discard;\n"
+			"    current.rgb *= shroud;\n";
+	}
 
 	// After the alpha test: faded before it, a sprite's edge against the ground would be clipped to
 	// a hard line again, only a little further out.
@@ -699,6 +708,7 @@ std::string CombinerShader_Key(const CombinerDescription & description)
 	}
 
 	if (description.ProjectedMask) key += ":Q" + std::to_string(description.ProjectedMask);
+	if (description.WaterOverlay) key += ":water-overlay";
 
 	// The alpha test and the fog change the program on the D3D11 profile.  They are in the key on
 	// both, which costs a D3D9 cache entry that generates the same text as another and buys one

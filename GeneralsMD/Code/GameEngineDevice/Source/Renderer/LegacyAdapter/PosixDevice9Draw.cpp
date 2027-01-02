@@ -506,6 +506,8 @@ bool PosixDevice9::Build_Vertex_Description(VertexPipelineDescription &descripti
 		description.StageCount = index + 1;
 	}
 
+	description.WaterOverlay = ModelEffect == DRAW_EFFECT_WATER_OVERLAY && !SunActive &&
+		!VertexShader && !PixelShader && !(FVF & D3DFVF_XYZRHW) && description.StageCount <= 2;
 	description.FogEnabled = RenderStates[D3DRS_FOGENABLE] != 0;
 	description.FogVertexMode = RenderStates[D3DRS_FOGVERTEXMODE];
 	// The engine fogs per vertex, LINEAR (dx8wrapper's defaults); the generator has no table fog, and no
@@ -1405,6 +1407,9 @@ RenderResult PosixDevice9::Gpu_Draw(const DrawCall &call, bool allowTerrainRelie
 		Refuse_Draw(refusal);
 		return D3D_OK;
 	}
+	combiner.WaterOverlay = vertex_engine == ENGINE_SHADER_NONE && vertex.WaterOverlay;
+	float shroud_rect[4] = {};
+	IDirect3DBaseTexture9 *overlay_shroud = combiner.WaterOverlay ? Overlay_Shroud(shroud_rect) : nullptr;
 	// A grass batch can carry leaf weights for juniper. Ordinary grass,
 	// the blade pass and all shadow casters leave this varying unused.
 	const bool leafBatch = (vertex_engine == ENGINE_SHADER_TREES || vertex_engine == ENGINE_SHADER_GRASS)
@@ -1556,7 +1561,7 @@ RenderResult PosixDevice9::Gpu_Draw(const DrawCall &call, bool allowTerrainRelie
 	const ShoreRegion *shore_region=NULL;
 	SDL_GPUTexture *shore_reach=NULL;
 	bool shore_overlay=false;
-	if(!bump && !SunActive && ShoreActive && ShoreHasTrack && pixel_engine==ENGINE_SHADER_NONE && vertex_engine==ENGINE_SHADER_NONE
+	if(!bump && !combiner.WaterOverlay && !SunActive && ShoreActive && ShoreHasTrack && pixel_engine==ENGINE_SHADER_NONE && vertex_engine==ENGINE_SHADER_NONE
 		&& RenderStates[D3DRS_FILLMODE]==D3DFILL_SOLID && !RenderStates[D3DRS_ZWRITEENABLE] && RenderStates[D3DRS_ALPHABLENDENABLE]
 		&& RenderStates[D3DRS_SRCBLEND]==D3DBLEND_SRCALPHA && RenderStates[D3DRS_DESTBLEND]==D3DBLEND_INVSRCALPHA
 		&& !combiner.ShadowReceiving && !combiner.SoftParticle && !combiner.FireLook && !combiner.DrawEffect && !combiner.SmokeGlow
@@ -1938,6 +1943,7 @@ RenderResult PosixDevice9::Gpu_Draw(const DrawCall &call, bool allowTerrainRelie
 				return D3D_OK;
 			}
 			IDirect3DBaseTexture9 *texture = water_draw && texture_stage == 14 && !water_history ? NULL : Textures[texture_stage];
+			if (combiner.WaterOverlay && texture_stage == 3) texture = overlay_shroud;
 			if(shore_region && pixel_program!=legacy_pixel_program && texture_stage==2) texture=shore_region->height.get();
 			if(shore_region && pixel_program!=legacy_pixel_program && texture_stage==4) texture=shore_region->optical.get();
 			double since = phases.Now();
@@ -2011,7 +2017,8 @@ RenderResult PosixDevice9::Gpu_Draw(const DrawCall &call, bool allowTerrainRelie
 			since = phases.Now();
 			RenderUInt32 water_sampler[SAMPLER_STATE_COUNT];
 			const RenderUInt32 *sampler_states = SamplerStates[sampler_stage];
-			if ((water_draw && (texture_stage == 2 || texture_stage == 4 || texture_stage == 5 || texture_stage == 6 || texture_stage == 7 || texture_stage == 14))
+			if ((combiner.WaterOverlay && texture_stage == 3)
+				|| (water_draw && (texture_stage == 2 || texture_stage == 4 || texture_stage == 5 || texture_stage == 6 || texture_stage == 7 || texture_stage == 14))
 				|| (shore_region && pixel_program!=legacy_pixel_program && (texture_stage==2||texture_stage==4||texture_stage==6))) {
 				memcpy(water_sampler, sampler_states, sizeof(water_sampler));
 				sampler_states = water_sampler;
@@ -2095,7 +2102,7 @@ RenderResult PosixDevice9::Gpu_Draw(const DrawCall &call, bool allowTerrainRelie
             || target.Colour != call.OrderedShared->Colour || target.Depth != call.OrderedShared->Depth
             || target.Width != call.OrderedShared->Width || target.Height != call.OrderedShared->Height
             || vertex_engine != ENGINE_SHADER_NONE || pixel_engine != ENGINE_SHADER_NONE
-            || water_draw || shore_overlay || combiner.DrawEffect || combiner.TeamGlow
+            || water_draw || shore_overlay || combiner.WaterOverlay || combiner.DrawEffect || combiner.TeamGlow
             || combiner.SmokeGlow || combiner.SoftParticle || combiner.FireLook
             || SunActive || GlowDraw || EmissiveDraw || stage_vertices || stage_indices
             || !call.Indexed || call.Type != D3DPT_TRIANGLELIST
@@ -2333,6 +2340,17 @@ RenderResult PosixDevice9::Gpu_Draw(const DrawCall &call, bool allowTerrainRelie
 	SdlPixelConstants pixel_constants;
 	if (vertex_program->UniformBuffers != 0 && vertex_engine == ENGINE_SHADER_NONE) {
 		Build_Constants(vertex_constants, pixel_constants, static_lighting);
+		if (combiner.WaterOverlay) {
+			// Map and shroud origins and sizes differ (border ring, texture padding).
+			// Set these only on this draw, leaving the authored stage state intact.
+			const auto project = [&](unsigned stage, const float rect[4]) {
+				const float uv[16] = {rect[2],0,0,0, 0,rect[3],0,0, 0,0,1,0,
+					-rect[0]*rect[2],-rect[1]*rect[3],0,1};
+				multiply(&Transforms[D3DTS_WORLD]._11, uv, vertex_constants.TextureMatrix[stage]);
+			};
+			project(2, ModelEffectParameters);
+			project(3, shroud_rect);
+		}
 		if (vertex.TreeCanopy || vertex.LeafLighting) {
 			const float inverseHeight = ModelEffectParameters[1];
 			vertex_constants.ViewportInverse[0] = (Transforms[D3DTS_WORLD]._43 - ModelEffectParameters[0]) * inverseHeight;

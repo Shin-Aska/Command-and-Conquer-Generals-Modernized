@@ -531,6 +531,10 @@ bool VertexShader_Generate(const VertexPipelineDescription & description,
 			|| description.StageCount > 1)) {
 		return false;
 	}
+	if (description.WaterOverlay && (target != VERTEX_SHADER_TARGET_D3D11
+		|| is_pretransformed(description.FVF) || description.StageCount > 2)) {
+		return false;
+	}
 	if (description.HemiAmbient && (!description.LightingEnabled || is_pretransformed(description.FVF))) {
 		return false;
 	}
@@ -769,6 +773,12 @@ bool VertexShader_Generate(const VertexPipelineDescription & description,
 		snprintf(line, sizeof(line), "    output.TexCoord%u = float2(0.0, 0.0);\n", stage);
 		hlsl += line;
 	}
+	// Use the two spare interpolators on legacy W3D passes. These transforms
+	// start in model space and include the particular instance's world matrix.
+	if (description.WaterOverlay) {
+		hlsl += "    output.TexCoord2 = mul(model_position, TextureMatrix2).xy;\n"
+			"    output.TexCoord3 = mul(model_position, TextureMatrix3).xy;\n";
+	}
 	// The fire look's age and seed, in the output the missing second stage left empty.
 	if (description.FireLook) {
 		hlsl += "    output.TexCoord1 = input.TexCoord1;\n";
@@ -805,6 +815,7 @@ std::string VertexShader_Key(const VertexPipelineDescription & description)
 	}
 
 	if (description.ProjectedMask) key += ":Q" + std::to_string(description.ProjectedMask);
+	if (description.WaterOverlay) key += ":water-overlay";
 
 	// Every lit program writes the halfway vector, the local viewer's or the fixed one, whether or not
 	// its specular is kept; so every lit program's key says which, and a key names one text.

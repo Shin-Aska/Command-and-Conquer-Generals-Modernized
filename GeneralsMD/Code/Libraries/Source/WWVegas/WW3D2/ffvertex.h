@@ -159,6 +159,7 @@ struct VertexPipelineDescription
 	// ViewportInverse free for the base, vertical scale and colour variation.
 	bool TreeCanopy = false;
 	bool LeafLighting = false; ///< separate cutout leaf treatment for model trees
+	bool WaterOverlay = false; ///< W3D stages 0 and 1 keep the authored coordinates
 	unsigned ProjectedMask = 0; ///< only paired fixed-function programs interpolate the divisor
 };
 

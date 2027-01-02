@@ -527,6 +527,74 @@ static void check_bump_and_projection(PosixDevice9 *device)
 	CHECK(mirrors->Live_Copies() == live);
 }
 
+static void check_water_overlay_coverage(PosixDevice9 *device)
+{
+	// A translated plane larger than the active rectangle. The shroud texture
+	// spans a wider area than the playable map, just like a padded mission map.
+	const uint32_t cells[] = {RED, RED, 0xff000000, 0xff000000, 0xff808080, 0xff808080, WHITE, WHITE};
+	auto *shroud = make_texture(device, 8, 1, D3DFMT_A8R8G8B8, cells, sizeof(cells));
+	LegacyPostEnvironment environment = {};
+	environment.Shroud = shroud;
+	environment.ShroudRect[0] = 9.f;
+	environment.ShroudRect[1] = -1.f;
+	environment.ShroudRect[2] = environment.ShroudRect[3] = .5f;
+	device->Set_Post_Environment(environment);
+	D3DMATRIX world = {}, view = {}, oldWorld, oldView;
+	device->GetTransform(D3DTS_WORLD, &oldWorld);
+	device->GetTransform(D3DTS_VIEW, &oldView);
+	world._11 = world._22 = world._33 = world._44 = 1.f;
+	view = world;
+	world._41 = 10.f;
+	view._41 = -10.f;
+	device->SetTransform(D3DTS_WORLD, &world);
+	device->SetTransform(D3DTS_VIEW, &view);
+	struct V { float x, y, z; uint32_t colour; };
+	const V plane[] = {{-1,1,.5f,WHITE}, {1,1,.5f,WHITE}, {-1,-1,.5f,WHITE},
+		{1,1,.5f,WHITE}, {1,-1,.5f,WHITE}, {-1,-1,.5f,WHITE}};
+	const auto draw = [&]() {
+		begin(device, BLUE);
+		device->SetFVF(D3DFVF_XYZ | D3DFVF_DIFFUSE);
+		CHECK(device->DrawPrimitiveUP(D3DPT_TRIANGLELIST, 2, plane, sizeof(V)) == D3D_OK);
+		read_back(device);
+	};
+	const float bounds[4] = {9.25f, -.5f, 1.f / 1.5f, 1.f};
+	device->Allow_Model_Effects(false); // Classic graphics must still carry the tag through the sort queue.
+	device->Set_Model_Effect(DRAW_EFFECT_WATER_OVERLAY, bounds);
+	float queued[4] = {};
+	CHECK(device->Requested_Model_Effect(queued) == DRAW_EFFECT_WATER_OVERLAY);
+	CHECK(!memcmp(queued, bounds, sizeof(bounds)));
+	draw();
+	CHECK_PIXEL(2, 16, BLUE);
+	CHECK_PIXEL(30, 16, BLUE);
+	CHECK_PIXEL(25, 5, BLUE);
+	CHECK_PIXEL(25, 27, BLUE);
+	CHECK_PIXEL(5, 16, RED); // Tinted fog can have zero green.
+	CHECK_PIXEL(11, 16, BLUE);
+	CHECK_PIXEL(20, 16, 0xff808080);
+	CHECK_PIXEL(26, 16, WHITE);
+	// A mission boundary expands, then an ordinary unmasked draw uses the same material.
+	const float expanded[4] = {9.f, -1.f, .5f, .5f};
+	device->Set_Model_Effect(DRAW_EFFECT_WATER_OVERLAY, expanded);
+	draw();
+	CHECK_PIXEL(2, 16, RED);
+	CHECK_PIXEL(11, 16, BLUE);
+	device->Set_Model_Effect(DRAW_EFFECT_NONE, nullptr);
+	draw();
+	CHECK_PIXEL(11, 16, WHITE);
+	CHECK_PIXEL(20, 16, WHITE);
+	device->Allow_Model_Effects(true);
+	device->Set_Post_Environment({});
+	// No shroud texture: retain the terrain bounds without reusing the old mask.
+	device->Set_Model_Effect(DRAW_EFFECT_WATER_OVERLAY, bounds);
+	draw();
+	CHECK_PIXEL(2, 16, BLUE);
+	CHECK_PIXEL(11, 16, WHITE);
+	device->Set_Model_Effect(DRAW_EFFECT_NONE, nullptr);
+	device->SetTransform(D3DTS_WORLD, &oldWorld);
+	device->SetTransform(D3DTS_VIEW, &oldView);
+	shroud->Release();
+}
+
 static void check_fans_and_buffers(PosixDevice9 *device)
 {
 	// A fan through DrawPrimitiveUP: centre and four corners, clockwise.
@@ -2921,6 +2989,7 @@ int main()
 	check_transformed(device);
 	check_textures(device);
 	check_bump_and_projection(device);
+	check_water_overlay_coverage(device);
 	check_fans_and_buffers(device);
 	check_min_vertex(device);
 	check_wide_model_ranges(device);

@@ -851,6 +851,9 @@ void W3DShaderManager::pushProtoHaze(void)
         s_hazeLevelsMap = NULL; s_hazeLevelsData = NULL; s_hazeLevelsWidth = s_hazeLevelsHeight = 0;
     }
     if (TheGlobalData == NULL || !map || !RenderPost::EnvironmentAvailable() || TheGlobalData->m_classicGraphics) {
+        // Imported reflection planes need the terrain's mask even without post effects.
+        // Leave the map identity unset so this cannot enable the environment passes.
+        if (TheGlobalData && map) pushShroudFrame();
         RenderPost::SetEnvironment(s_nativeEnvironment); return;
     }
     s_nativeEnvironment.MapIdentity = reinterpret_cast<std::uintptr_t>(map);

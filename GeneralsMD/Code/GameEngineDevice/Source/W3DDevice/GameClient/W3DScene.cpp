@@ -35,6 +35,7 @@
 
 // SYSTEM INCLUDES ////////////////////////////////////////////////////////////
 #include "Common/ModManager.h"
+#include "Common/MapObject.h"
 #include "Platform/RigidOrderedRanges.h"
 #include "Platform/RenderLighting.h"
 #include "Platform/RenderPost.h"
@@ -1085,6 +1086,44 @@ static unsigned chooseDrawEffect( const Drawable *draw, Bool translucentPass, fl
 	return effect;
 }
 
+#if defined(ZH_RENDERER_SDL_GPU)
+// The active mission boundary fades through the shroud's border cells. Use
+// those same pixels as the underlying water, with a hard stop at the outer
+// heightmap edge even if a script clears the shroud. All reads are render-side.
+static bool classicWaterOverlay(RenderObjClass *model, float bounds[4])
+{
+	if (!TheWaterRenderObj || TheWaterRenderObj->usesModernMapWater() || !TheTerrainRenderObject) return false;
+	const auto &mod = Mods::current();
+	if (mod.waterModels.empty() && !mod.reduxArt) return false;
+	const char *name = model->Get_Name();
+	if (!mod.waterModel(name).layers && !(mod.reduxArt && Mods::isReduxWaterOverlay(name))) return false;
+
+	WorldHeightMap *map = TheTerrainRenderObject->getMap();
+	if (!map || map->getXExtent() < 2 || map->getYExtent() < 2) return false;
+	const float border = map->getBorderSize() * MAP_XY_FACTOR;
+	float left = -border, bottom = -border;
+	float right = (map->getXExtent() - 1) * MAP_XY_FACTOR - border;
+	float top = (map->getYExtent() - 1) * MAP_XY_FACTOR - border;
+	W3DShroud *shroud = TheTerrainRenderObject->getShroud();
+	if (shroud && shroud->getShroudTexture()) {
+		// Include exactly the border ramp on each side. Clamping beyond it
+		// repeats the last filtered texel across the rest of a large plane.
+		const float padX = shroud->getCellWidth() - shroud->getDrawOriginX();
+		const float padY = shroud->getCellHeight() - shroud->getDrawOriginY();
+		left = std::max(left, -padX);
+		bottom = std::max(bottom, -padY);
+		right = std::min(right, shroud->getActiveCellsX() * shroud->getCellWidth() + padX);
+		top = std::min(top, shroud->getActiveCellsY() * shroud->getCellHeight() + padY);
+	}
+	if (right <= left || top <= bottom) return false;
+	bounds[0] = left;
+	bounds[1] = bottom;
+	bounds[2] = 1.f / (right - left);
+	bounds[3] = 1.f / (top - bottom);
+	return true;
+}
+#endif
+
 //============================================================================
 // RTS3DScene::renderOneObject
 //=============================================================================
@@ -1178,6 +1217,9 @@ void RTS3DScene::renderOneObject(RenderInfoClass &rinfo, RenderObjClass *robj, I
 		if ( rinfo.drawEffect == DRAW_EFFECT_NONE && draw->getDissolveForDraw() >= 0.5f )
 			return;
 #if defined(ZH_RENDERER_SDL_GPU)
+		if (rinfo.drawEffect == DRAW_EFFECT_NONE && m_customPassMode == SCENE_PASS_DEFAULT &&
+				classicWaterOverlay(robj, rinfo.drawEffectParameters))
+			rinfo.drawEffect = DRAW_EFFECT_WATER_OVERLAY;
 		// Palms and some other map trees are ordinary model draws. Pass the whole
 		// crown's range to each submesh, independent of decals and shadow quality.
 		const bool canopy = TheGlobalData->m_enhancedTrees;
