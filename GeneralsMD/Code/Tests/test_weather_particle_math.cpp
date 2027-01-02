@@ -1,5 +1,6 @@
 #include "W3DDevice/GameClient/WeatherParticleMath.h"
 #include "GameClient/WeatherBreezeMath.h"
+#include "GameClient/TreeWind.h"
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -11,8 +12,42 @@ static void expect(bool condition,const char *message)
 {
     if (!condition) { std::fprintf(stderr,"FAIL: %s\n",message); ++failures; }
 }
+static void testTreeWind()
+{
+    TreeWind wind;
+    TreeWind::IDs still;
+    wind.resolve(0,still,{6});
+    expect(!wind.lightBreeze() && !wind.stillTree(6),"bare branches alone do not imply a light breeze");
+    for (int i=0;i<94;++i) still.push_back(2*i+1);
+    wind.resolve(100,still,{6});
+    expect(!wind.lightBreeze() && !wind.stillTree(1) && !wind.stillTree(6),
+        "94% stationary must not change leaf or grass motion");
+    still.push_back(65535);
+    wind.resolve(100,still,{6});
+    expect(wind.lightBreeze() && wind.stillTree(1) && wind.stillTree(65535) && wind.stillTree(6) && !wind.stillTree(4),
+        "95% is inclusive and explicit moving trees remain animated");
+    wind.resolve(99,still);
+    expect(wind.lightBreeze(),"above the threshold keeps the light breeze");
+    wind.resolve(101,still);
+    expect(!wind.lightBreeze() && !wind.stillTree(65535),"do not round up or carry a prior map's mask");
+    wind.resolve(1,{7});
+    expect(wind.lightBreeze() && wind.stillTree(7) && !wind.stillTree(8),"an all-static set can have a sparse ID");
+    wind.resolve(1,{});
+    expect(!wind.lightBreeze() && !wind.stillTree(7),"a moving tree with the same ID on a new map can sway");
+
+    expect(TreeWind::isTree("deadtree11",15.f,true) && TreeWind::isBare("deadtree11") &&
+        !TreeWind::isBare("pine"),"bare cutout branches stay still without influencing the threshold");
+    expect(TreeWind::isTree("temperatetree26",5.f,true) && TreeWind::isTree("treedogwood",15.f,true) &&
+        TreeWind::isTree("arborvitae",15.f,true),"include short, named and unnamed tree forms");
+    expect(!TreeWind::isTree("treeoakstump",1.f,true) && !TreeWind::isTree("generictreetrunk",5.f,true) &&
+        !TreeWind::isTree("bush",5.f,true) && !TreeWind::isTree("reedgreen",15.f,true) &&
+        !TreeWind::isTree("streetlight",10.f,false) && !TreeWind::isTree("placement",49.f,false),
+        "non-tree scenery cannot make a mod appear stationary");
+}
+
 int main(int argc,char **argv)
 {
+    testTreeWind();
     using namespace WeatherParticleMath;
     WeatherBreezeMath::VegetationWind vegetation;
     const float tick=1.f/30.f;

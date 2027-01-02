@@ -30,6 +30,11 @@
 
 #include "PreRTS.h"	// This must go first in EVERY cpp file int the GameEngine
 #include "Common/Xfer.h"
+#include "Common/ModProfile.h"
+#include "Common/Module.h"
+#include "Common/ThingFactory.h"
+#include "Common/ThingSort.h"
+#include "Common/ThingTemplate.h"
 #include "GameClient/TerrainVisual.h"
 #include "GameClient/WaterInteractions.h"
 #include <cmath>
@@ -82,6 +87,7 @@ void TerrainVisual::reset( void )
 	weaponScars.clear();
 	areaScars.clear();
 	WaterInteractions::reset();
+	m_treeWind = {};
 	m_filenameString.clear();
 
 }  // end reset
@@ -151,6 +157,56 @@ void TerrainVisual::update( void )
 }  // end update
 
 //-------------------------------------------------------------------------------------------------
+// The factory has already resolved reskins and map overrides. Inspect module
+// definitions, independently of the player's Swaying Trees setting. Only the
+// Modern renderer consumes this cache, including after a graphics mode change.
+static TreeWind mapTreeWind()
+{
+	TreeWind wind;
+	if (!Mods::active() || !TheThingFactory)
+		return wind;
+
+	auto hasModule = [](const ModuleInfo &info, const char *name) {
+		for (Int i = 0; i < info.getCount(); ++i)
+			if (info.getNthName(i).compareNoCase(name) == 0) return true;
+		return false;
+	};
+	unsigned total = 0;
+	TreeWind::IDs stationary, bare;
+	for (const ThingTemplate *t = TheThingFactory->firstTemplate(); t; t = t->friend_getNextTemplate()) {
+		const ThingTemplate *tree = finalOverrideOf(t);
+		if (!tree->isKindOf(KINDOF_SHRUBBERY) || !tree->isKindOf(KINDOF_IMMOBILE) || tree->isKindOf(KINDOF_STRUCTURE))
+			continue;
+		const ModuleInfo &draw = tree->getDrawModuleInfo();
+		bool model = false, batched = false;
+		for (Int i = 0; i < draw.getCount(); ++i) {
+			const ModuleData *data = draw.getNthData(i);
+			if (!data) continue;
+			batched |= data->getAsW3DTreeDrawModuleData() != nullptr;
+			model |= data->getAsW3DModelDrawModuleData() != nullptr;
+		}
+		if (!model && !batched) continue;
+
+		const bool sways = hasModule(tree->getClientUpdateModuleInfo(), "SwayClientUpdate");
+		const ModuleInfo &behavior = tree->getBehaviorModuleInfo();
+		const bool woody = batched || sways || tree->getEditorSorting() == ES_SHRUBBERY ||
+			(hasModule(behavior, "ToppleUpdate") && hasModule(behavior, "FlammableUpdate"));
+		AsciiString name = tree->getName();
+		name.toLower();
+		if (!TreeWind::isTree(name.str(), tree->getTemplateGeometryInfo().getMaxHeightAbovePosition(), woody))
+			continue;
+
+		const bool leafless = TreeWind::isBare(name.str());
+		if (!leafless) ++total;
+		// Batched trees get wind directly from the tree buffer.
+		if (!batched && !sways)
+			(leafless ? bare : stationary).push_back(tree->getTemplateID());
+	}
+	wind.resolve(total, stationary, bare);
+	return wind;
+}
+
+//-------------------------------------------------------------------------------------------------
 /** device independent implementation for common terrain visual systems */
 //-------------------------------------------------------------------------------------------------
 Bool TerrainVisual::load( AsciiString filename )
@@ -161,6 +217,7 @@ Bool TerrainVisual::load( AsciiString filename )
 		return FALSE;
 
 	m_filenameString = filename;
+	m_treeWind = mapTreeWind();
 
 	return TRUE;;  // success
 

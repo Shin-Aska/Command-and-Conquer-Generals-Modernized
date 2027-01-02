@@ -58,6 +58,7 @@
 #include "GameClient/ObserverCamera.h"
 #include "GameClient/ParticleSys.h"
 #include "GameClient/Snow.h"
+#include "GameClient/TerrainVisual.h"
 #include "GameClient/Color.h"
 #include "GameClient/PlayerColorScheme.h"
 #include "GameClient/View.h"
@@ -1234,7 +1235,10 @@ void RTS3DScene::renderOneObject(RenderInfoClass &rinfo, RenderObjClass *robj, I
 				rinfo.drawEffectParameters[0] = box.Center.Z - box.Extent.Z;
 				rinfo.drawEffectParameters[1] = .5f / box.Extent.Z;
 				rinfo.drawEffectParameters[2] = FoliagePlacement::TreeShade(pos.X, pos.Y, false, true).warm;
-				rinfo.drawEffectParameters[3] = leaves && TheGlobalData->m_useTreeSway && TheGameLogic
+				// The negative clock keeps leaf lighting without adding motion
+				// to a stationary tree. Explicit sway and low plants keep their clocks.
+				rinfo.drawEffectParameters[3] = leaves && TheGlobalData->m_useTreeSway && TheGameLogic &&
+					!(TheTerrainVisual && TheTerrainVisual->treeWind().stillTree(draw->getTemplate()->getTemplateID()))
 					? weatherLeafSeconds() : -1.f;
 			}
 		}

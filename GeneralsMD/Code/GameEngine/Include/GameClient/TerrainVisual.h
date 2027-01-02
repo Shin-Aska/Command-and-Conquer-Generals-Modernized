@@ -36,6 +36,7 @@
 #include "Common/Terrain.h"
 #include "Common/Snapshot.h"
 #include "Common/MapObject.h"
+#include "GameClient/TreeWind.h"
 #include "Platform/WeaponMark.h"
 #include <vector>
 
@@ -218,6 +219,8 @@ public:
 
 	enum {NumSkyboxTextures = 5};
 
+	const TreeWind &treeWind() const { return m_treeWind; }
+
 	// A separate visual save block lets an older build skip these marks.
 	// The atlas and fire emitters never enter the snapshot.
 	struct NuclearScars : Snapshot {
@@ -340,6 +343,7 @@ protected:
 	virtual void xfer( Xfer *xfer );
 	virtual void loadPostProcess( void );
 
+	TreeWind m_treeWind;
 	AsciiString m_filenameString;							///< file with terrain data
 
 };  // end class TerrainVisual
