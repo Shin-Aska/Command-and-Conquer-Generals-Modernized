@@ -29,6 +29,64 @@ VesselLoss ship(unsigned id) {
 }
 }
 
+TEST(water_projectile_impact_layers_leave_muzzles_wakes_and_land_materials_alone) {
+    for(const char *part:{"TankShellImpactWaterWave","SmallArmsImpactWaterBlast",
+            "JetAtGMissileImpactWaterSplash","GrenadeExplosionWaterSplashFoam",
+            "TacticalMissileImpactWaterSplashParticles"})
+        CHECK(impactLayer(part));
+    for(const char *other:{"","Water","WaterSplashRing","WaterSplashThrow","TankMuzzleWaterSplash",
+            "InfantryOverWaterWave","VehicleOverWaterSplash","GenericInfantryFreefallHitWaterSplash",
+            "TankShellImpactDirtBlast","TankShellImpactWaterSplashSmoke","MissileImpactWater"})
+        CHECK(!impactLayer(other));
+}
+
+TEST(water_ford_hits_require_an_invisible_crossing_near_the_surface) {
+    CHECK(atFord("InvisibleBridge",27.72f,27.f));
+    CHECK(atFord("InvisibleBridge1x",42.57f,42.f));
+    CHECK(atFord("InvisibleBridge12x",41.99f,42.f));
+    CHECK(!atFord("BridgeKandaharWide4x",42.f,42.f));
+    CHECK(!atFord("InvisibleBridge",47.f,42.f));
+    CHECK(!atFord("InvisibleBridge1x",37.f,42.f));
+    CHECK(!atFord("InvisibleBridge",std::numeric_limits<float>::quiet_NaN(),42.f));
+    CHECK(!atFord("InvisibleBridgeTower",42.f,42.f));
+    for(const char *name:{"TankShellImpactDirtBlast","TankShellImpactDirtCloudUpward",
+          "SmallArmsImpactDirtSpray","GrenadeExplosionDirtDebris"}) CHECK(dirtImpactLayer(name));
+    for(const char *name:{"","TankShellImpactWaterWave","VehicleOverWaterSplash","TankShellExplosionSmoke",
+          "InfantryOverWaterWave","ImpactDirtTrack","TankShellImpactFierySparks"}) CHECK(!dirtImpactLayer(name));
+}
+
+TEST(water_ford_blast_allows_only_the_deck_lift_at_the_matching_contact) {
+    const Point entry{100.f,190.f,42.f},blast{103.f,194.f,44.5f};
+    CHECK(!sameImpact(entry,blast,5.f,.1f));
+    CHECK(sameFordImpact(entry,blast,5.f,.1f,42.f,42.5f));
+    CHECK(!sameFordImpact(entry,blast,5.f,.1f,42.f,42.f));
+    CHECK(!sameFordImpact(entry,blast,5.f,.1f,40.f,42.5f));
+    CHECK(!sameFordImpact(entry,blast,4.f,.1f,42.f,42.5f));
+    CHECK(!sameFordImpact(entry,blast,5.f,.46f,42.f,42.5f));
+    CHECK(!sameFordImpact(entry,blast,5.f,-.01f,42.f,42.5f));
+}
+
+TEST(water_movement_selects_only_the_known_waves_and_splash_on_the_ford) {
+    for(const char *name:{"InfantryOverWaterWave","InfantryOverWaterSplash","VehicleOverWaterWave",
+                         "VehicleOverWaterSplash"}) CHECK(wakeLayer(name));
+    for(const char *name:{"VehicleOverWaterSplashSmoke","BoatOverWaterWave","RunOnWater",
+                         "TankShellImpactWaterWave","WaterSplashThrow"}) CHECK(!wakeLayer(name));
+    WaterFord::Deck d{100.f,230.f,42.f,42.f,1.f,0.f,120.f,60.f};
+    Point mid{};
+    CHECK(fordLane(d,{150,190,42},mid));
+    CHECK(mid.x==160 && mid.y==190 && mid.z==42);
+    CHECK(fordLane(d,{90,205,41},mid));
+    CHECK(!fordLane(d,{65,205,42},mid));
+    CHECK(!fordLane(d,{150,240,42},mid));
+    CHECK(!fordLane(d,{150,195,51},mid));
+    CHECK(fordLane(d,{240,190,42},mid));
+    CHECK(!fordLane(d,{241,190,42},mid));
+    WaterFord::Deck rotated{100.f,230.f,40.f,44.f,0.f,-1.f,120.f,60.f};
+    CHECK(fordLane(rotated,{55,130,42},mid));
+    CHECK(mid.x==55 && mid.y==170 && mid.z==42);
+    CHECK(!fordLane(rotated,{39,130,42},mid));
+}
+
 TEST(naval_losses_follow_their_own_replacement_only) {
     VesselLosses losses;
     CHECK(losses.add(ship(11)) && losses.add(ship(12)));

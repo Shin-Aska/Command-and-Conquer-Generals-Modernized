@@ -72,6 +72,9 @@ public:
 	InstantDeathBehavior( Thing *thing, const ModuleData* moduleData );
 	// virtual destructor prototype provided by memory pool declaration
 
+	/// All possible FX choices for this object's water-only death include a splash.
+	bool hasWaterImpact() const;
+
 	// DieModuleInterface
 	virtual void onDie( const DamageInfo *damageInfo );
 

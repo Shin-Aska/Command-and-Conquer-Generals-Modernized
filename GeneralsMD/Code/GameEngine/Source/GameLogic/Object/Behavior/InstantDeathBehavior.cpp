@@ -121,6 +121,21 @@ InstantDeathBehavior::~InstantDeathBehavior( void )
 }
 
 //-------------------------------------------------------------------------------------------------
+bool InstantDeathBehavior::hasWaterImpact() const
+{
+	const auto *data = getInstantDeathBehaviorModuleData();
+	if (data->m_dieMuxData.m_deathTypes != deathTypeFlagBit(DEATH_FLOODED) || data->m_fx.empty())
+		return false;
+	// Check the same veterancy and status conditions as onDie without rolling its random choice.
+	for (const FXList *fx : data->m_fx)
+		if (!fx || !fx->hasWaterImpact()) return false;
+	DamageInfo water;
+	water.in.m_deathType = DEATH_FLOODED;
+	water.in.m_damageType = DAMAGE_WATER;
+	return isDieApplicable(&water);
+}
+
+//-------------------------------------------------------------------------------------------------
 void InstantDeathBehavior::onDie( const DamageInfo *damageInfo )
 {
 	if (!isDieApplicable(damageInfo))
@@ -137,7 +152,12 @@ void InstantDeathBehavior::onDie( const DamageInfo *damageInfo )
 		const FXListVec& v = d->m_fx;
 		DEBUG_ASSERTCRASH(idx>=0&&idx<v.size(),("bad idx"));
 		const FXList* fxl = v[idx];
-		FXList::doFXObj(fxl, getObject(), NULL);
+		// Keep the selected FX, death weapons and creation lists identical on every client.
+		if (d->m_dieMuxData.m_deathTypes == deathTypeFlagBit(DEATH_FLOODED) &&
+			damageInfo->in.m_damageType == DAMAGE_WATER)
+			FXList::doFXWaterImpact(fxl, getObject());
+		else
+			FXList::doFXObj(fxl, getObject(), NULL);
 	}
 
 	listSize = d->m_ocls.size();

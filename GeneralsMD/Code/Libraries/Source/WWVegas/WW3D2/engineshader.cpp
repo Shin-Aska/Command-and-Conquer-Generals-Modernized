@@ -803,6 +803,10 @@ static void write_modern_water(std::string & hlsl, bool river,
 #endif
 	const bool bowLift=WaterBowLift::Enabled();
 	const bool riverFft=river && waveHeading;
+    // setupModernWaterShader always uploads WaterParameters.y = 1 for a river.
+    // Fold its zero ocean weights while generating the SDL material. Otherwise
+    // every river fragment evaluates the swell and shore fit during a splash.
+    const bool riverMaterial=river && optimizeMaterial;
 	const bool visualContact=WaterHullVisual::Enabled();
 	const char *visualDebugOption=getenv("ZH_WATER_DEBUG");
 	const bool aircraftInterference=aircraftRipples && visualDebugOption && strcmp(visualDebugOption,"aircraft-interference")==0;
@@ -1440,8 +1444,10 @@ float4 main(Input input) : SV_Target
     float2 contextUV = (world.xy + TerrainParameters.xx + 5.0) / max(TerrainParameters.y, 1.0);
     float4 opticalContext=Texture4.SampleLevel(Sampler4,contextUV,0);
     float materialWindGain=modernWaterWindGain(MaterialSurface.w);
-    float offshore = opticalContext.r * OpticalParameters.z * (1.0 - WaterParameters.y);
-#if WATER_ONE_MEDIUM
+)HLSL";
+    hlsl+=riverMaterial ? "    float offshore = 0.0;\n"
+        : "    float offshore = opticalContext.r * OpticalParameters.z * (1.0 - WaterParameters.y);\n";
+    hlsl+=R"HLSL(#if WATER_ONE_MEDIUM
     // One wave model for all ocean-connected water; strength comes from the one depth field below.
     float waveModel = step(0.5, opticalContext.b) * OpticalParameters.z * (1.0 - WaterParameters.y);
 #else
@@ -1517,9 +1523,11 @@ float4 main(Input input) : SV_Target
     meshHullEffects.x=waterFoamContactPatches(wavePosition,meshHullEffects.x,foamFootprint,time);
     hullEffects.y=max(hullEffects.y,meshHullEffects.y);
 )HLSL";
-	hlsl += R"HLSL(    float3 historyFoam=waterFoamHistory(wavePosition,baseLevel,time,foamFootprint);
+	if (riverMaterial) hlsl+="    float3 historyFoam=0;\n";
+    else hlsl += R"HLSL(    float3 historyFoam=waterFoamHistory(wavePosition,baseLevel,time,foamFootprint);
     historyFoam*=smoothstep(0.0,1.5,depth)*(1.0-WaterParameters.y);
-    float attenuation = saturate(input.TexCoord1.x);
+)HLSL";
+    hlsl += R"HLSL(    float attenuation = saturate(input.TexCoord1.x);
     // Flat water carries obstacle-only attenuation in its otherwise unused diffuse red channel.
     // Reconstruct the terrain profile at fragment density, avoiding large triangular shading
     // facets from differentiating the coarse mesh's interpolated shore attenuation.
@@ -1781,8 +1789,9 @@ float4 main(Input input) : SV_Target
 	hlsl += physicalRotor ? "    float3 normal = normalize(float3(-(slope+physicalRotorSlope), 1.0));\n"
         : "    float3 normal = normalize(float3(-slope, 1.0));\n";
     hlsl += R"HLSL(    float continuousHeight=baseLevel+wave.x*attenuation+meshCorrection;
-    WaveCage cage=waveCage(wavePosition,baseLevel);
-    float cageAmount=cage.support*FftParameters.x;
+)HLSL";
+    hlsl += riverMaterial ? "    WaveCage cage=(WaveCage)0;\n" : "    WaveCage cage=waveCage(wavePosition,baseLevel);\n";
+    hlsl += R"HLSL(    float cageAmount=cage.support*FftParameters.x;
     float2 cageAmountSlope=fftParameterGradient(cageAmount,parameterDx,parameterDy);
     float3 cageObstacle=float3(saturate(input.Diffuse.r),fftParameterGradient(input.Diffuse.r,parameterDx,parameterDy));
     if(cageAmount>0.0)
@@ -1814,9 +1823,12 @@ float4 main(Input input) : SV_Target
     // shell. Restore only terrain-damped lighting slopes, using the same wave phases
     // and retaining wet-edge, obstacle, hull and cage shelter. Geometry stays unchanged.
     float shoreRippleLimit=min(smoothstep(0.0,0.75,depth),min(input.Diffuse.r,hullEffects.z));
-    float shoreRippleWeight=OpticalParameters.z*TerrainParameters.w
+)HLSL";
+    if (riverMaterial) hlsl+="    float shoreRippleWeight=0.0;\n";
+    else hlsl+=R"HLSL(    float shoreRippleWeight=OpticalParameters.z*TerrainParameters.w
         *(1.0-WaterParameters.y)*(1.0-cageAmount*fftWeight);
-#if WATER_ONE_MEDIUM
+)HLSL";
+    hlsl+=R"HLSL(#if WATER_ONE_MEDIUM
     // A/B experiment only: the old real-depth slope restoration would bypass D's band gains.
     if(mediumDepthField.w>0.5) shoreRippleWeight=0.0;
 #endif
@@ -3303,7 +3315,7 @@ bool EngineShader_Pixel_Program(EngineShaderProgram program,
 			write_modern_water(hlsl, program == ENGINE_SHADER_WATER_RIVER, WaterPerformanceSettings::Applied(),
 				WaterFftSampling::Enabled(), waterOpenSea && program == ENGINE_SHADER_WATER_TRAPEZOID,true,
                 waterCleanMain && WaterCleanSpectrum::Enabled() && WaterFftSampling::Enabled() && program==ENGINE_SHADER_WATER_TRAPEZOID,
-				waterRayFilter,true,program == ENGINE_SHADER_WATER_TRAPEZOID,aircraftRipples,true,inactiveWaterLevel);
+				waterRayFilter,true,true,aircraftRipples,true,inactiveWaterLevel);
 			if (!water_material_profile(hlsl)) return false;
 			const int hullDepthDiagnostic=water_hull_depth_diagnostic();
 			if(hullDepthDiagnostic) write_water_hull_depth_diagnostic(hlsl);

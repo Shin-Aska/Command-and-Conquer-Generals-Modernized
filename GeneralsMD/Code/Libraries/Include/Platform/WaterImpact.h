@@ -1,7 +1,59 @@
 #pragma once
 #include "Platform/WaterInteractions.h"
+#include "Platform/WaterFord.h"
+#include <initializer_list>
+#include <string_view>
 
 namespace WaterInteractions {
+
+// Recognize the impact layers in an authored splash, not every effect with
+// water in its name. The caller also requires a water-only death branch.
+inline bool materialLayer(std::string_view name,std::string_view impact,std::string_view explosion,
+                          std::initializer_list<std::string_view> layers) {
+    auto endsWith=[&](std::string_view suffix) {
+        return name.size()>=suffix.size() && name.substr(name.size()-suffix.size())==suffix;
+    };
+    for(auto layer:layers) {
+        if(!endsWith(layer)) continue;
+        name.remove_suffix(layer.size());
+        return endsWith(impact) || endsWith(explosion);
+    }
+    return false;
+}
+
+inline bool impactLayer(std::string_view name) {
+    return materialLayer(name,"ImpactWater","ExplosionWater",
+        {"Wave","Blast","Splash","SplashFoam","SplashParticles"});
+}
+
+// A ground checker can select dirt even over a wet crossing. Never discard
+// the accompanying light, smoke or sound, or unrelated land particles.
+inline bool dirtImpactLayer(std::string_view name) {
+    return materialLayer(name,"ImpactDirt","ExplosionDirt",
+        {"Blast","BlastUpward","Spray","Debris","Cloud","CloudUpward"});
+}
+
+inline bool wakeLayer(std::string_view name) {
+    return name=="InfantryOverWaterWave" || name=="InfantryOverWaterSplash" ||
+           name=="VehicleOverWaterWave" || name=="VehicleOverWaterSplash";
+}
+
+// Water checkers can touch the collision plane up to two terrain cells
+// before or after the walkable deck. Keep the same lane across the ford.
+inline bool fordLane(const WaterFord::Deck &d,Point at,Point &middle) {
+    const float along=(at.x-d.x)*d.ux+(at.y-d.y)*d.uy;
+    const float across=(at.x-d.x)*d.uy-(at.y-d.y)*d.ux;
+    if(along< -20.f || along>d.length+20.f || across<0 || across>d.width) return false;
+    middle={d.x+.5f*d.length*d.ux+across*d.uy,d.y+.5f*d.length*d.uy-across*d.ux,
+            .5f*(d.z+d.endZ)};
+    return std::abs(at.z-middle.z)<=4.f;
+}
+
+// Match the river wake renderer's band around a live crossing. The caller
+// also verifies water at this exact point and a working pathfinding layer.
+inline bool atFord(std::string_view name,float deck,float water) {
+    return WaterFord::InvisibleBridge(name) && std::abs(deck-water)<=4.f;
+}
 
 // A wave guide can kill a building before the moving surface reaches it.
 // The centre and the four faces meet the crest independently. Remember each
@@ -124,6 +176,14 @@ inline bool sameImpact(Point entry,Point blast,float spread,float age) {
     const float dx=entry.x-blast.x,dy=entry.y-blast.y;
     return age>=0 && age<=.45f && blast.z<=entry.z+1.f &&
            dx*dx+dy*dy<=spread*spread;
+}
+
+// Bridge collisions lift the detonation to deck + 2. Only normalize that lift
+// for a verified ford, with the same spatial and time limits as open water.
+inline bool sameFordImpact(Point entry,Point blast,float spread,float age,float level,float deck) {
+    if(std::abs(level-entry.z)>1.f || blast.z>deck+2.01f) return false;
+    blast.z=level;
+    return sameImpact(entry,blast,spread,age);
 }
 
 // Hazard fields get a new owner. Match only a newly created field at the

@@ -1029,6 +1029,8 @@ UpdateSleepTime DumbProjectileBehavior::update()
 		physics->scrubVelocity2D( 0.0f );
 	}
 
+	// The scripted path is authoritative here. Physics velocity was cleared above.
+	const Coord3D &from = m_currentFlightPathStep ? m_flightPath[m_currentFlightPathStep-1] : m_flightPathStart;
 	// note that we want to use getHighestLayerForDestination() here, so that anything even slightly
 	// below the bridge translates into GROUND. (getLayerForDestination just does a "closest" check)
 	PathfindLayerEnum oldLayer = getObject()->getLayer();
@@ -1047,14 +1049,14 @@ UpdateSleepTime DumbProjectileBehavior::update()
 			const Real FUDGE = 2.0f;
 			tmp.z = TheTerrainLogic->getLayerHeight(tmp.x, tmp.y, testLayer) + FUDGE;
 			getObject()->setPosition(&tmp);
+			WaterInteractions::fordEntry(*getObject(), from, flightStep, m_detonationWeaponTmpl,
+				m_flightPath.data(), m_currentFlightPathStep);
 			// blow'd up!
 			detonate();
 			return UPDATE_SLEEP_NONE;
 		}
 	}
 
-	// The scripted path is authoritative here. Physics velocity was cleared above.
-	const Coord3D &from = m_currentFlightPathStep ? m_flightPath[m_currentFlightPathStep-1] : m_flightPathStart;
 	WaterInteractions::waterEntry(*getObject(), from, flightStep, from.z-flightStep.z,
 		m_detonationWeaponTmpl, m_flightPath.data(), m_currentFlightPathStep);
 	++m_currentFlightPathStep;

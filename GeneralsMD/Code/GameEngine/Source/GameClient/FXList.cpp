@@ -35,6 +35,7 @@
 #include "GameClient/FXList.h"
 #include "GameClient/AircraftEffects.h"
 #include "GameClient/WaterInteractions.h"
+#include "Platform/WaterImpact.h"
 
 #include "Common/DrawModule.h"
 #include "Common/LogicThread.h"
@@ -51,6 +52,7 @@
 #include "GameLogic/GameLogic.h"
 #include "GameLogic/TerrainLogic.h"
 #include "GameLogic/Module/PhysicsUpdate.h"
+#include "GameLogic/Module/InstantDeathBehavior.h"
 #include "GameClient/Display.h"
 #include "GameClient/GameClient.h"
 #include "GameClient/Drawable.h"
@@ -76,6 +78,9 @@ FXListStore *TheFXListStore = NULL;					///< the FXList store definition
 struct FXDeathContext
 {
 	Bool aircraftCrash, flooded;
+	ObjectID waterSource = INVALID_ID;
+	bool classicSplash = false;
+	ObjectID producer = INVALID_ID;
 	bool hideVisuals() const {
 		return flooded || (aircraftCrash && !AircraftEffects_surfaceEffectsEnabled());
 	}
@@ -634,6 +639,8 @@ class ParticleSystemFXNugget : public FXNugget
 	MEMORY_POOL_GLUE_WITH_USERLOOKUP_CREATE(ParticleSystemFXNugget, "ParticleSystemFXNugget")		
 public:
 
+	virtual ContactLayer contactLayer() const override { return m_contactLayer; }
+
 	virtual Bool isDryGroundVisual(Bool crashBlast = FALSE) const
 	{
 		// JetExplosionGround is the stock sustained additive ground flare, not a midair burst.
@@ -745,6 +752,10 @@ public:
 		nugget->m_landParticle = nugget->isDryGroundVisual() ||
 			nugget->m_name == "ArtilleryBarrageDebris" || nugget->m_name == "ArtilleryBarrageShockwave";
 		nugget->m_wreckWave = nugget->m_name == "TrainWreckExplosionWave" || nugget->m_name == "TrainWreckSplashWave";
+		const auto *name = nugget->m_name.str();
+		if (WaterInteractions::impactLayer(name)) nugget->m_contactLayer = WaterImpact;
+		else if (WaterInteractions::dirtImpactLayer(name)) nugget->m_contactLayer = DirtImpact;
+		else if (WaterInteractions::wakeLayer(name)) nugget->m_contactLayer = RiverWake;
 		((FXList*)instance)->addFXNugget(nugget);
 	}
 
@@ -879,6 +890,7 @@ private:
 	Bool						m_ricochet;
 	Bool						m_landParticle = FALSE;
 	Bool						m_wreckWave = FALSE;
+	ContactLayer m_contactLayer = NoContact;
 };  
 EMPTY_DTOR(ParticleSystemFXNugget)
 
@@ -1010,6 +1022,7 @@ void FXList::clear()
 			(*it)->deleteInstance();
 	}
 	m_nuggets.clear();
+	m_contactLayers = 0;
 	m_markRadius = 0.0f;
 	m_splashRadius = 0.0f;
 	m_craterRadius = 0.0f;
@@ -1085,8 +1098,10 @@ void FXList::leaveBlastMark(const Coord3D *at) const
 //-------------------------------------------------------------------------------------------------
 void FXList::doFXPos(const Coord3D *primary, const Matrix3D* primaryMtx, const Real primarySpeed, const Coord3D *secondary, FXRadii radii, Bool aircraftCrash, ObjectID source ) const
 {
-	const FXDeathContext death = {aircraftCrash || theDeathFX.aircraftCrash, theDeathFX.flooded ||
-		(source != INVALID_ID && TheGameLogic && WaterInteractions::floodedStructure(TheGameLogic->findObjectByID(source)))};
+	const Object *owner = source != INVALID_ID && TheGameLogic ? TheGameLogic->findObjectByID(source) : NULL;
+	const FXDeathContext death = {aircraftCrash || theDeathFX.aircraftCrash,
+		theDeathFX.flooded || WaterInteractions::floodedStructure(owner), INVALID_ID,
+		theDeathFX.classicSplash};
 	if (!LogicThread::defersEffects())
 	{
 		doFXPosNow(primary, primaryMtx, primarySpeed, secondary, radii, death, source);
@@ -1146,7 +1161,7 @@ void FXList::doFXPosNow(const Coord3D *primary, const Matrix3D* primaryMtx, cons
 	}
 	if (death.hideVisuals()) return;
 	leaveBlastMark(primary);
-	if (m_splashRadius > 0.0f)
+	if (m_splashRadius > 0.0f && !death.classicSplash)
 		TheGameClient->splashInWater(primary, m_splashRadius);
 }
 
@@ -1166,10 +1181,50 @@ Bool FXList::doFXAircraftCrashBlast(const FXList *fx, const Object *helper)
 }
 
 //-------------------------------------------------------------------------------------------------
+FXList::ClassicSplashScope::ClassicSplashScope(bool authored) : m_previous(theDeathFX.classicSplash)
+{
+	theDeathFX.classicSplash = authored;
+}
+
+FXList::ClassicSplashScope::~ClassicSplashScope()
+{
+	theDeathFX.classicSplash = m_previous;
+}
+
+//-------------------------------------------------------------------------------------------------
+bool FXList::ownsClassicSplash(const Object *source)
+{
+	if (!source || !TheGlobalData || TheGlobalData->m_waterStyle != 0 ||
+		TheGlobalData->m_classicGraphics || !TheGlobalData->m_waterSplashes) return false;
+	// A landing, detonation and the checker's death can arrive in different
+	// ticks. Query the source's actual water-only branch before it goes away.
+	static const NameKeyType instantDeath = NAMEKEY("InstantDeathBehavior");
+	for (auto **module = source->getBehaviorModules(); module && *module; ++module)
+		if ((*module)->getModuleNameKey() == instantDeath &&
+			static_cast<const InstantDeathBehavior *>(*module)->hasWaterImpact())
+			return true;
+	return false;
+}
+
+//-------------------------------------------------------------------------------------------------
+void FXList::doFXWaterImpact(const FXList *fx, const Object *source)
+{
+	if (!fx || !source) return;
+	// A detonation OCL may spawn a one-frame water checker. Its producer is the
+	// shell, even if that shell has gone by the time the checker runs.
+	FXDeathContext death = theDeathFX;
+	death.waterSource = source->isKindOf(KINDOF_PROJECTILE) || source->getProjectileUpdateInterface()
+		? source->getID() : source->getProducerID();
+	DeathFXScope scope(death);
+	fx->doFXObj(source);
+}
+
+//-------------------------------------------------------------------------------------------------
 void FXList::doFXObj(const Object* primary, const Object* secondary, Bool aircraftImpact, Bool emitSplash, Bool aircraftCrash) const
 {
 	const FXDeathContext death = {aircraftCrash || theDeathFX.aircraftCrash,
-		theDeathFX.flooded || WaterInteractions::floodedStructure(primary)};
+		theDeathFX.flooded || WaterInteractions::floodedStructure(primary), theDeathFX.waterSource,
+		m_splashRadius > 0.0f && ownsClassicSplash(primary), primary ? primary->getProducerID() : INVALID_ID};
 	FXObjectView p = {}, s = {};
 	if (primary)
 		p.take(primary);
@@ -1269,11 +1324,29 @@ void FXList::doFXObjNow(const FXObjectView* primary, const FXObjectView* seconda
 		visual.transform = waterBlastTransform(primary->transform, surface);
 	}
 
+	// Decide once per list, including delayed foam. Sound, view shake and other
+	// particles in the same list play normally. Unrelated lists need no layer lookups.
+	const bool authoredSplash = primary && death.waterSource != INVALID_ID && hasWaterImpact();
+	unsigned replacedLayers = 0;
+	if (primary && m_contactLayers && !death.hideVisuals() && !submergedMissileDeath)
+	{
+		if (authoredSplash && (hitWater || WaterInteractions::projectileSplash(death.waterSource,
+				primary->position, death.waterSource == primary->id, primary->boundingCircleRadius)))
+			replacedLayers |= FXNugget::WaterImpact;
+		if ((m_contactLayers & FXNugget::DirtImpact) && death.producer != INVALID_ID &&
+			WaterInteractions::submergedDebris(death.producer, primary->position))
+			replacedLayers |= FXNugget::DirtImpact;
+		if ((m_contactLayers & FXNugget::RiverWake) && death.waterSource != INVALID_ID &&
+			WaterInteractions::riverWake(death.waterSource, primary->position))
+			replacedLayers |= FXNugget::RiverWake;
+	}
+
 	for (FXNuggetList::const_iterator it = m_nuggets.begin(); it != m_nuggets.end(); ++it)
 	{
 		if (death.hideVisuals() && (*it)->isVisual()) continue;
 		if (wetImpact && (*it)->isDryGroundVisual(!emitSplash)) continue;
 		if (submergedMissileDeath && (*it)->isVisual()) continue;
+		if (replacedLayers && (replacedLayers & (*it)->contactLayer())) continue;
 
 		// HERE THE PRIMARY IS THE GUY RECEIVING THE FX, AND SECONDARY MIGHT BE THE GUY DEALING IT
 		const bool atSurface = wetProjectile && (*it)->isVisual() && !(*it)->isDryGroundVisual();
@@ -1282,7 +1355,8 @@ void FXList::doFXObjNow(const FXObjectView* primary, const FXObjectView* seconda
 	if (primary && !wetImpact && !death.hideVisuals())
 	{
 		leaveBlastMark(&primary->position);
-		if (m_splashRadius > 0.0f)
+		// A water-only list already has its own splash on Classic Water.
+		if (m_splashRadius > 0.0f && !authoredSplash && !death.classicSplash)
 			TheGameClient->splashInWater(&primary->position, m_splashRadius);
 	}
 }

@@ -7119,6 +7119,8 @@ void Drawable::handleWeaponFireFX(WeaponSlotType wslot, Int specificBarrelToUse,
 	const Object *source = getObject();
 	// Retain the ID even when the projectile is gone before its visual dispatch.
 	const ObjectID sourceID = source ? source->getID() : INVALID_ID;
+	// A shell may be gone by the time its detonation is drawn.
+	const bool customSplash = fxl && fxl->getSplashRadius() > 0.f && FXList::ownsClassicSplash(source);
 	if (source && (source->getTemplate()->getName() == "Reforged_JetCrashImpact"
 		|| source->getTemplate()->getName() == "Reforged_BigJetCrashImpact") &&
 		FXList::doFXAircraftCrashBlast(fxl, source))
@@ -7133,6 +7135,7 @@ void Drawable::handleWeaponFireFX(WeaponSlotType wslot, Int specificBarrelToUse,
 	// (LOGIC-THREAD.md phase 3).  A drawable made in this tick has its render objects by then.
 	doClientWork([=]()
 	{
+		FXList::ClassicSplashScope splashScope(customSplash);
 		if (recoilAmount != 0.0f && m_locoInfo)
 		{
 			// flip direction 180 degrees.

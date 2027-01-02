@@ -1269,6 +1269,7 @@ if (WaterScreenReflection::Supported() && m_waterTrackSystem) m_waterTrackSystem
 	if (!m_modernReadsReady) {
 #if ZH_VULKAN_WATER
 		m_riverWakes.Clear();
+		WaterInteractions::riverFords(nullptr,0);
 #endif
 		return;
 	}
@@ -1279,9 +1280,9 @@ if (WaterScreenReflection::Supported() && m_waterTrackSystem) m_waterTrackSystem
 	const bool stockWater = !Mods::active() && modernWater;
 	const bool enhancedWater = modernWater && mod.family == Mods::ModFamily::ZeroHourEnhanced;
 #if ZH_VULKAN_WATER
-	const bool sampleWakes=m_riverWakes.Begin(m_modernMotionFrame,m_modernWaveTime,
-		enhancedWater && m_modernGameplayForDraw && !m_modernFords.empty() && WaterFftSampling::Enabled(),
-		m_modernMotionFrozen);
+	const bool riverWakes=enhancedWater && m_modernGameplayForDraw && !m_modernFords.empty() && WaterFftSampling::Enabled();
+	WaterInteractions::riverFords(m_modernFords.data(),riverWakes ? unsigned(m_modernFords.size()) : 0);
+	const bool sampleWakes=m_riverWakes.Begin(m_modernMotionFrame,m_modernWaveTime,riverWakes,m_modernMotionFrozen);
 #endif
 	for (const Object *object=TheGameLogic->getFirstObject();object;object=object->getNextObject()) {
 		if (object->isDestroyed() || object->getTemplate()->isMapEffectPlane()) continue;

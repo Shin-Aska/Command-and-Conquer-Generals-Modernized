@@ -2813,6 +2813,19 @@ TEST(aircraft_ripple_variants_keep_idle_water_free_of_aircraft_work)
         CHECK(idle.find("rotorBedGradient")==std::string::npos);
         CHECK(idle.find("crestReflection")==std::string::npos);
         CHECK(active.find("AircraftRippleHeader")!=std::string::npos);
+        // A river cannot use the ocean swell, shore fit or vessel history.
+        // Both programs still need river wakes, and only the active one
+        // evaluates shell crests and suspended sediment.
+        for (const auto *source : {&idle, &active}) {
+            const bool river=program==ENGINE_SHADER_WATER_RIVER;
+            CHECK((source->find("float offshore = 0.0;")!=std::string::npos)==river);
+            CHECK((source->find("WaveCage cage=(WaveCage)0;")!=std::string::npos)==river);
+            CHECK((source->find("float3 historyFoam=0;")!=std::string::npos)==river);
+            CHECK((source->find("float shoreRippleWeight=0.0;")!=std::string::npos)==river);
+            CHECK((source->find("unitWake=riverUnitWake(")!=std::string::npos)==(river && WaterFftSampling::Enabled()));
+            CHECK((source->find("waterReaction(reaction,")!=std::string::npos)==(source==&active));
+            CHECK((source->find("scene=waterBedReaction(")!=std::string::npos)==(source==&active));
+        }
         checkCompiledWaterUniformLayout(idle,false,"CombinerConstants",WaterHullVisual::Enabled());
         checkCompiledWaterUniformLayout(active,false,"CombinerConstants",WaterHullVisual::Enabled());
     }

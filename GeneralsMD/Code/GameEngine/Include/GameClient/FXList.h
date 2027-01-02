@@ -127,6 +127,8 @@ public:
 	*/
 	virtual void doFXObj(const FXObjectView* primary, const FXObjectView* secondary = NULL) const;
 	virtual Bool isVisual() const { return TRUE; }
+	enum ContactLayer : unsigned { NoContact = 0, WaterImpact = 1, DirtImpact = 2, RiverWake = 4 };
+	virtual ContactLayer contactLayer() const { return NoContact; }
 	virtual AsciiString getAudioEventName() const { return AsciiString::TheEmptyString; }
 
 	/// How wide a burn this nugget's blast asks for under Battle Marks: 0 has no say, below 0 scorches the ground itself, as wide as the value's size.
@@ -186,12 +188,14 @@ public:
 	void addFXNugget(FXNugget *fxn)
 	{
 		m_nuggets.push_back(fxn);
+		m_contactLayers |= fxn->contactLayer();
 	}
 
 	/// trade contents; the nuggets are owned, so a list cannot be copied
 	void swap(FXList &that)
 	{
 		m_nuggets.swap(that.m_nuggets);
+		std::swap(m_contactLayers, that.m_contactLayers);
 		std::swap(m_markRadius, that.m_markRadius);
 		std::swap(m_splashRadius, that.m_splashRadius);
 		std::swap(m_craterRadius, that.m_craterRadius);
@@ -203,6 +207,7 @@ public:
 
 	/// How wide this list splashes in water under Water Splashes, 0 for not at all.
 	Real getSplashRadius() const { return m_splashRadius; }
+	bool hasWaterImpact() const { return (m_contactLayers & FXNugget::WaterImpact) != 0; }
 
 	/// inline convenience method to avoid having to check for null.
 	inline static void doFXPos(const FXList* fx, const Coord3D *primary, const Matrix3D* primaryMtx = NULL, const Real primarySpeed = 0.0f, const Coord3D *secondary = NULL, FXRadii radii = {}, ObjectID source = INVALID_ID)
@@ -222,6 +227,20 @@ public:
 		}
 
 	}
+
+	/// Keep the projectile ID of a water-only death through deferred playback.
+	static void doFXWaterImpact(const FXList *fx, const Object *source);
+	/// A projectile or checker with a dedicated splash owns its Classic Water contact.
+	static bool ownsClassicSplash(const Object *source);
+
+	/// Carries ownership across the deferred draw-module and weapon-bone callbacks.
+	class ClassicSplashScope
+	{
+		bool m_previous;
+	public:
+		explicit ClassicSplashScope(bool authored);
+		~ClassicSplashScope();
+	};
 
 	/// The normal jet/helicopter ground and final phases, with a client-only wet-surface replacement.
 	inline static void doFXAircraftImpact(const FXList *fx, const Object *aircraft)
@@ -268,6 +287,7 @@ private:
 	typedef std::list< FXNugget* > FXNuggetList;
 
 	FXNuggetList m_nuggets;
+	unsigned m_contactLayers = 0; ///< particle layers present in this list, classified at load time
 	Real m_markRadius;	///< the burn this list leaves on the ground under Battle Marks, 0 for none
 	Real m_splashRadius;	///< how wide it splashes in water under Water Splashes, 0 for not at all
 	Bool m_pressesVegetation; ///< physical blast or substantial ground scorch, never a chemical spill

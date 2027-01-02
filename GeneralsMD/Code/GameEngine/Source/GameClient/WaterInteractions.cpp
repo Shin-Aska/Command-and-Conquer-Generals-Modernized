@@ -24,6 +24,7 @@
 #include "GameLogic/Object.h"
 #include "GameLogic/Weapon.h"
 #include "GameLogic/PartitionManager.h"
+#include "GameLogic/PolygonTrigger.h"
 #include "GameLogic/TerrainLogic.h"
 #include "Platform/FireSmokePolicy.h"
 #include "Platform/ModernWaterBuild.h"
@@ -34,6 +35,7 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <vector>
 
 namespace WaterInteractions {
 namespace {
@@ -49,7 +51,7 @@ struct Entry {
     float angle,depthWeight;
     unsigned id;
     int tick;
-    bool emitted,projectile;
+    bool emitted,projectile,ford;
     Point blast;
     int blastTick=-1;
 };
@@ -71,6 +73,7 @@ struct State final : Snapshot {
     // briefly so a scripted step and a physics step share one impact.
     std::array<Entry,64> entries{};
     unsigned entryCount=0;
+    std::vector<WaterFord::Deck> riverFords;
     std::array<FloodCollapse,Frame::MaxCollapses> collapses{};
     unsigned collapseCount=0;
     std::array<Snap,16> snaps{};
@@ -512,6 +515,7 @@ void reset() {
     s.sprayTick=-1;
     s.fields={};
     s.entryCount=s.nextSnap=0;
+    s.riverFords.clear();
     s.collapseCount=0;
     s.snaps={};
 }
@@ -727,6 +731,49 @@ bool damOutlet(ParticleSystem &system,const Coord3D &at,float level) {
     return true;
 }
 
+void riverFords(const WaterFord::Deck *decks,unsigned count) {
+    auto &active=state().riverFords;
+    if(!count) active.clear();
+    else active.assign(decks,decks+count);
+}
+
+bool riverWake(unsigned producer,const Coord3D &at) {
+    if(!enabled() || !TheGameLogic || !TheTerrainLogic || producer==INVALID_ID ||
+       state().riverFords.empty()) return false;
+    const auto *unit=TheGameLogic->findObjectByID(ObjectID(producer));
+    if(!unit || unit->isKindOf(KINDOF_BOAT) || unit->isKindOf(KINDOF_AIRCRAFT) ||
+       !(unit->isKindOf(KINDOF_INFANTRY) || unit->isKindOf(KINDOF_VEHICLE))) return false;
+    for(const auto &deck:state().riverFords) {
+        Point middle;
+        if(!fordLane(deck,{at.x,at.y,at.z},middle)) continue;
+        float level;
+        if(!TheTerrainLogic->isUnderwater(middle.x,middle.y,&level) ||
+           std::abs(middle.z-level)>4.f) continue;
+        const auto *water=TheTerrainLogic->getWaterHandle(middle.x,middle.y);
+        if(water && water->m_polygon && water->m_polygon->isRiver()) return true;
+    }
+    return false;
+}
+
+static bool activeFord(Bridge *bridge,const Coord3D &at,float level,float *height=nullptr) {
+    if(!bridge || bridge->getLayer()<=LAYER_GROUND || bridge->getLayer()>=LAYER_WALL ||
+       bridge->peekBridgeInfo()->curDamageState==BODY_RUBBLE) return false;
+    const float deck=bridge->getBridgeHeight(&at,nullptr);
+    if(height) *height=deck;
+    return atFord(bridge->getBridgeTemplateName().str(),deck,level);
+}
+
+void fordEntry(const Object &body,const Coord3D &from,const Coord3D &step,
+               const WeaponTemplate *weapon,const Coord3D *path,unsigned steps) {
+    if(!enabled() || !TheTerrainLogic || !(from.z>step.z)) return;
+    // The engine puts the detonation two units above the deck for collision
+    // purposes. Keep damage there and place only the splash on the surface.
+    Coord3D wet=step;
+    if(!TheTerrainLogic->isUnderwater(wet.x,wet.y,&wet.z) ||
+       !activeFord(TheTerrainLogic->findBridgeAt(&wet),wet,wet.z)) return;
+    waterEntry(body,from,wet,from.z-step.z,weapon,path,steps);
+}
+
 void waterEntry(const Object &body,const Coord3D &from,const Coord3D &to,float downStep,
                 const WeaponTemplate *weapon,const Coord3D *path,unsigned steps) {
     if(!(from.z>to.z) || !enabled() || !TheTerrainLogic || !TheGameLogic) return;
@@ -736,8 +783,11 @@ void waterEntry(const Object &body,const Coord3D &from,const Coord3D &to,float d
     };
     if(!waterCrossing({from.x,from.y,from.z},{to.x,to.y,to.z},wet,e.at)) return;
     const Coord3D at={e.at.x,e.at.y,e.at.z};
-    if(TheTerrainLogic->findBridgeAt(&at)) return;
     e.projectile=body.isKindOf(KINDOF_PROJECTILE) || body.getProjectileUpdateInterface();
+    if(auto *bridge=TheTerrainLogic->findBridgeAt(&at)) {
+        if(!e.projectile || !activeFord(bridge,at,at.z)) return;
+        e.ford=true;
+    }
     if(e.projectile) {
         e.depthWeight=depthFraction(at.z-TheTerrainLogic->getGroundHeight(at.x,at.y));
         // A missile may enter on a physics step before it locks on. Use
@@ -831,6 +881,37 @@ void beforeGroundImpact(const Object &body,float ground) {
     });
 }
 
+static bool matchesEntry(const Entry &e,const Coord3D &at,float age) {
+    const Point blast{at.x,at.y,at.z};
+    if(!e.ford) return sameImpact(e.at,blast,e.shape.spread,age);
+    float level,deck;
+    return TheTerrainLogic->isUnderwater(at.x,at.y,&level) &&
+           activeFord(TheTerrainLogic->findBridgeAt(&at),at,level,&deck) &&
+           sameFordImpact(e.at,blast,e.shape.spread,age,level,deck);
+}
+
+bool submergedDebris(unsigned producer,const Coord3D &at) {
+    if(!enabled() || !TheTerrainLogic || !TheGameLogic || producer==INVALID_ID) return false;
+    const auto &s=state();
+    const int now=int(TheGameLogic->getFrame());
+    const float fps=LOGICFRAMES_PER_GAME_SECOND_REAL;
+    for(unsigned i=0;i<s.entryCount;++i) {
+        const auto &e=s.entries[i];
+        if(!e.projectile || e.id!=producer) continue;
+        if(e.ford) {
+            if(matchesEntry(e,at,(now-e.tick)/fps)) return true;
+            continue;
+        }
+        // A checker can report the riverbed a tick after the splash. Require
+        // the actual submerged blast, not just a shell that crossed the bank.
+        float level;
+        if(e.blastTick>=0 && sameField(e.id,producer,e.blast,{at.x,at.y,at.z},(now-e.blastTick)/fps) &&
+           TheTerrainLogic->isUnderwater(at.x,at.y,&level) && at.z<=level &&
+           std::abs(level-e.at.z)<=1.f && !TheTerrainLogic->findBridgeAt(&at)) return true;
+    }
+    return false;
+}
+
 bool blastOrigin(unsigned source,const Coord3D &at,Coord3D &surface) {
     if(!enabled() || !TheGameLogic || !TheTerrainLogic) return false;
     auto &s=state();
@@ -840,11 +921,11 @@ bool blastOrigin(unsigned source,const Coord3D &at,Coord3D &surface) {
         if(e.id!=source || !e.projectile) continue;
         const Point blast{at.x,at.y,at.z};
         const float age=(now-e.tick)/LOGICFRAMES_PER_GAME_SECOND_REAL;
-        if(!sameImpact(e.at,blast,e.shape.spread,age) || !visible(e.at)) continue;
+        if(!matchesEntry(e,at,age) || !visible(e.at)) continue;
         float level;
         if(!TheTerrainLogic->isUnderwater(at.x,at.y,&level) || std::abs(level-e.at.z)>1.f ||
            !TheTerrainLogic->isUnderwater(e.at.x,e.at.y,&level) || std::abs(level-e.at.z)>1.f ||
-           TheTerrainLogic->findBridgeAt(&at)) continue;
+           (!e.ford && TheTerrainLogic->findBridgeAt(&at))) continue;
         // The pressure wave still needs this match when extra spray is off.
         e.blast=blast;
         e.blastTick=now;
@@ -854,6 +935,26 @@ bool blastOrigin(unsigned source,const Coord3D &at,Coord3D &surface) {
         return true;
     }
     return false;
+}
+
+bool projectileSplash(unsigned source,const Coord3D &at,bool direct,float radius) {
+    if(!enabled() || !TheGameLogic || !TheTerrainLogic) return false;
+    const int now=int(TheGameLogic->getFrame());
+    const float fps=LOGICFRAMES_PER_GAME_SECOND_REAL;
+    const auto &s=state();
+    for(unsigned i=0;i<s.entryCount;++i) {
+        const auto &e=s.entries[i];
+        if(e.projectile && e.id==source && matchesEntry(e,at,(now-e.tick)/fps))
+            return true;
+    }
+    // A mod's collision plane can kill a projectile just above the waterline,
+    // before it crosses. Use a small contact splash, never infer one from an
+    // unlinked helper, a bridge deck or a plane extending over dry ground.
+    Point wet{at.x,at.y,0};
+    if(!direct || !TheTerrainLogic->isUnderwater(at.x,at.y,&wet.z) ||
+       at.z>wet.z+10.f || TheTerrainLogic->findBridgeAt(&at) || !visible(wet)) return false;
+    historyAt(now).add({wet,(std::max)(1.f,radius),now,Pressure,true},fps);
+    return true;
 }
 
 bool fieldOrigin(unsigned owner,const Coord3D &at,Coord3D &surface,float &depth) {
