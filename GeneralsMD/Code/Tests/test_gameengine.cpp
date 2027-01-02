@@ -28905,36 +28905,31 @@ TEST(superweapon_defense_allowance_binds_computer_players_only)
 	CHECK( !SuperweaponDefenseCapRefuses( 12, RebuildHoleHoldsSuperweapon( FALSE, FALSE ) ? 1 : 0, DEFENSES_PER_SUPERWEAPON ) );
 }
 
-/* The superweapon rule is a mode, and what a mode leaves you depends on who you are playing.  The
-	 USA Superweapon General fields three superweapons and pays for them in everything else, so Limit
-	 leaves him four of each where it leaves everybody one, and No leaves him one where it bars
-	 everybody else outright.  Player::canBuildMoreOfType asks SuperweaponBuildCap and nothing else
-	 decides it, so this is the whole rule.  EA shipped the same field as a Yes/No checkbox where Yes
-	 meant one of each: that reads back as No Superweapons, not as some truthy value. */
-TEST(the_superweapon_rule_is_a_mode_with_one_exception)
+TEST(superweapon_lobby_modes_apply_to_every_general)
 {
 	const AsciiString superweaponGeneral( "FactionAmericaSuperWeaponGeneral" );
 	const AsciiString laserGeneral( "FactionAmericaLaserGeneral" );
 	const AsciiString gla( "FactionGLA" );
 
 	// no rule at all: 0 is what canBuildMoreOfType reads as no cap
-	CHECK_EQ( SuperweaponBuildCap( SUPERWEAPONS_ALLOW, gla ), (Int)SUPERWEAPON_CAP_UNLIMITED );
-	CHECK_EQ( SuperweaponBuildCap( SUPERWEAPONS_ALLOW, superweaponGeneral ), (Int)SUPERWEAPON_CAP_UNLIMITED );
+	CHECK_EQ( SuperweaponBuildCap( SUPERWEAPONS_ALLOW, FALSE, gla ), (Int)SUPERWEAPON_CAP_UNLIMITED );
+	CHECK_EQ( SuperweaponBuildCap( SUPERWEAPONS_ALLOW, FALSE, superweaponGeneral ), (Int)SUPERWEAPON_CAP_UNLIMITED );
 
-	// one each, four for the general the whole exception exists for
-	CHECK_EQ( SuperweaponBuildCap( SUPERWEAPONS_LIMIT, gla ), 1 );
-	CHECK_EQ( SuperweaponBuildCap( SUPERWEAPONS_LIMIT, laserGeneral ), 1 );
-	CHECK_EQ( SuperweaponBuildCap( SUPERWEAPONS_LIMIT, superweaponGeneral ), 4 );
+	// one per player, including Alexander
+	CHECK_EQ( SuperweaponBuildCap( SUPERWEAPONS_LIMIT, FALSE, gla ), 1 );
+	CHECK_EQ( SuperweaponBuildCap( SUPERWEAPONS_LIMIT, FALSE, laserGeneral ), 1 );
+	CHECK_EQ( SuperweaponBuildCap( SUPERWEAPONS_LIMIT, FALSE, superweaponGeneral ), 1 );
+	CHECK_EQ( SuperweaponBuildCap( SUPERWEAPONS_LIMIT, FALSE, superweaponGeneral, AsciiString( "SupW_AmericaParticleCannonUplink" ) ), 1 );
 
-	// banned, and he keeps one
-	CHECK_EQ( SuperweaponBuildCap( SUPERWEAPONS_NONE, gla ), (Int)SUPERWEAPON_CAP_BANNED );
-	CHECK_EQ( SuperweaponBuildCap( SUPERWEAPONS_NONE, laserGeneral ), (Int)SUPERWEAPON_CAP_BANNED );
-	CHECK_EQ( SuperweaponBuildCap( SUPERWEAPONS_NONE, superweaponGeneral ), 1 );
+	// No Superweapons applies to Alexander and to mods that reuse her player template.
+	CHECK_EQ( SuperweaponBuildCap( SUPERWEAPONS_NONE, FALSE, gla ), (Int)SUPERWEAPON_CAP_BANNED );
+	CHECK_EQ( SuperweaponBuildCap( SUPERWEAPONS_NONE, FALSE, laserGeneral ), (Int)SUPERWEAPON_CAP_BANNED );
+	CHECK_EQ( SuperweaponBuildCap( SUPERWEAPONS_NONE, FALSE, superweaponGeneral ), (Int)SUPERWEAPON_CAP_BANNED );
 
 	// except the silo, one for everybody, built for China's upgrades: its missile is what No refuses
-	CHECK_EQ( SuperweaponBuildCap( SUPERWEAPONS_NONE, gla, AsciiString( "ChinaNuclearMissileLauncher" ) ), 1 );
-	CHECK_EQ( SuperweaponBuildCap( SUPERWEAPONS_NONE, gla, AsciiString( "Nuke_ChinaNuclearMissileLauncher" ) ), 1 );
-	CHECK_EQ( SuperweaponBuildCap( SUPERWEAPONS_NONE, superweaponGeneral, AsciiString( "SupW_AmericaNuclearMissileLauncher" ) ), 1 );
+	CHECK_EQ( SuperweaponBuildCap( SUPERWEAPONS_NONE, FALSE, gla, AsciiString( "ChinaNuclearMissileLauncher" ) ), 1 );
+	CHECK_EQ( SuperweaponBuildCap( SUPERWEAPONS_NONE, FALSE, gla, AsciiString( "Nuke_ChinaNuclearMissileLauncher" ) ), 1 );
+	CHECK_EQ( SuperweaponBuildCap( SUPERWEAPONS_NONE, FALSE, superweaponGeneral, AsciiString( "SupW_AmericaNuclearMissileLauncher" ) ), 1 );
 	// the same one silo for every China general, a computer as much as a human: the cap has no say
 	// in who plays the seat
 	const char *const chinaGenerals[][ 2 ] =
@@ -28947,9 +28942,12 @@ TEST(the_superweapon_rule_is_a_mode_with_one_exception)
 	for ( Int g = 0; g < ARRAY_SIZE( chinaGenerals ); ++g )
 	{
 		const AsciiString general( chinaGenerals[ g ][ 0 ] ), silo( chinaGenerals[ g ][ 1 ] );
-		CHECK_EQ( SuperweaponBuildCap( SUPERWEAPONS_NONE, general, silo ), 1 );
-		CHECK_EQ( SuperweaponBuildCap( SUPERWEAPONS_LIMIT, general, silo ), 1 );
-		CHECK_EQ( SuperweaponBuildCap( SUPERWEAPONS_ALLOW, general, silo ), (Int)SUPERWEAPON_CAP_UNLIMITED );
+		CHECK_EQ( SuperweaponBuildCap( SUPERWEAPONS_NONE, FALSE, general, silo ), 1 );
+		CHECK_EQ( SuperweaponBuildCap( SUPERWEAPONS_LIMIT, FALSE, general, silo ), 1 );
+		CHECK_EQ( SuperweaponBuildCap( SUPERWEAPONS_ALLOW, FALSE, general, silo ), (Int)SUPERWEAPON_CAP_UNLIMITED );
+		CHECK_EQ( SuperweaponBuildCap( SUPERWEAPONS_NONE, TRUE, general, silo ), 1 );
+		CHECK_EQ( SuperweaponBuildCap( SUPERWEAPONS_LIMIT, TRUE, general, silo ), 1 );
+		CHECK_EQ( SuperweaponBuildCap( SUPERWEAPONS_ALLOW, TRUE, general, silo ), (Int)SUPERWEAPON_CAP_UNLIMITED );
 		// and under No, or Pro Rules, it is an upgrade building and no superweapon of anybody's
 		CHECK( SuperweaponSiloIsUpgradeBuilding( silo, FALSE, SUPERWEAPONS_NONE ) );
 		CHECK( SuperweaponSiloIsUpgradeBuilding( silo, TRUE, SUPERWEAPONS_ALLOW ) );
@@ -28957,35 +28955,31 @@ TEST(the_superweapon_rule_is_a_mode_with_one_exception)
 		CHECK( !SuperweaponSiloIsUpgradeBuilding( silo, FALSE, SUPERWEAPONS_ALLOW ) );
 	}
 
-	// Under No the whole matrix: every other superweapon of every side and general is barred, the
-	// Superweapon General's one cannon aside.  The cap counts every superweapon a player has together
-	// (the Superweapon link key), so 1 is one superweapon in all, not one of each.
-	struct NoRow { const char *general; const char *superweapon; Int cap; };
-	const NoRow noRows[] =
+	// A captured builder cannot bypass the lobby ban.
+	const char *const banned[][ 2 ] =
 	{
-		{ "FactionAmerica", "AmericaParticleCannonUplink", SUPERWEAPON_CAP_BANNED },
-		{ "FactionAmericaLaserGeneral", "Lazr_AmericaParticleCannonUplink", SUPERWEAPON_CAP_BANNED },
-		{ "FactionAmericaAirForceGeneral", "AirF_AmericaParticleCannonUplink", SUPERWEAPON_CAP_BANNED },
-		{ "FactionAmericaSuperWeaponGeneral", "SupW_AmericaParticleCannonUplink", 1 },
-		{ "FactionGLA", "GLAScudStorm", SUPERWEAPON_CAP_BANNED },
-		{ "FactionGLAToxinGeneral", "Chem_GLAScudStorm", SUPERWEAPON_CAP_BANNED },
-		{ "FactionGLADemolitionGeneral", "Demo_GLAScudStorm", SUPERWEAPON_CAP_BANNED },
-		{ "FactionGLAStealthGeneral", "Slth_GLAScudStorm", SUPERWEAPON_CAP_BANNED },
-		{ "FactionTurkiye", "TurkiyeKarguBase", SUPERWEAPON_CAP_BANNED }
+		{ "FactionAmerica", "AmericaParticleCannonUplink" },
+		{ "FactionAmericaLaserGeneral", "Lazr_AmericaParticleCannonUplink" },
+		{ "FactionAmericaAirForceGeneral", "AirF_AmericaParticleCannonUplink" },
+		{ "FactionAmericaSuperWeaponGeneral", "SupW_AmericaParticleCannonUplink" },
+		{ "FactionAmericaSuperWeaponGeneral", "EuropeSolarisRelay" },
+		{ "FactionAmericaSuperWeaponGeneral", "GLAScudStorm" },
+		{ "FactionGLA", "SupW_AmericaParticleCannonUplink" },
+		{ "FactionGLA", "GLAScudStorm" },
+		{ "FactionGLAToxinGeneral", "Chem_GLAScudStorm" },
+		{ "FactionGLADemolitionGeneral", "Demo_GLAScudStorm" },
+		{ "FactionGLAStealthGeneral", "Slth_GLAScudStorm" },
+		{ "FactionTurkiye", "TurkiyeKarguBase" }
 	};
-	for ( Int r = 0; r < ARRAY_SIZE( noRows ); ++r )
+	for ( Int r = 0; r < ARRAY_SIZE( banned ); ++r )
 	{
-		CHECK_EQ( SuperweaponBuildCap( SUPERWEAPONS_NONE, AsciiString( noRows[ r ].general ), AsciiString( noRows[ r ].superweapon ) ), noRows[ r ].cap );
-		CHECK( !SuperweaponSiloIsUpgradeBuilding( AsciiString( noRows[ r ].superweapon ), FALSE, SUPERWEAPONS_NONE ) );
+		const AsciiString general( banned[ r ][ 0 ] ), weapon( banned[ r ][ 1 ] );
+		CHECK_EQ( SuperweaponBuildCap( SUPERWEAPONS_NONE, FALSE, general, weapon ), (Int)SUPERWEAPON_CAP_BANNED );
+		CHECK_EQ( SuperweaponBuildCap( SUPERWEAPONS_NONE, TRUE, general, weapon ), (Int)SUPERWEAPON_CAP_BANNED );
+		CHECK( !SuperweaponSiloIsUpgradeBuilding( weapon, FALSE, SUPERWEAPONS_NONE ) );
 	}
-	// the exception is the general, not the building: another general's cannon under his name is
-	// still his one, and his cannon under anybody else's is barred
-	CHECK_EQ( SuperweaponBuildCap( SUPERWEAPONS_NONE, gla, AsciiString( "SupW_AmericaParticleCannonUplink" ) ), (Int)SUPERWEAPON_CAP_BANNED );
-	CHECK_EQ( SuperweaponBuildCap( SUPERWEAPONS_NONE, superweaponGeneral, AsciiString( "GLAScudStorm" ) ), 1 );
-	CHECK_EQ( SuperweaponBuildCap( SUPERWEAPONS_NONE, gla, AsciiString( "GLAScudStorm" ) ), (Int)SUPERWEAPON_CAP_BANNED );
-	CHECK_EQ( SuperweaponBuildCap( SUPERWEAPONS_NONE, laserGeneral, AsciiString( "Lazr_AmericaParticleCannonUplink" ) ), (Int)SUPERWEAPON_CAP_BANNED );
-	CHECK_EQ( SuperweaponBuildCap( SUPERWEAPONS_LIMIT, superweaponGeneral, AsciiString( "SupW_AmericaNuclearMissileLauncher" ) ), 4 );
-	CHECK_EQ( SuperweaponBuildCap( SUPERWEAPONS_ALLOW, gla, AsciiString( "ChinaNuclearMissileLauncher" ) ), (Int)SUPERWEAPON_CAP_UNLIMITED );
+	CHECK_EQ( SuperweaponBuildCap( SUPERWEAPONS_LIMIT, FALSE, superweaponGeneral, AsciiString( "SupW_AmericaNuclearMissileLauncher" ) ), 1 );
+	CHECK_EQ( SuperweaponBuildCap( SUPERWEAPONS_ALLOW, FALSE, gla, AsciiString( "ChinaNuclearMissileLauncher" ) ), (Int)SUPERWEAPON_CAP_UNLIMITED );
 
 	// and that missile is silenced under No or Pro Rules, every general's copy, and nothing else is
 	CHECK( SuperweaponMissileSilenced( SPECIAL_NEUTRON_MISSILE, FALSE, SUPERWEAPONS_NONE ) );
@@ -28999,11 +28993,11 @@ TEST(the_superweapon_rule_is_a_mode_with_one_exception)
 	CHECK( !SuperweaponMissileSilenced( SPECIAL_CLUSTER_MINES, FALSE, SUPERWEAPONS_NONE ) );
 
 	// a player with no template at all - the civilian seat - is nobody's exception
-	CHECK_EQ( SuperweaponBuildCap( SUPERWEAPONS_NONE, AsciiString::TheEmptyString ), (Int)SUPERWEAPON_CAP_BANNED );
+	CHECK_EQ( SuperweaponBuildCap( SUPERWEAPONS_NONE, FALSE, AsciiString::TheEmptyString ), (Int)SUPERWEAPON_CAP_BANNED );
 
 	// and a mode from a build that knows one this one does not leaves the game unrestricted
-	CHECK_EQ( SuperweaponBuildCap( 99, superweaponGeneral ), (Int)SUPERWEAPON_CAP_UNLIMITED );
-	CHECK_EQ( SuperweaponBuildCap( 99, gla ), (Int)SUPERWEAPON_CAP_UNLIMITED );
+	CHECK_EQ( SuperweaponBuildCap( 99, FALSE, superweaponGeneral ), (Int)SUPERWEAPON_CAP_UNLIMITED );
+	CHECK_EQ( SuperweaponBuildCap( 99, FALSE, gla ), (Int)SUPERWEAPON_CAP_UNLIMITED );
 
 	// the checkbox that used to be there, read by the dropdown that replaced it
 	CHECK_EQ( SuperweaponRestrictionFromPreference( AsciiString( "Yes" ) ), (Int)SUPERWEAPONS_NONE );
@@ -29275,9 +29269,20 @@ TEST(pro_rules_ban_the_listed_things_and_nothing_beside_them)
 	CHECK( !ProRulesExemptSuperweapon( AsciiString( "GLAScudStorm" ) ) );
 	CHECK( !ProRulesExemptSuperweapon( AsciiString( "Demo_GLAScudStorm" ) ) );
 
-	// rules 1, 3 and 10 are No Superweapons for everyone but one general
-	CHECK_EQ( SuperweaponBuildCap( SUPERWEAPONS_NONE, AsciiString( "FactionAmericaSuperWeaponGeneral" ) ), 1 );
-	CHECK_EQ( SuperweaponBuildCap( SUPERWEAPONS_NONE, AsciiString( "FactionAmericaAirForceGeneral" ) ), (Int)SUPERWEAPON_CAP_BANNED );
+	// Rules 1, 3 and 10 allow Alexander one only when the lobby permits superweapons.
+	const AsciiString alexander( "FactionAmericaSuperWeaponGeneral" );
+	const AsciiString airForce( "FactionAmericaAirForceGeneral" );
+	const AsciiString particleCannon( "SupW_AmericaParticleCannonUplink" );
+	const AsciiString solaris( "EuropeSolarisRelay" );
+	const Int allowedModes[] = { SUPERWEAPONS_ALLOW, SUPERWEAPONS_LIMIT };
+	for ( Int i = 0; i < ARRAY_SIZE( allowedModes ); ++i )
+	{
+		CHECK_EQ( SuperweaponBuildCap( allowedModes[ i ], TRUE, alexander, particleCannon ), 1 );
+		CHECK_EQ( SuperweaponBuildCap( allowedModes[ i ], TRUE, alexander, solaris ), 1 );
+		CHECK_EQ( SuperweaponBuildCap( allowedModes[ i ], TRUE, airForce, particleCannon ), (Int)SUPERWEAPON_CAP_BANNED );
+	}
+	CHECK_EQ( SuperweaponBuildCap( SUPERWEAPONS_NONE, TRUE, alexander, particleCannon ), (Int)SUPERWEAPON_CAP_BANNED );
+	CHECK_EQ( SuperweaponBuildCap( SUPERWEAPONS_NONE, TRUE, alexander, solaris ), (Int)SUPERWEAPON_CAP_BANNED );
 
 	// rule 6, and the Nuke General's other upgrades
 	CHECK( ProRulesBanUpgrade( AsciiString( "Upgrade_ChinaTacticalNukeMig" ) ) );

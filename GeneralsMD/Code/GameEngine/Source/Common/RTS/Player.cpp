@@ -3306,31 +3306,31 @@ static void countExisting( Object *obj, void *userData )
 }  // end countInProduction
 
 //=============================================================================
-/* One cap for everybody is the one thing this rule cannot be.  The USA Superweapon General fields
-   three superweapons of his own and pays for them in weaker tanks, weaker infantry and a worse air
-   force, so a match that leaves every player one leaves him a third of an army and a match that
-   bans them leaves him no army at all.  Under Limit he keeps four of each and everybody else one;
-   under No he keeps one and nobody else may build any.  A mode this build does not know leaves the
-   game unrestricted rather than guessing at a number. */
 static const char theSuperweaponGeneralTemplate[] = "FactionAmericaSuperWeaponGeneral";
 
-Int SuperweaponBuildCap( Int restriction, const AsciiString &playerTemplateName, const AsciiString &buildingName )
+Int SuperweaponBuildCap( Int restriction, Bool proRules, const AsciiString &playerTemplateName,
+                         const AsciiString &buildingName )
 {
-  const Bool isSuperweaponGeneral =
-      playerTemplateName.compareNoCase( theSuperweaponGeneralTemplate ) == 0;
+  // No Superweapons takes precedence. China can still buy upgrades at one
+  // silo per player. SuperweaponMissileSilenced disables its missile.
+  if ( restriction == SUPERWEAPONS_NONE )
+  {
+    if ( !ProRulesExemptSuperweapon( buildingName ) )
+      return SUPERWEAPON_CAP_BANNED;
+    return SUPERWEAPONS_LIMIT_PER_PLAYER;
+  }
+
+  // Pro Rules allow Alexander one superweapon under Allow or Limit.
+  // The upgrade silo keeps the host's construction limit (rule 11).
+  if ( proRules && !ProRulesExemptSuperweapon( buildingName ) )
+  {
+    if ( playerTemplateName.compareNoCase( theSuperweaponGeneralTemplate ) != 0 )
+      return SUPERWEAPON_CAP_BANNED;
+    return SUPERWEAPONS_LIMIT_PER_PLAYER;
+  }
 
   if ( restriction == SUPERWEAPONS_LIMIT )
-    return isSuperweaponGeneral ? SUPERWEAPONS_LIMIT_GENERAL : SUPERWEAPONS_LIMIT_OTHERS;
-
-  // the silo sells China's Uranium Shells, Nuclear Tanks and Neutron Shells, so under No every
-  // player, the computer too, still stands one, and its missile is no special power at all
-  // (SuperweaponMissileSilenced).  The computer builds it for those upgrades, never as its
-  // superweapon (IsSuperweaponInMatch).
-  if ( restriction == SUPERWEAPONS_NONE && ProRulesExemptSuperweapon( buildingName ) )
-    return SUPERWEAPONS_LIMIT_OTHERS;
-
-  if ( restriction == SUPERWEAPONS_NONE )
-    return isSuperweaponGeneral ? SUPERWEAPONS_NONE_GENERAL : SUPERWEAPON_CAP_BANNED;
+    return SUPERWEAPONS_LIMIT_PER_PLAYER;
 
   return SUPERWEAPON_CAP_UNLIMITED;
 }
@@ -3824,16 +3824,11 @@ Bool Player::canBuildMoreOfType( const ThingTemplate *whatToBuild, Int unitsPerO
 
   if ( whatToBuild->isMaxSimultaneousFromSuperweaponRestriction() )
   {
-    Int restriction = TheGameLogic ? (Int)TheGameLogic->getSuperweaponRestriction()
-                                   : (Int)SUPERWEAPONS_ALLOW;
-    // Rules 1, 3 and 10: under Pro Rules the Particle Cannon and the SCUD Storm are No Superweapons
-    // whatever the lobby picked, which leaves the Superweapon General his one cannon and nobody
-    // else anything.  The silo is rule 11's and keeps the lobby's pick.
-    if ( proRules && !ProRulesExemptSuperweapon( whatToBuild->getName() ) )
-      restriction = SUPERWEAPONS_NONE;
+    const Int restriction = TheGameLogic ? (Int)TheGameLogic->getSuperweaponRestriction()
+                                         : (Int)SUPERWEAPONS_ALLOW;
     const AsciiString templateName =
         getPlayerTemplate() ? getPlayerTemplate()->getName() : AsciiString::TheEmptyString;
-    const Int cap = SuperweaponBuildCap( restriction, templateName, whatToBuild->getName() );
+    const Int cap = SuperweaponBuildCap( restriction, proRules, templateName, whatToBuild->getName() );
     if ( cap == SUPERWEAPON_CAP_BANNED )
       return false;
 

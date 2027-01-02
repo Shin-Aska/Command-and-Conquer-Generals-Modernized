@@ -10,6 +10,11 @@
 
 ### Shared
 
+- **Limit Superweapons** now gives General Alexander one superweapon
+  at a time, down from four. **No Superweapons** now blocks her too.
+  With **Pro Rules** enabled, she can still build one Particle Cannon
+  when the host selects **Allow** or **Limit**.
+
 - Changes to infantry turning and braking target a bug that could make
   soldiers appear to walk backward or sidestep in wide arcs when changing
   direction. As a side effect, some Zero Hour campaign missions can be

@@ -63,11 +63,8 @@ void PopulatePeaceTimeComboBox(GameWindow *comboBox, GameInfo *myGame, Bool host
 void UpdatePeaceTimeComboBox(GameWindow *comboBox, GameInfo *myGame, Bool hostMayEdit);
 Int PeaceTimeFromComboBox(GameWindow *comboBox);
 
-// The superweapon rule, which the host picks and which travels in the options string as SR.  EA
-// shipped it as one number for everybody, the cap on how many of each superweapon a player may have
-// standing; it is a mode now, because one number cannot be fair to the USA Superweapon General,
-// whose three superweapons are what he pays for a weaker everything else with.  SuperweaponBuildCap
-// in Player.h turns a mode into that player's cap.
+// The options string carries the host's superweapon mode as SR.
+// SuperweaponBuildCap converts that mode into a construction limit.
 enum
 {
 	SUPERWEAPONS_ALLOW = 0,
@@ -75,14 +72,8 @@ enum
 	SUPERWEAPONS_NONE  = 2
 };
 
-// What each mode leaves a player, per superweapon type.  Allow leaves no cap at all, and under No
-// everybody but the Superweapon General is barred outright.
-enum
-{
-	SUPERWEAPONS_LIMIT_GENERAL = 4,
-	SUPERWEAPONS_LIMIT_OTHERS  = 1,
-	SUPERWEAPONS_NONE_GENERAL  = 1
-};
+// Limit applies to every player, including the USA Superweapon General.
+enum { SUPERWEAPONS_LIMIT_PER_PLAYER = 1 };
 
 void PopulateSuperweaponComboBox(GameWindow *comboBox, GameInfo *myGame, Bool hostMayEdit);
 void UpdateSuperweaponComboBox(GameWindow *comboBox, GameInfo *myGame, Bool hostMayEdit);

@@ -140,18 +140,11 @@ static const char *ScienceAvailabilityNames[] =
 };
 #endif	// end DEFINE_SCIENCE_AVAILABILITY_NAMES
 
-//
-// The lobby's superweapon rule reaches a building through here.  The host picks a mode - see the
-// SUPERWEAPONS_ constants in GameNetwork/GUIUtil.h - and this says what it leaves one player: no cap
-// at all, no superweapon at all, or a number of each type he may have standing.  It takes the
-// player template's name because the rule has one exception, the USA Superweapon General, and
-// because a name is what a test can hand it.  buildingName is the superweapon's own template: the
-// nuclear silo is the one No leaves standing, one per player, human or computer, for the upgrades
-// it sells.  Every superweapon shares the Superweapon link key, so a cap is on all of a player's
-// superweapons together, not on each type.
-//
+// Keep the lobby mode and Pro Rules separate. An explicit No Superweapons
+// overrides the Pro Rules allowance for the USA Superweapon General.
+// Player::canBuildMoreOfType counts the buildings that share a link key.
 enum { SUPERWEAPON_CAP_BANNED = -1, SUPERWEAPON_CAP_UNLIMITED = 0 };
-Int SuperweaponBuildCap( Int restriction, const AsciiString &playerTemplateName,
+Int SuperweaponBuildCap( Int restriction, Bool proRules, const AsciiString &playerTemplateName,
                          const AsciiString &buildingName = AsciiString::TheEmptyString );
 
 // The lobby's unit limit is this many units for the whole match, shared out evenly between the

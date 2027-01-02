@@ -18,14 +18,11 @@ The superweapon checkbox is the one control that does not survive.  It could say
 rule underneath it can say three, so it is dropped and ComboBoxSuperweapons takes its place:
 
     allow    no limit at all
-    limit    four of each superweapon per player
-    no       one, which is what the old checkbox meant when it was ticked
+    limit    one superweapon per player
+    no       no superweapons for any player, even under Pro Rules
 
-That number goes down the wire as it always did.  GameInfo carries the restriction as an
-UnsignedShort in the options string (SR=%u) and ThingTemplate::getMaxSimultaneousOfType hands it
-straight back for every template whose MaxSimultaneousOfType is DeterminedBySuperweaponRestriction,
-which is every superweapon building in the game.  So 0, 4 and 1 need no protocol change; a 1.04
-client reading a 4 gets four, because that is what the field has always meant.
+GameInfo carries the selected mode in the options string (SR=%u). SuperweaponBuildCap
+applies it to buildings that use DeterminedBySuperweaponRestriction.
 
     python bigfile.py extract ../../Run/WindowZH.big "*options*" -o wnd
     python lobbysettings_layout.py wnd/Window/Menus ../Data/Window/Menus
