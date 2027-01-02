@@ -58,7 +58,7 @@ bool restartForImport = false;
 std::vector<Mods::Mod> rows;
 std::string selection, selectedName, selectedTitle, saved;
 Mods::FilePriority savedPriority = Mods::FilePriority::Mod;
-Mods::WaterRendering savedWater = Mods::WaterRendering::Automatic;
+Mods::WaterRendering savedWater = Mods::WaterRendering::Enabled;
 Mods::CloudRendering savedClouds = Mods::CloudRendering::Automatic;
 Mods::Progress progress;
 std::future<Mods::Mod> pending;
@@ -69,7 +69,7 @@ std::future<Mods::Manager::Selection> checkingAcceptance;
 std::optional<Mods::Manager::Selection> verifiedAcceptance;
 std::string verifyingId;
 Mods::FilePriority verifyingPriority=Mods::FilePriority::Mod;
-Mods::WaterRendering verifyingWater=Mods::WaterRendering::Automatic;
+Mods::WaterRendering verifyingWater=Mods::WaterRendering::Enabled;
 Mods::CloudRendering verifyingClouds=Mods::CloudRendering::Automatic;
 // Inspect inactive mods off the UI thread, once per content digest while
 // the page is open. A late result belongs to its own row, never the next one.
@@ -85,7 +85,7 @@ struct Choice {
     std::string target, targetName;
     bool patch = false, rules = false, move = false;
     Mods::FilePriority priority = Mods::FilePriority::Mod;
-    Mods::WaterRendering water = Mods::WaterRendering::Automatic;
+    Mods::WaterRendering water = Mods::WaterRendering::Enabled;
     Mods::CloudRendering clouds = Mods::CloudRendering::Automatic;
     std::string error;
     bool ready = false;
@@ -183,9 +183,7 @@ Mods::WaterRendering waterRendering()
 {
     Int index = 0;
     GadgetComboBoxGetSelectedPos(water,&index);
-    if (index == 2) return Mods::WaterRendering::DisableReflections;
-    if (index == 1) return Mods::WaterRendering::Preserve;
-    return Mods::WaterRendering::Automatic;
+    return index == 1 ? Mods::WaterRendering::Disabled : Mods::WaterRendering::Enabled;
 }
 
 Mods::CloudRendering cloudRendering()
@@ -231,12 +229,7 @@ void showEffects()
     else summary.format(TheGameText->fetch("GUI:ModsWaterLayers"),int(detected->layers));
     GadgetStaticTextSetText(waterSummary,summary);
 
-    const auto mode = waterRendering();
-    const char *help = "GUI:ModsWaterAutoHelp";
-    if (mode == Mods::WaterRendering::Preserve) help = "GUI:ModsWaterKeepHelp";
-    else if (mode == Mods::WaterRendering::DisableReflections) help = "GUI:ModsWaterDisableHelp";
-    else if (detected) help = detected->replaceModern ? "GUI:ModsWaterModernHelp" : "GUI:ModsWaterUnchanged";
-    GadgetStaticTextSetText(waterHelp,TheGameText->fetch(help));
+    GadgetStaticTextSetText(waterHelp,TheGameText->fetch("GUI:ModsWaterHelp"));
     GadgetStaticTextSetText(cloudHelp,TheGameText->fetch(cloudRendering() == Mods::CloudRendering::Preserve ?
         "GUI:ModsCloudKeepHelp" : "GUI:ModsCloudAutoHelp"));
 }
@@ -381,8 +374,7 @@ void selectRow(const Mods::Mod &mod, bool keepSettings = false)
     GadgetCheckBoxSetChecked(patch,FALSE);
     if (!keepSettings) {
         GadgetComboBoxSetSelectedPos(priority,mod.priority == Mods::FilePriority::Game ? 1 : 0);
-        GadgetComboBoxSetSelectedPos(water,mod.water == Mods::WaterRendering::DisableReflections ? 2 :
-                                          mod.water == Mods::WaterRendering::Preserve ? 1 : 0);
+        GadgetComboBoxSetSelectedPos(water,mod.water == Mods::WaterRendering::Disabled ? 1 : 0);
         GadgetComboBoxSetSelectedPos(clouds,mod.clouds == Mods::CloudRendering::Preserve ? 1 : 0);
     }
     resetPackageDraft();
@@ -526,7 +518,7 @@ void fill(const std::string &wanted, const UnicodeString &note = {}, bool keepSe
         saved = catalog.selected;
         const auto *selected = catalog.find(saved);
         savedPriority = selected ? selected->priority : Mods::FilePriority::Mod;
-        savedWater = selected ? selected->water : Mods::WaterRendering::Automatic;
+        savedWater = selected ? selected->water : Mods::WaterRendering::Enabled;
         savedClouds = selected ? selected->clouds : Mods::CloudRendering::Automatic;
         for (const auto &mod : catalog.mods)
             if (mod.installed && mod.id != catalog.pendingRemoval) rows.push_back(mod);
@@ -732,12 +724,12 @@ void OptionsModsInit()
     GadgetComboBoxReset(priority);
     GadgetComboBoxAddEntry(priority,TheGameText->fetch("GUI:ModsPreferMod"),UIStyle::INK);
     GadgetComboBoxAddEntry(priority,TheGameText->fetch("GUI:ModsPreferGame"),UIStyle::INK);
-    for (GameWindow *control : {water, clouds}) {
-        GadgetComboBoxReset(control);
-        GadgetComboBoxAddEntry(control,TheGameText->fetch("GUI:ModsWaterAuto"),UIStyle::INK);
-        GadgetComboBoxAddEntry(control,TheGameText->fetch("GUI:ModsWaterKeep"),UIStyle::INK);
-    }
-    GadgetComboBoxAddEntry(water,TheGameText->fetch("GUI:ModsWaterDisable"),UIStyle::INK);
+    GadgetComboBoxReset(water);
+    GadgetComboBoxAddEntry(water,TheGameText->fetch("GUI:ModsWaterEnabled"),UIStyle::INK);
+    GadgetComboBoxAddEntry(water,TheGameText->fetch("GUI:ModsWaterDisabled"),UIStyle::INK);
+    GadgetComboBoxReset(clouds);
+    GadgetComboBoxAddEntry(clouds,TheGameText->fetch("GUI:ModsCloudAuto"),UIStyle::INK);
+    GadgetComboBoxAddEntry(clouds,TheGameText->fetch("GUI:ModsCloudKeep"),UIStyle::INK);
     try {
         auto library = Mods::manager().read();
         const auto *selected = library.find(library.selected);

@@ -1087,7 +1087,7 @@ void selectionVerification(const fs::path &root)
     put(root/"verified-a/Data/INI/Value.ini","A");put(root/"verified-b/Data/INI/Value.ini","B");
     const auto a=library.importMod(root/"verified-a",p), b=library.importMod(root/"verified-b",p);
     const auto before=get(library.root()/"Mods.ini");
-    auto checked=library.verifySelection(a.id,FilePriority::Game,WaterRendering::Preserve,CloudRendering::Preserve,p);
+    auto checked=library.verifySelection(a.id,FilePriority::Game,WaterRendering::Disabled,CloudRendering::Preserve,p);
     expect(get(library.root()/"Mods.ini")==before && library.read().selected.empty(),"Readonly verification mutated the catalog.");
     library.select(std::move(checked));
     expect(library.read().selected==a.id && library.read().find(a.id)->priority==FilePriority::Game,
@@ -1167,7 +1167,7 @@ void restoreDeletedMod(const fs::path &root)
     rules.requirements={library.pin(other.id)};
     library.configure(mod.id,rules);
     library.rename(mod.id,"My profile");
-    library.select(mod.id,FilePriority::Game,WaterRendering::Preserve,CloudRendering::Preserve);
+    library.select(mod.id,FilePriority::Game,WaterRendering::Disabled,CloudRendering::Preserve);
     const auto digest=library.preview(mod.id).mount.digest;
     const auto versions=library.history(mod.id).size();
     const auto user=library.profile(mod.id);
@@ -1207,7 +1207,7 @@ void restoreDeletedMod(const fs::path &root)
     put(file,std::string(8192,'u'));
     const auto restored=reopened.restoreDeleted(mod.id,p);
     expect(restored.id==mod.id && restored.installed && restored.label()=="My profile" &&
-           restored.priority==FilePriority::Game && restored.water==WaterRendering::Preserve &&
+           restored.priority==FilePriority::Game && restored.water==WaterRendering::Disabled &&
            restored.clouds==CloudRendering::Preserve && reopened.history(mod.id).size()==versions &&
            reopened.preview(mod.id).mount.digest==digest && reopened.read().selected==other.id &&
            reopened.deletedMods().empty() && !reopened.reclaimable().bytes &&
@@ -1745,7 +1745,7 @@ void patching(const fs::path &root)
     put(source/"Data/INI/Rules.ini","old");
     put(source/"Data/INI/Keep.ini","untouched");
     put(source/"Models.gib",big("Art\\W3D\\Old.w3d","old"));
-    const auto base = library.importMod(source,p,{},FilePriority::Game,WaterRendering::DisableReflections,
+    const auto base = library.importMod(source,p,{},FilePriority::Game,WaterRendering::Disabled,
                                         CloudRendering::Preserve);
     library.select(base.id);
     const auto content = library.content(base.id), profile = library.profile(base.id);
@@ -2302,7 +2302,7 @@ void modelCompatibility(const fs::path &root)
 
 // Minimal W3D chunks, independently serialized in the on-disk order. The
 // model and package names intentionally have no connection to Redux.
-std::string waterSurface(bool reordered = false, unsigned mapping = 0x120300)
+std::string waterSurface(bool reordered = false, unsigned mapping = 0x120300, const std::string &name = "OCEANFX")
 {
     auto word = [](unsigned n) { return std::string{char(n),char(n>>8),char(n>>16),char(n>>24)}; };
     auto chunk = [&](unsigned type, const std::string &data, bool nested = false) {
@@ -2312,7 +2312,7 @@ std::string waterSurface(bool reordered = false, unsigned mapping = 0x120300)
     std::string header(116,'\0');
     header.replace(0,4,word(0x40002));
     header.replace(8,10,"REFLECTION");
-    header.replace(24,7,"OCEANFX");
+    header.replace(24,name.size(),name);
     header.replace(40,8,word(2)+word(4));
     header.replace(88,8,one+one);
     auto mesh = chunk(0x1f,header) + chunk(2,zero+zero+zero+one+zero+zero+zero+one+zero+one+one+zero);
@@ -2331,6 +2331,73 @@ std::string waterSurface(bool reordered = false, unsigned mapping = 0x120300)
     return chunk(0,mesh+surface+(reordered ? sky+projected : projected+sky),true);
 }
 
+void tiledReflections(const fs::path &root)
+{
+    const auto input = root/"tiles";
+    const auto loose = input/"Art/W3D/WtrGrid.w3d";
+    auto chunk = [](unsigned id, const std::string &data, bool nested = false) {
+        return little(id) + little(unsigned(data.size()) | (nested ? 0x80000000u : 0)) + data;
+    };
+    const auto zero = little(0);
+    auto tile = [&](char index, unsigned flags, unsigned shader = 0, bool small = false) {
+        const auto edge = little(small ? 0x41800000 : 0x43c80000); // 16 or 400 world units
+        std::string header(116,'\0');
+        header.replace(8,5,std::string("TILE")+index);
+        header.replace(24,7,"WTRGRID");
+        header.replace(40,8,little(2)+little(4));
+        header.replace(88,8,edge+edge);
+        auto mesh = chunk(0x1f,header) + chunk(2,zero+zero+zero+edge+zero+zero+zero+edge+zero+edge+edge+zero);
+        mesh += chunk(0x28,little(1)+little(1)+little(2)+little(2));
+        std::string shaders(32,'\0');
+        shaders[5] = 3; // EnvBump is available, but only shader zero actually uses it.
+        shaders[21] = 1;
+        mesh += chunk(0x29,shaders);
+        mesh += chunk(0x2a,chunk(0x2b,chunk(0x2d,little(flags)+std::string(28,'\0')),true),true);
+        std::string textures;
+        for (std::string name : {"Noise.tga","Sky.dds"})
+            textures += chunk(0x31,chunk(0x32,name+'\0'),true);
+        mesh += chunk(0x30,textures,true);
+        auto stage = [&](unsigned id) { return chunk(0x48,chunk(0x49,little(id)),true); };
+        mesh += chunk(0x38,chunk(0x39,zero)+chunk(0x3a,little(shader))+stage(0)+stage(1),true);
+        return chunk(0,mesh,true);
+    };
+    // Models with a hierarchy and many meshes exceed the small quad scan limit.
+    const auto first = chunk(0x100,std::string(9000,'\0'),true) + tile('A',0x120d00);
+    const auto grid = first + tile('B',0x120d00);
+    put(input/"art.big",big("Art\\W3D\\WtrGrid.w3d",grid));
+    auto mod = inspect(input);
+    expect(inspectWater(input).envBump && mod.waterSummary().envBump &&
+           mod.hideWaterModel("WtrGrid",true) && !mod.hideWaterModel("WtrGrid",false),
+           "Sky-only EnvBump grid missed in an archive or preview.");
+    mod.water = WaterRendering::Disabled;
+    expect(mod.hideWaterModel("WtrGrid",true) && mod.hideWaterModel("WtrGrid",false),
+           "Disabling mod water effects left a tiled EnvBump surface visible.");
+    for (auto mapping : {0x120100u,0x121200u,0x120400u}) {
+        put(loose,first+tile('B',mapping));
+        expect(inspectWater(input).envBump && inspect(input).hideWaterModel("WtrGrid",true),
+               "Loose world-space and environment tiles must also be detected.");
+    }
+    auto renamed = grid;
+    for (auto pos = renamed.find("WTRGRID"); pos != renamed.npos; pos = renamed.find("WTRGRID"))
+        renamed.replace(pos,7,"TILESET");
+    Mount neutral;
+    neutral.indexWaterModel("tileset",{renamed.begin(),renamed.end()});
+    expect(!neutral.hideWaterModel("tileset",true),"A flat EnvBump mesh alone is insufficient.");
+    for (auto pos = renamed.find("Noise.tga"); pos != renamed.npos; pos = renamed.find("Noise.tga"))
+        renamed.replace(pos,9,"Water.tga");
+    neutral.indexWaterModel("tileset",{renamed.begin(),renamed.end()});
+    expect(neutral.hideWaterModel("tileset",true),"A water grid must not depend on a model name.");
+    auto missingCorner = grid;
+    missingCorner.replace(missingCorner.rfind(little(0x43c80000)),4,zero);
+    for (const auto &invalid : {first+tile('B',0x120d00,1),first+tile('B',0x000d00),
+                                first+tile('B',0x120d00,0,true),missingCorner,
+                                grid.substr(0,grid.size()-1),std::string(9000,'x')}) {
+        put(loose,invalid);
+        expect(!inspectWater(input).layers && inspect(input).waterModels.empty(),
+               "An unrelated or invalid mesh must veto the complete overlay, including an archive fallback.");
+    }
+}
+
 void reflectionEffects(const fs::path &root)
 {
     const auto input = root/"reflection";
@@ -2339,19 +2406,21 @@ void reflectionEffects(const fs::path &root)
     put(input/"art.big",big(name,data));
     put(input/"later.big",big(name,"not the winning model"));
     const auto mod = inspect(input);
-    const auto automatic = WaterRendering::Automatic;
-    const auto off = WaterRendering::DisableReflections;
-    const auto keep = WaterRendering::Preserve;
+    const auto on = WaterRendering::Enabled;
+    const auto off = WaterRendering::Disabled;
     const auto overlay = mod.waterModel("OceanFX");
     expect(!mod.reduxArt && overlay.layers == 3 && inspectWater(input).replaceModern &&
            !mod.waterModel("OceanFxHull").layers && !mod.waterModel(nullptr).layers,
            "Did not recognize a repackaged reflection surface by its materials.");
     expect(!mod.hideWaterModel("OceanFx",false) && mod.hideWaterModel("OceanFx",true) &&
            !mod.hideWaterModel("OceanFxHull",true),"Only Modern replaces a projected reflection plane.");
-    for (bool modern : {false,true})
-        expect(!overlay.hide(keep,modern) &&
-               overlay.hide(off,modern) && !WaterOverlay{}.hide(off,modern),
-               "Incorrect water setting for the selected style.");
+    for (auto mode : {on,off}) {
+        const WaterOverlay modernOnly{1,true,false};
+        expect(overlay.hide(mode,true) && overlay.hide(mode,false) == (mode == off) &&
+               modernOnly.hide(mode,true) && !modernOnly.hide(mode,false) &&
+               !WaterOverlay{}.hide(mode,false) && !WaterOverlay{}.hide(mode,true),
+               "Only the Classic EnvBump surface should respond to the mod setting.");
+    }
     const auto loose = input/"Art/W3D/OceanFx.w3d";
     put(loose,waterSurface(true));
     expect(inspect(input).waterSummary().replaceModern && inspectWater(input).replaceModern,
@@ -2364,18 +2433,24 @@ void reflectionEffects(const fs::path &root)
     auto generic = inspect(input);
     expect(generic.hideWaterModel("oceanfx",true) && !generic.hideWaterModel("oceanfx",false),
            "A renamed water material needs no package or texture whitelist.");
-    generic.water = keep;
-    expect(!generic.hideWaterModel("oceanfx",true),"Preserve must restore the mod surface.");
     generic.water = off;
-    expect(generic.hideWaterModel("oceanfx",false),"Manual disable applies to Classic too.");
+    expect(generic.hideWaterModel("oceanfx",true) && generic.hideWaterModel("oceanfx",false),
+           "The disabled setting missed a renamed EnvBump water surface.");
     renamed.replace(renamed.find("water06"),7,"lava_06");
     renamed.replace(renamed.find("waterripples"),12,"molten_stone");
     put(loose,renamed);
     expect(!inspectWater(input).layers,"A non-water EnvBump quad must stay visible.");
+    auto lava = waterSurface(false,0x121000);
+    lava.replace(lava.find("water06"),7,"lava_06");
+    lava.replace(lava.find("waterripples"),12,"molten_stone");
+    lava.replace(lava.find("watersurfacebubbles02.tga"),25,"cloud-reflection-haze.tga");
+    put(loose,lava);
+    expect(!inspectWater(input).layers,"A shared reflection input must not classify lava as water.");
     put(loose,waterSurface(false,0x120400));
     const auto unknown = inspectWater(input);
-    expect(unknown.layers == 3 && !unknown.replaceModern && !unknown.hide(automatic,true) && unknown.hide(off,false),
-           "A different projection is opt-in only.");
+    expect(unknown.layers == 3 && !unknown.replaceModern && !unknown.envBump &&
+           !unknown.hide(on,true) && !unknown.hide(off,true) && !unknown.hide(off,false),
+           "A reflection without an identified EnvBump surface must stay visible.");
     auto different = data;
     different.replace(different.find("WaterReflection2.DDS"),20,"WaterReflection2.xyz");
     put(loose,different);
@@ -2518,69 +2593,72 @@ void reduxEffects(const fs::path &root)
     const auto user = root/"water-user";
     Manager library(user/"generals-modernized",user);
     Progress p;
-    put(root/"RA/00_CCRARDXART.gib",big("Art\\W3D\\OCNWATRREF_H.w3d","ocean"));
-    put(root/"TD/00_CCTDRDXART.tdr",big("Art\\W3D\\WATERREFLECT.w3d","lake"));
+    put(root/"RA/00_CCRARDXART.gib",big("Art\\W3D\\OCNWATRREF_H.w3d",waterSurface(false,0x120300,"OCNWATRREF_H")));
+    put(root/"TD/00_CCTDRDXART.tdr",big("Art\\W3D\\WATERREFLECT.w3d",waterSurface(false,0x120300,"WATERREFLECT")));
     put(root/"RA/Data/INI/Object/Allied/AlliedBuilding.ini","; Allied buildings");
     put(root/"TD/Data/INI/Object/GDI/GDIBuilding.ini","; GDI buildings");
     put(root/"Other/Art.big",big("Art\\W3D\\OCNWATRREF_H.w3d","ocean"));
     const auto ra = library.importMod(root/"RA",p);
-    const auto td = library.importMod(root/"TD",p,{},FilePriority::Mod,WaterRendering::Preserve);
+    const auto td = library.importMod(root/"TD",p,{},FilePriority::Mod,WaterRendering::Disabled);
     const auto other = library.importMod(root/"Other",p);
     const auto unrelated = inspect(library.content(other.id));
     expect(!unrelated.replaceWaterOverlays(true) && !unrelated.replaceCloudOverlays(true),
            "Affected an unrelated archive or Vanilla.");
-    expect(library.read().find(ra.id)->water == WaterRendering::Automatic &&
-           library.importMod(root/"TD",p).water == WaterRendering::Preserve,"Water options leaked or reset.");
+    expect(library.read().find(ra.id)->water == WaterRendering::Enabled &&
+           library.importMod(root/"TD",p).water == WaterRendering::Disabled,"Water options leaked or reset.");
     library.select(td.id);
     std::string id;
-    const auto kept = library.launch(false,id);
+    const auto disabled = library.launch(false,id);
     library.ready();
-    expect(!kept.replaceWaterOverlays(true) && kept.digest == td.digest,
-           "Preserve changed the image policy or save identity.");
-    expect(kept.replaceCloudOverlays(true) && !kept.replaceCloudOverlays(false),
+    expect(disabled.hideWaterModel("WaterReflect",false) && disabled.hideWaterModel("WaterReflect",true) &&
+           !disabled.hideWaterModel("WaterRipples",false) && disabled.digest == td.digest,
+           "Disabling mod water effects must hide the EnvBump plane and keep local effects and save identity.");
+    expect(disabled.replaceCloudOverlays(true) && !disabled.replaceCloudOverlays(false),
            "A water-only catalog entry must default to automatic clouds.");
     const auto duplicate = library.importMod(root/"TD",p,{},{},{},CloudRendering::Preserve);
-    expect(duplicate.id == td.id && duplicate.water == WaterRendering::Preserve &&
+    expect(duplicate.id == td.id && duplicate.water == WaterRendering::Disabled &&
            library.read().find(td.id)->clouds == CloudRendering::Preserve,
            "Reimport failed to save clouds independently.");
     put(root/"TD/Data/INI/Extra.ini","update");
     const auto updated = library.importMod(root/"TD",p,td.id);
-    expect(updated.water == WaterRendering::Preserve && updated.clouds == CloudRendering::Preserve,
+    expect(updated.water == WaterRendering::Disabled && updated.clouds == CloudRendering::Preserve,
            "Mod update reset rendering preferences.");
     library.select(ra.id);
     startTestProfile(user);
     menuReady();
     expect(current().replaceWaterOverlays(true) && !current().replaceWaterOverlays(false),
-           "Automatic must follow the active water renderer.");
+           "Only Modern Water should replace Redux water by default.");
     expect(current().replaceCloudOverlays(true) && !current().replaceCloudOverlays(false),
            "Automatic clouds must follow Modern graphics.");
     expect(!isReduxWaterOverlay("BLOOMBOX"),"Mistook a cloud for a water overlay.");
     manager().select(ra.id,{},{},CloudRendering::Preserve);
     expect(current().replaceWaterOverlays(true) && !current().replaceCloudOverlays(true) &&
            current().digest == ra.digest && library.read().find(ra.id)->clouds == CloudRendering::Preserve &&
-           library.read().find(ra.id)->water == WaterRendering::Automatic,
+           library.read().find(ra.id)->water == WaterRendering::Enabled,
            "Live cloud preference changed water or save identity.");
-    manager().select(ra.id,{},WaterRendering::Preserve,CloudRendering::Automatic);
-    expect(!current().replaceWaterOverlays(true) && current().replaceCloudOverlays(true) && current().digest == ra.digest &&
-           library.read().find(ra.id)->water == WaterRendering::Preserve,"Live water preference was lost.");
-    manager().select(td.id,{},WaterRendering::Automatic);
-    expect(!current().replaceWaterOverlays(true) && current().replaceCloudOverlays(true),
+    manager().select(ra.id,{},WaterRendering::Disabled,CloudRendering::Automatic);
+    expect(current().replaceWaterOverlays(true) && current().hideWaterModel("OCNWATRREF_H",false) &&
+           current().replaceCloudOverlays(true) && current().digest == ra.digest &&
+           library.read().find(ra.id)->water == WaterRendering::Disabled,"Live water preference was lost.");
+    manager().select(td.id,{},WaterRendering::Enabled);
+    expect(current().water == WaterRendering::Disabled && current().replaceCloudOverlays(true),
            "A pending mod selection affected the running mod.");
     startTestProfile(user);
     menuReady();
-    expect(current().replaceWaterOverlays(true) && !current().replaceCloudOverlays(true) &&
+    expect(current().hideWaterModel("WaterReflect",true) && !current().hideWaterModel("WaterReflect",false) &&
+           !current().replaceCloudOverlays(true) &&
            current().digest == updated.digest,"TD Redux did not restore both settings on restart.");
-    manager().select(td.id,{},WaterRendering::DisableReflections);
-    expect(current().replaceWaterOverlays(false) && current().replaceWaterOverlays(true) &&
+    manager().select(td.id,{},WaterRendering::Disabled);
+    expect(current().hideWaterModel("WaterReflect",false) && current().hideWaterModel("WaterReflect",true) &&
            !current().replaceCloudOverlays(true) && current().digest == updated.digest &&
-           library.read().find(ra.id)->water == WaterRendering::Preserve,
+           library.read().find(ra.id)->water == WaterRendering::Disabled,
            "Disabling reflections changed clouds, save identity or another mod.");
     const auto reimported = library.importMod(root/"TD",p);
-    expect(reimported.water == WaterRendering::DisableReflections &&
+    expect(reimported.water == WaterRendering::Disabled &&
            reimported.clouds == CloudRendering::Preserve,"Lost the new preference on reimport.");
     startTestProfile(user);
     menuReady();
-    expect(current().water == WaterRendering::DisableReflections && !current().replaceCloudOverlays(true),
+    expect(current().water == WaterRendering::Disabled && !current().replaceCloudOverlays(true),
            "Failed to reload custom reflection and cloud preferences together.");
 }
 
@@ -2615,6 +2693,15 @@ void filePriority(const fs::path &root)
 
     const auto settings = library.root()/"Mods.ini";
     auto legacy = get(settings);
+    // Old catalogs have separate, positional Preserve choices for water and clouds.
+    put(settings,std::string(legacy).insert(legacy.rfind(" mod")+4," preserve preserve"));
+    const auto migrated = library.read();
+    expect(migrated.find(id)->water == WaterRendering::Enabled && migrated.find(id)->clouds == CloudRendering::Preserve,
+           "Legacy Preserve must enable mod water effects without changing clouds.");
+    library.select(id);
+    expect(get(settings).find(" mod auto preserve\n") != std::string::npos &&
+           library.read().find(id)->water == WaterRendering::Enabled,
+           "Saving legacy water settings displaced the cloud preference.");
     legacy.erase(legacy.rfind(" mod"),4);
     put(settings,legacy);
     expect(library.read().find(id)->priority == FilePriority::Mod,"Legacy catalog lost mod overrides.");
@@ -2755,8 +2842,8 @@ bool realProfileChain(const fs::path &root, const fs::path &fixtures)
     const auto first=library.clone(base.id,"Fixture first",p), second=library.clone(base.id,"Fixture second",p);
     put(library.profile(first.id)/"Options.ini","first independent preferences");
     put(library.profile(second.id)/"Options.ini","second independent preferences");
-    library.select(first.id,FilePriority::Mod,WaterRendering::Preserve,CloudRendering::Preserve);
-    library.select(second.id,FilePriority::Mod,WaterRendering::DisableReflections,CloudRendering::Automatic);
+    library.select(first.id,FilePriority::Mod,WaterRendering::Enabled,CloudRendering::Preserve);
+    library.select(second.id,FilePriority::Mod,WaterRendering::Disabled,CloudRendering::Automatic);
     Manager reopened(library.root(),root/"real-profile-vanilla");
     for (const auto &id:{base.id,first.id,second.id,base.id}) {
         reopened.select(id);
@@ -2769,8 +2856,8 @@ bool realProfileChain(const fs::path &root, const fs::path &fixtures)
     expect(get(reopened.profile(base.id)/"Options.ini")=="fixture preferences" &&
            get(reopened.profile(first.id)/"Options.ini")=="first independent preferences" &&
            get(reopened.profile(second.id)/"Options.ini")=="second independent preferences" &&
-           profiles.find(first.id)->water==WaterRendering::Preserve && profiles.find(first.id)->clouds==CloudRendering::Preserve &&
-           profiles.find(second.id)->water==WaterRendering::DisableReflections && profiles.find(base.id)->water==WaterRendering::Automatic,
+           profiles.find(first.id)->water==WaterRendering::Enabled && profiles.find(first.id)->clouds==CloudRendering::Preserve &&
+           profiles.find(second.id)->water==WaterRendering::Disabled && profiles.find(base.id)->water==WaterRendering::Enabled,
            "Three fresh profile preferences leaked between variants.");
     std::cout<<"THREE_PROFILE_SWITCH PASS independent settings and identical content fingerprint\n";
     PackageRules baseRules; baseRules.digest=base.digest; baseRules.version=base.name;
@@ -3099,6 +3186,7 @@ int main(int argc, char **argv)
             modelCompatibility(temp.path);
             extendedCommands(temp.path);
             reflectionEffects(temp.path);
+            tiledReflections(temp.path);
             reduxCampaigns(temp.path);
             reduxEffects(temp.path);
             filePriority(temp.path);

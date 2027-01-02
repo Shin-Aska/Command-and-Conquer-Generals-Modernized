@@ -34,6 +34,7 @@
 ///////////////////////////////////////////////////////////////////////////////
 
 // USER INCLUDES //////////////////////////////////////////////////////////////
+#include "Common/ModManager.h"
 #include "always.h"
 #include "GameClient/View.h"
 #include "WW3D2/camera.h"
@@ -52,6 +53,7 @@
 #include "Common/GlobalData.h"
 #include "Common/LogicThread.h"
 #include "W3DDevice/GameClient/W3DProjectedShadow.h"
+#include "W3DDevice/GameClient/W3DWater.h"
 #include "WW3D2/statistics.h"
 #include "Common/Debug.h"
 #include "GameLogic/Object.h"
@@ -1709,10 +1711,19 @@ Int W3DProjectedShadowManager::renderShadows(RenderInfoClass & rinfo)
 		W3DShadowTexture *lastShadowDecalTexture=NULL;
 		ShadowType lastShadowType = SHADOW_NONE;
 
+		const auto &mod = Mods::current();
+		const bool filterWater = TheWaterRenderObj &&
+			(TheWaterRenderObj->usesModernMapWater() || mod.water == Mods::WaterRendering::Disabled);
 		for( shadow = m_shadowList; shadow; shadow = shadow->m_next )
 		{		
 			if (shadow->m_isEnabled && !shadow->m_isInvisibleEnabled)
 			{
+				// Visibility_Check clears visibility for replaced water without hiding
+				// the object. Don't let the off-screen caster path restore its shadow.
+				if (filterWater && !shadow->m_robj->Is_Visible() &&
+					TheWaterRenderObj->replacesWaterOverlay(shadow->m_robj, mod))
+					continue;
+
 				if (shadow->m_type & SHADOW_DECAL)
 				{
 					if (lastShadowDecalTexture == NULL)

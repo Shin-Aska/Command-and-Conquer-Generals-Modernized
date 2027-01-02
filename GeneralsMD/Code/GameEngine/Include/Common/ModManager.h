@@ -13,7 +13,7 @@
 namespace Mods {
 namespace fs = std::filesystem;
 enum class FilePriority { Mod, Game };
-enum class WaterRendering { Automatic, Preserve, DisableReflections };
+enum class WaterRendering { Enabled, Disabled };
 enum class CloudRendering { Automatic, Preserve };
 enum class ModFamily {
     Other, Contra, RA3, Reborn, ShockWave, RiseOfTheReds, RedAlertRedux, TiberianDawnRedux,
@@ -25,9 +25,11 @@ enum class ModFamily {
 struct WaterOverlay {
     unsigned layers = 0;
     bool replaceModern = false;
+    bool envBump = false;
     bool hide(WaterRendering mode, bool modern) const {
-        return layers && (mode == WaterRendering::DisableReflections ||
-                          (mode == WaterRendering::Automatic && modern && replaceModern));
+        // Modern Water always replaces overlapping surfaces. The mod setting
+        // controls only identified EnvBump water surfaces in Classic Water.
+        return layers && (modern ? (envBump || replaceModern) : (envBump && mode == WaterRendering::Disabled));
     }
 };
 struct Mod {
@@ -37,7 +39,7 @@ struct Mod {
     const std::string &label() const { return displayName.empty() ? name : displayName; }
     bool installed = true;
     FilePriority priority = FilePriority::Mod;
-    WaterRendering water = WaterRendering::Automatic;
+    WaterRendering water = WaterRendering::Enabled;
     CloudRendering clouds = CloudRendering::Automatic;
 };
 struct Library {
@@ -87,7 +89,7 @@ struct Mount {
     std::map<std::string,std::vector<std::string>> overrides; // winning source first
     size_t entries = 0;
     FilePriority priority = FilePriority::Mod;
-    WaterRendering water = WaterRendering::Automatic;
+    WaterRendering water = WaterRendering::Enabled;
     CloudRendering clouds = CloudRendering::Automatic;
     bool reduxArt = false;
     ModFamily family = ModFamily::Other;
@@ -103,8 +105,7 @@ struct Mount {
     WaterOverlay waterSummary() const;
     bool hideWaterModel(const char *model, bool modern) const;
     bool replaceWaterOverlays(bool modern) const {
-        return reduxArt && (water == WaterRendering::DisableReflections ||
-                            (modern && water == WaterRendering::Automatic));
+        return modern && reduxArt;
     }
     bool replaceCloudOverlays(bool modern) const {
         return modern && reduxArt && clouds == CloudRendering::Automatic;

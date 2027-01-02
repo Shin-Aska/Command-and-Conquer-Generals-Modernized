@@ -322,11 +322,12 @@ NATIVE_OPTIONS_LABEL_LIMIT = 19
 NATIVE_OPTIONS_SITE = "menus/optionsmenuclassic.wnd %s 224px@800x600 %s"
 RALLY_COMBO_SITE = "menus/optionsmenuclassic.wnd ComboBoxRallyPointStyle 224px@800x600 entries"
 
-# OptionsMenuMods.cpp populates these entries at runtime. The shared entry
-# must fit both controls in the loop over water and clouds.
+# OptionsMenuMods.cpp populates these entries at runtime.
 MOD_COMBO_LABELS = {
-    "GUI:ModsWaterKeep": ("control", ("ComboBoxModWater", "ComboBoxModClouds")),
-    "GUI:ModsWaterDisable": ("water", ("ComboBoxModWater",)),
+    "GUI:ModsWaterEnabled": ("water", "ComboBoxModWater"),
+    "GUI:ModsWaterDisabled": ("water", "ComboBoxModWater"),
+    "GUI:ModsCloudAuto": ("clouds", "ComboBoxModClouds"),
+    "GUI:ModsCloudKeep": ("clouds", "ComboBoxModClouds"),
 }
 MOD_COMBO_SITE = "menus/optionsmenuclassic.wnd 334px@800x600 mod rendering combobox"
 
@@ -340,6 +341,7 @@ MEASURED_CONTROLS = {
     "GUI:HDAssetsInviteTextures": (30, "menus/hdassetsmenu.wnd", "InviteTextures", "PUSHBUTTON", 186, 28, "Arial", 10),
     "GUI:ModsRestoreDeleted": (19, "menus/optionsmenuclassic.wnd", "ButtonModRestoreDeleted", "PUSHBUTTON", 188, 28, "Generals", 15),
     "GUI:ModsErase": (39, "menus/optionsmenuclassic.wnd", "CheckModErase", "CHECKBOX", 366, 26, "Arial", 14),
+    "GUI:ModsWater": (17, "menus/optionsmenuclassic.wnd", "GroupHeadingModsWater", "STATICTEXT", 334, 24, "Generals", 15),
 }
 
 
@@ -396,10 +398,10 @@ def catalog_entry_site(key, control, layouts):
 def mod_combo_site(key, path, setter, layouts):
     if key not in MOD_COMBO_LABELS or path != "GameClient/GUI/GUICallbacks/Menus/OptionsMenuMods.cpp":
         return None
-    target, names = MOD_COMBO_LABELS[key]
+    target, name = MOD_COMBO_LABELS[key]
     if not re.match(r"GadgetComboBoxAddEntry\(\s*%s\s*," % target, setter):
         return None
-    return MOD_COMBO_SITE if all(options_combo_matches(layouts, name, 334) for name in names) else None
+    return MOD_COMBO_SITE if options_combo_matches(layouts, name, 334) else None
 
 
 def label_limit(key, sites):
@@ -998,15 +1000,15 @@ def selfcheck(_arguments):
             if label_limit("GUI:RallyPointStyle1", [site]) != LABEL_LIMIT:
                 problems.append("rally entry allowance accepted a narrow drop-down")
             combo.rect = rect
-    # Both drop-downs use the same entry. A narrower one must disqualify it.
-    clouds = options[1].find("ComboBoxModClouds") if options else None
-    if clouds:
-        rect = clouds.rect
-        clouds.place(0, 0, 120, 24)
-        if mod_combo_site("GUI:ModsWaterKeep", "GameClient/GUI/GUICallbacks/Menus/OptionsMenuMods.cpp",
-                          "GadgetComboBoxAddEntry(control,", texts.layouts):
-            problems.append("the shared mod label passed with a narrow cloud drop-down")
-        clouds.rect = rect
+    for key, (target, name) in MOD_COMBO_LABELS.items():
+        combo = options[1].find(name) if options else None
+        if combo:
+            rect = combo.rect
+            combo.place(0, 0, 120, 24)
+            if mod_combo_site(key, "GameClient/GUI/GUICallbacks/Menus/OptionsMenuMods.cpp",
+                              "GadgetComboBoxAddEntry(%s," % target, texts.layouts):
+                problems.append("%s passed with a narrow drop-down" % key)
+            combo.rect = rect
     over = label_problems(texts)
     print("gametext: %d labels exceed their control limits (default %d characters) across English and the translations%s"
           % (len(over), LABEL_LIMIT, "" if LABEL_FAILS else " (reported; LABEL_FAILS makes them fail)"))

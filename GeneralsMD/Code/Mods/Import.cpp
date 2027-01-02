@@ -1090,12 +1090,16 @@ bool modelFile(const std::string &path)
            path.compare(path.size()-4,4,".w3d") == 0 && path.find('/',8) == path.npos;
 }
 
-// Bound optional artwork inspection, including for a catalog preview. A
-// decorative two-triangle surface is normally about 2 KiB.
+// Bound optional artwork inspection, including for a catalog preview.
+// Tiled water can contain hundreds of meshes. Probe its first mesh before
+// reading a large file, with a separate budget from the small quad scan.
 struct ArtScan {
     bool preview;
     unsigned remaining = 4096;
-    static constexpr unsigned maxBytes = 8192;
+    unsigned probes = 8192;
+    size_t surfaceBytes = 64 * 1024 * 1024;
+    static constexpr unsigned smallBytes = 8192;
+    static constexpr unsigned maxBytes = 1024 * 1024;
 
     static const char *wheel(const std::string &path) {
         if (path.size() != 28 || path.compare(0,8,"art/w3d/") || path.compare(24,4,".w3d"))
@@ -1117,10 +1121,18 @@ struct ArtScan {
             }
             return;
         }
-        if (remaining && size && size <= maxBytes) {
+        result.waterModels.erase(model);
+        if (!size || size > maxBytes) return;
+        if (size <= smallBytes) {
+            if (!remaining) return;
             --remaining;
-            result.indexWaterModel(model,read(file,offset,size));
-        } else result.waterModels.erase(model);
+        } else {
+            if (!probes || size > surfaceBytes) return;
+            --probes;
+            if (!waterSurfaceCandidate(file,offset,size)) return;
+            surfaceBytes -= size;
+        }
+        result.indexWaterModel(model,read(file,offset,size));
     }
 };
 

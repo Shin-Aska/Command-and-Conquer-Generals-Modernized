@@ -756,15 +756,13 @@ void RTS3DScene::Visibility_Check(CameraClass * camera)
 	// Cull the decorative planes in both passes without touching their objects
 	// or hidden flags. Keep the mod clouds if the Modern cloud bake failed.
 	const auto &mod = Mods::current();
-	const bool modernWater = TheWaterRenderObj && TheWaterRenderObj->usesModernMapWater();
 	const bool replaceClouds = mod.replaceCloudOverlays(
 		!TheGlobalData->m_classicGraphics && CloudMapTerrainTextureClass::tilesPerRepeat() > 1);
 	const auto replacedOverlay = [=,&mod](RenderObjClass *model) {
 		if (FloodPhysics::replaces(model)) return true;
-		if (modernWater && mod.water != Mods::WaterRendering::Preserve &&
-			TheWaterRenderObj->replacesFordReflection(model)) return true;
 		if (replaceClouds && Mods::isReduxCloudOverlay(model->Get_Name())) return true;
-		return mod.hideWaterModel(model->Get_Name(),modernWater);
+		return TheWaterRenderObj ? TheWaterRenderObj->replacesWaterOverlay(model, mod)
+		                         : mod.hideWaterModel(model->Get_Name(), false);
 	};
 
 	Int currentFrame=0;

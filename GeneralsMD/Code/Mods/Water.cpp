@@ -56,34 +56,59 @@ bool textureFile(View file)
     return dot != file.npos && (file.substr(dot) == ".tga" || file.substr(dot) == ".dds");
 }
 
-bool surfaceQuad(View mesh, const W3dMeshHeader3Struct &header)
+// A tile may be a subdivided grid or a thin box. Require a broad, nearly
+// horizontal footprint for these layouts so a fountain or prop cannot match.
+bool surfaceTile(const W3dMeshHeader3Struct &header)
 {
-    if (header.NumTris != 2 || header.NumVertices < 4 || header.NumVertices > 6 ||
-        !(header.Max.Z >= header.Min.Z && header.Max.Z - header.Min.Z < 0.1f) ||
-        !(header.Max.X > header.Min.X && header.Max.Y > header.Min.Y)) return false;
+    return header.NumTris >= 2 && header.NumVertices >= 4 &&
+           header.Max.X - header.Min.X >= 100.f && header.Max.Y - header.Min.Y >= 100.f &&
+           header.Max.Z >= header.Min.Z && header.Max.Z - header.Min.Z <= 1.f;
+}
+
+bool surfaceGeometry(View mesh, const W3dMeshHeader3Struct &header, bool tile)
+{
+    if (!tile && (header.NumTris != 2 || header.NumVertices < 4 || header.NumVertices > 6 ||
+        !(header.Max.Z >= header.Min.Z && header.Max.Z-header.Min.Z < .1f) ||
+        !(header.Max.X > header.Min.X && header.Max.Y > header.Min.Y))) return false;
     auto vertices = single(mesh,W3D_CHUNK_VERTICES);
-    if (vertices.size() != header.NumVertices * sizeof(W3dVectorStruct)) return false;
-    // Some exporters duplicate the two vertices along the diagonal.
+    if (vertices.size() != size_t(header.NumVertices) * sizeof(W3dVectorStruct)) return false;
     unsigned corners = 0;
     while (!vertices.empty()) {
         W3dVectorStruct v;
         if (!unpack(vertices.substr(0,sizeof(v)),v) ||
-            !(v.Z >= header.Min.Z && v.Z <= header.Max.Z) ||
-            (v.X != header.Min.X && v.X != header.Max.X) ||
-            (v.Y != header.Min.Y && v.Y != header.Max.Y)) return false;
-        corners |= 1u << ((v.X == header.Max.X ? 1 : 0) + (v.Y == header.Max.Y ? 2 : 0));
+            !(v.X >= header.Min.X && v.X <= header.Max.X && v.Y >= header.Min.Y && v.Y <= header.Max.Y &&
+              v.Z >= header.Min.Z && v.Z <= header.Max.Z)) return false;
+        // Quads can duplicate vertices and grids can add interior vertices.
+        // Both must actually reach all four corners of the reported bounds.
+        if ((v.X == header.Min.X || v.X == header.Max.X) && (v.Y == header.Min.Y || v.Y == header.Max.Y))
+            corners |= 1u << ((v.X == header.Max.X ? 1 : 0) + (v.Y == header.Max.Y ? 2 : 0));
+        else if (!tile) return false;
         vertices.remove_prefix(sizeof(v));
     }
     return corners == 15;
 }
 
-WaterOverlay identify(const std::string &name, View bytes)
+bool waterName(const std::string &name)
 {
-    // A surface is a separate flat quad. Never hide part of a ship, building,
-    // or compound model just because it uses a reflection texture.
-    const auto mesh = single(bytes,W3D_CHUNK_MESH);
+    return name.find("water") != name.npos || name.find("ocean") != name.npos;
+}
+
+bool bumpShader(View shaders, View pass)
+{
+    uint32_t id;
+    if (!unpack(single(pass,W3D_CHUNK_SHADER_IDS),id) || id >= shaders.size()/sizeof(W3dShaderStruct)) return false;
+    W3dShaderStruct shader;
+    return unpack(shaders.substr(id*sizeof(shader),sizeof(shader)),shader) &&
+           (shader.PriGradient == W3DSHADER_PRIGRADIENT_BUMPENVMAP ||
+            shader.PriGradient == W3DSHADER_PRIGRADIENT_BUMPENVMAPLUMINANCE);
+}
+
+WaterOverlay identifyMesh(const std::string &name, View mesh, bool tiled)
+{
     W3dMeshHeader3Struct header;
-    if (!unpack(single(mesh,W3D_CHUNK_MESH_HEADER3),header) || !surfaceQuad(mesh,header)) return {};
+    if (!unpack(single(mesh,W3D_CHUNK_MESH_HEADER3),header)) return {};
+    const bool tile = surfaceTile(header);
+    if ((tiled && !tile) || !surfaceGeometry(mesh,header,tile)) return {};
     const auto part = nameOf({header.MeshName,sizeof(header.MeshName)});
     const auto parent = nameOf({header.ContainerName,sizeof(header.ContainerName)});
     if (part.empty() || (parent.empty() ? part : parent) != name) return {};
@@ -93,44 +118,89 @@ WaterOverlay identify(const std::string &name, View bytes)
     W3dMaterialInfoStruct info;
     if (!unpack(single(mesh,W3D_CHUNK_MATERIAL_INFO),info) || !info.PassCount || info.PassCount > 4) return {};
     const auto passes = chunks(mesh,W3D_CHUNK_MATERIAL_PASS);
+    const auto shaders = single(mesh,W3D_CHUNK_SHADERS);
     const auto textures = chunks(single(mesh,W3D_CHUNK_TEXTURES),W3D_CHUNK_TEXTURE);
     const auto materials = chunks(single(mesh,W3D_CHUNK_VERTEX_MATERIALS),W3D_CHUNK_VERTEX_MATERIAL);
     if (passes.size() != info.PassCount || textures.size() != info.TextureCount ||
-        materials.size() != info.VertexMaterialCount) return {};
+        materials.size() != info.VertexMaterialCount ||
+        (!shaders.empty() && shaders.size() != size_t(info.ShaderCount) * sizeof(W3dShaderStruct))) return {};
 
-    WaterOverlay overlay;
-    bool water = false;
-    bool projected = false;
-    for (unsigned i = 0; i < passes.size(); ++i) {
+    bool water = false, projected = false, bumpSurface = false;
+    for (const auto pass : passes) {
         uint32_t material;
         W3dVertexMaterialStruct vertex;
-        if (!unpack(single(passes[i],W3D_CHUNK_VERTEX_MATERIAL_IDS),material) || material >= materials.size() ||
+        if (!unpack(single(pass,W3D_CHUNK_VERTEX_MATERIAL_IDS),material) || material >= materials.size() ||
             !unpack(single(materials[material],W3D_CHUNK_VERTEX_MATERIAL_INFO),vertex)) return {};
-        const auto stages = chunks(passes[i],W3D_CHUNK_TEXTURE_STAGE);
-        if (stages.empty() || stages.size() > 2) return {};
+        const auto stages = chunks(pass,W3D_CHUNK_TEXTURE_STAGE);
+        if (stages.size() > 2) return {};
+        const bool bump = (vertex.Attributes & W3DVERTMAT_STAGE0_MAPPING_MASK) == W3DVERTMAT_STAGE0_MAPPING_BUMPENV;
         std::string texture[2];
         for (unsigned j = 0; j < stages.size(); ++j) {
             uint32_t id;
             if (!unpack(single(stages[j],W3D_CHUNK_TEXTURE_IDS),id) || id >= textures.size()) return {};
             texture[j] = nameOf(single(textures[id],W3D_CHUNK_TEXTURE_NAME));
             if (texture[j].empty()) return {};
-            water |= texture[j].find("water") != std::string::npos || texture[j].find("ocean") != std::string::npos;
+            // Lava and other effects reuse water reflection maps as their
+            // distortion input. That input alone says nothing about the surface.
+            if (j != 0 || !bump || texture[j].find("refl") == std::string::npos)
+                water |= waterName(texture[j]);
         }
-        // A screen-mapped second texture on a bump-mapped water quad covers the
-        // same surface as Modern water. Do not infer that from EnvBump alone:
-        // buildings, lava and waterfalls can use it too.
-        if (stages.size() == 2 &&
-            (vertex.Attributes & W3DVERTMAT_STAGE0_MAPPING_MASK) == W3DVERTMAT_STAGE0_MAPPING_BUMPENV &&
-            (vertex.Attributes & W3DVERTMAT_STAGE1_MAPPING_MASK) == W3DVERTMAT_STAGE1_MAPPING_SCREEN &&
-            textureFile(texture[0]) && textureFile(texture[1]))
+        if (!bump || stages.size() != 2 || !textureFile(texture[0]) || !textureFile(texture[1])) continue;
+
+        // Keep the original screen-quad signature. On a broad surface
+        // the bound shader identifies EnvBump regardless of how the mod
+        // generates coordinates for the second texture (sky, ripples, etc.).
+        const bool bound = bumpShader(shaders,pass);
+        if ((shaders.empty() || bound) &&
+            (vertex.Attributes & W3DVERTMAT_STAGE1_MAPPING_MASK) == W3DVERTMAT_STAGE1_MAPPING_SCREEN)
             projected = true;
+        if (tile && bound) bumpSurface = true;
     }
+    // Sky-only reflections sometimes have no water texture at all. Require
+    // a water surface name as well as the geometry and the bound shader.
+    if (bumpSurface && (water || waterName(name) || name.compare(0,3,"wtr") == 0))
+        return {info.PassCount,true,true};
     if (!water || !(reflection || (projected && passes.size() > 1))) return {};
-    overlay.layers = info.PassCount;
-    overlay.replaceModern = projected || isReduxWaterOverlay(name.c_str());
-    return overlay;
+    return {info.PassCount,projected || isReduxWaterOverlay(name.c_str()),projected};
+}
+
+WaterOverlay identify(const std::string &name, View bytes)
+{
+    const auto meshes = chunks(bytes,W3D_CHUNK_MESH);
+    const bool tiled = meshes.size() > 1;
+    WaterOverlay result;
+    for (const auto mesh : meshes) {
+        // Only a whole decorative surface may be hidden. One reflecting
+        // submesh must never hide a building or a boat that contains it.
+        const auto tile = identifyMesh(name,mesh,tiled);
+        if (!tile.layers || (tiled && !tile.envBump)) return {};
+        if (tile.layers > result.layers) result = tile;
+    }
+    return result;
 }
 } // namespace
+
+bool Package::waterSurfaceCandidate(std::istream &input, uint64_t offset, size_t size)
+{
+    // Skip the hierarchy and animation tables without loading them. Only
+    // the first mesh header is needed to rule out most large models.
+    for (unsigned i=0; i<8 && size >= 8; ++i) {
+        const auto chunk = read(input,offset,(std::min)(size,16+sizeof(W3dMeshHeader3Struct)));
+        const auto type = le32(chunk.data());
+        const size_t length = le32(chunk.data()+4) & 0x7fffffffu;
+        if (length > size-8) return false;
+        if (type == W3D_CHUNK_MESH) {
+            W3dMeshHeader3Struct header;
+            if (length < 8+sizeof(header) || le32(chunk.data()+8) != W3D_CHUNK_MESH_HEADER3 ||
+                le32(chunk.data()+12) != sizeof(header)) return false;
+            std::memcpy(&header,chunk.data()+16,sizeof(header));
+            return surfaceTile(header);
+        }
+        offset += 8+length;
+        size -= 8+length;
+    }
+    return false;
+}
 
 // The Redux wheel exporters lost the final damage suffix in the 16-byte name
 // fields. Give the damaged set its own hierarchy, mesh containers and HLOD.
@@ -197,7 +267,7 @@ WaterOverlay Mount::waterModel(const char *model) const
 
 bool Mount::hideWaterModel(const char *model, bool modern) const
 {
-    if (water == WaterRendering::Preserve || (water == WaterRendering::Automatic && !modern)) return false;
+    if (!modern && water == WaterRendering::Enabled) return false;
     // Retain the known-package fallback for variants outside the bounded art scan.
     if (replaceWaterOverlays(modern) && isReduxWaterOverlay(model)) return true;
     return !waterModels.empty() && waterModel(model).hide(water,modern);
@@ -209,6 +279,7 @@ WaterOverlay Mount::waterSummary() const
     for (const auto &item : waterModels) {
         summary.layers = (std::max)(summary.layers,item.second.layers);
         summary.replaceModern |= item.second.replaceModern;
+        summary.envBump |= item.second.envBump;
     }
     return summary;
 }

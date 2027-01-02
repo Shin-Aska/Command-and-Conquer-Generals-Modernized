@@ -742,14 +742,17 @@ Bool WaterRenderObjClass::hasModernVesselFoam(UnsignedInt objectID) const
 #endif
 }
 
-// The mod's second sun reflection washes out the crossing. Keep the simulation
-// object (and its collision weapons) active. Only cull a matching surface at
-// a ford we actually render, in the normal view and its mirror.
-Bool WaterRenderObjClass::replacesFordReflection(RenderObjClass *model) const
+// The scene, its mirror and projected shadows must agree on which decorative
+// surfaces to hide. Keep their simulation and collision active.
+bool WaterRenderObjClass::replacesWaterOverlay(RenderObjClass *model, const Mods::Mount &mod) const
 {
-#if ZH_MODERN_WATER
-	if (!m_modernFordsReady || !m_trapezoidWaterPixelShader || !m_riverWaterPixelShader || !model) return FALSE;
+	if (!model) return false;
+	const bool modern = usesModernMapWater();
 	const char *name = model->Get_Name();
+	if (mod.hideWaterModel(name, modern)) return true;
+#if ZH_MODERN_WATER
+	// Also suppress a second sun reflection at a ford we actually render.
+	if (!modern || !m_modernFordsReady || !m_trapezoidWaterPixelShader || !m_riverWaterPixelShader) return false;
 	if (!name || name[0] != 'W') return FALSE;
 	const int size = WaterFord::ReflectionSize(name);
 	if (!size) return FALSE;
@@ -1280,7 +1283,6 @@ if (WaterScreenReflection::Supported() && m_waterTrackSystem) m_waterTrackSystem
 		enhancedWater && m_modernGameplayForDraw && !m_modernFords.empty() && WaterFftSampling::Enabled(),
 		m_modernMotionFrozen);
 #endif
-	const bool detectDeclaredHulls = modernWater && mod.water!=Mods::WaterRendering::Preserve;
 	for (const Object *object=TheGameLogic->getFirstObject();object;object=object->getNextObject()) {
 		if (object->isDestroyed() || object->getTemplate()->isMapEffectPlane()) continue;
 		// Reused reflection planes can flatten the waves even after being hidden.
@@ -1322,7 +1324,7 @@ if (WaterScreenReflection::Supported() && m_waterTrackSystem) m_waterTrackSystem
 		if (!drawable || drawable->isDrawableEffectivelyHidden() || drawable->getFullyObscuredByShroud()) continue;
 		Real level=0.0f;
 		const bool wet=TheTerrainLogic->isUnderwater(position.x,position.y,&level);
-		if(!wet && !(detectDeclaredHulls && object->isKindOf(KINDOF_BOAT))) continue;
+		if(!wet && !(modernWater && object->isKindOf(KINDOF_BOAT))) continue;
 		ModernWaterObject read={drawable,Vector3(position.x,position.y,position.z),level,{},FALSE};
 		read.boat=object->isKindOf(KINDOF_AIRCRAFT_CARRIER) || object->isKindOf(KINDOF_BOAT);
 		read.vessel=!object->isKindOf(KINDOF_AIRCRAFT) && (read.boat || object->isKindOf(KINDOF_VEHICLE));
@@ -1331,7 +1333,7 @@ if (WaterScreenReflection::Supported() && m_waterTrackSystem) m_waterTrackSystem
 			const char *name=object->getTemplate()->getName().str();
 			if(stockWater) read.effect=WaterFoamParticlePolicy::StockVessel(name);
 			if(read.effect==WaterFoamParticlePolicy::Vessel::Battleship) read.boat=TRUE;
-			const bool vehicle=detectDeclaredHulls && object->isKindOf(KINDOF_VEHICLE) && !object->isEffectivelyDead();
+			const bool vehicle=modernWater && object->isKindOf(KINDOF_VEHICLE) && !object->isEffectivelyDead();
 			const bool floats=read.boat && object->findUpdateModule(floatUpdate)!=NULL;
 			if(!stockWater)
 				read.effect=WaterFoamParticlePolicy::VesselFor(replaceWater,read.boat,

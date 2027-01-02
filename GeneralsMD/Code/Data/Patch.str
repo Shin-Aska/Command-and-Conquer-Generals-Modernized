@@ -1688,7 +1688,7 @@ GUI:SuperweaponsNone
 END
 
 TOOLTIP:Superweapons
-"How many superweapons a player may have standing. Allow: as many as he can pay for. Limit: one, and four for the USA Superweapon General. No: none at all, except the Superweapon General, who keeps one. He is the exception because his superweapons are what he pays for a weaker army with. Under No anyone, computer players too, may still put up one Nuclear Missile silo to buy China's upgrades in. It has no missile: no launch button, no countdown, no announcement."
+"Allow sets no limit. Limit allows one superweapon per player. No Superweapons bans them for everyone, including General Alexander, even with Pro Rules enabled. In this mode, each player can still build one Nuclear Missile Silo for China's upgrades. It cannot fire."
 END
 
 GUI:DayNight
@@ -1772,7 +1772,7 @@ GUI:ProRules
 END
 
 TOOLTIP:ProRules
-"The tournament list. No Particle Cannon or SCUD Storm, except the Superweapon General's one cannon. The Nuclear Missile silo goes up but never fires. No Aurora, no Tactical Nuke MiGs, no demo bike, no suicide bombs, Neutron Shells or Stealth Comanche, and no Carpet Bomb before rank 3. A Microwave Tank cannot freeze a building still going up, nobody builds within 300 of an enemy building, and nobody puts more than two Patriots, Gatling Cannons or Stinger Sites round one group of oil derricks."
+"No Particle Cannons or SCUD Storms. The USA Superweapon General may build one Particle Cannon unless No Superweapons is selected. The Nuclear Missile silo goes up but never fires. No Aurora, no Tactical Nuke MiGs, no demo bike, no suicide bombs, Neutron Shells or Stealth Comanche, and no Carpet Bomb before rank 3. A Microwave Tank cannot freeze a building still going up, nobody builds within 300 of an enemy building, and nobody puts more than two Patriots, Gatling Cannons or Stinger Sites round one group of oil derricks."
 END
 
 GUI:GameSpeed
@@ -3034,19 +3034,15 @@ GUI:ModsPriority
 END
 
 GUI:ModsWater
-"Water rendering"
+"Mod water effects"
 END
 
-GUI:ModsWaterAuto
-"Automatic"
+GUI:ModsWaterEnabled
+"Enabled"
 END
 
-GUI:ModsWaterKeep
-"Preserve mod effects"
-END
-
-GUI:ModsWaterDisable
-"Disable custom reflections"
+GUI:ModsWaterDisabled
+"Disabled"
 END
 
 GUI:ModsWaterBeforeImport
@@ -3073,28 +3069,20 @@ GUI:ModsWaterLayers
 "%d reflection layers detected"
 END
 
-GUI:ModsWaterAutoHelp
-"Keep Classic effects and avoid duplicate reflections on Modern water."
-END
-
-GUI:ModsWaterModernHelp
-"Classic keeps all layers. Modern replaces overlapping reflections."
-END
-
-GUI:ModsWaterUnchanged
-"No known conflicts. Both water styles keep the mod's effects."
-END
-
-GUI:ModsWaterKeepHelp
-"Keep the mod's reflection layers on both Classic and Modern water."
-END
-
-GUI:ModsWaterDisableHelp
-"Hide detected reflection layers on both water styles. Classic keeps ship effects."
+GUI:ModsWaterHelp
+"Controls custom water reflections when using Classic Water. Modern Water is unaffected."
 END
 
 GUI:ModsClouds
 "Cloud rendering"
+END
+
+GUI:ModsCloudAuto
+"Automatic"
+END
+
+GUI:ModsCloudKeep
+"Preserve mod effects"
 END
 
 GUI:ModsCloudAutoHelp

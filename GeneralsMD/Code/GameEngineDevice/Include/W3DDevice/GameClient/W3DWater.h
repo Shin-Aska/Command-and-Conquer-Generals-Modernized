@@ -88,6 +88,7 @@
 class Drawable;
 class MeshModelClass;
 class W3DWaterPathScene;
+namespace Mods { struct Mount; }
 namespace WaterFlood { class Field; }
 namespace WaterReservoir { struct Level; }
 
@@ -211,7 +212,7 @@ public:
 		return !m_reflectionLevelsDiffer;
 	}
 	Bool usesModernMapWater() const { return m_waterType == WATER_TYPE_0_TRANSLUCENT && m_useModernWater; }
-	Bool replacesFordReflection(RenderObjClass *model) const;
+	bool replacesWaterOverlay(RenderObjClass *model, const Mods::Mount &mod) const;
 	Bool isModernWaterMirrorForOwner(UnsignedInt objectID) const; ///< owner's surface foam must not reflect back into the same water plane
 	Bool isModernFullMirror() const; ///< Hybrid and path tracing fallback include terrain and ordinary scene models
 

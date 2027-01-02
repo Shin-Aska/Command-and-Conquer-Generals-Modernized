@@ -440,9 +440,9 @@ Library Manager::read() const
                 if (priority == "game") m.priority = FilePriority::Game;
                 std::string water;
                 if (row >> water) {
-                    if (water == "preserve") m.water = WaterRendering::Preserve;
-                    else if (water == "disable-reflections") m.water = WaterRendering::DisableReflections;
-                    else check(water == "auto", "Invalid water rendering setting.");
+                    // Both legacy "auto" and "preserve" enable the mod's Classic Water effects.
+                    if (water == "disable-reflections") m.water = WaterRendering::Disabled;
+                    else check(water == "auto" || water == "preserve", "Invalid water rendering setting.");
                     std::string clouds;
                     if (row >> clouds) {
                         check(clouds == "auto" || clouds == "preserve", "Invalid cloud rendering setting.");
@@ -484,8 +484,7 @@ void Manager::save(const Library &catalog) const
              << (m.priority == FilePriority::Game ? " game" : " mod");
         // Older catalogs stop at the priority or water field. Keep the
         // water position explicit when only clouds are overridden.
-        if (m.water == WaterRendering::DisableReflections) text << " disable-reflections";
-        else if (m.water == WaterRendering::Preserve) text << " preserve";
+        if (m.water == WaterRendering::Disabled) text << " disable-reflections";
         else if (m.clouds == CloudRendering::Preserve) text << " auto";
         if (m.clouds == CloudRendering::Preserve) text << " preserve";
         text << '\n';
@@ -596,7 +595,7 @@ Mod Manager::importMod(const fs::path &file, Progress &progress, const std::stri
     auto it = std::find_if(catalog.mods.begin(), catalog.mods.end(),[&](const Mod &m){return m.id==next.id;});
     if (it != catalog.mods.end()) { next.displayName = it->displayName; if (it->digest==next.digest) next.ruleStamp=it->ruleStamp; }
     next.priority = priority.value_or(it == catalog.mods.end() ? FilePriority::Mod : it->priority);
-    next.water = water.value_or(it == catalog.mods.end() ? WaterRendering::Automatic : it->water);
+    next.water = water.value_or(it == catalog.mods.end() ? WaterRendering::Enabled : it->water);
     next.clouds = clouds.value_or(it == catalog.mods.end() ? CloudRendering::Automatic : it->clouds);
     auto accepted=rules;
     const bool sameVersion=it!=catalog.mods.end() && it->digest==data.digest;

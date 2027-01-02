@@ -837,23 +837,25 @@ def build_mods_page(page, templates):
     for name, key, x, top, width in (("Library", "ModsLibrary", 40, HEADING_TOP, 366),
                                      ("Priority", "ModsPriority", 426, HEADING_TOP, 180),
                                      ("Water", "ModsWater", 426, 230, 334),
-                                     ("Clouds", "ModsClouds", 426, 330, 334)):
+                                     ("Clouds", "ModsClouds", 426, 334, 334)):
         heading = make_heading(templates, "GroupHeadingMods" + name, "GUI:" + key)
         heading.place(x - TEXT_NUDGE, top, width, ROW_HEIGHT)
         page.children.append(heading)
     page.children.append(make_list(templates, ("ListboxMods", 40, 174, 366, 70), (65, 35)))
-    for name, top in (("Priority", 174), ("Water", 254), ("Clouds", 354)):
+    for name, top in (("Priority", 174), ("Water", 254), ("Clouds", 358)):
         combo = clone(templates[COMBO], _named("ComboBoxMod" + name))
         combo.place(426, top, 334, 24)
-        drop_prop(combo, "TOOLTIPTEXT")
-        count = 3 if name == "Water" else 2
-        combo.set_prop("COMBOBOXDATA", "ISEDITABLE: 0, MAXCHARS: 64, MAXDISPLAY: %d, ASCIIONLY: 0, LETTERSANDNUMBERS: 0" % count)
+        if name == "Water":
+            combo.put_prop("TOOLTIPTEXT", '"GUI:ModsWaterHelp"')
+        else:
+            drop_prop(combo, "TOOLTIPTEXT")
+        combo.set_prop("COMBOBOXDATA", "ISEDITABLE: 0, MAXCHARS: 64, MAXDISPLAY: 2, ASCIIONLY: 0, LETTERSANDNUMBERS: 0")
         page.children.append(combo)
     summary = make_readout(templates[LABEL], "ModsWaterSummary")
-    summary.place(426, 278, 334, 20)
+    summary.place(426, 278, 334, 24)
     page.children.append(summary)
-    for name, rect in (("ModsOrder", (426, 198, 334, 32)), ("ModsWaterHelp", (426, 298, 334, 32)),
-                       ("ModsCloudHelp", (426, 378, 334, 36)),
+    for name, rect in (("ModsOrder", (426, 198, 334, 32)), ("ModsWaterHelp", (426, 302, 334, 32)),
+                       ("ModsCloudHelp", (426, 382, 334, 36)),
                        ("ModsStatus", (38, 426, 722, 36))):
         note = make_note(templates[LABEL], name)
         note.place(*rect)
@@ -1402,8 +1404,8 @@ def selfcheck():
     if water_label and water_label.rect[1] != CONTENT_TOP:
         problems.append("Water Style must be the first setting on Water")
     mod_water, summary = layout.find("ComboBoxModWater"), layout.find("ModsWaterSummary")
-    if not mod_water or "MAXDISPLAY: 3," not in (mod_water.prop("COMBOBOXDATA") or ""):
-        problems.append("Mods must show all three water rendering choices")
+    if not mod_water or "MAXDISPLAY: 2," not in (mod_water.prop("COMBOBOXDATA") or ""):
+        problems.append("Mods must show both Mod water effects choices")
     if not summary or summary not in layout.find("PageMods").children:
         problems.append("Mods must show the water compatibility summary")
     for name in ("Update", "Patch"):

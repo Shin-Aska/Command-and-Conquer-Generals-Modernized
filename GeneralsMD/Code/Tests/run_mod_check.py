@@ -74,6 +74,18 @@ def profile_controls(control, catalog):
     click("TabMods")
     state = wait_until(lambda ui: "TextEntryModName" in ui)
     check_labels(state, ("ButtonModMove", "ButtonModRemove", "ButtonModRestoreDeleted", "ButtonModReclaim"))
+    check_labels(state, ("GroupHeadingModsWater", "ModsWaterSummary", "ModsWaterHelp"))
+    for name, choices in (("ComboBoxModWater", ["Enabled", "Disabled"]),
+                          ("ComboBoxModClouds", ["Automatic", "Preserve mod effects"])):
+        entries = [send("uirow %s%s %d" % (prefix, name, i))["tx"] for i in range(state[name]["rows"])]
+        if entries != choices or state[name]["v"] != 0:
+            raise RuntimeError(("Unexpected mod effect choices or default", name, entries, state[name]))
+    for index in (1, 0):
+        click("ComboBoxModWater")
+        select("ComboBoxModWater", index)
+        state = wait_until(lambda ui: ui["ComboBoxModWater"]["v"] == index)
+        if state["ComboBoxModClouds"]["v"] != 0:
+            raise RuntimeError("Changing mod water effects changed the cloud setting")
     if state["ButtonModMove"]["e"]:
         raise RuntimeError("The running mod can be moved")
     for number in (2, 3):
