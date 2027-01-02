@@ -2884,6 +2884,9 @@ void Locomotor::flyJet(Object* obj, PhysicsBehavior *physics, Real headingError,
 	BodyDamageType bdt = obj->getBodyModule()->getDamageState();
 	const Coord3D *vel = physics->getVelocity();
 	Real speed = sqrt(sqr(vel->x) + sqr(vel->y));
+	// Match the original cruise speed even with banked turns enabled. Sample before
+	// yaw, while the nose still points along this frame's incoming velocity.
+	const Real forwardSpeed = physics->getRetailForwardSpeed2D();
 	const Bool home = isJetTurningHome(obj);
 	Real maxRate = getJetMaxYawRate(bdt, home ? 0.0f : speed);
 
@@ -2903,7 +2906,7 @@ void Locomotor::flyJet(Object* obj, PhysicsBehavior *physics, Real headingError,
 	// return locomotor says "not much braking, so we go supersonic->sluggish slowly"). The airbrake
 	// and the pull of a turn took 480 down to 160 in a second and left it crawling over the target.
 	Bool healthy = IS_CONDITION_BETTER( bdt, TheGlobalData->m_movementPenaltyDamageState );
-	const Bool coasting = speed > (healthy ? m_template->m_maxSpeed : m_template->m_maxSpeedDamaged);
+	const Bool coasting = forwardSpeed > (healthy ? m_template->m_maxSpeed : m_template->m_maxSpeedDamaged);
 
 	Real minSpeed = m_template->m_minSpeed;
 	Real decel = coasting ? getBraking() : getJetBraking(bdt);
@@ -2927,19 +2930,9 @@ void Locomotor::flyJet(Object* obj, PhysicsBehavior *physics, Real headingError,
 			decel = pull;
 	}
 
-	Real newSpeed = speed;
-	if (goalSpeed > speed)
-	{
-		newSpeed += getMaxAcceleration(bdt);
-		if (newSpeed > goalSpeed)
-			newSpeed = goalSpeed;
-	}
-	else
-	{
-		newSpeed -= decel;
-		if (newSpeed < goalSpeed)
-			newSpeed = goalSpeed;
-	}
+	// Only the throttle uses the retail measure. Apply its change to the true
+	// horizontal speed so banking and the turn radius still use physical units.
+	const Real newSpeed = speed + clamp(-decel, goalSpeed - forwardSpeed, getMaxAcceleration(bdt));
 
 	const Coord3D *dir = obj->getUnitDirectionVector2D();
 	Real mass = physics->getMass();
@@ -3858,7 +3851,9 @@ void Locomotor::moveTowardsPositionOther(Object* obj, PhysicsBehavior *physics, 
 		desiredSpeed = maxSpeed;
 
 	Real goalSpeed = desiredSpeed;
-	Real actualSpeed = physics->getForwardSpeed2D();
+	// Zero Hour's wing controller measures less forward speed on a diagonal.
+	// Use that measure for both braking and acceleration on the flight path.
+	Real actualSpeed = m_template->m_appearance == LOCO_WINGS ? physics->getRetailForwardSpeed2D() : physics->getForwardSpeed2D();
 
 	// Locomotion for other things, ie don't know what it is jba :)
 	//

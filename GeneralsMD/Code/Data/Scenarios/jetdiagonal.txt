@@ -1,0 +1,9 @@
+# Twilight Flame, seed 7, USA vs China, -observer -autoskirmish 2 -takeover
+# -gamespeed 100 -fps 30 -enhancedrules 0 -scenario jetdiagonal -maxframes 400
+# A long diagonal bomb run should finish before frame 370. Using the dot
+# product for cruise speed leaves the target alive past frame 430.
+30  spawn   1  ChinaTankBattleMaster  1  3400 1200
+30  spawn   0  AmericaJetAurora       1  1000 3600
+31  attack  0  AmericaJetAurora       1  ChinaTankBattleMaster
+200 tally   1  ChinaTankBattleMaster  1
+370 tally   1  ChinaTankBattleMaster  0

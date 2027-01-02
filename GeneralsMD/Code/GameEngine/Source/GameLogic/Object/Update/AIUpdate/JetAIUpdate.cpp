@@ -2573,8 +2573,10 @@ UpdateSleepTime JetAIUpdate::update()
 			m_mostRecentCommand.reconstitute(parms);
 			setFlag(HAS_PENDING_COMMAND, false);
 
-
- 			aiDoCommand(&parms);
+			// The target may have been destroyed while we were rearming.
+			if ((parms.m_cmd != AICMD_ATTACK_OBJECT && parms.m_cmd != AICMD_FORCE_ATTACK_OBJECT) ||
+					(parms.m_obj && !parms.m_obj->isEffectivelyDead()))
+				aiDoCommand(&parms);
 		}
 		else if (m_returnToBaseFrame != 0 && now >= m_returnToBaseFrame && getFlag(ALLOW_AIR_LOCO))
 		{
@@ -3138,7 +3140,38 @@ void JetAIUpdate::aiDoCommand(const AICommandParms* parms)
 		getStateMachine()->setState( RETURNING_FOR_LANDING );
 		return;
 	}
-	else if (!getFlag(ALLOW_AIR_LOCO))
+
+	// Hold new combat orders while empty, including the flight home and the
+	// idle tick between attempts at a busy runway. A loaded jet can still
+	// turn back immediately. Only an order received empty waits for rearm.
+	switch (parms->m_cmd)
+	{
+		case AICMD_ATTACKMOVE_TO_POSITION:
+		case AICMD_ATTACK_AREA:
+		case AICMD_ATTACK_OBJECT:
+		case AICMD_ATTACK_POSITION:
+		case AICMD_ATTACK_TEAM:
+		case AICMD_FORCE_ATTACK_OBJECT:
+		case AICMD_GUARD_AREA:
+		case AICMD_GUARD_OBJECT:
+		case AICMD_GUARD_POSITION:
+		case AICMD_GUARD_RETALIATE:
+		case AICMD_HUNT:
+			if (isOutOfSpecialReloadAmmo())
+			{
+				setFlag(HAS_PENDING_COMMAND, true);
+				// Idle jets already return in update(). Let an active jet use the
+				// same reload transition as a guard without restarting a landing.
+				if (getFlag(ALLOW_AIR_LOCO) && !isGoingHomeOnItsOwn() && !AIUpdateInterface::isIdle())
+					setFlag(ALLOW_INTERRUPT_AND_RESUME_OF_CUR_STATE_FOR_RELOAD, true);
+				return;
+			}
+			break;
+		default:
+			break;
+	}
+
+	if (!getFlag(ALLOW_AIR_LOCO))
 	{
 		switch (parms->m_cmd)
 		{
@@ -3147,27 +3180,6 @@ void JetAIUpdate::aiDoCommand(const AICommandParms* parms)
 			case AICMD_FOLLOW_EXITPRODUCTION_PATH:
 				// don't need (or want) to take off for these
 				break;
-
-			/* A jet parked with no ammo used to take off the moment it was given an attack order, fly
-				 to the target, find it had nothing to shoot with and fly home again.  Hold the order
-				 instead: it is carried out when the rearming finishes, which is what the player meant. */
-			case AICMD_ATTACKMOVE_TO_POSITION:
-			case AICMD_ATTACK_AREA:
-			case AICMD_ATTACK_OBJECT:
-			case AICMD_ATTACK_POSITION:
-			case AICMD_ATTACK_TEAM:
-			case AICMD_FORCE_ATTACK_OBJECT:
-			case AICMD_GUARD_AREA:
-			case AICMD_GUARD_OBJECT:
-			case AICMD_GUARD_POSITION:
-			case AICMD_GUARD_RETALIATE:
-			case AICMD_HUNT:
-				if (isOutOfSpecialReloadAmmo())
-				{
-					setFlag(HAS_PENDING_COMMAND, true);
-					return;
-				}
-				// falls through
 
 			case AICMD_ENTER:
 			case AICMD_GET_REPAIRED:

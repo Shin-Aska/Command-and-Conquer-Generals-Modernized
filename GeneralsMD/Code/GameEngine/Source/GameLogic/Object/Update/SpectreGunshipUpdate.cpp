@@ -216,6 +216,9 @@ Bool SpectreGunshipUpdate::initiateIntentToDoSpecialPower(const SpecialPowerTemp
 		setLogicalStatus( GUNSHIP_STATUS_INSERTING );
 	}
 
+  // The guns can start slewing before the first periodic target check.
+  // Start at the call point so they don't drift towards the map origin.
+  m_positionToShootAt = m_overrideTargetDestination;
 
   Object * gunShip = getObject();
 
@@ -566,35 +569,24 @@ UpdateSleepTime SpectreGunshipUpdate::update()
             
 
 
-            // EA kept this wide acquire from human players so the gunship needed babysitting, which
-            // left it hosing the empty reticle while enemies stood beside it. Everyone gets it now.
+            // Only computer-controlled Spectres search beyond the reticle.
+            // A player's guns stay on the requested ground point if no object qualifies.
+            if ( !validTargetObject && gunship->getControllingPlayer()->getPlayerType() != PLAYER_HUMAN )
             {
-              if ( ! validTargetObject )
+              ObjectIterator *area = ThePartitionManager->iterateObjectsInRange( &m_initialTargetPosition,
+                  data->m_attackAreaRadius, FROM_BOUNDINGSPHERE_2D, filters, ITER_SORTED_NEAR_TO_FAR );
+              MemoryPoolObjectHolder areaHolder(area);
+              for (Object *enemy = area->first(); enemy; enemy = area->next())
               {
-                // set a flag to start the targeting decal fading, since there is nothing to kill there
-                // THIS WILL FIND A VALID TARGET ANYWHERE INSIDE THE TARGETING AREA (THE BIG CIRCLE)
-	              ObjectIterator *iter = ThePartitionManager->iterateObjectsInRange(&m_initialTargetPosition, 
-                  data->m_attackAreaRadius, 
-                  FROM_BOUNDINGSPHERE_2D, 
-                  filters, 
-                  ITER_SORTED_NEAR_TO_FAR);
-	              MemoryPoolObjectHolder holder(iter);
-	              for (Object *theEnemy = iter->first(); theEnemy; theEnemy = iter->next()) 
-	              {
-                  if ( theEnemy && isFairDistanceFromShip( theEnemy ) )
-                  {
-                    // WE GOT A HIT!!!! SHOOT HIM!
-                    validTargetObject = theEnemy;
-                    m_positionToShootAt = *validTargetObject->getPosition();
-
-                    break;
-                  }
-	              }	
+                if ( isFairDistanceFromShip( enemy ) )
+                {
+                  validTargetObject = enemy;
+                  m_positionToShootAt = *enemy->getPosition();
+                  break;
+                }
               }
             }
 
-
-            
             //lets keep a constant barrage of gattling bullets on the current aim location
 				    if( gattlingAI )
 				    {

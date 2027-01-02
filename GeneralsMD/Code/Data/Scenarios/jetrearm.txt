@@ -1,0 +1,16 @@
+# Golden Oasis, seed 7, USA vs China, -observer -autoskirmish 2 -takeover
+# -gamespeed 100 -fps 30 -enhancedrules 0 -scenario jetrearm -maxframes 3000
+# The second order reaches an empty bomber flying home from the Overlord.
+# It must land, reload and attack the Battlemaster without another order.
+30   spawn    0  AmericaAirfield       1  2520 3370
+30   spawn    0  AmericaStrategyCenter 1  2320 3370
+30   spawn    0  AmericaPowerPlant     1  1950 3380
+30   spawn    1  ChinaTankOverlord     1  2520 1500
+30   spawn    1  ChinaTankBattleMaster 1  2520 2150
+31   health   1  ChinaTankOverlord     25
+40   produce  0  AmericaAirfield       AmericaJetAurora 1
+1100 attack   0  AmericaJetAurora      1  ChinaTankOverlord
+1530 attack   0  AmericaJetAurora      1  ChinaTankBattleMaster
+1700 tally    1  ChinaTankOverlord     0
+1700 tally    1  ChinaTankBattleMaster 1
+2950 tally    1  ChinaTankBattleMaster 0

@@ -1,0 +1,12 @@
+# Golden Oasis, seed 7, USA vs China, -observer -autoskirmish 2 -takeover
+# -gamespeed 100 -fps 30 -enhancedrules 0 -scenario spectre_focus -maxframes 1050
+# Aim at the SCUD Storm at half health. When the orbit brings the ship too close for an
+# object lock, fire at that point. The tanks across the circle must survive.
+30   spawn  1  GC_Chem_GLAScudStorm       1  2520 1080
+30   spawn  1  ChinaTankBattleMaster      4  2300 1080 30
+31   health 1  GC_Chem_GLAScudStorm       50
+40   power  0  AmericaCommandCenter       2410 1080 SuperweaponSpectreGunship
+120  reaim  0  AmericaJetSpectreGunship   2520 1080
+570  reaim  0  AmericaJetSpectreGunship   2520 1080
+1030 tally  1  GC_Chem_GLAScudStorm       0
+1030 tally  1  ChinaTankBattleMaster      4
