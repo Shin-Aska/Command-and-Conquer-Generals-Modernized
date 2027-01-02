@@ -384,7 +384,7 @@ void W3DSnowManager::updateWeather(void)
 		for (Int i=0;i<WEATHER_LAYER_COUNT;++i) REF_PTR_RELEASE(m_weatherTextures[i]);
 	}
     const Bool active=m_isVisible && map!=NULL;
-    const WeatherParticleMath::Presentation sample=WeatherParticleMath::sample(m_weatherTime);
+    const WeatherParticleMath::Presentation sample=WeatherParticleMath::sample(m_weatherTime,m_weatherRainSeed);
     const Real gust=kind==WEATHER_KIND_NONE ? 1.0f : sample.gust;
     const Real intensity=kind==WEATHER_KIND_NONE ? 1.0f : sample.intensity;
     if (!active) clearWeatherMotion();
@@ -398,7 +398,7 @@ void W3DSnowManager::updateWeather(void)
     for (Int i=0;i<WEATHER_LAYER_COUNT;++i) {
         const WeatherLayer &layer=WEATHER_LAYERS[kind][i];
         if (!layer.texture) continue;
-        m_weatherMotion[i].advance(dt,wind.x,wind.y,layer.along,layer.down,getWeatherGust());
+        m_weatherMotion[i].advance(dt,wind.x,wind.y,layer.along,layer.down,getWeatherGust(),kind==WEATHER_KIND_SAND);
     }
 }
 
@@ -566,6 +566,9 @@ void W3DSnowManager::drawWeatherLayer(RenderInfoClass &rinfo, Int layerIndex, Re
 	const Matrix3D &eyeFrame = camera.Get_Transform();
 	Vector3 axis;
 	Vector3 side;
+	const bool sand=m_weatherKind==WEATHER_KIND_SAND;
+	const Real gust=getWeatherGust();
+	const Real dust=sand ? min(1.f, gust) : 1.f;
 	if (layer.facesCamera)
 	{
 		axis = eyeFrame.Get_Y_Vector() * -1.0f;
@@ -573,12 +576,14 @@ void W3DSnowManager::drawWeatherLayer(RenderInfoClass &rinfo, Int layerIndex, Re
 	}
 	else
 	{
-		axis.Set(wind.x * layer.along*getWeatherGust(), wind.y * layer.along*getWeatherGust(), -layer.down);
+		axis.Set(wind.x * layer.along*gust, wind.y * layer.along*gust,
+			-layer.down*WeatherParticleMath::fallRate(gust,sand));
 		axis.Normalize();
 		Vector3::Cross_Product(eyeFrame.Get_Z_Vector(), axis, &side);
 		side.Normalize();
 	}
-	axis *= layer.length * 0.5f;
+	// A gentle breeze lifts less sand and leaves shorter streaks.
+	axis *= layer.length * 0.5f * (layer.facesCamera ? 1.f : std::sqrt(dust));
 	side *= layer.width * 0.5f;
 	const Vector3 corners[4] = { -axis - side, axis - side, axis + side, -axis + side };
 	static const Real CORNER_U[4] = { 0.0f, 0.0f, 1.0f, 1.0f };
@@ -633,18 +638,18 @@ void W3DSnowManager::drawWeatherLayer(RenderInfoClass &rinfo, Int layerIndex, Re
 				++written;
 				const Real phase = drop.phase + fallen;
 				Real z = top - (phase - (Int)phase) * depth;
-                if (m_weatherKind==WEATHER_KIND_SAND && layerIndex==2)
+                if (sand && layerIndex==2)
                     z=TheTerrainRenderObject->getHeightMapHeight(x,y,NULL)+10.0f+(1.0f-(phase-(Int)phase))*20.0f;
 				Real density=WWMath::Clamp((m_weatherParticleDensity-weatherSeed(dropIndex+913U))*8.0f,0.0f,1.0f)
                     *m_weatherRainEnvelope;
-                const Real scale=drop.size*(0.94f+0.06f*getWeatherGust());
-                if (m_weatherKind==WEATHER_KIND_SAND) {
+                const Real scale=drop.size*(0.94f+0.06f*gust);
+                if (sand) {
                     Real minX=x,maxX=x,minY=y,maxY=y;
                     for (Int corner=0;corner<4;++corner) {
                         const Real px=x+corners[corner].X*scale,py=y+corners[corner].Y*scale;
                         minX=min(minX,px); maxX=max(maxX,px); minY=min(minY,py); maxY=max(maxY,py);
                     }
-                    density*=weatherDustFootprintFade(minX,minY,maxX,maxY);
+                    density*=dust*weatherDustFootprintFade(minX,minY,maxX,maxY);
                 }
                 const UnsignedInt dropColour=(cardColour&0x00ffffffU) | (UnsignedInt((cardColour>>24)*density)<<24);
                 for (Int corner = 0; corner < 4; ++corner)

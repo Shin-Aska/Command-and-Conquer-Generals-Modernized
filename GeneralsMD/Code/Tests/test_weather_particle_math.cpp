@@ -45,9 +45,60 @@ static void testTreeWind()
         "non-tree scenery cannot make a mod appear stationary");
 }
 
+static void testWindHistory()
+{
+    using namespace WeatherParticleMath;
+    constexpr std::uint32_t seed=0x47d815c9U;
+    const Presentation start=sample(0,seed);
+    expect(sample(-1,seed).gust==start.gust &&
+        sample(std::numeric_limits<double>::quiet_NaN(),seed).gust==start.gust,
+        "bad clocks use the finite opening sample");
+    int calmTicks=0, quietSpells=0, gustTicks=0, different=0, quietRun=0, longest=0;
+    float prior=start.gust;
+    for (int frame=1;frame<=30*600;++frame) {
+        const double t=frame/30.0;
+        const Presentation a=sample(t,seed), b=sample(t,seed+1);
+        const Presentation repeat=sample(t,seed);
+        expect(a.gust==repeat.gust && a.intensity==b.intensity,
+            "random access and different matches cannot perturb precipitation density");
+        expect(std::fabs(a.gust-prior)<.03f,"no gust jump at a weather event boundary");
+        if (std::fabs(a.gust-b.gust)>.05f) ++different;
+        if (a.gust<.18f) {
+            if (!quietRun) ++quietSpells;
+            ++calmTicks; ++quietRun;
+            if (quietRun>longest) longest=quietRun;
+        } else quietRun=0;
+        if (a.gust>1.04f) ++gustTicks;
+        prior=a.gust;
+    }
+    expect(quietSpells>=9 && quietSpells<=18 && longest>60 && longest<30*10 &&
+        calmTicks>30*24 && calmTicks<30*120,"calms are occasional and last for several seconds");
+    expect(gustTicks>30*20 && different>9000,"matches have distinct wind histories with repeated stronger gusts");
+
+    // For a long match at quarter speed, the offset grows much larger
+    // than the per-frame movement. Leaves must not jitter or run backwards.
+    WeatherBreezeMath::VegetationWind light;
+    constexpr int frames=2*60*60*30;
+    const float tick=1.f/30.f;
+    for (int f=0;f<=frames;++f)
+        light.update(.25f,1.f,f,tick);
+    expect(std::fabs(frames/30.0+light.leafOffset-1800.0)<.001,
+        "two hours of light wind advance leaves by half an hour");
+
+    Motion sand{}, lightSand{}, rain{};
+    sand.advance(.1f,0.f,-1.f,145,19,1.f,true);
+    lightSand.advance(.1f,0.f,-1.f,145,19,.25f,true);
+    rain.advance(.1f,0.f,-1.f,45,1100,.04f);
+    expect(lightSand.y==sand.y*.25 && lightSand.fall==sand.fall*.25 && lightSand.x==0,
+        "light sand slows on both axes and retains its shallow trajectory");
+    expect(rain.fall>100. && std::fabs(rain.y)<.2,
+        "rain keeps falling when horizontal wind goes quiet");
+}
+
 int main(int argc,char **argv)
 {
     testTreeWind();
+    testWindHistory();
     using namespace WeatherParticleMath;
     WeatherBreezeMath::VegetationWind vegetation;
     const float tick=1.f/30.f;
@@ -148,18 +199,18 @@ int main(int argc,char **argv)
     const double stalled=motion.x;
     motion.advance(10.0f,1,0,130,25,1);
     expect(std::fabs(motion.x-stalled-13.0)<0.001,"a stalled frame has a bounded presentation step");
-    const Presentation left=sample(3599.999),right=sample(3600.001);
+    const Presentation left=sample(3599.999,42),right=sample(3600.001,42);
     expect(std::fabs(left.gust-right.gust)<0.001 && std::fabs(left.intensity-right.intensity)<0.001,
         "gust and density remain continuous across the old one-hour clock boundary");
     motion.reset();
     double seconds=0;
     for (int i=0;i<1000000;++i) {
         seconds+=0.016;
-        const Presentation p=sample(seconds);
+        const Presentation p=sample(seconds,42);
         const double previous=motion.x;
         motion.advance(0.016f,0.6f,-0.8f,145,19,p.gust);
         if (!std::isfinite(motion.x) || !std::isfinite(motion.y) || !std::isfinite(motion.fall)
-            || p.gust<0.65f || p.gust>1.35f || p.intensity<0.75f || p.intensity>1.01f
+            || p.gust<0.04f || p.gust>1.35f || p.intensity<0.75f || p.intensity>1.01f
             || std::fabs(motion.x-previous)>1.9) {
             expect(false,"long-running weather stays finite, bounded and continuous"); break;
         }
@@ -263,9 +314,9 @@ int main(int argc,char **argv)
     while (dryClock<nextPlateau) dryClock+=1.0/60.0;
     expect(rainSpell(dryClock,rainSeed).envelope>0,
         "continuing the selected rain clock traverses the dry break and reaches the next wet spell");
-    const Presentation beforeSchedule=sample(260);
+    const Presentation beforeSchedule=sample(260,rainSeed);
     rainSpell(260,rainSeed);
-    const Presentation afterSchedule=sample(260);
+    const Presentation afterSchedule=sample(260,rainSeed);
     expect(beforeSchedule.gust==afterSchedule.gust && beforeSchedule.intensity==afterSchedule.intensity,
         "rain scheduling cannot alter the sand or snow presentation sample");
     const Point shoreA={0,0,10},shoreB={100,0,10},shoreC={0,100,10};

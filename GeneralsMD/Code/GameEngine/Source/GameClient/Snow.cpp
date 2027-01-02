@@ -31,6 +31,7 @@
 #include "PreRTS.h"	// This must go first in EVERY cpp file int the Game
 #include "Common/LogicThread.h"
 #include "GameClient/Snow.h"
+#include "GameClient/TerrainVisual.h"
 #include "GameClient/View.h"
 #include "GameLogic/ScriptEngine.h"
 #include "GameLogic/GameLogic.h"
@@ -116,8 +117,7 @@ static BreezeInfo s_weatherBreeze;
 
 const BreezeInfo &weatherBreezeInfo(void)
 {
-	return (TheSnowManager != NULL && TheSnowManager->isWeatherOn() && TheSnowManager->isVisible()
-		&& TheSnowManager->getWeatherGust() > 0.0f) ? s_weatherBreeze : TheScriptEngine->getBreezeInfo();
+	return TheSnowManager && TheSnowManager->hasVisualBreeze() ? s_weatherBreeze : TheScriptEngine->getBreezeInfo();
 }
 
 const WeatherBreezeMath::VegetationWind &weatherVegetationWind(void)
@@ -129,24 +129,42 @@ const WeatherBreezeMath::VegetationWind &weatherVegetationWind(void)
 Real weatherLeafSeconds(void)
 {
 	if (!TheGameLogic) return 0.f;
-	return (Real)TheGameLogic->getFrame()/LOGICFRAMES_PER_SECOND + weatherVegetationWind().leafOffset;
+	return Real(double(TheGameLogic->getFrame()) / LOGICFRAMES_PER_SECOND + weatherVegetationWind().leafOffset);
 }
 
 // Gusts leave the breeze version alone so plants keep their random factors and phase.
 void SnowManager::setWeatherPresentation(Real gust, Real intensity, Real dt, Real envelope)
 {
 	const Bool active = m_weatherOn && m_isVisible && gust > 0.0f;
-	m_weatherGust = active ? gust : 0.0f;
-	m_weatherIntensity = active ? intensity : 0.0f;
-	m_weatherStormEnvelope = active ? min(max(envelope, 0.0f), 1.0f) : 0.0f;
-	// Unrecognized map emitters keep their original constant breeze.
-	const Real storm = m_weatherKind == WEATHER_KIND_NONE ? 0.f : m_weatherStormEnvelope;
-	m_vegetationWind.update(m_weatherGust, storm, storm > 0.f && TheGameLogic ? TheGameLogic->getFrame() : 0,
+	// Sample once for every wind consumer. A light map still gets its gentle
+	// script breeze when the Weather option or a map's emitter is switched off.
+	const Bool light = TheGlobalData && !TheGlobalData->m_classicGraphics && TheTerrainVisual &&
+		TheTerrainVisual->treeWind().lightBreeze();
+	const Real scale = light ? .25f : 1.f;
+	m_weatherGust = active ? gust * scale : 0.f;
+	// Sand haze and wind ambience settle along with the airborne dust.
+	// The amount of rain and snow is independent of horizontal drift.
+	m_weatherIntensity = active ? intensity : 0.f;
+	if (m_weatherKind == WEATHER_KIND_SAND)
+		m_weatherIntensity *= min(1.f, m_weatherGust);
+	m_weatherStormEnvelope = active ? min(max(envelope, 0.f), 1.f) : 0.f;
+	// On temperate maps wind can rise and fall between showers. Only
+	// precipitation, its added bend and the storm period fade with rain.
+	const Real windEnvelope = m_weatherKind == WEATHER_KIND_NONE ? 0.f :
+		(m_weatherKind == WEATHER_KIND_RAIN && active ? 1.f : m_weatherStormEnvelope);
+	m_vegetationWind.update(m_weatherGust, windEnvelope, windEnvelope > 0.f && TheGameLogic ? TheGameLogic->getFrame() : 0,
 		SECONDS_PER_LOGICFRAME_REAL);
-	if (active)
+	m_hasVisualBreeze = (active || light) && TheScriptEngine;
+	if (m_hasVisualBreeze)
 	{
 		static const Real STRENGTHS[WEATHER_KIND_COUNT] = { 0.5f, 0.8f, 1.0f, 0.35f };
-		setWeatherWind(STRENGTHS[m_weatherKind] * gust * intensity);
+		// The script is the whole breeze between showers, so its angle
+		// follows the gust. When weather adds bend, preserve the authored
+		// contribution except below the old gust range, where it hides lulls.
+		Real scriptWind = active ? min(1.f, gust / .65f) : 1.f;
+		if (active && m_weatherKind == WEATHER_KIND_RAIN)
+			scriptWind = gust + (scriptWind - gust) * m_weatherStormEnvelope;
+		setWeatherWind(STRENGTHS[m_weatherKind] * m_weatherGust * intensity, scale * scriptWind);
 	}
 	else
 		m_weatherWind.zero();
@@ -224,19 +242,26 @@ void SnowManager::updateWeatherAmbience(Real dt)
 	m_weatherAmbientHandle = TheAudio->addAudioEvent(&sound);
 }
 
-void SnowManager::setWeatherWind(Real strength)
+void SnowManager::setWeatherWind(Real strength, Real breezeScale)
 {
 	const BreezeInfo &script = TheScriptEngine->getBreezeInfo();
 	s_weatherBreeze = script;
+	s_weatherBreeze.m_intensity *= breezeScale;
+	s_weatherBreeze.m_lean *= breezeScale;
+	if (m_weatherGust == 0.f)
+	{
+		m_weatherWind.zero();
+		return;
+	}
 	if (m_weatherKind == WEATHER_KIND_NONE)
 	{
-		s_weatherBreeze.m_intensity = max(script.m_intensity, WEATHER_SWAY * strength);
-		s_weatherBreeze.m_lean = max(script.m_lean, WEATHER_LEAN * strength);
+		s_weatherBreeze.m_intensity = max(s_weatherBreeze.m_intensity, WEATHER_SWAY * strength);
+		s_weatherBreeze.m_lean = max(s_weatherBreeze.m_lean, WEATHER_LEAN * strength);
 	}
 	else
 	{
-		s_weatherBreeze.m_intensity = WeatherBreezeMath::windAngle(script.m_intensity, WEATHER_SWAY * strength);
-		s_weatherBreeze.m_lean = WeatherBreezeMath::windAngle(script.m_lean, WEATHER_LEAN * strength);
+		s_weatherBreeze.m_intensity = WeatherBreezeMath::windAngle(s_weatherBreeze.m_intensity, WEATHER_SWAY * strength);
+		s_weatherBreeze.m_lean = WeatherBreezeMath::windAngle(s_weatherBreeze.m_lean, WEATHER_LEAN * strength);
 	}
 	s_weatherBreeze.m_breezePeriod = (Short)WeatherBreezeMath::period(script.m_breezePeriod,WEATHER_BREEZE_PERIOD,m_weatherStormEnvelope);
 	// the kind too: a tree buffer outlives its map, and the next map may blow harder
@@ -287,6 +312,7 @@ void SnowManager::reset(void)
 	m_weatherOn = FALSE;
 	m_weatherKind = WEATHER_KIND_NONE;
 	setWeatherPresentation(0.0f, 0.0f, 0.0f);
+	m_hasVisualBreeze = FALSE;
 }
 
 SnowManager::~SnowManager()

@@ -8,13 +8,6 @@ namespace WeatherParticleMath {
 struct Presentation {
     float gust, intensity;
 };
-inline Presentation sample(double seconds)
-{
-    Presentation result;
-    result.gust=1.0f+0.23f*float(std::sin(seconds*0.37))+0.12f*float(std::sin(seconds*0.91+0.7));
-    result.intensity=0.88f+0.10f*float(std::sin(seconds*0.13+0.8))+0.02f*float(std::sin(seconds*0.43));
-    return result;
-}
 inline std::uint32_t hash(std::uint32_t value)
 {
     value^=value>>16; value*=0x7feb352dU; value^=value>>15; value*=0x846ca68bU; value^=value>>16;
@@ -36,6 +29,54 @@ inline float eased(float x)
     if (x>=1) return 1;
     return x*x*(3.0f-2.0f*x);
 }
+// Wrap before converting very long presentation times to a 32-bit index.
+inline std::uint32_t windSlot(double t)
+{
+    return std::uint32_t(std::fmod(std::floor(t),4294967296.0));
+}
+inline float windPulse(float age,float rise,float hold,float fall)
+{
+    return eased(age/rise)*eased((rise+hold+fall-age)/fall);
+}
+// Interpolate between seeded knots so speed and its first derivative
+// agree on both sides of a boundary, even after a seek or a long pause.
+inline float windNoise(double t, std::uint32_t seed)
+{
+    const double step=std::floor(t);
+    const auto i=windSlot(step);
+    const float a=unitSeed(seed+i), b=unitSeed(seed+i+1U);
+    return a+(b-a)*eased(float(t-step));
+}
+
+inline Presentation sample(double seconds, std::uint32_t seed)
+{
+    if (!(seconds>=0.0) || !std::isfinite(seconds)) seconds=0.0;
+    // The match and map set the starting phase. Only the weather clock
+    // advances it. Never draw from the simulation or client random streams.
+    const double t=seconds+600.0*unitSeed(seed^0xb1945a17U);
+    const float breeze=.68f+.20f*windNoise(t/5.5,seed)+.10f*windNoise(t/1.4,seed^0xea976d11U);
+
+    // Each pulse fits within its window even at the latest start and
+    // longest duration. A gust rises quickly and tails off more slowly.
+    const auto push=hash(seed^0x6721ea63U^windSlot(t/8.5));
+    const float gust=(.16f+.21f*unitSeed(push+4U))*windPulse(
+        float(std::fmod(t,8.5))-3.f*unitSeed(push),
+        .9f+.8f*unitSeed(push+1U), 0.f, 1.8f+1.5f*unitSeed(push+3U));
+
+    // Lulls ease in over 3 to 5 seconds, hold, then ease back into whatever
+    // the wind is doing by then. Their timing is independent of gusts.
+    const auto lull=hash(seed^0xf2cb29f3U^windSlot(t/46.0));
+    const float calm=(.88f+.06f*unitSeed(lull+4U))*windPulse(
+        float(std::fmod(t,46.0))-30.f*unitSeed(lull),
+        3.f+2.f*unitSeed(lull+1U), 2.5f+2.5f*unitSeed(lull+2U), 3.f+2.f*unitSeed(lull+3U));
+    // A little residual drift keeps the weather active even at the quietest
+    // point. Rain and snowfall have their own density, independent of wind.
+    Presentation result;
+    result.gust=(breeze+gust)*(1.f-calm);
+    result.intensity=0.88f+0.10f*float(std::sin(seconds*0.13+0.8))+0.02f*float(std::sin(seconds*0.43));
+    return result;
+}
+
 inline RainSpell rainSpell(double seconds,std::uint32_t seed)
 {
     RainSpell result={0,0,0,0,0,0,0};
@@ -61,17 +102,23 @@ inline RainSpell rainSpell(double seconds,std::uint32_t seed)
     result.envelope=enter<leave ? enter : leave;
     return result;
 }
+// Airborne sand travels along the wind, including the shallow downward
+// component. A weak gust must not turn a long sand streak into vertical rain.
+inline float fallRate(float gust, bool sand)
+{
+    return sand ? gust : .92f+.08f*gust;
+}
 struct Motion {
     double x, y, fall;
     void reset() { x=y=fall=0.0; }
-    void advance(float dt, float windX, float windY, float along, float down, float gust)
+    void advance(float dt, float windX, float windY, float along, float down, float gust, bool sand=false)
     {
         if (!std::isfinite(dt) || !std::isfinite(windX) || !std::isfinite(windY)
             || !std::isfinite(gust) || dt<=0.0f) return;
         if (dt>0.1f) dt=0.1f; // a stalled presentation never catches up in one visible jump
         x+=double(windX)*along*gust*dt;
         y+=double(windY)*along*gust*dt;
-        fall+=double(down)*(0.92f+0.08f*gust)*dt;
+        fall+=double(down)*fallRate(gust,sand)*dt;
     }
 };
 inline int contactTrackCount(float dt, float depth, float down)

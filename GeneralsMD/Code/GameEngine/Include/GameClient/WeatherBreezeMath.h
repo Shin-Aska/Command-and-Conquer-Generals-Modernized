@@ -15,7 +15,9 @@ inline float windAngle(float script, float weather)
 struct VegetationWind {
     float rate=1.f;
     float storm=0.f;
-    float leafOffset=0.f;
+    // A sustained light wind can accumulate hours of offset. Keep the
+    // small per-frame changes precise until the final shader sample.
+    double leafOffset=0.0;
     unsigned lastFrame=0;
 
     // Rain can be dry while its weather clock and gusts continue. Use the

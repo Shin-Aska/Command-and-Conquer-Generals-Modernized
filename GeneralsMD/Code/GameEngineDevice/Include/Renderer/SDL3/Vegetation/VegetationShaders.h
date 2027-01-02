@@ -119,9 +119,12 @@ float4 meadowWind(float2 root,float4 ambient,float give) {
     float crest=sin(Breeze.z-.049*along+.47*ridge+.74*sin(.105*crosswind));
     float ripple=sin(2.*Breeze.z-.078*along+.048*crosswind);
     float flex=.135+.092*ridge+(.068+.18*min(.4,Breeze.w))*crest+.028*ripple;
-    float2 bend=ambient.xy*(1.+.18*give)+give*(flex*v+.043*perp*ridge);
+    // The small local waves should settle too. At the usual script
+    // intensity (.055 radians) they already have their full range.
+    float rippleWeight=saturate(Breeze.w*20.);
+    float2 bend=ambient.xy*(1.+.18*give)+give*rippleWeight*(flex*v+.043*perp*ridge);
     float z=sqrt(max(.55,1.-dot(bend,bend)))-1.;
-    return float4(bend,z,ambient.w+give*(.026*crest+.008*ripple));
+    return float4(bend,z,ambient.w+give*rippleWeight*(.026*crest+.008*ripple));
 }
 float4 grassSway(float4 m,float4 wind) {
     // Vertical shortening for the .56 and .80 horizontal tilts.

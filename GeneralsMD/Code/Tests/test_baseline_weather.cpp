@@ -5,6 +5,7 @@
 #include "GameClient/Snow.h"
 #include "GameLogic/ScriptEngine.h"
 #include "W3DDevice/GameClient/W3DSnow.h"
+#include "W3DDevice/GameClient/W3DTerrainVisual.h"
 #include "W3DDevice/GameClient/W3DShaderManager.h"
 #include "Platform/RenderPost.h"
 #include "PosixDevice9.h"
@@ -42,14 +43,21 @@ static void cpu() {
     CHECK(NativePostEnvironmentPolicy::chooseHaze(true,false,true,true,true,true)==NativePostEnvironmentPolicy::Weather);
     CHECK(NativePostEnvironmentPolicy::chooseHaze(true,false,true,true,true,false)==NativePostEnvironmentPolicy::WarmLight);
 }
+class WindTerrain : public W3DTerrainVisual {
+public:
+    void selectLightBreeze() { m_treeWind.resolve(1,{1}); }
+};
 class WeatherFixture : public W3DSnowManager {
 public:
     WeatherFixture(){m_startingHeights=nullptr;m_fullTimePeriod=1;}
     // A custom emitter keeps the original renderer and the Weather option's base wind.
     void sampleCustomMapWind(){setWeatherPresentation(1.0f,1.0f,0.0f);}
-    void sampleSnow(float gust,float envelope) {
-        m_weatherKind=WEATHER_KIND_SNOW;
+    void sampleWind(WeatherKind kind,float gust,float envelope=1.f) {
+        m_weatherKind=kind;
         setWeatherPresentation(gust,.9f*envelope,1.f/30.f,envelope);
+    }
+    void sampleSnow(float gust,float envelope) {
+        sampleWind(WEATHER_KIND_SNOW,gust,envelope);
     }
 };
 static int gpu() {
@@ -112,6 +120,43 @@ static int gpu() {
         CHECK(weatherVegetationWind().rate==1.f && weatherVegetationWind().storm==0.f);
         CHECK(weatherBreezeInfo().m_intensity==breeze.m_intensity && weatherBreezeInfo().m_lean==breeze.m_lean);
         CHECK(weatherBreezeInfo().m_breezePeriod==breeze.m_breezePeriod);
+        // Full and light profiles must agree on the gust shape and heading.
+        // The quarter scale applies once to each horizontal wind input.
+        {
+            WindTerrain terrain;
+            auto *original=TheTerrainVisual;TheTerrainVisual=&terrain;
+            weather.sampleWind(WEATHER_KIND_SAND,1.2f);
+            const auto full=weatherBreezeInfo();
+            const float drift=weather.getWeatherWind().y;
+            weather.sampleWind(WEATHER_KIND_SAND,.06f);
+            CHECK(weatherBreezeInfo().m_intensity<.2f*breeze.m_intensity);
+            CHECK(weatherBreezeInfo().m_lean<.25f*breeze.m_lean);
+            CHECK(weatherBreezeInfo().m_breezeVersion==full.m_breezeVersion);
+            terrain.selectLightBreeze();
+            weather.sampleWind(WEATHER_KIND_SAND,1.2f);
+            CHECK(weather.getWeatherGust()==.3f && std::fabs(weatherVegetationWind().rate-.3f)<1.e-6f);
+            CHECK(weather.getWeatherWind().y==drift*.25f);
+            CHECK(weatherBreezeInfo().m_intensity==full.m_intensity*.25f);
+            CHECK(weatherBreezeInfo().m_lean==full.m_lean*.25f);
+            CHECK(weatherBreezeInfo().m_directionVec.y==-1 && weatherBreezeInfo().m_breezePeriod==full.m_breezePeriod);
+            weather.sampleWind(WEATHER_KIND_RAIN,1.2f);
+            CHECK(weather.getWeatherIntensity()==.9f && weather.getWeatherGust()==.3f);
+            weather.sampleWind(WEATHER_KIND_RAIN,1.2f,0.f);
+            CHECK(weatherBreezeInfo().m_intensity==.3f*breeze.m_intensity);
+            weather.sampleWind(WEATHER_KIND_RAIN,.8f,0.f);
+            CHECK(weatherBreezeInfo().m_intensity==.2f*breeze.m_intensity);
+            weather.sampleWind(WEATHER_KIND_RAIN,.08f,0.f);
+            CHECK(weather.getWeatherIntensity()==0.f && weather.getWeatherWind().y==0.f);
+            CHECK(weatherBreezeInfo().m_breezePeriod==breeze.m_breezePeriod);
+            CHECK(weatherBreezeInfo().m_intensity<.05f*breeze.m_intensity);
+            CHECK(breeze.m_intensity==.055f && breeze.m_lean==.055f);
+            data.m_weatherEffects=FALSE;weather.update();
+            CHECK(weather.getWeatherGust()==0 && weatherBreezeInfo().m_lean==.25f*breeze.m_lean);
+            data.m_classicGraphics=TRUE;weather.update();
+            CHECK(&weatherBreezeInfo()==&script.getBreezeInfo());
+            TheTerrainVisual=original;
+            data.m_classicGraphics=FALSE;data.m_weatherEffects=TRUE;weather.update();
+        }
         weather.sampleSnow(1.25f,1.f);
         // The fork's script visibility hides its gust presentation too, while
         // the stable device capability remains admitted for later restoration.

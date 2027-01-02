@@ -135,7 +135,7 @@ inline Real weatherWrap(Real x, Real origin, Real size)
 	return origin + (along - (Real)floor(along)) * size;
 }
 
-/// The script's breeze, or the Weather option's stronger one while it is on.  Trees read this.
+/// Rendered breeze shared by model trees, batched trees, ground cover and weather particles.
 const BreezeInfo &weatherBreezeInfo(void);
 const WeatherBreezeMath::VegetationWind &weatherVegetationWind(void);
 Real weatherLeafSeconds(void);
@@ -160,6 +160,7 @@ class SnowManager : public SubsystemInterface
 	Bool isVisible(void) const { return m_isVisible; }	///< a script has not hidden the weather.
 	WeatherKind getWeatherKind(void) const { return m_weatherKind; }	///< NONE while the option is off.
 	const Coord3D &getWeatherWind(void) const { return m_weatherWind; }	///< what the option's wind adds to smoke per update.
+	Bool hasVisualBreeze() const { return m_hasVisualBreeze; }
 	Real getWeatherGust(void) const { return m_weatherGust; }
 	Real getWeatherIntensity(void) const { return m_weatherIntensity; }
 	Real getWeatherStormEnvelope(void) const { return m_weatherStormEnvelope; }
@@ -168,7 +169,7 @@ class SnowManager : public SubsystemInterface
 
   protected :
 
-	void setWeatherWind(Real strength);	///< the option's breeze and smoke drift, along the script's breeze direction.
+	void setWeatherWind(Real strength, Real breezeScale);	///< the option's breeze and smoke drift, along the script's breeze direction.
 	void setWeatherPresentation(Real gust, Real intensity, Real dt, Real envelope = 1.0f);	///< render-local sample after kind/visibility/provider selection.
 	void stopWeatherAmbience(void);
 	void updateWeatherAmbience(Real dt);
@@ -176,6 +177,7 @@ class SnowManager : public SubsystemInterface
 	Bool				m_weatherOn;
 	WeatherKind			m_weatherKind;
 	Coord3D				m_weatherWind;
+	Bool m_hasVisualBreeze = FALSE;
 	Real m_weatherGust;
 	Real m_weatherIntensity;
 	Real m_weatherStormEnvelope;

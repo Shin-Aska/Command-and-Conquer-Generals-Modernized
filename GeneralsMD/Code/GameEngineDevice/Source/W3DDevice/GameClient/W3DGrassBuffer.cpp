@@ -1517,13 +1517,6 @@ void W3DGrassBuffer::takeBreezeForDraw(void)
 	}
 	if (TheScriptEngine) {
 		m_breezeForDraw = weatherBreezeInfo();
-		// Keep direction, phase and gust timing in sync. Only soften the
-		// grass and ground cover's private copy, never the map breeze.
-		if (TheTerrainVisual && !TheGlobalData->m_classicGraphics && TheTerrainVisual->treeWind().lightBreeze()) {
-			constexpr float lightBreezeScale = .25f;
-			m_breezeForDraw.m_intensity *= lightBreezeScale;
-			m_breezeForDraw.m_lean *= lightBreezeScale;
-		}
 	}
 	const auto &wind = weatherVegetationWind();
 	m_stormForDraw = wind.storm;
