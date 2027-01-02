@@ -470,7 +470,7 @@ void FlatHeightMapRenderObjClass::Render(RenderInfoClass & rinfo)
 	
 	Int devicePasses;
 	W3DShaderManager::ShaderTypes st;
-	Bool doCloud = TheGlobalData->m_useCloudMap;
+	Bool doCloud = CloudMapTerrainTextureClass::shadowsEnabled();
 
 	Matrix3D tm(Transform);
 	// If there are trees, tell them to draw at the transparent time to draw.

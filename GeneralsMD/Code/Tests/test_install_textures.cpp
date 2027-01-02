@@ -70,6 +70,7 @@
 #include <string>
 #include <vector>
 
+#include "Common/ModManager.h"
 #include "Common/ArchiveFileSystem.h"
 #include "Common/AsciiString.h"
 #include "Common/file.h"
@@ -1005,9 +1006,78 @@ TEST(cloud_tile_uses_the_full_dxt5_source_and_preserves_alpha_while_fading)
 	check(0);
 	cloud->setStrength(.5f);
 	check(8);
+
+	// Change just the active profile's cloud setting. The test factory still
+	// serves the mod tile, while the retail tile comes from Textures.big.
+	const auto user = Mods::fs::path(s_root) / "userdata";
+	const auto input = Mods::fs::path(s_root) / "cloud-mod";
+	Mods::fs::create_directories(input / "Data/INI");
+	std::ofstream(input / "Data/INI/CloudTest.ini") << "; cloud test";
+	Mods::Manager library(user / "generals-modernized", user);
+	Mods::Progress progress;
+	const auto mod = library.importMod(input, progress);
+	library.select(mod.id);
+	Mods::startup(user.string(), false);
+	Mods::menuReady();
+	CHECK(Mods::running() == mod.id);
+	TheWritableGlobalData->m_useCloudMap = TRUE;
+	Mods::manager().select(mod.id, {}, {}, Mods::CloudRendering::Disabled);
+	cloud->synchronizeSource();
+	CHECK(cloud->shadowsEnabled());
+	CHECK_EQ(cloud->tilesPerRepeat(), 1);
+	CHECK_EQ(cloud->Get_Width(), 128);
+	CHECK_EQ(cloud->Get_Height(), 128);
+	CHECK_EQ(cloud->Peek_D3D_Texture()->GetLevelCount(), 8u);
+#if defined(ZH_RENDERER_SDL_GPU)
+	CHECK_EQ(static_cast<PosixTexture9 *>(cloud->Peek_D3D_Texture())->cloudShadowFade, 0.5f);
+#endif
+	Mods::manager().select(mod.id, {}, {}, Mods::CloudRendering::Enabled);
+	cloud->synchronizeSource();
+	check(8);
 	TheWritableGlobalData->m_classicGraphics = FALSE;
 	cloud->synchronizeSource();
 	CHECK_EQ(cloud->tilesPerRepeat(), 16);
+	auto *modern = cloud->Peek_D3D_Texture();
+	Mods::manager().select(mod.id, {}, {}, Mods::CloudRendering::Disabled);
+	cloud->synchronizeSource();
+	CHECK(cloud->Peek_D3D_Texture() == modern);
+	CHECK(cloud->shadowsEnabled());
+
+	// Redux's Modern switch skips the cloud pass, keeping the generated
+	// texture and its fade intact across both profile and global changes.
+	const auto redux = Mods::fs::path(s_root) / "redux-cloud-mod";
+	for (const auto *path : {"Allied/AlliedBuilding.ini", "Soviet/SovietBuilding.ini"}) {
+		const auto marker = redux / "Data/INI/Object" / path;
+		Mods::fs::create_directories(marker.parent_path());
+		std::ofstream(marker) << "; Redux marker";
+	}
+	const auto ra = library.importMod(redux, progress);
+	library.select(ra.id);
+	Mods::startup(user.string(), false);
+	Mods::menuReady();
+	CHECK(Mods::current().reduxArt);
+	cloud->synchronizeSource();
+	CHECK_EQ(cloud->tilesPerRepeat(), 16);
+	CHECK(cloud->shadowsEnabled());
+	modern = cloud->Peek_D3D_Texture();
+	Mods::manager().select(ra.id, {}, {}, Mods::CloudRendering::Disabled);
+	cloud->synchronizeSource();
+	CHECK(!cloud->shadowsEnabled());
+	CHECK(TheGlobalData->m_useCloudMap);
+	CHECK(!Mods::current().hideBloomBox());
+	CHECK(cloud->Peek_D3D_Texture() == modern);
+	TheWritableGlobalData->m_classicGraphics = TRUE;
+	CHECK(cloud->shadowsEnabled());
+	TheWritableGlobalData->m_classicGraphics = FALSE;
+	TheWritableGlobalData->m_useCloudMap = FALSE;
+	Mods::manager().select(ra.id, {}, {}, Mods::CloudRendering::Enabled);
+	cloud->synchronizeSource();
+	CHECK(!cloud->shadowsEnabled());
+	CHECK(!TheGlobalData->m_useCloudMap);
+	TheWritableGlobalData->m_useCloudMap = TRUE;
+	CHECK(cloud->shadowsEnabled());
+	CHECK(cloud->Peek_D3D_Texture() == modern);
+	Mods::startup(user.string(), true);
 #if defined(ZH_RENDERER_SDL_GPU)
 	CHECK_EQ(static_cast<PosixTexture9 *>(cloud->Peek_D3D_Texture())->cloudShadowFade, 0.5f);
 #endif
@@ -1071,6 +1141,29 @@ TEST(cloud_tile_uses_the_full_dxt5_source_and_preserves_alpha_while_fading)
 		fallback->Release_Ref();
 	};
 	neutral(sizeof(dds) - 1); // incomplete final block
+	// GeneralsZH_forGenerals supplies a single DXT3 mip. Check the W3D
+	// file path and both blocks of the actual Classic terrain texture.
+	memcpy(dds + 84, "DXT3", 4);
+	neutral(sizeof(dds) - 1);
+	dds[128] = 0x70;
+	dds[144] = 0x2f;
+	write(sizeof(dds));
+	auto *explicitAlpha = NEW_REF(CloudMapTerrainTextureClass, ());
+	CHECK_EQ(explicitAlpha->Get_Width(), 8);
+	CHECK_EQ(explicitAlpha->Get_Height(), 4);
+	CHECK_EQ(explicitAlpha->Peek_D3D_Texture()->GetLevelCount(), 4u);
+	unsigned char expected[4 * 8 * 4] = {};
+	for (int i = 0; i < 32; ++i) {
+		const bool left = i % 8 < 4;
+		if (!i) expected[0] = expected[1] = 255;
+		expected[4*i+(left ? 2 : 0)] = 255;
+		const unsigned a = (i / 8) * 4 + i % 4;
+		expected[4*i+3] = ((dds[(left ? 128 : 144)+a/2] >> (4*(a%2))) & 15) * 17;
+	}
+	Tally tally;
+	CHECK(compare_level(explicitAlpha->Peek_D3D_Texture(), 0, expected, 32, 4, 32, false, tally));
+	explicitAlpha->Release_Ref();
+	memcpy(dds + 84, "DXT5", 4);
 	dds[28] = 0xff; // excessive mip count
 	neutral(sizeof(dds));
 	dds[28] = 0;

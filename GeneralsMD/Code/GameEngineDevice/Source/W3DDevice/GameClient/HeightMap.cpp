@@ -2301,7 +2301,7 @@ void HeightMapRenderObjClass::Render(RenderInfoClass & rinfo)
 	
 	Int i,j,devicePasses;
 	W3DShaderManager::ShaderTypes st;
-	Bool doCloud = TheGlobalData->m_useCloudMap;
+	Bool doCloud = CloudMapTerrainTextureClass::shadowsEnabled();
 
 	Matrix3D tm(Transform);
 #if 0 // There is some weirdness sometimes with the dx8 static buffers.
@@ -2995,7 +2995,7 @@ void HeightMapRenderObjClass::renderExtraBlendTiles(void)
 
 			W3DShaderManager::ShaderTypes st = W3DShaderManager::ST_ROAD_BASE;
 
-			Bool doCloud = TheGlobalData->m_useCloudMap;
+			Bool doCloud = CloudMapTerrainTextureClass::shadowsEnabled();
 			if (DayNight_nightLookFor(TheGlobalData->m_timeOfDay == TIME_OF_DAY_NIGHT)) {
 				doCloud = false;
 			}

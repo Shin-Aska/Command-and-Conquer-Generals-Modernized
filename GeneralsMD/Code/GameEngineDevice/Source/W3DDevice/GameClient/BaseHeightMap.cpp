@@ -4976,7 +4976,7 @@ void BaseHeightMapRenderObjClass::drawSkirt(RenderInfoClass &rinfo)
 		return;
 
 	// the ground's own base program, the cloud and light maps included, as HeightMapRenderObjClass::Render picks it
-	const Bool doCloud = TheGlobalData->m_useCloudMap && TheGlobalData->m_timeOfDay != TIME_OF_DAY_NIGHT;
+	const Bool doCloud = CloudMapTerrainTextureClass::shadowsEnabled() && TheGlobalData->m_timeOfDay != TIME_OF_DAY_NIGHT;
 	W3DShaderManager::ShaderTypes st = W3DShaderManager::ST_TERRAIN_BASE;
 	if (TheGlobalData->m_useLightMap && doCloud)
 		st = W3DShaderManager::ST_TERRAIN_BASE_NOISE12;
