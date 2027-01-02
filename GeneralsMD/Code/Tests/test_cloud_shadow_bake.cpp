@@ -176,13 +176,34 @@ TEST(cloud_bake_decodes_a_dxt1_block)
 	// The normal W3D path supplies just the compressed level. The base-game
 	// override supplies the entire DDS. Both must produce the same colours.
 	std::vector<unsigned char> level;
-	CHECK(decodeDXT1Blocks(block, 8, 4, 4, level));
+	CHECK(decodeBlocks(block, 8, 4, 4, BlockFormat::DXT1, level));
 	CHECK(level == pixels);
-	CHECK(!decodeDXT1Blocks(block, 7, 4, 4, level));
-	CHECK(!decodeDXT1Blocks(block, 8, 8, 4, level));
-	CHECK(!decodeDXT1Blocks(NULL, 8, 4, 4, level));
+	CHECK(!decodeBlocks(block, 7, 4, 4, BlockFormat::DXT1, level));
+	CHECK(!decodeBlocks(block, 8, 8, 4, BlockFormat::DXT1, level));
+	CHECK(!decodeBlocks(NULL, 8, 4, 4, BlockFormat::DXT1, level));
 	file[87] = '5';
 	CHECK(!decodeDXT1(file, sizeof(file), width, height, pixels));
+}
+
+TEST(cloud_dxt3_keeps_explicit_alpha_and_all_four_colours)
+{
+	// Each row uses all four colour indices, with the lower endpoint first.
+	// DXT1 would make index 3 transparent. DXT3 interpolates it instead.
+	const unsigned char blocks[] = {
+		0x10,0x32,0x54,0x76,0x98,0xba,0xdc,0xfe, 0,0,255,255, 0xe4,0xe4,0xe4,0xe4,
+		0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff, 0,0xf8,0,0, 0,0,0,0
+	};
+	std::vector<unsigned char> pixels;
+	CHECK(!decodeBlocks(blocks, sizeof(blocks)-1, 8, 4, BlockFormat::DXT3, pixels));
+	CHECK(decodeBlocks(blocks, sizeof(blocks), 8, 4, BlockFormat::DXT3, pixels));
+	const unsigned char gray[] = {0,255,85,170};
+	const unsigned char red[] = {0,0,255,255};
+	for (int i = 0; i < 16; ++i) {
+		const size_t offset = (i / 4 * 8 + i % 4) * 4;
+		for (int j = 0; j < 3; ++j) CHECK_EQ(pixels[offset+j],gray[i%4]);
+		CHECK_EQ(pixels[offset+3],i*17);
+		CHECK_MEM(&pixels[offset+16],red,4);
+	}
 }
 
 TEST(cloud_tiles_require_bounded_whole_dxt_blocks)

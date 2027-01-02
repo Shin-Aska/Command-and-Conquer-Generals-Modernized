@@ -32,7 +32,7 @@ def snapshot(root, exclude=None):
             if p.is_file() and exclude not in p.parents}
 
 
-def profile_controls(control, catalog):
+def profile_controls(control, catalog, layered=False):
     """Exercise the actual Options gadgets at the minimum window size."""
     prefix = "OptionsMenu.wnd:"
 
@@ -75,17 +75,56 @@ def profile_controls(control, catalog):
     state = wait_until(lambda ui: "TextEntryModName" in ui)
     check_labels(state, ("ButtonModMove", "ButtonModRemove", "ButtonModRestoreDeleted", "ButtonModReclaim"))
     check_labels(state, ("GroupHeadingModsWater", "ModsWaterSummary", "ModsWaterHelp"))
-    for name, choices in (("ComboBoxModWater", ["Enabled", "Disabled"]),
-                          ("ComboBoxModClouds", ["Automatic", "Preserve mod effects"])):
+    check_labels(state, ("GroupHeadingModsClouds", "ModsCloudSummary", "ModsCloudHelp"))
+    check_labels(state, ("GroupHeadingModsBloomBox", "ModsBloomBoxSummary"))
+    summaries = {
+        "ComboBoxModWater": ("ModsWaterSummary", "No custom reflections detected"),
+        "ComboBoxModClouds": ("ModsCloudSummary", "No custom cloud texture detected"),
+        "ComboBoxModBloomBox": ("ModsBloomBoxSummary", "No compatible BloomBox detected"),
+    }
+
+    def check_unsupported(ui):
+        for name, (summary, text) in summaries.items():
+            if ui[name]["e"] or ui[summary].get("tx") != text:
+                raise RuntimeError(("Unexpected effect on an INI-only mod", name, ui[name], ui[summary]))
+
+    if layered:
+        # The two profiles share their own files. Only Original inherits a cloud tile.
+        for row, title in ((1, "Original"), (2, "Sibling"), (1, "Original")):
+            select("ListboxMods", row)
+            state = wait_until(lambda ui: ui["TextEntryModName"].get("tx") == title and
+                               not ui["ModsCloudSummary"].get("tx", "").startswith("Checking"))
+            if row == 2:
+                check_unsupported(state)
+            elif ([bool(state[name]["e"]) for name in summaries] != [False, True, False] or
+                  state["ModsCloudSummary"].get("tx") != "Custom cloud texture detected"):
+                raise RuntimeError(("Wrong inherited effects", state["ModsCloudSummary"]))
+        send("quit")
+        return
+
+    check_unsupported(state)
+    check_labels(state, ("ModsStatus",))
+    if not all(text in state["ModsStatus"]["tx"] for text in ("main menu", "Accept", "next match")):
+        raise RuntimeError(("Missing instructions for active mod effects", state["ModsStatus"]))
+    # Vanilla also supplies the preferences for a new import.
+    select("ListboxMods", 0)
+    effects = tuple(summaries)
+    state = wait_until(lambda ui: all(ui[name]["e"] for name in effects))
+    for name in effects:
         entries = [send("uirow %s%s %d" % (prefix, name, i))["tx"] for i in range(state[name]["rows"])]
-        if entries != choices or state[name]["v"] != 0:
+        if entries != ["Enabled", "Disabled"] or state[name]["v"] != 0:
             raise RuntimeError(("Unexpected mod effect choices or default", name, entries, state[name]))
     for index in (1, 0):
-        click("ComboBoxModWater")
-        select("ComboBoxModWater", index)
-        state = wait_until(lambda ui: ui["ComboBoxModWater"]["v"] == index)
-        if state["ComboBoxModClouds"]["v"] != 0:
-            raise RuntimeError("Changing mod water effects changed the cloud setting")
+        for name in effects:
+            previous = {other: state[other]["v"] for other in effects if other != name}
+            click(name)
+            select(name, index)
+            state = wait_until(lambda ui: ui[name]["v"] == index)
+            if any(state[other]["v"] != value for other, value in previous.items()):
+                raise RuntimeError(("Mod effects changed together", name, previous))
+    select("ListboxMods", 1)
+    state = wait_until(lambda ui: ui["TextEntryModName"].get("tx") == "Original")
+    check_unsupported(state)
     if state["ButtonModMove"]["e"]:
         raise RuntimeError("The running mod can be moved")
     for number in (2, 3):
@@ -96,6 +135,9 @@ def profile_controls(control, catalog):
         state = wait_until(lambda ui: ui["ListboxMods"]["rows"] == number + 1)
         if state["TextEntryModName"].get("tx") != "Original (%d)" % number:
             raise RuntimeError(("Ambiguous default clone name", state["TextEntryModName"]))
+        # The inactive row uses an asynchronous preview instead of the live mount.
+        state = wait_until(lambda ui: not ui["ModsCloudSummary"].get("tx", "").startswith("Checking"))
+        check_unsupported(state)
         move = state["ButtonModMove"]
         if not move["e"] or "MISSING:" in move.get("tx", "") or move["tw"] > move["r"][2]:
             raise RuntimeError(("Move Mod is unavailable for an inactive profile", move))
@@ -115,7 +157,9 @@ def profile_controls(control, catalog):
         click("CheckModErase")
         wait_until(lambda ui: "permanently" in ui["ModsStatus"].get("tx", "").lower())
         click("ButtonModKeep")
-        wait_until(lambda ui: pane in ui and "ListboxModAffected" not in ui)
+        restored = wait_until(lambda ui: pane in ui and "ListboxModAffected" not in ui)
+        if pane == "ComboBoxModPriority":
+            check_unsupported(restored)
         if catalog.read_bytes() != before:
             raise RuntimeError("Canceling removal changed the profile library")
 
@@ -393,10 +437,14 @@ def run_mod_ui(game, manager, overlay, scenario):
         user.mkdir()
         (source / "Data/INI").mkdir(parents=True)
         prepare = [manager, "--prepare-game-test", user, source]
-        if scenario != "profiles":
+        profiles = scenario in ("profiles", "layered")
+        if not profiles:
             write_campaigns(source / "Data/INI/Campaign.ini", scenario)
             if scenario == "campaigns":
                 write_chapter_layout(source / "Window/Menus/ChaptersMenu.wnd")
+        elif scenario == "layered":
+            (source / "Data/INI/ProfileProbe.ini").write_text("; child profile\n")
+            prepare = [manager, "--prepare-effects-test", user, source]
         else:
             (source / "Data/INI/ProfileProbe.ini").write_text("; profile controls\n")
             removed = Path(tmp) / "Removed"
@@ -412,7 +460,7 @@ def run_mod_ui(game, manager, overlay, scenario):
                    "-quickstart", "-noshellmap", "-multiInstance", "-noaudio",
                    "-offscreen", "-win", "-xres", "800", "-yres", "600",
                    "-logPrefix", "profiles%d" % os.getpid()]
-        if scenario == "profiles":
+        if profiles:
             command.append("-optionsmenu")
         with subprocess.Popen(command, cwd=tmp, env=env) as child:
             try:
@@ -426,10 +474,10 @@ def run_mod_ui(game, manager, overlay, scenario):
                 else:
                     raise RuntimeError("Mod UI did not start")
                 with connection:
-                    if scenario != "profiles":
+                    if not profiles:
                         campaign_controls(connection, scenario)
                     else:
-                        profile_controls(connection, user / "generals-modernized/Mods.ini")
+                        profile_controls(connection, user / "generals-modernized/Mods.ini", scenario == "layered")
                 return child.wait(timeout=30)
             finally:
                 if child.poll() is None:
@@ -586,7 +634,7 @@ def run(game, manager, overlay, user, source, roots):
 
 if __name__ == "__main__":
     if sys.argv[4:] in (["--profiles"], ["--campaigns"]):
-        scenarios = ("profiles",) if sys.argv[4] == "--profiles" else (
+        scenarios = ("profiles", "layered") if sys.argv[4] == "--profiles" else (
             "campaigns", "redux", "redux-challenge", "shared-label", "no-challenge")
         for scenario in scenarios:
             result = run_mod_ui(*(Path(x).resolve() for x in sys.argv[1:4]), scenario)

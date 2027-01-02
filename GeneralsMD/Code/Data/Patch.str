@@ -3074,23 +3074,75 @@ GUI:ModsWaterHelp
 END
 
 GUI:ModsClouds
-"Cloud rendering"
+"Mod cloud effects"
 END
 
-GUI:ModsCloudAuto
-"Automatic"
+GUI:ModsCloudEnabled
+"Enabled"
 END
 
-GUI:ModsCloudKeep
-"Preserve mod effects"
+GUI:ModsCloudDisabled
+"Disabled"
 END
 
-GUI:ModsCloudAutoHelp
-"Modern graphics use the game's clouds in RA and TD Redux. Classic keeps the mod's clouds."
+GUI:ModsCloudBeforeImport
+"Cloud texture checked on import"
 END
 
-GUI:ModsCloudKeepHelp
-"Keep the mod's cloud effects in both Modern and Classic graphics."
+GUI:ModsCloudChecking
+"Checking for a cloud texture..."
+END
+
+GUI:ModsCloudUnavailable
+"Cloud texture check unavailable"
+END
+
+GUI:ModsCloudNone
+"No custom cloud texture detected"
+END
+
+GUI:ModsCloudTexture
+"Custom cloud texture detected"
+END
+
+GUI:ModsCloudHelp
+"Off uses stock clouds in Classic. Modern follows the Cloud Shadows setting."
+END
+
+GUI:ModsCloudBloomBoxHelp
+"Off uses stock clouds in Classic and hides cloud shadows in Modern."
+END
+
+GUI:ModsBloomBox
+"BloomBox"
+END
+
+GUI:ModsBloomBoxEnabled
+"Enabled"
+END
+
+GUI:ModsBloomBoxDisabled
+"Disabled"
+END
+
+GUI:ModsBloomBoxBeforeImport
+"BloomBox checked on import"
+END
+
+GUI:ModsBloomBoxChecking
+"Checking for BloomBox..."
+END
+
+GUI:ModsBloomBoxUnavailable
+"BloomBox check unavailable"
+END
+
+GUI:ModsBloomBoxNone
+"No compatible BloomBox detected"
+END
+
+GUI:ModsBloomBoxHelp
+"Brightens land and water on supported maps."
 END
 
 GUI:ModsPreferMod
@@ -3378,7 +3430,7 @@ GUI:ModsUnchanged
 END
 
 GUI:ModsRunningNotice
-"Switch to Vanilla and restart before moving, updating or patching the running mod."
+"Change effects only in the main menu. Press Accept to save them for your next match. Switch to Vanilla and restart to move, update or patch this mod."
 END
 
 GUI:ModsReplace
@@ -3418,7 +3470,7 @@ GUI:ModsOrderReborn
 END
 
 GUI:ModsNotice
-"Choose settings before importing or press Accept to apply them to the selected mod. Saves and replays require the same file priority."
+"Set mod effects in the main menu only. Choose import defaults or press Accept to save changes for your next match. Saves and replays require the same file priority."
 END
 
 GUI:ModsRemoval
@@ -3474,7 +3526,7 @@ GUI:ModsImported
 END
 
 GUI:ModsDisabled
-"Return to the main menu to switch mods."
+"Return to the main menu to switch mods or adjust effects. Press Accept to save changes for your next match."
 END
 
 GUI:ModsBlocked

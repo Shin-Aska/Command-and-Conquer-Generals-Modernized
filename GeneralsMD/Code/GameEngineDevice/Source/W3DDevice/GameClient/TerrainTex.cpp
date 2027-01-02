@@ -1058,13 +1058,19 @@ void AlphaEdgeTextureClass::Apply(unsigned int stage)
 
 Int CloudMapTerrainTextureClass::s_tilesPerRepeat = 1;
 
+bool CloudMapTerrainTextureClass::shadowsEnabled()
+{
+	// Apply the profile preference without changing the global Effects option.
+	return TheGlobalData->m_useCloudMap && Mods::current().allowsCloudShadows(!TheGlobalData->m_classicGraphics);
+}
+
 CloudMapTerrainTextureClass::Source CloudMapTerrainTextureClass::cloudSource()
 {
 	const auto &mod = Mods::current();
 	const bool modern = !TheGlobalData || !TheGlobalData->m_classicGraphics;
-	if (mod.replaceCloudOverlays(modern)) return Source::ModernBase;
-	if (!modern || mod.clouds == Mods::CloudRendering::Preserve) return Source::Tile;
-	return Source::Modern;
+	if (!modern)
+		return mod.clouds == Mods::CloudRendering::Disabled ? Source::ClassicBase : Source::Tile;
+	return mod.controlsModernClouds() ? Source::ModernBase : Source::Modern;
 }
 
 CloudMapTerrainTextureClass::CloudMapTerrainTextureClass(MipCountType mipLevelCount) :
@@ -1096,16 +1102,17 @@ void CloudMapTerrainTextureClass::synchronizeSource()
 }
 
 // Use W3D's file priority and DDS reader. Bake a complete chain from level 0
-// even when the mod supplies only a single DXT5 level.
+// even when the mod supplies only a single level.
 static bool loadCloudTile(int &width, int &height, std::vector<unsigned char> &pixels)
 {
 	DDSFileClass dds("TSCloudMed.dds", 0);
 	const unsigned w = dds.Get_Full_Width(), h = dds.Get_Full_Height();
+	const auto format = dds.Get_Format();
 	if (!dds.Is_Available() || dds.Get_Type() != DDS_TEXTURE || !CloudShadowBake::validTileSize(w, h) ||
-		(dds.Get_Format() != WW3D_FORMAT_DXT1 && dds.Get_Format() != WW3D_FORMAT_DXT5) || !dds.Load())
+		(format != WW3D_FORMAT_DXT1 && format != WW3D_FORMAT_DXT3 && format != WW3D_FORMAT_DXT5) || !dds.Load())
 		return false;
 
-	if (dds.Get_Format() == WW3D_FORMAT_DXT5) {
+	if (format == WW3D_FORMAT_DXT5) {
 		pixels.resize((size_t)w * h * 4);
 		dds.Copy_Level_To_Surface(0, WW3D_FORMAT_A8R8G8B8, w, h, pixels.data(), w * 4);
 		// W3D shifts 565 into the high bits (white becomes 248,252,248).
@@ -1115,8 +1122,12 @@ static bool loadCloudTile(int &width, int &height, std::vector<unsigned char> &p
 			pixels[i + 1] += pixels[i + 1] >> 6;
 			pixels[i + 2] += pixels[i + 2] >> 5;
 		}
-	} else if (!CloudShadowBake::decodeDXT1Blocks(dds.Get_Memory_Pointer(0), dds.Get_Level_Size(0), w, h, pixels)) {
-		return false;
+	} else {
+		// W3D reads the DDS, but its software DXT3 surface conversion is a stub.
+		using CloudShadowBake::BlockFormat;
+		const auto blocks = format == WW3D_FORMAT_DXT3 ? BlockFormat::DXT3 : BlockFormat::DXT1;
+		if (!CloudShadowBake::decodeBlocks(dds.Get_Memory_Pointer(0), dds.Get_Level_Size(0), w, h, blocks, pixels))
+			return false;
 	}
 	width = w;
 	height = h;
@@ -1132,10 +1143,10 @@ void CloudMapTerrainTextureClass::bake(void)
 
 	std::vector<unsigned char> source;
 	int sourceWidth = 0, sourceHeight = 0;
-	// Redux supplies a DXT5 TSCloudMed. The Modern cloud generator uses the
-	// original DXT1 tile for its tint. Read only that member from the base game
-	// so all other textures still follow the selected mod file priority.
-	if (m_source == Source::ModernBase && TheArchiveFileSystem) {
+	// Classic with mod effects disabled uses the original tile directly.
+	// Modern uses its tint alongside BloomBox. Only this texture bypasses file priority.
+	const bool classicBase = m_source == Source::ClassicBase;
+	if ((classicBase || m_source == Source::ModernBase) && TheArchiveFileSystem) {
 		File *base = TheArchiveFileSystem->openBaseGameFile("Art\\Textures\\TSCloudMed.dds", "Textures.big");
 		if (base) {
 			const Int size = base->size();
@@ -1146,7 +1157,8 @@ void CloudMapTerrainTextureClass::bake(void)
 				CloudShadowBake::decodeDXT1(bytes.data(), (size_t)count, sourceWidth, sourceHeight, source);
 		}
 	}
-	const bool loaded = !source.empty() || loadCloudTile(sourceWidth, sourceHeight, source);
+	// A missing retail tile must not re-enable a disabled mod effect.
+	const bool loaded = !source.empty() || (!classicBase && loadCloudTile(sourceWidth, sourceHeight, source));
 	if (!loaded) {
 		DEBUG_LOG(("CLOUDMAP: TSCloudMed.dds missing or unsupported, using white\n"));
 		sourceWidth = sourceHeight = 4;
@@ -1155,7 +1167,7 @@ void CloudMapTerrainTextureClass::bake(void)
 
 	// A 1024-square Redux tile and the procedural bake have the same dimensions
 	// but different UV scale and drift. A tile always spans one retail repeat.
-	const bool generate = loaded && m_source != Source::Tile;
+	const bool generate = loaded && (m_source == Source::Modern || m_source == Source::ModernBase);
 	const Int width = generate ? CloudShadowBake::SIDE : sourceWidth;
 	const Int height = generate ? CloudShadowBake::SIDE : sourceHeight;
 	IDirect3DTexture9 *texture = DX8Wrapper::_Create_DX8_Texture(width, height, WW3D_FORMAT_A8R8G8B8, MipLevelCount);

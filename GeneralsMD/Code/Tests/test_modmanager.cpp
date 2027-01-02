@@ -1087,20 +1087,22 @@ void selectionVerification(const fs::path &root)
     put(root/"verified-a/Data/INI/Value.ini","A");put(root/"verified-b/Data/INI/Value.ini","B");
     const auto a=library.importMod(root/"verified-a",p), b=library.importMod(root/"verified-b",p);
     const auto before=get(library.root()/"Mods.ini");
-    auto checked=library.verifySelection(a.id,FilePriority::Game,WaterRendering::Disabled,CloudRendering::Preserve,p);
+    auto checked=library.verifySelection(a.id,FilePriority::Game,WaterRendering::Disabled,CloudRendering::Disabled,
+                                         BloomBoxRendering::Disabled,p);
     expect(get(library.root()/"Mods.ini")==before && library.read().selected.empty(),"Readonly verification mutated the catalog.");
     library.select(std::move(checked));
-    expect(library.read().selected==a.id && library.read().find(a.id)->priority==FilePriority::Game,
+    expect(library.read().selected==a.id && library.read().find(a.id)->priority==FilePriority::Game &&
+           library.read().find(a.id)->bloomBox==BloomBoxRendering::Disabled,
            "Verified selection failed to commit its requested settings.");
-    auto stale=library.verifySelection(b.id,FilePriority::Mod,{},{},p);
+    auto stale=library.verifySelection(b.id,FilePriority::Mod,{},{},{},p);
     library.select(a.id,FilePriority::Mod);
     rejected([&]{library.select(std::move(stale));});
     expect(library.read().selected==a.id && library.read().find(a.id)->priority==FilePriority::Mod,
            "A stale verification ignored a catalog priority change.");
     p.cancel=true;
-    rejected([&]{library.verifySelection(b.id,{},{},{},p);});p.cancel=false;
+    rejected([&]{library.verifySelection(b.id,{},{},{},{},p);});p.cancel=false;
     put(library.content(b.id)/"Data/INI/Value.ini","changed after import");
-    rejected([&]{library.verifySelection(b.id,{},{},{},p);});
+    rejected([&]{library.verifySelection(b.id,{},{},{},{},p);});
     expect(library.read().selected==a.id,"Failed verification changed the selected profile.");
     const auto rules=library.profileRules(a.id);
     library.exportRules(a.id,rules,{"original source preview"});
@@ -1167,7 +1169,7 @@ void restoreDeletedMod(const fs::path &root)
     rules.requirements={library.pin(other.id)};
     library.configure(mod.id,rules);
     library.rename(mod.id,"My profile");
-    library.select(mod.id,FilePriority::Game,WaterRendering::Disabled,CloudRendering::Preserve);
+    library.select(mod.id,FilePriority::Game,WaterRendering::Disabled,CloudRendering::Disabled,BloomBoxRendering::Disabled);
     const auto digest=library.preview(mod.id).mount.digest;
     const auto versions=library.history(mod.id).size();
     const auto user=library.profile(mod.id);
@@ -1208,7 +1210,8 @@ void restoreDeletedMod(const fs::path &root)
     const auto restored=reopened.restoreDeleted(mod.id,p);
     expect(restored.id==mod.id && restored.installed && restored.label()=="My profile" &&
            restored.priority==FilePriority::Game && restored.water==WaterRendering::Disabled &&
-           restored.clouds==CloudRendering::Preserve && reopened.history(mod.id).size()==versions &&
+           restored.clouds==CloudRendering::Disabled && restored.bloomBox==BloomBoxRendering::Disabled &&
+           reopened.history(mod.id).size()==versions &&
            reopened.preview(mod.id).mount.digest==digest && reopened.read().selected==other.id &&
            reopened.deletedMods().empty() && !reopened.reclaimable().bytes &&
            get(user/"Options.ini")=="settings" && get(user/"Save/Keep.sav")=="save" &&
@@ -1746,7 +1749,7 @@ void patching(const fs::path &root)
     put(source/"Data/INI/Keep.ini","untouched");
     put(source/"Models.gib",big("Art\\W3D\\Old.w3d","old"));
     const auto base = library.importMod(source,p,{},FilePriority::Game,WaterRendering::Disabled,
-                                        CloudRendering::Preserve);
+                                        CloudRendering::Disabled);
     library.select(base.id);
     const auto content = library.content(base.id), profile = library.profile(base.id);
     put(profile/"Save/Keep.sav","save");
@@ -2366,7 +2369,7 @@ void tiledReflections(const fs::path &root)
     const auto grid = first + tile('B',0x120d00);
     put(input/"art.big",big("Art\\W3D\\WtrGrid.w3d",grid));
     auto mod = inspect(input);
-    expect(inspectWater(input).envBump && mod.waterSummary().envBump &&
+    expect(inspectEffects(input,"English").supportsWater() && mod.waterSummary().envBump &&
            mod.hideWaterModel("WtrGrid",true) && !mod.hideWaterModel("WtrGrid",false),
            "Sky-only EnvBump grid missed in an archive or preview.");
     mod.water = WaterRendering::Disabled;
@@ -2374,7 +2377,7 @@ void tiledReflections(const fs::path &root)
            "Disabling mod water effects left a tiled EnvBump surface visible.");
     for (auto mapping : {0x120100u,0x121200u,0x120400u}) {
         put(loose,first+tile('B',mapping));
-        expect(inspectWater(input).envBump && inspect(input).hideWaterModel("WtrGrid",true),
+        expect(inspectEffects(input,"English").water.envBump && inspect(input).hideWaterModel("WtrGrid",true),
                "Loose world-space and environment tiles must also be detected.");
     }
     auto renamed = grid;
@@ -2393,7 +2396,7 @@ void tiledReflections(const fs::path &root)
                                 first+tile('B',0x120d00,0,true),missingCorner,
                                 grid.substr(0,grid.size()-1),std::string(9000,'x')}) {
         put(loose,invalid);
-        expect(!inspectWater(input).layers && inspect(input).waterModels.empty(),
+        expect(!inspectEffects(input,"English").water.layers && inspect(input).waterModels.empty(),
                "An unrelated or invalid mesh must veto the complete overlay, including an archive fallback.");
     }
 }
@@ -2409,7 +2412,7 @@ void reflectionEffects(const fs::path &root)
     const auto on = WaterRendering::Enabled;
     const auto off = WaterRendering::Disabled;
     const auto overlay = mod.waterModel("OceanFX");
-    expect(!mod.reduxArt && overlay.layers == 3 && inspectWater(input).replaceModern &&
+    expect(!mod.reduxArt && overlay.layers == 3 && inspectEffects(input,"English").water.replaceModern &&
            !mod.waterModel("OceanFxHull").layers && !mod.waterModel(nullptr).layers,
            "Did not recognize a repackaged reflection surface by its materials.");
     expect(!mod.hideWaterModel("OceanFx",false) && mod.hideWaterModel("OceanFx",true) &&
@@ -2423,7 +2426,7 @@ void reflectionEffects(const fs::path &root)
     }
     const auto loose = input/"Art/W3D/OceanFx.w3d";
     put(loose,waterSurface(true));
-    expect(inspect(input).waterSummary().replaceModern && inspectWater(input).replaceModern,
+    expect(inspect(input).waterSummary().replaceModern && inspectEffects(input,"English").water.replaceModern,
            "Reflection detection must be independent of material pass order.");
     auto renamed = data;
     renamed.replace(renamed.find("WaterReflection2.DDS"),20,"RippleHeightMap1.tga");
@@ -2439,22 +2442,23 @@ void reflectionEffects(const fs::path &root)
     renamed.replace(renamed.find("water06"),7,"lava_06");
     renamed.replace(renamed.find("waterripples"),12,"molten_stone");
     put(loose,renamed);
-    expect(!inspectWater(input).layers,"A non-water EnvBump quad must stay visible.");
+    expect(!inspectEffects(input,"English").water.layers,"A non-water EnvBump quad must stay visible.");
     auto lava = waterSurface(false,0x121000);
     lava.replace(lava.find("water06"),7,"lava_06");
     lava.replace(lava.find("waterripples"),12,"molten_stone");
     lava.replace(lava.find("watersurfacebubbles02.tga"),25,"cloud-reflection-haze.tga");
     put(loose,lava);
-    expect(!inspectWater(input).layers,"A shared reflection input must not classify lava as water.");
+    expect(!inspectEffects(input,"English").water.layers,"A shared reflection input must not classify lava as water.");
     put(loose,waterSurface(false,0x120400));
-    const auto unknown = inspectWater(input);
-    expect(unknown.layers == 3 && !unknown.replaceModern && !unknown.envBump &&
+    const auto effects = inspectEffects(input,"English");
+    const auto &unknown = effects.water;
+    expect(unknown.layers == 3 && !effects.supportsWater() && !unknown.replaceModern && !unknown.envBump &&
            !unknown.hide(on,true) && !unknown.hide(off,true) && !unknown.hide(off,false),
            "A reflection without an identified EnvBump surface must stay visible.");
     auto different = data;
     different.replace(different.find("WaterReflection2.DDS"),20,"WaterReflection2.xyz");
     put(loose,different);
-    expect(!inspectWater(input).replaceModern,"A shared bubbles texture is not sufficient to hide a layer.");
+    expect(!inspectEffects(input,"English").water.replaceModern,"A shared bubbles texture is not sufficient to hide a layer.");
     Mount art;
     art.members["art/textures/effect.tga"] = 0;
     expect(art.preferTga("Effect.TGA","English") && !art.preferTga("effect.dds","English") &&
@@ -2469,7 +2473,7 @@ void reflectionEffects(const fs::path &root)
            "Localized overrides must be scoped to the selected language.");
     for (const auto &invalid : {data.substr(0,data.size()-1),data+data,std::string(9000,'a')}) {
         put(loose,invalid);
-        expect(!inspectWater(input).layers && inspect(input).waterModels.empty(),
+        expect(!inspectEffects(input,"English").water.layers && inspect(input).waterModels.empty(),
                "An invalid or compound model must not inherit the archived pass mask.");
     }
 }
@@ -2570,6 +2574,101 @@ void reduxCampaigns(const fs::path &root)
     expect(!current().campaignMenu,"The game won Campaign.ini but kept the mod's menu.");
 }
 
+// A single additive skylight quad, with the texture and shader bound to pass zero.
+std::string bloomBoxPlane(const std::string &texture = "Skylight.tga", bool additive = true)
+{
+    auto chunk = [](unsigned type, const std::string &bytes, bool nested = false) {
+        return little(type) + little(unsigned(bytes.size()) | (nested ? 0x80000000u : 0)) + bytes;
+    };
+    const auto zero = little(0), one = little(0x3f800000);
+    std::string header(116,'\0'), shader(16,'\0');
+    header.replace(8,5,"BOX01");
+    header.replace(24,8,"BLOOMBOX");
+    header.replace(40,8,little(2)+little(4));
+    header.replace(88,8,one+one);
+    shader[3] = additive ? 1 : 0;
+    const auto vertices = zero+zero+zero+one+zero+zero+zero+one+zero+one+one+zero;
+    const auto textures = chunk(0x30,chunk(0x31,chunk(0x32,texture+'\0'),true),true);
+    const auto pass = chunk(0x38,chunk(0x3a,zero)+chunk(0x48,chunk(0x49,zero),true),true);
+    return chunk(0,chunk(0x1f,header)+chunk(2,vertices)+chunk(0x29,shader)+textures+pass,true);
+}
+
+void bloomBoxEffects(const fs::path &root)
+{
+    const auto input = root/"ForGenerals", user = root/"bloom-user";
+    const auto model = "Art/W3D/BloomBox.w3d";
+    const auto plane = bloomBoxPlane();
+    put(input/"0forGeneralsArt.big",big(model,plane));
+    put(input/"Art/Textures/Skylight.tga","lighting");
+    expect(inspect(input).modelAlias("rtb-bloombox").empty(),"Aliased a name without the mod's definitions.");
+    put(input/"0forGeneralsINI.big",big("Data\\INI\\Object\\NaturePhenomenon.ini","; cloud objects"));
+    auto data = inspect(input,nullptr,true);
+    expect(data.hasBloomBox && inspectEffects(input,"English").bloomBox &&
+           data.modelAlias("rtb-bloombox") == "bloombox" && data.modelAlias("rtb-bloombox_d").empty() &&
+           data.modelAlias("rtb-bloombox.rtb-bloombox").empty() && data.modelAlias("bloombox").empty(),
+           "Failed to limit the missing BloomBox alias to the original model.");
+    const auto lighting = inspectEffects(input,"English");
+    expect(!lighting.cloudTexture && lighting.supportsClouds() && !lighting.supportsWater(),
+           "A supported Modern shadow switch does not require a Classic tile.");
+    expect(!data.reduxArt && !data.campaignMenu && !data.replaceWaterOverlays(true) && data.controlsModernClouds(),
+           "Sharing a lighting plane must not activate other Redux adapters.");
+    put(input/"Art/W3D/RTB-BloomBox.w3d","a real replacement");
+    expect(inspect(input).modelAlias("rtb-bloombox").empty(),"An authored RTB model must win.");
+    fs::remove(input/"Art/W3D/RTB-BloomBox.w3d");
+    for (const auto &other : {plane.substr(0,plane.size()-1),bloomBoxPlane("Other.tga"),
+                             bloomBoxPlane("Skylight.tga",false),plane+plane,std::string(1,'x')}) {
+        put(input/model,other);
+        const auto override = inspect(input,nullptr,true);
+        expect(!override.hasBloomBox && !inspectEffects(input,"English").bloomBox &&
+               !override.controlsModernClouds() && override.modelAlias("rtb-bloombox").empty(),
+               "An overridden, malformed or unrelated model inherited the archived overlay.");
+    }
+    fs::remove(input/model);
+
+    Manager library(user/"generals-modernized",user);
+    Progress p;
+    const auto mod = library.importMod(input,p);
+    library.select(mod.id);
+    startTestProfile(user);
+    menuReady();
+    expect(current().hasBloomBox && !current().hideBloomBox() && current().allowsCloudShadows(true) &&
+           current().modelAlias("rtb-bloombox") == "bloombox","Installed profile lost the overlay on launch.");
+    for (auto clouds : {CloudRendering::Enabled,CloudRendering::Disabled})
+        for (auto lighting : {BloomBoxRendering::Enabled,BloomBoxRendering::Disabled}) {
+            manager().select(mod.id,{},{},clouds,lighting);
+            expect(current().hideBloomBox() == (lighting == BloomBoxRendering::Disabled) &&
+                   current().allowsCloudShadows(true) == (clouds == CloudRendering::Enabled) &&
+                   current().allowsCloudShadows(false) && current().clouds == clouds &&
+                   current().water == WaterRendering::Enabled && current().digest == mod.digest,
+                   "BloomBox affected the shadow switch, water preference or save identity.");
+        }
+    startTestProfile(user);
+    menuReady();
+    expect(current().hideBloomBox() && !current().allowsCloudShadows(true) &&
+           library.importMod(input,p).bloomBox == BloomBoxRendering::Disabled,
+           "Restart or reimport lost the BloomBox setting.");
+    const auto clone = library.clone(mod.id,"Independent lighting",p);
+    expect(clone.bloomBox == BloomBoxRendering::Disabled,"Clone lost BloomBox settings.");
+    manager().select(clone.id,{},{},{},BloomBoxRendering::Enabled);
+    expect(current().hideBloomBox() && library.read().find(mod.id)->bloomBox == BloomBoxRendering::Disabled,
+           "An inactive profile changed live lighting.");
+
+    const auto child = root/"different-bloom";
+    put(child/model,"different model");
+    const auto patch = library.importMod(child,p);
+    auto rules = library.profileRules(patch.id);
+    rules.requirements = {library.pin(mod.id)};
+    const auto layered = library.preview(patch.id,rules,true);
+    expect(!layered.mount.hasBloomBox && layered.mount.modelAlias("rtb-bloombox").empty(),
+           "An unrelated layer inherited BloomBox detection from the replaced parent file.");
+    library.select(mod.id,FilePriority::Game);
+    startTestProfile(user);
+    resolveFilePriority([](const char *path) { return std::string(path) == "art/w3d/bloombox.w3d"; });
+    expect(!current().hasBloomBox && !current().hideBloomBox() && !current().controlsModernClouds(),
+           "Game file priority retained the displaced lighting model.");
+    menuReady();
+}
+
 void reduxEffects(const fs::path &root)
 {
     for (const std::string base : {"OCNWATRREF","waterreflect"})
@@ -2579,16 +2678,35 @@ void reduxEffects(const fs::path &root)
                        "WATERREFLECT_HN1","Waterfall","OCNWATRREFLECTION","WATERRIPPLES"})
         expect(!isReduxWaterOverlay(model),"Unrelated model would be hidden.");
     expect(!isReduxWaterOverlay(nullptr) && !Mount{}.replaceWaterOverlays(true),"Affected Vanilla.");
-    expect(isReduxCloudOverlay("BloomBox") && isReduxCloudOverlay("bLoOmBoX") &&
-           !isReduxCloudOverlay(nullptr) && !Mount{}.replaceCloudOverlays(true),"Incorrect cloud match.");
+    expect(isBloomBoxModel("BloomBox") && isBloomBoxModel("bLoOmBoX") &&
+           !isBloomBoxModel(nullptr) && !Mount{}.hideBloomBox(),"Incorrect cloud match.");
     for (auto model : {"","Bloom","BLOOMBOX_D","BloomBoxCrate","WaterReflect","Cloud"})
-        expect(!isReduxCloudOverlay(model),"Unrelated model would be hidden as a cloud.");
+        expect(!isBloomBoxModel(model),"Unrelated model would be hidden as a cloud.");
     for (const std::string base : {"OceanWaterReflectionPlane","WaterReflectionPlane"})
         for (const std::string suffix : {"","Small","Long","Medium","Big","Huge"})
             expect(isReduxWaterPlane((base+suffix).c_str()),"Missed a Redux water obstacle.");
     for (auto name : {"","WaterReflection","WaterReflectionPlaneBridge","OceanWaterReflectionPlaneLonger","OceanRock"})
         expect(!isReduxWaterPlane(name),"Skipped an unrelated water obstacle.");
     expect(!isReduxWaterPlane(nullptr),"Matched a missing template.");
+
+    const auto ini = root/"ini-only";
+    put(ini/"Data/INI/Object/GDI/GDIBuilding.ini","; GDI buildings");
+    const auto empty = inspectEffects(ini,"English");
+    expect(!empty.supportsWater() && !empty.supportsClouds() && !empty.bloomBox,
+           "INI-only packages must report unsupported effects without failing inspection.");
+    put(ini/"Data/INI/Object/NOD/NODBuilding.ini","; Nod buildings");
+    const auto redux = inspectEffects(ini,"English");
+    expect(!redux.cloudTexture && !redux.bloomBox && redux.supportsClouds() &&
+           inspect(ini).effectSummary("English").supportsClouds(),
+           "The preview and mount must agree on Redux shadows without a custom tile.");
+    const auto clouds = root/"clouds";
+    put(clouds/"Art/W3D/BloomBox.w3d","unrelated model");
+    expect(!inspectEffects(clouds,"English").cloudTexture,"A model name is not a cloud texture.");
+    put(clouds/"Data/English/Art/Textures/TSCloudMed.dds","localized");
+    expect(inspectEffects(clouds,"English").supportsClouds() && !inspectEffects(clouds,"French").supportsClouds(),
+           "Cloud preview ignored the active language.");
+    put(clouds/"Art/Textures/TSCloudMed.dds","neutral");
+    expect(inspectEffects(clouds,"French").cloudTexture,"Missed a loose cloud texture.");
 
     const auto user = root/"water-user";
     Manager library(user/"generals-modernized",user);
@@ -2598,12 +2716,24 @@ void reduxEffects(const fs::path &root)
     put(root/"RA/Data/INI/Object/Allied/AlliedBuilding.ini","; Allied buildings");
     put(root/"TD/Data/INI/Object/GDI/GDIBuilding.ini","; GDI buildings");
     put(root/"Other/Art.big",big("Art\\W3D\\OCNWATRREF_H.w3d","ocean"));
+    put(root/"RA/Clouds.big",big("Art\\Textures\\TSCloudMed.dds","clouds"));
+    put(root/"RA/Art/W3D/BloomBox.w3d",bloomBoxPlane());
+    put(root/"TD/Art/W3D/BloomBox.w3d",bloomBoxPlane());
     const auto ra = library.importMod(root/"RA",p);
+    const auto preview = inspectEffects(library.content(ra.id),"English");
+    expect(preview.supportsWater() && preview.cloudTexture && preview.supportsClouds() && preview.bloomBox &&
+           inspect(library.content(ra.id)).effectSummary("English").cloudTexture,
+           "The combined preview missed archived mod effects.");
     const auto td = library.importMod(root/"TD",p,{},FilePriority::Mod,WaterRendering::Disabled);
     const auto other = library.importMod(root/"Other",p);
-    const auto unrelated = inspect(library.content(other.id));
-    expect(!unrelated.replaceWaterOverlays(true) && !unrelated.replaceCloudOverlays(true),
+    auto unrelated = inspect(library.content(other.id));
+    expect(!unrelated.replaceWaterOverlays(true) && !unrelated.hideBloomBox(),
            "Affected an unrelated archive or Vanilla.");
+    unrelated.clouds = CloudRendering::Disabled;
+    unrelated.bloomBox = BloomBoxRendering::Disabled;
+    expect(!unrelated.hideBloomBox() &&
+           unrelated.allowsCloudShadows(false) && unrelated.allowsCloudShadows(true),
+           "Disabling mod clouds hid another mod's models or generated shadows.");
     expect(library.read().find(ra.id)->water == WaterRendering::Enabled &&
            library.importMod(root/"TD",p).water == WaterRendering::Disabled,"Water options leaked or reset.");
     library.select(td.id);
@@ -2613,52 +2743,63 @@ void reduxEffects(const fs::path &root)
     expect(disabled.hideWaterModel("WaterReflect",false) && disabled.hideWaterModel("WaterReflect",true) &&
            !disabled.hideWaterModel("WaterRipples",false) && disabled.digest == td.digest,
            "Disabling mod water effects must hide the EnvBump plane and keep local effects and save identity.");
-    expect(disabled.replaceCloudOverlays(true) && !disabled.replaceCloudOverlays(false),
-           "A water-only catalog entry must default to automatic clouds.");
-    const auto duplicate = library.importMod(root/"TD",p,{},{},{},CloudRendering::Preserve);
+    expect(disabled.clouds == CloudRendering::Enabled &&
+           !disabled.hideBloomBox() && disabled.allowsCloudShadows(true),
+           "A water-only catalog entry must retain Redux lighting and enable clouds.");
+    const auto duplicate = library.importMod(root/"TD",p,{},{},{},CloudRendering::Disabled);
     expect(duplicate.id == td.id && duplicate.water == WaterRendering::Disabled &&
-           library.read().find(td.id)->clouds == CloudRendering::Preserve,
+           library.read().find(td.id)->clouds == CloudRendering::Disabled,
            "Reimport failed to save clouds independently.");
     put(root/"TD/Data/INI/Extra.ini","update");
     const auto updated = library.importMod(root/"TD",p,td.id);
-    expect(updated.water == WaterRendering::Disabled && updated.clouds == CloudRendering::Preserve,
+    expect(updated.water == WaterRendering::Disabled && updated.clouds == CloudRendering::Disabled,
            "Mod update reset rendering preferences.");
     library.select(ra.id);
     startTestProfile(user);
     menuReady();
     expect(current().replaceWaterOverlays(true) && !current().replaceWaterOverlays(false),
            "Only Modern Water should replace Redux water by default.");
-    expect(current().replaceCloudOverlays(true) && !current().replaceCloudOverlays(false),
-           "Automatic clouds must follow Modern graphics.");
+    expect(!current().hideBloomBox() &&
+           current().allowsCloudShadows(true) && current().allowsCloudShadows(false),
+           "Redux must keep its lighting and allow shadows in both modes by default.");
     expect(!isReduxWaterOverlay("BLOOMBOX"),"Mistook a cloud for a water overlay.");
-    manager().select(ra.id,{},{},CloudRendering::Preserve);
-    expect(current().replaceWaterOverlays(true) && !current().replaceCloudOverlays(true) &&
-           current().digest == ra.digest && library.read().find(ra.id)->clouds == CloudRendering::Preserve &&
+    manager().select(ra.id,{},{},{},BloomBoxRendering::Disabled);
+    expect(current().hideBloomBox() && current().allowsCloudShadows(true) && current().allowsCloudShadows(false),
+           "Disabling Redux lighting suppressed cloud shadows.");
+    manager().select(ra.id,{},{},{},BloomBoxRendering::Enabled);
+    manager().select(ra.id,{},{},CloudRendering::Disabled);
+    expect(current().replaceWaterOverlays(true) && !current().replaceWaterOverlays(false) &&
+           !current().hideBloomBox() &&
+           !current().allowsCloudShadows(true) && current().allowsCloudShadows(false) &&
+           current().digest == ra.digest && library.read().find(ra.id)->clouds == CloudRendering::Disabled &&
            library.read().find(ra.id)->water == WaterRendering::Enabled,
            "Live cloud preference changed water or save identity.");
-    manager().select(ra.id,{},WaterRendering::Disabled,CloudRendering::Automatic);
+    manager().select(ra.id,{},WaterRendering::Disabled,CloudRendering::Enabled);
     expect(current().replaceWaterOverlays(true) && current().hideWaterModel("OCNWATRREF_H",false) &&
-           current().replaceCloudOverlays(true) && current().digest == ra.digest &&
+           !current().hideBloomBox() && current().allowsCloudShadows(true) &&
+           current().digest == ra.digest &&
            library.read().find(ra.id)->water == WaterRendering::Disabled,"Live water preference was lost.");
     manager().select(td.id,{},WaterRendering::Enabled);
-    expect(current().water == WaterRendering::Disabled && current().replaceCloudOverlays(true),
+    expect(current().water == WaterRendering::Disabled && !current().hideBloomBox() && current().allowsCloudShadows(true),
            "A pending mod selection affected the running mod.");
     startTestProfile(user);
     menuReady();
     expect(current().hideWaterModel("WaterReflect",true) && !current().hideWaterModel("WaterReflect",false) &&
-           !current().replaceCloudOverlays(true) &&
+           !current().hideBloomBox() &&
+           !current().allowsCloudShadows(true) && current().allowsCloudShadows(false) &&
            current().digest == updated.digest,"TD Redux did not restore both settings on restart.");
     manager().select(td.id,{},WaterRendering::Disabled);
     expect(current().hideWaterModel("WaterReflect",false) && current().hideWaterModel("WaterReflect",true) &&
-           !current().replaceCloudOverlays(true) && current().digest == updated.digest &&
+           !current().hideBloomBox() &&
+           !current().allowsCloudShadows(true) && current().allowsCloudShadows(false) && current().digest == updated.digest &&
            library.read().find(ra.id)->water == WaterRendering::Disabled,
            "Disabling reflections changed clouds, save identity or another mod.");
     const auto reimported = library.importMod(root/"TD",p);
     expect(reimported.water == WaterRendering::Disabled &&
-           reimported.clouds == CloudRendering::Preserve,"Lost the new preference on reimport.");
+           reimported.clouds == CloudRendering::Disabled,"Lost the new preference on reimport.");
     startTestProfile(user);
     menuReady();
-    expect(current().water == WaterRendering::Disabled && !current().replaceCloudOverlays(true),
+    expect(current().water == WaterRendering::Disabled && !current().hideBloomBox() && !current().allowsCloudShadows(true),
            "Failed to reload custom reflection and cloud preferences together.");
 }
 
@@ -2693,15 +2834,43 @@ void filePriority(const fs::path &root)
 
     const auto settings = library.root()/"Mods.ini";
     auto legacy = get(settings);
-    // Old catalogs have separate, positional Preserve choices for water and clouds.
-    put(settings,std::string(legacy).insert(legacy.rfind(" mod")+4," preserve preserve"));
-    const auto migrated = library.read();
-    expect(migrated.find(id)->water == WaterRendering::Enabled && migrated.find(id)->clouds == CloudRendering::Preserve,
-           "Legacy Preserve must enable mod water effects without changing clouds.");
+    // The optional cloud field follows water, including for a cloud-only change.
+    for (auto suffix : {"", " auto", " auto auto", " auto preserve", " preserve preserve"}) {
+        put(settings,std::string(legacy).insert(legacy.rfind(" mod")+4,suffix));
+        const auto migrated = library.read();
+        expect(migrated.find(id)->water == WaterRendering::Enabled &&
+               migrated.find(id)->clouds == CloudRendering::Enabled &&
+               migrated.find(id)->bloomBox == BloomBoxRendering::Enabled,
+               "Legacy profiles must keep all mod effects enabled.");
+    }
+    library.select(id,{},{},{},BloomBoxRendering::Disabled);
+    expect(get(settings).find(" mod auto auto disable-bloombox\n") != std::string::npos &&
+           library.read().find(id)->water == WaterRendering::Enabled &&
+           library.read().find(id)->clouds == CloudRendering::Enabled &&
+           library.read().find(id)->bloomBox == BloomBoxRendering::Disabled,
+           "Saving BloomBox alone displaced another effect.");
+    put(settings,std::string(legacy).insert(legacy.rfind(" mod")+4," auto auto broken"));
+    rejected([&]{library.read();});
+    put(settings,legacy);
+    library.select(id,{},{},CloudRendering::Disabled);
+    expect(get(settings).find(" mod auto disable-clouds\n") != std::string::npos &&
+           library.read().find(id)->water == WaterRendering::Enabled &&
+           library.read().find(id)->clouds == CloudRendering::Disabled,
+           "Saving clouds alone displaced the water preference.");
+    library.select(id,{},WaterRendering::Disabled);
+    expect(get(settings).find(" mod disable-reflections disable-clouds\n") != std::string::npos &&
+           library.read().find(id)->clouds == CloudRendering::Disabled &&
+           library.read().find(id)->bloomBox == BloomBoxRendering::Enabled,
+           "Disabling water and clouds changed BloomBox.");
+    library.select(id,{},{},{},BloomBoxRendering::Disabled);
+    expect(get(settings).find(" mod disable-reflections disable-clouds disable-bloombox\n") != std::string::npos &&
+           library.read().find(id)->bloomBox == BloomBoxRendering::Disabled,
+           "Failed to save all three disabled effects.");
+    put(settings,std::string(legacy).insert(legacy.rfind(" mod")+4," disable-reflections preserve"));
     library.select(id);
-    expect(get(settings).find(" mod auto preserve\n") != std::string::npos &&
-           library.read().find(id)->water == WaterRendering::Enabled,
-           "Saving legacy water settings displaced the cloud preference.");
+    expect(library.read().find(id)->water == WaterRendering::Disabled &&
+           library.read().find(id)->clouds == CloudRendering::Enabled,
+           "Migrating legacy clouds changed disabled water effects.");
     legacy.erase(legacy.rfind(" mod"),4);
     put(settings,legacy);
     expect(library.read().find(id)->priority == FilePriority::Mod,"Legacy catalog lost mod overrides.");
@@ -2842,8 +3011,8 @@ bool realProfileChain(const fs::path &root, const fs::path &fixtures)
     const auto first=library.clone(base.id,"Fixture first",p), second=library.clone(base.id,"Fixture second",p);
     put(library.profile(first.id)/"Options.ini","first independent preferences");
     put(library.profile(second.id)/"Options.ini","second independent preferences");
-    library.select(first.id,FilePriority::Mod,WaterRendering::Enabled,CloudRendering::Preserve);
-    library.select(second.id,FilePriority::Mod,WaterRendering::Disabled,CloudRendering::Automatic);
+    library.select(first.id,FilePriority::Mod,WaterRendering::Enabled,CloudRendering::Disabled);
+    library.select(second.id,FilePriority::Mod,WaterRendering::Disabled,CloudRendering::Enabled);
     Manager reopened(library.root(),root/"real-profile-vanilla");
     for (const auto &id:{base.id,first.id,second.id,base.id}) {
         reopened.select(id);
@@ -2856,8 +3025,9 @@ bool realProfileChain(const fs::path &root, const fs::path &fixtures)
     expect(get(reopened.profile(base.id)/"Options.ini")=="fixture preferences" &&
            get(reopened.profile(first.id)/"Options.ini")=="first independent preferences" &&
            get(reopened.profile(second.id)/"Options.ini")=="second independent preferences" &&
-           profiles.find(first.id)->water==WaterRendering::Enabled && profiles.find(first.id)->clouds==CloudRendering::Preserve &&
-           profiles.find(second.id)->water==WaterRendering::Disabled && profiles.find(base.id)->water==WaterRendering::Enabled,
+           profiles.find(first.id)->water==WaterRendering::Enabled && profiles.find(first.id)->clouds==CloudRendering::Disabled &&
+           profiles.find(second.id)->water==WaterRendering::Disabled && profiles.find(second.id)->clouds==CloudRendering::Enabled &&
+           profiles.find(base.id)->water==WaterRendering::Enabled && profiles.find(base.id)->clouds==CloudRendering::Enabled,
            "Three fresh profile preferences leaked between variants.");
     std::cout<<"THREE_PROFILE_SWITCH PASS independent settings and identical content fingerprint\n";
     PackageRules baseRules; baseRules.digest=base.digest; baseRules.version=base.name;
@@ -3142,14 +3312,24 @@ int main(int argc, char **argv)
             if (std::string(argv[1])=="--profile-fixtures") {
                 if (!realProfileChain(temp.path,directory)) return 77;
             } else if (!realPackages(temp.path,directory,argv[1])) return 77;
-        } else if ((argc==4 || argc==5) && std::string(argv[1])=="--prepare-game-test") {
+        } else if (((argc==4 || argc==5) && std::string(argv[1])=="--prepare-game-test") ||
+                   (argc==4 && std::string(argv[1])=="--prepare-effects-test")) {
             // Only accept an empty, newly allocated test profile.
             fs::path user = argv[2];
             expect(fs::is_directory(user) && fs::is_empty(user),"Game test requires an empty directory.");
             Manager manager(user/"generals-modernized",user);
             Progress progress;
             auto game = manager.importMod(argv[3],progress);
-            manager.select(game.id);
+            if (std::string(argv[1])=="--prepare-effects-test") {
+                // Same content digest, different effective files. Leave both profiles inactive.
+                manager.clone(game.id,"Sibling",progress);
+                put(temp.path/"Parent/Art/Textures/TSCloudMed.dds","preview");
+                const auto parent = manager.importMod(temp.path/"Parent",progress);
+                auto rules = manager.profileRules(game.id);
+                rules.requirements.push_back(manager.pin(parent.id));
+                manager.configure(game.id,rules);
+                manager.select("");
+            } else manager.select(game.id);
             if (argc==5) {
                 const auto removed = manager.importMod(argv[4],progress);
                 manager.remove(removed.id,false,{});
@@ -3188,6 +3368,7 @@ int main(int argc, char **argv)
             reflectionEffects(temp.path);
             tiledReflections(temp.path);
             reduxCampaigns(temp.path);
+            bloomBoxEffects(temp.path);
             reduxEffects(temp.path);
             filePriority(temp.path);
         }

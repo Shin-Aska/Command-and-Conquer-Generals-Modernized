@@ -60,20 +60,27 @@ inline bool validTileSize(unsigned width, unsigned height)
 	return width && height && !(width & 3) && !(height & 3) && width <= 4096 && height <= 4096;
 }
 
-// Keep the retail bake's exact 565 expansion and interpolation for both sources.
-inline bool decodeDXT1Blocks(const unsigned char *block, size_t size, int width, int height,
-	std::vector<unsigned char> &pixels)
+enum class BlockFormat { DXT1, DXT3 };
+
+// DXT3 has eight bytes of explicit alpha before each colour block and
+// always uses the four-colour palette, even when the endpoints are reversed.
+inline bool decodeBlocks(const unsigned char *data, size_t size, int width, int height,
+	BlockFormat format, std::vector<unsigned char> &pixels)
 {
-	if (!block || !validTileSize(width, height)) return false;
+	if (!data || !validTileSize(width, height)) return false;
+	const bool dxt3 = format == BlockFormat::DXT3;
+	const unsigned stride = dxt3 ? 16 : 8;
 	const int blocksWide = width / 4, blocksHigh = height / 4;
-	if (size < (size_t)blocksWide * blocksHigh * 8)
+	if (size < (size_t)blocksWide * blocksHigh * stride)
 		return false;
 
 	pixels.assign((size_t)width * height * 4, 0);
 	for (int by = 0; by < blocksHigh; ++by)
-		for (int bx = 0; bx < blocksWide; ++bx, block += 8)
+		for (int bx = 0; bx < blocksWide; ++bx, data += stride)
 		{
+			const unsigned char *block = data + (dxt3 ? 8 : 0);
 			const unsigned c[2] = { (unsigned)(block[0] | (block[1] << 8)), (unsigned)(block[2] | (block[3] << 8)) };
+			const bool fourColours = dxt3 || c[0] > c[1];
 			unsigned char colour[4][4];
 			for (int i = 0; i < 2; ++i)
 			{
@@ -85,7 +92,7 @@ inline bool decodeDXT1Blocks(const unsigned char *block, size_t size, int width,
 			}
 			for (int ch = 0; ch < 3; ++ch)
 			{
-				if (c[0] > c[1])
+				if (fourColours)
 				{
 					colour[2][ch] = (unsigned char)((2 * colour[0][ch] + colour[1][ch]) / 3);
 					colour[3][ch] = (unsigned char)((colour[0][ch] + 2 * colour[1][ch]) / 3);
@@ -97,7 +104,7 @@ inline bool decodeDXT1Blocks(const unsigned char *block, size_t size, int width,
 				}
 			}
 			colour[2][3] = 255;
-			colour[3][3] = (unsigned char)(c[0] > c[1] ? 255 : 0);
+			colour[3][3] = (unsigned char)(fourColours ? 255 : 0);
 
 			for (int y = 0; y < 4; ++y)
 			{
@@ -106,7 +113,8 @@ inline bool decodeDXT1Blocks(const unsigned char *block, size_t size, int width,
 				{
 					const unsigned char *from = colour[(row >> (2 * x)) & 3];
 					unsigned char *to = &pixels[((size_t)(by * 4 + y) * width + bx * 4 + x) * 4];
-					to[0] = from[0]; to[1] = from[1]; to[2] = from[2]; to[3] = from[3];
+					to[0] = from[0]; to[1] = from[1]; to[2] = from[2];
+					to[3] = dxt3 ? ((data[2*y + x/2] >> (4*(x%2))) & 15) * 17 : from[3];
 				}
 			}
 		}
@@ -123,7 +131,7 @@ inline bool decodeDXT1(const unsigned char *file, size_t size, int &width, int &
 		return false;
 	const int h = (int)(file[12] | (file[13] << 8) | (file[14] << 16) | ((unsigned)file[15] << 24));
 	const int w = (int)(file[16] | (file[17] << 8) | (file[18] << 16) | ((unsigned)file[19] << 24));
-	if (!decodeDXT1Blocks(file + 128, size - 128, w, h, pixels)) return false;
+	if (!decodeBlocks(file + 128, size - 128, w, h, BlockFormat::DXT1, pixels)) return false;
 	width = w;
 	height = h;
 	return true;

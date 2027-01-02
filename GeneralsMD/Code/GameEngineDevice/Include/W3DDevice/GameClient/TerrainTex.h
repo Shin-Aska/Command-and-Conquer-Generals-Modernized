@@ -162,8 +162,8 @@ protected:
 
 
 public:
-		// Classic and Preserve use one complete TSCloudMed tile. Modern Automatic
-		// generates larger clouds using the tile's colour.
+		// Classic uses a single mod or base-game tile. Modern generates
+		// larger clouds using the tile's colour.
 		CloudMapTerrainTextureClass( MipCountType mipLevelCount = MIP_LEVELS_ALL );
 
 		// just use default destructor. ~TerrainTextureClass(void);
@@ -174,13 +174,14 @@ public:
 		// scale and its drift by (TerrainShader2Stage::updateNoise1): 1 until a texture is built.
 		static Int tilesPerRepeat(void) { return s_tilesPerRepeat; }
 		void synchronizeSource();
+		static bool shadowsEnabled();
 
 		/// how dark the cloud shadow is, 1 as baked and 0 none, in sixteenths: the day and night cycle
 		/// fades it over the turn to the night instead of switching it off
 		void setStrength(Real strength);
 
 private:
-		enum class Source { Tile, Modern, ModernBase };
+		enum class Source { Tile, ClassicBase, Modern, ModernBase };
 		static Source cloudSource();
 		void bake(void);
 		static Int s_tilesPerRepeat;

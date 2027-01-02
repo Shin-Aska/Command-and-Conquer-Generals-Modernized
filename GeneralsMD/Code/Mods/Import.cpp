@@ -56,6 +56,10 @@ std::string Mount::modelAlias(const char *lowerName) const
 {
     if (!lowerName) return {};
     const std::string_view name(lowerName);
+    // GeneralsZH_forGenerals names the plane RTB-BloomBox in NaturePhenomenon.ini.
+    // Never replace a real prefixed model, an animation, or an unrelated namesake.
+    if (name == "rtb-bloombox" && hasBloomBox && contains("data/ini/object/naturephenomenon.ini") &&
+        !contains("art/w3d/rtb-bloombox.w3d")) return "bloombox";
     const auto dot = name.find('.');
     const auto model = name.substr(0,dot);
     if (reduxArt && dot == name.npos) {
@@ -134,7 +138,7 @@ static bool consumePrefix(const char *&model, const char *prefix)
     return true;
 }
 
-bool isReduxCloudOverlay(const char *model)
+bool isBloomBoxModel(const char *model)
 {
     return model && consumePrefix(model, "BLOOMBOX") && !*model;
 }
@@ -1084,6 +1088,8 @@ void collectIni(Mount &result, const std::string &name, std::ifstream &file, uin
     result.adapted[name].assign(raw.begin(),raw.end());
 }
 
+constexpr char cloudTexturePath[] = "art/textures/tscloudmed.dds";
+
 bool modelFile(const std::string &path)
 {
     return path.size() > 12 && path.size() <= 27 && path.compare(0,8,"art/w3d/") == 0 &&
@@ -1122,17 +1128,21 @@ struct ArtScan {
             return;
         }
         result.waterModels.erase(model);
+        const bool bloomBox = model == "bloombox";
+        if (bloomBox) result.hasBloomBox = false; // a loose override supersedes an archived model
         if (!size || size > maxBytes) return;
         if (size <= smallBytes) {
-            if (!remaining) return;
-            --remaining;
+            if (!remaining && !bloomBox) return;
+            if (remaining) --remaining;
         } else {
             if (!probes || size > surfaceBytes) return;
             --probes;
             if (!waterSurfaceCandidate(file,offset,size)) return;
             surfaceBytes -= size;
         }
-        result.indexWaterModel(model,read(file,offset,size));
+        const auto bytes = read(file,offset,size);
+        if (bloomBox && bloomBoxPlane(bytes)) result.hasBloomBox = true;
+        else result.indexWaterModel(model,bytes);
     }
 };
 
@@ -1378,16 +1388,21 @@ static Mount inspectFiles(const fs::path &root, Progress *progress, bool forLaun
         std::string name = key(item.name);
         require(dataFile(name), "Invalid mod content.");
         total = checkedPackageSize(total,item.size);
-        if (preview && !archive(name) && !modelFile(name)) continue;
         auto path = root / fs::u8path(item.name);
+        const bool packed = archive(name);
+        if (!packed) {
+            require(result.loose.emplace(name,path.string()).second, "Ambiguous loose files.");
+            // Loose names identify Redux and localized cloud tiles. Only
+            // models need their contents checked for the effect preview.
+            if (preview && !modelFile(name)) continue;
+        }
         std::ifstream input(path,std::ios::binary);
         require(bool(input), "Cannot read mod content.");
-        if (archive(name)) {
+        if (packed) {
             indexArchive(input,item.size,result,adapters,art,path.string());
             input.seekg(0);
             result.archives.push_back(path.string());
         } else {
-            require(result.loose.emplace(name,path.string()).second, "Ambiguous loose files.");
             result.fileOrigins[name].insert(result.fileOrigins[name].begin(),path.string());
             adapters.record(name,0,item.size,true);
             if (modelFile(name)) {
@@ -1419,7 +1434,9 @@ static Mount inspectFiles(const fs::path &root, Progress *progress, bool forLaun
     require(!files.empty() || !exclusions.empty(), "No game files found. Choose a mod data folder or supported installer.");
     require(result.entries || !result.loose.empty() || !exclusions.empty(),
             "No game files found. Empty BIG placeholders need a complete mod or patch.");
-    if (!preview) adapters.apply(result,art);
+    // Effect previews also need the family for the Modern cloud switch.
+    // Only a launch performs any file translations.
+    adapters.apply(result,art);
     if (!preview && fingerprint) result.digest = hash(digest);
     return result;
 }
@@ -1429,9 +1446,16 @@ Mount inspect(const fs::path &root, Progress *progress, bool forLaunch, const st
     return inspectFiles(root,progress,forLaunch,false,exclusions,fingerprint);
 }
 
-WaterOverlay inspectWater(const fs::path &root)
+EffectSummary Mount::effectSummary(const std::string &language) const
 {
-    // The Mods page needs the winning art files, not a full second content hash.
-    return inspectFiles(root,nullptr,false,true).waterSummary();
+    // W3D checks the localized DDS first, then the neutral one.
+    return {waterSummary(), contains("data/" + language + "/" + cloudTexturePath) || contains(cloudTexturePath),
+            hasBloomBox, controlsModernClouds()};
+}
+
+EffectSummary inspectEffects(const fs::path &root, const std::string &language)
+{
+    // Share one preview across all effects without a second content hash.
+    return inspectFiles(root,nullptr,false,true).effectSummary(language);
 }
 } // namespace Mods

@@ -326,10 +326,12 @@ RALLY_COMBO_SITE = "menus/optionsmenuclassic.wnd ComboBoxRallyPointStyle 224px@8
 MOD_COMBO_LABELS = {
     "GUI:ModsWaterEnabled": ("water", "ComboBoxModWater"),
     "GUI:ModsWaterDisabled": ("water", "ComboBoxModWater"),
-    "GUI:ModsCloudAuto": ("clouds", "ComboBoxModClouds"),
-    "GUI:ModsCloudKeep": ("clouds", "ComboBoxModClouds"),
+    "GUI:ModsCloudEnabled": ("clouds", "ComboBoxModClouds"),
+    "GUI:ModsCloudDisabled": ("clouds", "ComboBoxModClouds"),
+    "GUI:ModsBloomBoxEnabled": ("bloomBox", "ComboBoxModBloomBox"),
+    "GUI:ModsBloomBoxDisabled": ("bloomBox", "ComboBoxModBloomBox"),
 }
-MOD_COMBO_SITE = "menus/optionsmenuclassic.wnd 334px@800x600 mod rendering combobox"
+MOD_COMBO_SITE = "menus/optionsmenuclassic.wnd 154px@800x600 mod rendering combobox"
 
 # The asset and mod menus have wider measured controls than ordinary
 # 15-character controls. Formatting uses live sizes, so the full-set button also reserves
@@ -341,7 +343,8 @@ MEASURED_CONTROLS = {
     "GUI:HDAssetsInviteTextures": (30, "menus/hdassetsmenu.wnd", "InviteTextures", "PUSHBUTTON", 186, 28, "Arial", 10),
     "GUI:ModsRestoreDeleted": (19, "menus/optionsmenuclassic.wnd", "ButtonModRestoreDeleted", "PUSHBUTTON", 188, 28, "Generals", 15),
     "GUI:ModsErase": (39, "menus/optionsmenuclassic.wnd", "CheckModErase", "CHECKBOX", 366, 26, "Arial", 14),
-    "GUI:ModsWater": (17, "menus/optionsmenuclassic.wnd", "GroupHeadingModsWater", "STATICTEXT", 334, 24, "Generals", 15),
+    "GUI:ModsWater": (17, "menus/optionsmenuclassic.wnd", "GroupHeadingModsWater", "STATICTEXT", 180, 24, "Generals", 15),
+    "GUI:ModsClouds": (17, "menus/optionsmenuclassic.wnd", "GroupHeadingModsClouds", "STATICTEXT", 180, 24, "Generals", 15),
 }
 
 
@@ -401,14 +404,14 @@ def mod_combo_site(key, path, setter, layouts):
     target, name = MOD_COMBO_LABELS[key]
     if not re.match(r"GadgetComboBoxAddEntry\(\s*%s\s*," % target, setter):
         return None
-    return MOD_COMBO_SITE if options_combo_matches(layouts, name, 334) else None
+    return MOD_COMBO_SITE if options_combo_matches(layouts, name, 154) else None
 
 
 def label_limit(key, sites):
     if sites == [RALLY_COMBO_SITE] and re.fullmatch(r"GUI:RallyPointStyle\d+", key):
         return 19
     if key in MOD_COMBO_LABELS and sites == [MOD_COMBO_SITE]:
-        return 28
+        return 16
     if key in MEASURED_CONTROLS and sites:
         limit, path, name, kind, width, _height, _face, _point_size = MEASURED_CONTROLS[key]
         expected = "%s %s %dpx@800x600 %s" % (path, name, width, kind.lower())

@@ -14,7 +14,8 @@ namespace Mods {
 namespace fs = std::filesystem;
 enum class FilePriority { Mod, Game };
 enum class WaterRendering { Enabled, Disabled };
-enum class CloudRendering { Automatic, Preserve };
+enum class CloudRendering { Enabled, Disabled };
+enum class BloomBoxRendering { Enabled, Disabled };
 enum class ModFamily {
     Other, Contra, RA3, Reborn, ShockWave, RiseOfTheReds, RedAlertRedux, TiberianDawnRedux,
     OperationFirestorm, ColdWarCrisis, ZeroHourEnhanced, Revolution
@@ -32,6 +33,16 @@ struct WaterOverlay {
         return layers && (modern ? (envBump || replaceModern) : (envBump && mode == WaterRendering::Disabled));
     }
 };
+struct EffectSummary {
+    WaterOverlay water;
+    bool cloudTexture = false;
+    bool bloomBox = false;
+    bool modernClouds = false;
+
+    // These are profile settings. Offer a switch if it works in either mode.
+    bool supportsWater() const { return water.hide(WaterRendering::Disabled, false); }
+    bool supportsClouds() const { return cloudTexture || modernClouds; }
+};
 struct Mod {
     std::string id, name, digest, blocker;
     std::string ruleStamp; // Immutable accepted rule revision; empty reads legacy profile choices.
@@ -40,7 +51,8 @@ struct Mod {
     bool installed = true;
     FilePriority priority = FilePriority::Mod;
     WaterRendering water = WaterRendering::Enabled;
-    CloudRendering clouds = CloudRendering::Automatic;
+    CloudRendering clouds = CloudRendering::Enabled;
+    BloomBoxRendering bloomBox = BloomBoxRendering::Enabled;
 };
 struct Library {
     std::string selected, pendingRemoval;
@@ -90,7 +102,9 @@ struct Mount {
     size_t entries = 0;
     FilePriority priority = FilePriority::Mod;
     WaterRendering water = WaterRendering::Enabled;
-    CloudRendering clouds = CloudRendering::Automatic;
+    CloudRendering clouds = CloudRendering::Enabled;
+    BloomBoxRendering bloomBox = BloomBoxRendering::Enabled;
+    bool hasBloomBox = false; // Verified skylight plane in the winning W3D file.
     bool reduxArt = false;
     ModFamily family = ModFamily::Other;
     const CampaignMenu *campaignMenu = nullptr; // static adapter of the winning Campaign.ini
@@ -103,16 +117,26 @@ struct Mount {
     void indexWaterModel(const std::string &name, const std::vector<unsigned char> &bytes);
     WaterOverlay waterModel(const char *model) const;
     WaterOverlay waterSummary() const;
+    EffectSummary effectSummary(const std::string &language) const;
     bool hideWaterModel(const char *model, bool modern) const;
     bool replaceWaterOverlays(bool modern) const {
         return modern && reduxArt;
     }
-    bool replaceCloudOverlays(bool modern) const {
-        return modern && reduxArt && clouds == CloudRendering::Automatic;
+    bool hideBloomBox() const {
+        return hasBloomBox && bloomBox == BloomBoxRendering::Disabled;
+    }
+    bool controlsModernClouds() const {
+        // GeneralsZH_forGenerals shares the lighting plane with Redux,
+        // but does not use its water or campaign adapters.
+        return reduxArt || hasBloomBox;
+    }
+    bool allowsCloudShadows(bool modern) const {
+        // In Classic the switch selects the tile, not whether to draw shadows.
+        return !modern || !controlsModernClouds() || clouds == CloudRendering::Enabled;
     }
 };
 bool isReduxWaterOverlay(const char *model);
-bool isReduxCloudOverlay(const char *model);
+bool isBloomBoxModel(const char *model);
 bool isReduxWaterPlane(const char *objectTemplate);
 std::string key(std::string path);
 // Interpret a virtual BIG member name identically during inspection and mounting.
@@ -121,7 +145,7 @@ bool matches(const std::string &name, const std::string &pattern);
 bool protectedAsset(const std::string &path);
 Mount inspect(const fs::path &content, Progress *progress = nullptr, bool forLaunch = false,
               const std::vector<std::string> &exclusions = {}, bool fingerprint = true);
-WaterOverlay inspectWater(const fs::path &content);
+EffectSummary inspectEffects(const fs::path &content, const std::string &language);
 void adaptReborn(std::map<std::string, std::string> &files);
 void extract(const fs::path &source, const fs::path &staging, Progress &progress);
 
@@ -158,6 +182,7 @@ public:
         std::optional<FilePriority> priority;
         std::optional<WaterRendering> water;
         std::optional<CloudRendering> clouds;
+        std::optional<BloomBoxRendering> bloomBox;
     public:
         Selection(Selection &&) = default;
         Selection &operator=(Selection &&) = default;
@@ -171,7 +196,7 @@ public:
     Library read() const;
     Mod importMod(const fs::path &source, Progress &progress, const std::string &replace = {},
                   std::optional<FilePriority> priority = {}, std::optional<WaterRendering> water = {},
-                  std::optional<CloudRendering> clouds = {});
+                  std::optional<CloudRendering> clouds = {}, std::optional<BloomBoxRendering> bloomBox = {});
     fs::path packageContent(const std::string &digest) const;
     PackageRules packageRules(const std::string &digest, const std::string &ruleStamp = {}) const;
     PackageRequirement pin(const std::string &id);
@@ -188,10 +213,12 @@ public:
     Mod clone(const std::string &id, const std::string &name, Progress &progress);
     Mod applyPatch(const std::string &id, const fs::path &source, Progress &progress);
     Selection verifySelection(const std::string &id, std::optional<FilePriority> priority,
-                              std::optional<WaterRendering> water, std::optional<CloudRendering> clouds, Progress &progress) const;
+                              std::optional<WaterRendering> water, std::optional<CloudRendering> clouds,
+                              std::optional<BloomBoxRendering> bloomBox, Progress &progress) const;
     void select(Selection selection);
     void select(const std::string &id, std::optional<FilePriority> priority = {},
-                std::optional<WaterRendering> water = {}, std::optional<CloudRendering> clouds = {});
+                std::optional<WaterRendering> water = {}, std::optional<CloudRendering> clouds = {},
+                std::optional<BloomBoxRendering> bloomBox = {});
     void remove(const std::string &id, bool eraseProfile, const std::string &running);
     std::vector<DeletedMod> deletedMods(Progress *progress = nullptr) const;
     Mod restoreDeleted(const std::string &id, Progress &progress);

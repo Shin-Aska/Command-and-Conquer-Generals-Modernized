@@ -67,7 +67,6 @@
 #include "W3DDevice/GameClient/W3DModelLOD.h"
 #include "W3DDevice/GameClient/FloodPhysics.h"
 #include "W3DDevice/GameClient/W3DWater.h"
-#include "W3DDevice/GameClient/TerrainTex.h"
 #include "W3DDevice/GameClient/W3DInGameUI.h"
 #include "W3DDevice/GameClient/W3DGroundMarkers.h"
 #include "W3DDevice/GameClient/W3DRallyMarkers.h"
@@ -755,14 +754,12 @@ void RTS3DScene::Visibility_Check(CameraClass * camera)
 	m_numNonOccluderOrOccludee=0;
 	m_visibleObjects.clear();
 
-	// Cull the decorative planes in both passes without touching their objects
-	// or hidden flags. Keep the mod clouds if the Modern cloud bake failed.
+	// Cull the decorative planes in both passes without touching their objects or hidden flags.
 	const auto &mod = Mods::current();
-	const bool replaceClouds = mod.replaceCloudOverlays(
-		!TheGlobalData->m_classicGraphics && CloudMapTerrainTextureClass::tilesPerRepeat() > 1);
+	const bool hideBloomBox = mod.hideBloomBox();
 	const auto replacedOverlay = [=,&mod](RenderObjClass *model) {
 		if (FloodPhysics::replaces(model)) return true;
-		if (replaceClouds && Mods::isReduxCloudOverlay(model->Get_Name())) return true;
+		if (hideBloomBox && Mods::isBloomBoxModel(model->Get_Name())) return true;
 		return TheWaterRenderObj ? TheWaterRenderObj->replacesWaterOverlay(model, mod)
 		                         : mod.hideWaterModel(model->Get_Name(), false);
 	};

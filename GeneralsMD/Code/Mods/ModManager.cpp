@@ -445,8 +445,14 @@ Library Manager::read() const
                     else check(water == "auto" || water == "preserve", "Invalid water rendering setting.");
                     std::string clouds;
                     if (row >> clouds) {
-                        check(clouds == "auto" || clouds == "preserve", "Invalid cloud rendering setting.");
-                        if (clouds == "preserve") m.clouds = CloudRendering::Preserve;
+                        // Both legacy choices kept the mod's clouds in Classic.
+                        if (clouds == "disable-clouds") m.clouds = CloudRendering::Disabled;
+                        else check(clouds == "auto" || clouds == "preserve", "Invalid cloud rendering setting.");
+                        std::string bloomBox;
+                        if (row >> bloomBox) {
+                            if (bloomBox == "disable-bloombox") m.bloomBox = BloomBoxRendering::Disabled;
+                            else check(bloomBox == "auto", "Invalid BloomBox rendering setting.");
+                        }
                     }
                 }
             }
@@ -482,11 +488,13 @@ void Manager::save(const Library &catalog) const
         text << "Mod=" << m.id << ' ' << m.digest << ' ' << m.installed << ' '
              << std::quoted(m.name) << ' ' << std::quoted(m.blocker)
              << (m.priority == FilePriority::Game ? " game" : " mod");
-        // Older catalogs stop at the priority or water field. Keep the
-        // water position explicit when only clouds are overridden.
+        // Keep earlier fields explicit only when a later effect is overridden.
+        const bool hideBloomBox = m.bloomBox == BloomBoxRendering::Disabled;
         if (m.water == WaterRendering::Disabled) text << " disable-reflections";
-        else if (m.clouds == CloudRendering::Preserve) text << " auto";
-        if (m.clouds == CloudRendering::Preserve) text << " preserve";
+        else if (m.clouds == CloudRendering::Disabled || hideBloomBox) text << " auto";
+        if (m.clouds == CloudRendering::Disabled) text << " disable-clouds";
+        else if (hideBloomBox) text << " auto";
+        if (hideBloomBox) text << " disable-bloombox";
         text << '\n';
         if (!m.ruleStamp.empty()) text << "RuleStamp=" << m.id << ' ' << m.ruleStamp << '\n';
         if (!m.displayName.empty()) text << "DisplayName=" << m.id << ' ' << std::quoted(m.displayName) << '\n';
@@ -496,7 +504,7 @@ void Manager::save(const Library &catalog) const
 
 Mod Manager::importMod(const fs::path &file, Progress &progress, const std::string &replace,
                        std::optional<FilePriority> priority, std::optional<WaterRendering> water,
-                       std::optional<CloudRendering> clouds)
+                       std::optional<CloudRendering> clouds, std::optional<BloomBoxRendering> bloomBox)
 {
     prepare();
     auto catalog = read();
@@ -571,11 +579,12 @@ Mod Manager::importMod(const fs::path &file, Progress &progress, const std::stri
                 catch (const std::runtime_error &) { Package::poll(&progress); }
                 if (intact) {
                     Package::poll(&progress);
-                    if (priority || water || clouds) {
+                    if (priority || water || clouds || bloomBox) {
                         for (auto &entry : catalog.mods) if (entry.id == m.id) {
                             if (priority) entry.priority = *priority;
                             if (water) entry.water = *water;
                             if (clouds) entry.clouds = *clouds;
+                            if (bloomBox) entry.bloomBox = *bloomBox;
                         }
                         save(catalog);
                     }
@@ -596,7 +605,8 @@ Mod Manager::importMod(const fs::path &file, Progress &progress, const std::stri
     if (it != catalog.mods.end()) { next.displayName = it->displayName; if (it->digest==next.digest) next.ruleStamp=it->ruleStamp; }
     next.priority = priority.value_or(it == catalog.mods.end() ? FilePriority::Mod : it->priority);
     next.water = water.value_or(it == catalog.mods.end() ? WaterRendering::Enabled : it->water);
-    next.clouds = clouds.value_or(it == catalog.mods.end() ? CloudRendering::Automatic : it->clouds);
+    next.clouds = clouds.value_or(it == catalog.mods.end() ? CloudRendering::Enabled : it->clouds);
+    next.bloomBox = bloomBox.value_or(it == catalog.mods.end() ? BloomBoxRendering::Enabled : it->bloomBox);
     auto accepted=rules;
     const bool sameVersion=it!=catalog.mods.end() && it->digest==data.digest;
     const bool preserveRecipe=sameVersion && (!it->ruleStamp.empty() || fs::exists(directory/"profile-rules"/(it->id+".ini")));
@@ -976,6 +986,8 @@ PackagePreview Manager::resolve(const Mod &mod, const fs::path &rootPath, const 
             const auto source=result.mount.sources.find("art/w3d/"+water.first+".w3d");
             if (source!=result.mount.sources.end() && source->second==it->digest) result.mount.waterModels.emplace(water);
         }
+        if (layer.hasBloomBox && result.mount.sources.at("art/w3d/bloombox.w3d") == it->digest)
+            result.mount.hasBloomBox = true;
         if (result.mount.family == ModFamily::Other && layer.family != ModFamily::Other) result.mount.family = layer.family;
         result.mount.reduxArt = result.mount.reduxArt || layer.reduxArt;
         // An add-on may inherit the artwork but supply its own campaigns.
@@ -1034,6 +1046,7 @@ PackagePreview Manager::resolve(const Mod &mod, const fs::path &rootPath, const 
     result.mount.priority = mod.priority;
     result.mount.water = mod.water;
     result.mount.clouds = mod.clouds;
+    result.mount.bloomBox = mod.bloomBox;
     return result;
 }
 
@@ -1382,13 +1395,13 @@ void Manager::commitContent(Library &catalog, const Mod &published, const fs::pa
 
 Manager::Selection Manager::verifySelection(const std::string &id, std::optional<FilePriority> priority,
                                               std::optional<WaterRendering> water, std::optional<CloudRendering> clouds,
-                                              Progress &progress) const
+                                              std::optional<BloomBoxRendering> bloomBox, Progress &progress) const
 {
     Selection checked;
     checked.origin=directory;
     checked.revision=catalogRevision(directory);
     checked.catalog=read();
-    checked.id=id;checked.priority=priority;checked.water=water;checked.clouds=clouds;
+    checked.id=id;checked.priority=priority;checked.water=water;checked.clouds=clouds;checked.bloomBox=bloomBox;
     if (!id.empty()) {
         const auto *mod=checked.catalog.find(id);
         check(mod && id!=checked.catalog.pendingRemoval && fs::is_directory(content(id)), "This mod is unavailable.");
@@ -1405,10 +1418,11 @@ Manager::Selection Manager::verifySelection(const std::string &id, std::optional
 }
 
 void Manager::select(const std::string &id, std::optional<FilePriority> priority,
-                     std::optional<WaterRendering> water, std::optional<CloudRendering> clouds)
+                     std::optional<WaterRendering> water, std::optional<CloudRendering> clouds,
+                     std::optional<BloomBoxRendering> bloomBox)
 {
     Progress progress;
-    select(verifySelection(id,priority,water,clouds,progress));
+    select(verifySelection(id,priority,water,clouds,bloomBox,progress));
 }
 
 void Manager::select(Selection checked)
@@ -1427,6 +1441,7 @@ void Manager::select(Selection checked)
         if (checked.priority) mod->priority=*checked.priority;
         if (checked.water) mod->water=*checked.water;
         if (checked.clouds) mod->clouds=*checked.clouds;
+        if (checked.bloomBox) mod->bloomBox=*checked.bloomBox;
     }
     library.selected=checked.id;
     save(library);
@@ -1435,6 +1450,7 @@ void Manager::select(Selection checked)
     if (this==store.get() && !checked.id.empty() && checked.id==activeId) {
         if (checked.water) mount.water=*checked.water;
         if (checked.clouds) mount.clouds=*checked.clouds;
+        if (checked.bloomBox) mount.bloomBox=*checked.bloomBox;
     }
 }
 
@@ -1822,6 +1838,7 @@ Mount Manager::launch(bool vanillaOnly, std::string &id)
         result.priority = mod->priority;
         result.water = mod->water;
         result.clouds = mod->clouds;
+        result.bloomBox = mod->bloomBox;
         remember(*mod,profileRules(mod->id),result);
         result.digest = effectiveFingerprint(result.digest,result.priority);
         auto user = profile(mod->id);
@@ -1876,6 +1893,7 @@ void resolveFilePriority(const std::function<bool(const char *)> &gameHasFile)
     filter(mount.members);
     filter(mount.loose);
     if (!mount.contains("data/ini/campaign.ini")) mount.campaignMenu = nullptr;
+    if (!mount.contains("art/w3d/bloombox.w3d")) mount.hasBloomBox = false;
     for (auto it = mount.waterModels.begin(); it != mount.waterModels.end();) {
         if (!mount.contains("art/w3d/"+it->first+".w3d")) it = mount.waterModels.erase(it);
         else ++it;

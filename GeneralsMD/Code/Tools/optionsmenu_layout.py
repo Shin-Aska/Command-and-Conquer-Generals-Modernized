@@ -836,26 +836,32 @@ def make_list(templates, spec, columns):
 def build_mods_page(page, templates):
     for name, key, x, top, width in (("Library", "ModsLibrary", 40, HEADING_TOP, 366),
                                      ("Priority", "ModsPriority", 426, HEADING_TOP, 180),
-                                     ("Water", "ModsWater", 426, 230, 334),
-                                     ("Clouds", "ModsClouds", 426, 334, 334)):
+                                     ("Water", "ModsWater", 426, 230, 180),
+                                     ("Clouds", "ModsClouds", 426, 304, 180),
+                                     ("BloomBox", "ModsBloomBox", 426, 378, 180)):
         heading = make_heading(templates, "GroupHeadingMods" + name, "GUI:" + key)
         heading.place(x - TEXT_NUDGE, top, width, ROW_HEIGHT)
         page.children.append(heading)
     page.children.append(make_list(templates, ("ListboxMods", 40, 174, 366, 70), (65, 35)))
-    for name, top in (("Priority", 174), ("Water", 254), ("Clouds", 358)):
+    for name, top, help_key in (("Priority", 174, None), ("Water", 230, "ModsWaterHelp"),
+                                ("Clouds", 304, "ModsCloudHelp"), ("BloomBox", 378, "ModsBloomBoxHelp")):
         combo = clone(templates[COMBO], _named("ComboBoxMod" + name))
-        combo.place(426, top, 334, 24)
-        if name == "Water":
-            combo.put_prop("TOOLTIPTEXT", '"GUI:ModsWaterHelp"')
+        left = 426 if name == "Priority" else 606
+        combo.place(left, top, 760 - left, 24)
+        if help_key:
+            combo.put_prop("TOOLTIPTEXT", '"GUI:%s"' % help_key)
         else:
             drop_prop(combo, "TOOLTIPTEXT")
         combo.set_prop("COMBOBOXDATA", "ISEDITABLE: 0, MAXCHARS: 64, MAXDISPLAY: 2, ASCIIONLY: 0, LETTERSANDNUMBERS: 0")
         page.children.append(combo)
-    summary = make_readout(templates[LABEL], "ModsWaterSummary")
-    summary.place(426, 278, 334, 24)
-    page.children.append(summary)
-    for name, rect in (("ModsOrder", (426, 198, 334, 32)), ("ModsWaterHelp", (426, 302, 334, 32)),
-                       ("ModsCloudHelp", (426, 382, 334, 36)),
+    for name, top in (("ModsWaterSummary", 254), ("ModsCloudSummary", 328), ("ModsBloomBoxSummary", 402)):
+        summary = make_readout(templates[LABEL], name)
+        summary.set_prop("FONT", NOTE_FONT)
+        summary.set_prop("HEADERTEMPLATE", '"LabelRegular"')
+        summary.place(426, top, 334, 18)
+        page.children.append(summary)
+    for name, rect in (("ModsOrder", (426, 198, 334, 32)), ("ModsWaterHelp", (426, 272, 334, 32)),
+                       ("ModsCloudHelp", (426, 346, 334, 32)),
                        ("ModsStatus", (38, 426, 722, 36))):
         note = make_note(templates[LABEL], name)
         note.place(*rect)
@@ -1403,11 +1409,15 @@ def selfcheck():
     water_label = layout.find("LabelWaterStyle")
     if water_label and water_label.rect[1] != CONTENT_TOP:
         problems.append("Water Style must be the first setting on Water")
-    mod_water, summary = layout.find("ComboBoxModWater"), layout.find("ModsWaterSummary")
-    if not mod_water or "MAXDISPLAY: 2," not in (mod_water.prop("COMBOBOXDATA") or ""):
-        problems.append("Mods must show both Mod water effects choices")
-    if not summary or summary not in layout.find("PageMods").children:
-        problems.append("Mods must show the water compatibility summary")
+    for name, help_key in (("Water", "ModsWaterHelp"), ("Clouds", "ModsCloudHelp"), ("BloomBox", "ModsBloomBoxHelp")):
+        combo = layout.find("ComboBoxMod" + name)
+        if not combo or "MAXDISPLAY: 2," not in (combo.prop("COMBOBOXDATA") or ""):
+            problems.append("Mods must show both choices for " + name)
+        if not combo or combo.prop("TOOLTIPTEXT") != 'TOOLTIPTEXT = "GUI:%s";' % help_key:
+            problems.append("Mods must show the effects tooltip for " + name)
+        summary = layout.find(help_key.replace("Help", "Summary"))
+        if not summary or summary not in layout.find("PageMods").children:
+            problems.append("Mods must show the compatibility summary for " + name)
     for name in ("Update", "Patch"):
         check = layout.find("CheckMod" + name)
         caption = "GUI:Mods" + name
